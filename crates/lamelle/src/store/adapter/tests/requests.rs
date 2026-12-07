@@ -91,6 +91,10 @@ fn a_slide_opened_again_costs_one_conditional_request() {
 /// tries in less than nine deadlines) fail it.
 #[cfg(feature = "http")]
 #[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
 fn a_store_that_never_answers_fails_within_the_timeouts() {
     use std::{
         net::TcpListener,
@@ -159,6 +163,10 @@ fn a_store_that_never_answers_fails_within_the_timeouts() {
 /// fails it within its deadline (no retries), instead of the client's minutes.
 #[cfg(feature = "http")]
 #[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
 fn a_long_metadata_read_keeps_to_the_request_deadline() {
     use std::{
         io::{Read, Write},

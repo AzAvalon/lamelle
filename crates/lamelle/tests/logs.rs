@@ -197,6 +197,10 @@ fn serve(bytes: Vec<u8>) -> std::net::SocketAddr {
 /// sent before a request is sent, not the events of an open that fails.
 #[cfg(feature = "http")]
 #[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
 fn presigned_urls_never_reach_the_logger() {
     init();
     let s = lamelle_testkit::corpus::synthetic()
