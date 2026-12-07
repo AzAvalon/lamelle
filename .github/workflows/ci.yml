@@ -131,7 +131,11 @@ jobs:
     permissions:
       contents: read
     with:
-      setup-pre-commit-cmd: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
+      # the toolchain of rust-toolchain.toml installed first: the fmt and clippy hooks run at the
+      # same time, and each would have rustup install it, racing on the same download
+      setup-pre-commit-cmd: >-
+        sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm &&
+        rustup toolchain install
       github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
     secrets:
       github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
