@@ -298,7 +298,7 @@ miri:
 ## as an ODR violation. Line tables only: reports keep their file:line stacks. RUSTFLAGS replaces
 ## the repository's x86-64-v3 default: the golden corpus (recorded for it) is left out.
 asan:
-	RUSTFLAGS=-Zsanitizer=address CARGO_PROFILE_DEV_DEBUG=line-tables-only CC=clang CXX=clang++ \
+	RUSTFLAGS="-Zsanitizer=address --cfg lamelle_asan" CARGO_PROFILE_DEV_DEBUG=line-tables-only CC=clang CXX=clang++ \
 	CFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer -ffp-contract=off" \
 	CXXFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer" \
 	ASAN_OPTIONS=detect_odr_violation=0:detect_leaks=1 \

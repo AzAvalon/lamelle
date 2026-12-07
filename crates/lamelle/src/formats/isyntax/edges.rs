@@ -524,7 +524,9 @@ fn cut_everywhere(name: &str, bytes: &[u8]) -> usize {
     let mut rec = golden_summary_many!("isyntax", name);
     let ledger = golden_many!("isyntax", name);
     let mut opened = 0;
-    for n in 0..=bytes.len() {
+    // under AddressSanitizer, every 16th cut: every byte is minutes there
+    let step = if cfg!(lamelle_asan) { 16 } else { 1 };
+    for n in (0..=bytes.len()).step_by(step) {
         let cut = &bytes[..n];
         let got = open(cut);
         let (path, _dir) = write(&format!("{name}-cut"), cut);
@@ -560,7 +562,10 @@ fn cut_everywhere(name: &str, bytes: &[u8]) -> usize {
             assert_eq!(ra, b[k..], "{name} cut at {n}: associated images");
         }
     }
-    rec.finish();
+    // the recorded summary holds every cut
+    if step == 1 {
+        rec.finish();
+    }
     opened
 }
 

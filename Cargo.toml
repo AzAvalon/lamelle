@@ -38,6 +38,8 @@ lto = "fat"
 unsafe_op_in_unsafe_fn = "deny"
 # edition 2024's prelude has Future, size_of, ...: no paths spelled out for them
 unused_qualifications = "warn"
+# `make asan` builds with `--cfg lamelle_asan`: the heaviest tests take lighter inputs
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lamelle_asan)"] }
 
 [workspace.lints.clippy]
 # pointers (FFI, the file map): `.cast()` and `&raw` instead of `as`, which can change the

@@ -1068,6 +1068,10 @@ fn cold_sources(
 /// shortening it failed every attempt with "tile_table_bytes of 10485760 is over its limit"), with
 /// pread and from a store.
 #[test]
+#[cfg_attr(
+    lamelle_asan,
+    ignore = "five 8192-pixel JPEGs decoded cold: minutes under AddressSanitizer"
+)]
 fn several_jpegs_without_opt_scan_in_one_read() {
     let (p, dir, gold) = large_jpegs("vms-many", 5);
     let limits = crate::core::limits::Limits {
@@ -1094,6 +1098,10 @@ fn several_jpegs_without_opt_scan_in_one_read() {
 /// serves the pieces that fit in seven eighths of the room and the others ask again in a later
 /// round, so the first read is as recorded, with pread and from a store.
 #[test]
+#[cfg_attr(
+    lamelle_asan,
+    ignore = "five 8192-pixel JPEGs decoded cold: minutes under AddressSanitizer"
+)]
 fn misses_that_do_not_fit_together_are_served_in_turn() {
     let (p, dir, gold) = large_jpegs("vms-turns", 5);
     let limits = crate::core::limits::Limits {
