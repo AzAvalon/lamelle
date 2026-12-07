@@ -1,6 +1,7 @@
 #!/bin/bash
 # Sets the release version (semantic-release, prepare step) everywhere a package has one:
-# - every crate of the workspace and Cargo.lock (semantic-release-cargo)
+# - every crate of the workspace (semantic-release-cargo), then their entries in Cargo.lock, which
+#   semantic-release-cargo leaves at the old version (a --locked build then fails)
 # - the Python package's pyproject.toml
 # - the npm package's lamelle-wasm/npm/package.json
 set -euo pipefail
@@ -8,6 +9,7 @@ set -euo pipefail
 echo "Editing files with given version: $1"
 
 semantic-release-cargo prepare "$1"
+cargo update --workspace
 
 python3 - "$1" <<'PY'
 import re, sys

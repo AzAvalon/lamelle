@@ -69,6 +69,7 @@
           "CHANGELOG.md",
           "Cargo.lock",
           "crates/lamelle/Cargo.toml",
+          "crates/lamelle-testkit/Cargo.toml",
           "bench/Cargo.toml",
           "lamelle-py/Cargo.toml",
           "lamelle-wasm/Cargo.toml",
