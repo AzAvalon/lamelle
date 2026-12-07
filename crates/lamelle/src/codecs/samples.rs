@@ -799,7 +799,12 @@ mod tests {
     /// Every subsampling, through LZW, against a per-pixel reading of the units.
     #[test]
     fn ycbcr_subsamplings_through_lzw() {
-        let (w, h) = (13usize, 7usize);
+        // under Miri, a smaller image: still partial units at the right and bottom edges
+        let (w, h) = if cfg!(miri) {
+            (5usize, 3usize)
+        } else {
+            (13, 7)
+        };
         for sub in [
             [1, 1],
             [2, 1],

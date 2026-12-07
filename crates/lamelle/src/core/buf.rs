@@ -444,8 +444,12 @@ mod tests {
     /// A buffer handed to the caller, or of no pool, is never recycled.
     #[test]
     fn detached_and_taken_buffers_leave_the_pool() {
-        // past the threshold, small enough for Miri
-        let n = 1 << 18;
+        // past the threshold; under Miri, just past it
+        let n = if cfg!(miri) {
+            MIN_BYTES + PAGE
+        } else {
+            1 << 18
+        };
         let pool = BufPool::new(LIMIT);
         let v = pool.filled(n, &[1, 2, 3, 4]).into_vec();
         assert_eq!(v.len(), n);
@@ -569,6 +573,8 @@ mod tests {
 
     #[rstest::rstest]
     fn pixels_from_copies_any_size(#[values(0, 1, MIN_BYTES - 1, MIN_BYTES, 200_001)] n: usize) {
+        // under Miri, the large size just past the threshold (still not a whole page)
+        let n = if cfg!(miri) { n.min(MIN_BYTES + 3) } else { n };
         let src: Vec<u8> = (0..n).map(|i| (i * 7 % 256) as u8).collect();
         let v = BufPool::new(LIMIT).pixels_from(&src);
         assert_eq!(*v, src);
