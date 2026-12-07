@@ -7,6 +7,7 @@
 //! The module named `core` shadows the `core` crate inside this crate. Code that needs the
 //! language's `core` crate writes `::core`.
 
+#![doc(html_logo_url = "https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/logo.svg")]
 #![deny(unsafe_code)]
 
 mod api;

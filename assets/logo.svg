@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>lamelle</title>
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#eaf4fb"/>
+      <stop offset="1" stop-color="#cfe3f1"/>
+    </linearGradient>
+    <clipPath id="tissue">
+      <path d="M118 96c18-14 52-16 76-6s34 30 28 50-28 30-52 30-48-4-60-20-10-40 8-54z"/>
+    </clipPath>
+  </defs>
+  <g transform="translate(128 128) rotate(-35) scale(1.04) translate(-128 -128)">
+    <!-- the glass slide -->
+    <rect x="20" y="78" width="216" height="100" rx="10" fill="url(#glass)" stroke="#5b8db5" stroke-width="5"/>
+    <!-- frosted label -->
+    <rect x="30" y="88" width="56" height="80" rx="5" fill="#ffffff" stroke="#5b8db5" stroke-width="3"/>
+    <path d="M42 108h32M42 124h32M42 140h22" stroke="#9bb8cf" stroke-width="5" stroke-linecap="round"/>
+    <!-- the tissue section: eosin, hematoxylin nuclei -->
+    <g clip-path="url(#tissue)">
+      <rect x="100" y="80" width="130" height="100" fill="#f2a7c3"/>
+      <circle cx="140" cy="112" r="7" fill="#7a4aa0"/>
+      <circle cx="170" cy="104" r="5" fill="#7a4aa0"/>
+      <circle cx="196" cy="122" r="7" fill="#7a4aa0"/>
+      <circle cx="152" cy="146" r="6" fill="#7a4aa0"/>
+      <circle cx="184" cy="154" r="5" fill="#7a4aa0"/>
+      <circle cx="124" cy="138" r="4" fill="#7a4aa0"/>
+      <circle cx="208" cy="146" r="4" fill="#7a4aa0"/>
+      <!-- read as tiles -->
+      <path d="M100 104h130M100 128h130M100 152h130M126 80v100M150 80v100M174 80v100M198 80v100M222 80v100"
+            stroke="#ffffff" stroke-opacity="0.85" stroke-width="2.5"/>
+    </g>
+    <!-- one tile read, highlighted -->
+    <rect x="150" y="104" width="24" height="24" fill="none" stroke="#1f4e79" stroke-width="4"/>
+  </g>
+</svg>

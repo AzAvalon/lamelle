@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/lamelle.svg" alt="lamelle" width="360"></p>
+
 # lamelle for Python
 
 lamelle reads whole-slide images: the very large image pyramids of digital pathology. It reads

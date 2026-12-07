@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/lamelle.svg" alt="lamelle" width="360"></p>
+
 # `lamelle-wasm`: lamelle in the browser
 
 lamelle compiled to WebAssembly (`wasm32-unknown-unknown`), with a small JavaScript API. A web

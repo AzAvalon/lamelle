@@ -1,4 +1,4 @@
-# lamelle
+<h1 align="center"><img src="assets/lamelle.svg" alt="lamelle" width="420"></h1>
 
 [![CI](https://github.com/AzAvalon/lamelle/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/AzAvalon/lamelle/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/lamelle)](https://crates.io/crates/lamelle)
