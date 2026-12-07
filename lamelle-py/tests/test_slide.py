@@ -2,6 +2,7 @@
 
 import os
 import pickle
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -171,7 +172,9 @@ def test_bad_settings(kwargs: dict, match: str) -> None:
         lamelle.Engine(**kwargs)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="a file name of any bytes")
+@pytest.mark.skipif(
+    os.name != "posix" or sys.platform == "darwin", reason="a file name of any bytes (not APFS)"
+)
 def test_a_non_utf8_path_is_refused(grid: Path, tmp_path: Path) -> None:
     # the library refuses it at open, so a slide never holds a location that pickles wrong
     odd = tmp_path / os.fsdecode(b"grid-\xff.tif")

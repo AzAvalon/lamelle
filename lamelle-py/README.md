@@ -90,8 +90,11 @@ more cores than you have unless you set `threads`.
   network. A read of a local file and `Engine()` run to their end (bounded by
   the engine's limits).
 - After a `fork`, an engine or a slide of the parent raises `lamelle.ForkError` in the child:
-  its threads do not exist there. Open slides in the worker process. A slide pickles as its location and is opened again where it is unpickled, on that
-  process's default engine (the settings of an engine of yours are not pickled).
+  its threads do not exist there. Open slides in the worker process. A slide pickles as its
+  location and is opened again where it is unpickled, on that process's default engine (the
+  settings of an engine of yours are not pickled). On macOS, use the `spawn` start method
+  (Python's default there): a forked child that opens a slide can hang, as with any library
+  that runs threads.
 - Before Python 3.14, a program that ends while a daemon thread still waits on a read may abort
   (`FATAL: exception not rethrown`): CPython ends such threads in a way native code cannot
   survive. Join your threads, or wait for their reads, before the program ends.

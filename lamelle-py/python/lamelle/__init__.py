@@ -74,7 +74,9 @@ def open(location: "str | os.PathLike[str]") -> Slide:  # noqa: A001 (the packag
 
 
 # a child made by `fork` tells the native module, which then refuses the parent's engines
-os.register_at_fork(after_in_child=_native.after_fork)
+# (Windows has no fork, nor this function)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_native.after_fork)
 
 # A library logs, the application decides what is shown: silent until `logging` is configured.
 logging.getLogger("lamelle").addHandler(logging.NullHandler())

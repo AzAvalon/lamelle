@@ -16,6 +16,12 @@ from lamelle.torch import PatchDataset
 fork_only = pytest.mark.skipif(
     sys.platform == "win32" or "fork" not in mp.get_all_start_methods(), reason="needs fork"
 )
+# a forked child that starts threads of its own: hangs on macOS, where forking a process that
+# runs threads is unsafe (CPython's default there is spawn)
+fork_new_engine = pytest.mark.skipif(
+    sys.platform in ("win32", "darwin") or "fork" not in mp.get_all_start_methods(),
+    reason="needs a fork that can start threads (not macOS)",
+)
 
 
 def _in_child(target, *args) -> object:  # type: ignore[no-untyped-def]
@@ -63,7 +69,7 @@ def test_a_parent_slide_in_a_forked_child_raises(grid: Path) -> None:
     np.testing.assert_array_equal(_PARENT[0].read(0, 1, 2, 4), expected(1, 2, 4, 4))
 
 
-@fork_only
+@fork_new_engine
 def test_open_in_a_forked_child_works(grid: Path) -> None:
     lamelle.open(grid).read(0, 0, 0, 8)
     assert _in_child(_open_in_child, str(grid)) is True
@@ -74,7 +80,7 @@ def _read_pickled(blob: bytes) -> bool:
     return bool(np.array_equal(s.read(0, 9, 9, 4), expected(9, 9, 4, 4)))
 
 
-@fork_only
+@fork_new_engine
 def test_a_pickled_slide_reopens_in_the_child(grid: Path) -> None:
     blob = pickle.dumps(lamelle.open(grid))
     assert _in_child(_read_pickled, blob) is True
@@ -85,7 +91,7 @@ def _dataset_items(ds: PatchDataset) -> tuple[int, bool]:
     return os.getpid(), bool(np.array_equal(a, expected(224, 0, 224, 224)))
 
 
-@fork_only
+@fork_new_engine
 def test_patch_dataset_opens_in_each_process(grid: Path) -> None:
     ds = PatchDataset([(grid, 0, 0, 0), (grid, 0, 224, 0)], size=224)
     assert len(ds) == 2
