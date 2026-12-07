@@ -90,7 +90,7 @@ roxmltree = { version = "0.21", default-features = false, features = ["std", "po
 # the chunk cache and the block cache of the store: caches with a byte budget. Not its `stats` feature: a counter written on
 # every hit costs 1.4 times the hit path without it (measured on the micro-benchmarks); the
 # executor counts its hits once per read instead
-quick_cache = { version = "0.7", default-features = false, features = ["custom-hasher", "parking_lot"] }
+quick_cache = { version = "0.8", default-features = false, features = ["custom-hasher", "parking_lot"] }
 
 # The decode pool on native targets (core/exec/native.rs). The browser runs a job on the calling
 # thread and does not link this. `tracing` is the only default feature, so the pool is not behind

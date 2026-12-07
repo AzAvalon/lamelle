@@ -29,7 +29,7 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 # server runs them
 serde_json = { version = "1", default-features = false, features = ["std"] }
 libc = { version = "0.2", default-features = false }
-tikv-jemallocator = { version = "0.7", default-features = false, features = ["default", "override_allocator_on_supported_platforms"] }
+tikv-jemallocator = { version = "0.8", default-features = false, features = ["default", "override_allocator_on_supported_platforms"] }
 
 # verify --against: the hashes and build of the stored reads, as in the golden tables
 lamelle-testkit = { path = "../crates/lamelle-testkit" }
