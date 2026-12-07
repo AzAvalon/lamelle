@@ -40,7 +40,10 @@ fs.writeFileSync(
   ].join("\n"),
 );
 const bidiPort = 30000 + Math.floor(Math.random() * 20000);
-const env = { ...process.env, MOZ_HEADLESS: "1" };
+// as root (a CI job container), Firefox refuses to start with a HOME another user owns
+// ("Running Firefox as root in a regular user's session is not supported"): HOME is then the
+// profile, a directory of root's
+const env = { ...process.env, MOZ_HEADLESS: "1", ...(process.getuid?.() === 0 ? { HOME: profile } : {}) };
 delete env.DISPLAY;
 delete env.WAYLAND_DISPLAY;
 const firefox = process.env.FIREFOX ?? "/snap/bin/firefox";
