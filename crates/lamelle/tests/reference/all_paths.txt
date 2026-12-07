@@ -1,0 +1,757 @@
+# build zune rust x86-64-v3 x86_64
+== aperio/CMU-2.svs
+format aperio
+level 0 78000x30462 ds 1.0000 tile 256x256 centre blake3:6a4f8a0d4ac8625b4bbcec6fba0a3dd1 origin blake3:a028500cbd5371403bf6dc42783c1d96
+level 1 19500x7615 ds 4.0001 tile 256x256 centre blake3:85e16bbd5c30ece7f714ffcfd743ded4 origin blake3:0fc4352a79633e8db8d2974afeb9ef81
+level 2 4875x1903 ds 16.0037 tile 256x256 centre blake3:77d09c34a4b181219d3f371e1a6024ca origin blake3:21cb9cfe253ef29e4b3d0c1fd11c19c5
+level 3 2437x951 ds 32.0191 tile 256x256 centre blake3:9542b6ee55ece60944d0f3c8bd9cdb2f origin blake3:00312adbd2f0c7f4adc57cb9e21f70db
+assoc thumbnail 1024x399 blake3:d56952c081571bb28bc205f805b30e7e
+assoc label 387x463 blake3:f41047cb1199a1ba1076cac73399777f
+assoc macro 1280x431 blake3:a4ef70450e8d97626f7b664b50ea1dc9
+== aperio-j2k/JP2K-33003-1.svs
+format aperio
+level 0 15374x17497 ds 1.0000 tile 256x256 centre blake3:17d24d4fd8a204b75232e0c64a692ac1 origin blake3:e86d4d29b797bb1bc57a3215367c6f16
+level 1 3843x4374 ds 4.0004 tile 256x256 centre blake3:f40a1a805b29ae57fc48af440ca4a33e origin blake3:d0a8f4eeace0939db087f378c259b9bc
+level 2 1921x2187 ds 8.0018 tile 256x256 centre blake3:ec3c122dd6087dca1728a32e9ce0c221 origin blake3:f239e132e682704eadf7839aa538ce22
+assoc thumbnail 674x768 blake3:b56f343dfe258228cfd9692b59c12764
+assoc label 415x422 blake3:0a659da8bb7394c77ee60953a578115b
+assoc macro 1280x421 blake3:26a14989353b5e95fb4208b4cf599dcb
+== argos/Argos-1-Stacked.avs
+format argos
+level 0 130546x57440 ds 1.0000 tile 512x512 centre blake3:e8a41f8cb9c6204d632a3f7a00043507 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 65273x28720 ds 2.0000 tile 512x512 centre blake3:30b0551c517a9e7d5bc9b0ff6e0e4d46 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 32636x14360 ds 4.0000 tile 512x512 centre blake3:77c0943c25a91c6a8049556c13dff505 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 16318x7180 ds 8.0001 tile 512x512 centre blake3:5e4e242feddbc5d60f15c52e3be8e89d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 8159x3590 ds 16.0001 tile 512x512 centre blake3:335a1b09f7dbcccc63c7b513a42f463d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 5 4079x1795 ds 32.0022 tile 512x512 centre blake3:4eb342502cc6ba070602f407a60ebd1b origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 6 2039x897 ds 64.0301 tile 512x512 centre blake3:ebdc1d6d436fbd7bd599c0a8c5791345 origin blake3:9923ca725ed8db1d1e85e7e174a7b9cb
+level 7 1019x448 ds 128.1631 tile 512x512 centre blake3:af62d53a01c414a6a9e734d412c4dc64 origin blake3:8cd29ca752f1a8bee473b3ef0e6af332
+assoc thumbnail 3180x1399 blake3:a6405a7a69c3f71928f3fd1550a13b32
+assoc macro 1489x508 blake3:c23bfc88127d9e0653ee3a311ec88a39
+== argos/Argos-1.avs
+format argos
+level 0 130546x57440 ds 1.0000 tile 512x512 centre blake3:22eec91a5e5e8632fe5e38b3841113ed origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 65273x28720 ds 2.0000 tile 512x512 centre blake3:a42d555d72dbc99b9cfdd81ebf331c34 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 32636x14360 ds 4.0000 tile 512x512 centre blake3:0424567a10dedbe6366e7dac8dc682c0 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 16318x7180 ds 8.0001 tile 512x512 centre blake3:42c94dd9a10493cab7fb15adadfc4b2c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 8159x3590 ds 16.0001 tile 512x512 centre blake3:96fd0eaccbd61f88f64b103d069aca25 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 5 4079x1795 ds 32.0022 tile 512x512 centre blake3:17686c302d85ef450e03912db83a8651 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 6 2039x897 ds 64.0301 tile 512x512 centre blake3:4653edd0dc8c75950bde577baf5356bf origin blake3:156b32b6cb7a982c2128ccf1ecdd3308
+level 7 1019x448 ds 128.1631 tile 512x512 centre blake3:7d4bec7e013529f77dc7c55545fac8a5 origin blake3:f71594c3e49f9867b8ade4c981f13f4f
+assoc thumbnail 3180x1399 blake3:a6405a7a69c3f71928f3fd1550a13b32
+assoc macro 1489x508 blake3:c23bfc88127d9e0653ee3a311ec88a39
+== czi/Zeiss-5-Cropped.czi
+format zeiss
+level 0 89034x20164 ds 1.0000 tile 2056x2464 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 44517x10082 ds 2.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 22258x5041 ds 4.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:d7190e470eb009a8e6c4183908928a8b
+level 3 11129x2520 ds 8.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:e795aa8c3be94d8f8bd807d51246ab4d
+assoc label 640x515 blake3:9a6257349337be3c967ec9efa59e73d2
+assoc macro 1260x615 blake3:2c39113867f9db302d258e2f7582df99
+assoc thumbnail 256x58 blake3:c7247cd14ff6e307416baeccda7f43f8
+== czi/Zeiss-5-Flat.czi
+format zeiss
+level 0 50174x11340 ds 1.0000 tile 2056x2464 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:86a011e52c7e44e5dbbb6318f31fed34
+assoc label 640x515 blake3:af2454b4eef566475cf108086e62803d
+assoc macro 1260x615 blake3:22072d16b12a3c95b05777d774b52a16
+assoc thumbnail 1x1 blake3:91525ff00a3755a8df93c626b59f6e36
+== czi/Zeiss-5-JXR.czi
+format zeiss
+level 0 50159x11338 ds 1.0000 tile 2056x2464 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:2637260e1fac0f0b82c1bfbebdaad282
+level 1 25079x5669 ds 2.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:03f4a815d8a595d0b54c1c4ed80625df
+level 2 12539x2834 ds 4.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:325f2313fd757c676c57529b366c83bb
+level 3 6269x1417 ds 8.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:29c085abf2cead6b42d5d841e4122443
+level 4 3134x708 ds 16.0000 tile 707x709 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:bfc2d10205c976471fcf51a1b9c9f60d
+assoc label 640x515 blake3:678ec2b144e0f5a64de57e46b4638333
+assoc macro 1260x615 blake3:366a35b1af557179a55b47c4e18bd0cd
+assoc thumbnail 256x58 blake3:88e1685a4873eaaed3f9e3a5b55c2e31
+== czi/Zeiss-5-SlidePreview-JXR.czi
+format zeiss
+level 0 1260x615 ds 1.0000 tile 1260x615 centre blake3:1699c60cd1b63f10961e7452fdeebfac origin blake3:68dd9e829ec9a56b51a0f5977c2d263e
+assoc thumbnail 256x125 blake3:2886b60993ed1106814bb583b2ba0dbb
+== czi/Zeiss-5-SlidePreview-Zstd0.czi
+format zeiss
+level 0 1260x615 ds 1.0000 tile 1260x615 centre blake3:c726113ef1530e32b04bb5b03fd943a8 origin blake3:23d979605a3fffd46b56fcaf97d3b522
+assoc thumbnail 256x125 blake3:2886b60993ed1106814bb583b2ba0dbb
+== czi/Zeiss-5-SlidePreview-Zstd1-HiLo.czi
+format zeiss
+level 0 1260x615 ds 1.0000 tile 1260x615 centre blake3:c726113ef1530e32b04bb5b03fd943a8 origin blake3:23d979605a3fffd46b56fcaf97d3b522
+assoc thumbnail 256x125 blake3:2886b60993ed1106814bb583b2ba0dbb
+== czi/Zeiss-5-Uncompressed.czi
+format zeiss
+level 0 50171x11340 ds 1.0000 tile 2056x2464 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:f8af474ca23bcf4fe839556f1d3ca0f9
+level 1 25085x5670 ds 2.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:895d6c62644a05c2e625272f9693b79d
+level 2 12542x2835 ds 4.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:0915cf0bf944ec7deec67c78954ddd44
+level 3 6271x1417 ds 8.0000 tile 1024x1024 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:c0fe26c22c574a0b5f76a1effaed070a
+level 4 3135x708 ds 16.0000 tile 707x709 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:69f791e2959996f2d64876567154693a
+assoc label 640x515 blake3:a35628fa013bf1dad1bfb482bd60f5cd
+assoc macro 1260x615 blake3:dde94a27e96cd0fc362f72cf3102eee2
+assoc thumbnail 256x58 blake3:831753f4eef960c09465b6b02d82c1f2
+== fmt/_vsi0_/stack1/frame_t.ets
+open: error
+== fmt/_vsi0_/stack10001/frame_t.ets
+open: error
+== fmt/bif-dp200.bif
+format ventana
+level 0 23432x21504 ds 1.0000 tile 1024x1024 centre blake3:1c7a8a2f4fa8327c6c2ce8bca09b5874 origin blake3:95e0b0a8aede75e1429449c6b78f1c2b
+level 1 11716x10752 ds 2.0000 tile 512x512 centre blake3:c66979d733d8df2b63694a4b458099a9 origin blake3:1395b7fd7febfb5fb844cf9f9b676e6c
+level 2 5858x5376 ds 4.0000 tile 256x256 centre blake3:a6c83b6503b3d82effdee9d866e3d3c3 origin blake3:81bf219df16886572e3be81e9abaf237
+level 3 2929x2688 ds 8.0000 tile 128x128 centre blake3:7c36a828187b951115fa6664f2e2b44e origin blake3:0f85e4951602ed4aa65b1e1bb5585d0c
+level 4 1465x1344 ds 16.0000 tile 64x64 centre blake3:b0e672b323608b41de69dbb447c56dae origin blake3:1182bd15c59bf4cc00bcf93db652f398
+level 5 733x672 ds 32.0000 tile 32x32 centre blake3:505d6e8436a3ebc7768348a78f01ebb2 origin blake3:0d04d1b00cea29546fd0c9f224c07c4a
+level 6 367x336 ds 64.0000 tile 16x16 centre blake3:8d2cca33b4fcc036bc0e5a76c6308a96 origin blake3:8d2cca33b4fcc036bc0e5a76c6308a96
+level 7 184x168 ds 128.0000 tile 8x8 centre blake3:eb967be6319c2b1ca3a870362d8633f0 origin blake3:eb967be6319c2b1ca3a870362d8633f0
+assoc macro 1251x3685 blake3:d4f1f514e879744077796e6ffe4ac713
+== fmt/bif0.bif
+format ventana
+level 0 115055x76369 ds 1.0000 tile 1024x1360 centre blake3:fedb0d5c5cbd108ba8e8fc4ca3633bac origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 57528x38185 ds 2.0000 tile 512x680 centre blake3:1939104e0b990620911d7ceb69ea5e33 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 28764x19093 ds 4.0000 tile 256x340 centre blake3:c1e8d568573d89015b8b5461fe116a34 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 14382x9547 ds 8.0000 tile 128x170 centre blake3:944333cbc20649f6235dd37a6a090bc3 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 7191x4774 ds 16.0000 tile 64x85 centre blake3:16249696e73721825c3d712eb32171c5 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 5 3596x2387 ds 32.0000 tile 32x43 centre blake3:a0afddfdec7d48d492a4fa6b3d7ee546 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 6 1798x1194 ds 64.0000 tile 16x21 centre blake3:db6314712e601b7d5b311a99e6cd791c origin blake3:23a8e32a21c47d425db92b57db9c7f71
+level 7 899x597 ds 128.0000 tile 8x11 centre blake3:47dd2397f4bd5468ce8f68bb2a4803f3 origin blake3:de5155a1fb858902a3f6715e4c4dc746
+level 8 450x299 ds 256.0000 tile 4x5 centre blake3:bc5ed93fe565206649f0cccbcb64ca3d origin blake3:bc5ed93fe565206649f0cccbcb64ca3d
+level 9 225x150 ds 512.0000 tile 2x3 centre blake3:3966fd7f35a8e6ce1a15e68ad6735f93 origin blake3:3966fd7f35a8e6ce1a15e68ad6735f93
+assoc macro 1008x3008 blake3:27528c6fad454314b79a80d2a9caca88
+assoc thumbnail 1024x688 blake3:bf2a93c28aeeeb45b39e041732f28b14
+== fmt/dcm0/3DHISTECH-1_000001.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000002.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000003.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000004.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+== fmt/dcm0/3DHISTECH-1_000005.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000006.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000007.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000008.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000009.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000010.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000011.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000012.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000013.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/dcm0/3DHISTECH-1_000014.dcm
+format dicom
+level 0 57344x60416 ds 1.0000 tile 1024x1024 centre blake3:6dace2bb28549f3867fa3d4f74168051 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28672x30208 ds 2.0000 tile 1024x1024 centre blake3:b82c40f3a67c0a4663e71ffc6159ac9d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14336x15104 ds 4.0000 tile 1024x1024 centre blake3:c141fded8f0020b1554441c62d745f5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7168x7552 ds 8.0000 tile 1024x1024 centre blake3:69202beb23a44de845ea944a78e72d67 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3584x3776 ds 16.0000 tile 1024x1024 centre blake3:2584925b55a56ea94cf3554b6309851e origin blake3:ea4b005047f1dfa48f195b747ad6839d
+level 5 1792x1888 ds 32.0000 tile 1024x1024 centre blake3:7d50fe2896e32d3c9cda1cf52c960741 origin blake3:8769cc7300ac8e423a13bf70af4796d9
+level 6 896x944 ds 64.0000 tile 1024x1024 centre blake3:5c2d7c874546f736ec5867f659173171 origin blake3:30a8b00028f3608246192a4be2aac43d
+level 7 448x472 ds 128.0000 tile 1024x1024 centre blake3:6d87c320d8c810ad00a2a5aff11d2b10 origin blake3:6d87c320d8c810ad00a2a5aff11d2b10
+level 8 224x236 ds 256.0000 tile 1024x1024 centre blake3:94ff341d6c491086cf2bdaad32c24d31 origin blake3:94ff341d6c491086cf2bdaad32c24d31
+level 9 112x118 ds 512.0000 tile 1024x1024 centre blake3:cd3d8fbc41685972cbbf2fb283163464 origin blake3:cd3d8fbc41685972cbbf2fb283163464
+assoc label 1786x1393 blake3:3f4e1f9c99511afd0d6b5aa74ea66fe6
+assoc macro 1381x3866 blake3:7a845cf69d1076edcfc3a4ed2f56c9b9
+== fmt/mrxs0/Data0000.dat
+open: error
+== fmt/mrxs0/Data0001.dat
+open: error
+== fmt/mrxs0/Data0002.dat
+open: error
+== fmt/mrxs0/Data0003.dat
+open: error
+== fmt/mrxs0/Data0004.dat
+open: error
+== fmt/mrxs0/Data0005.dat
+open: error
+== fmt/mrxs0/Data0006.dat
+open: error
+== fmt/mrxs0/Data0007.dat
+open: error
+== fmt/mrxs0/Data0008.dat
+open: error
+== fmt/mrxs0/Data0009.dat
+open: error
+== fmt/mrxs0/Data0010.dat
+open: error
+== fmt/mrxs0/Data0011.dat
+open: error
+== fmt/mrxs0/Data0012.dat
+open: error
+== fmt/mrxs0/Data0013.dat
+open: error
+== fmt/mrxs0/Data0014.dat
+open: error
+== fmt/mrxs0/Data0015.dat
+open: error
+== fmt/mrxs0/Data0016.dat
+open: error
+== fmt/mrxs0/Data0017.dat
+open: error
+== fmt/mrxs0/Data0018.dat
+open: error
+== fmt/mrxs0/Data0019.dat
+open: error
+== fmt/mrxs0/Data0020.dat
+open: error
+== fmt/mrxs0/Data0021.dat
+open: error
+== fmt/mrxs0/Data0022.dat
+open: error
+== fmt/mrxs0/Index.dat
+open: error
+== fmt/mrxs0/Slidedat.ini
+open: error
+== fmt/mrxs0.mrxs
+format mirax
+level 0 100736x218264 ds 1.0000 tile 338x254 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 50368x109132 ds 2.0000 tile 338x254 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 25184x54566 ds 4.0000 tile 338x254 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 12592x27283 ds 8.0000 tile 169x127 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 6296x13641 ds 16.0000 tile 85x64 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 5 3148x6820 ds 32.0000 tile 42x32 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 6 1574x3410 ds 64.0000 tile 21x16 centre blake3:2b2f79f2f5aae27faad781b17a0a556a origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 7 787x1705 ds 128.0000 tile 11x8 centre blake3:534d55cf19cda087708b87c7578acf3e origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 8 393x852 ds 256.0000 tile 5x4 centre blake3:cf42c010a62f157ba6389ede85848eec origin blake3:84c7c1788ea5c8de48466e5f748d0649
+level 9 196x426 ds 512.0000 tile 3x2 centre blake3:adb4dfdf091518cb1520e9b5e809d318 origin blake3:adb4dfdf091518cb1520e9b5e809d318
+assoc macro 517x1120 blake3:1be87ca437c33adcd68f278ced2581ce
+assoc label 585x447 blake3:5391a38cdb215c472500808a667b3823
+assoc thumbnail 786x1706 blake3:755ad4361e2677fa1c4a02410df508aa
+== fmt/scn0.scn
+format leica
+level 0 53130x153470 ds 1.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 13283x38368 ds 3.9999 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 3321x9592 ds 15.9990 tile 512x512 centre blake3:09ae2d6dd2ffa7d1cb4108eb2de6ee01 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 831x2401 ds 63.9271 tile 512x512 centre blake3:a717af63be88a1a007d8fb8fd17a1751 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 208x601 ds 255.3952 tile 512x512 centre blake3:fdba9cde07184ac27d43c8606ccd7c53 origin blake3:8c5dcaa29acd72abf1d47ec2d57508a5
+assoc macro 1616x4668 blake3:73b357976c16d2d758c946562064d60d
+== fmt/vms0/CMU(0,1).jpg
+open: error
+== fmt/vms0/CMU(1,0).jpg
+open: error
+== fmt/vms0/CMU(1,1).jpg
+open: error
+== fmt/vms0/CMU.jpg
+open: error
+== fmt/vms0/CMU.opt
+open: error
+== fmt/vms0/CMU.vms
+format hamamatsu
+level 0 102400x76288 ds 1.0000 tile 4096x256 centre blake3:05b4f9e43e16cce9a6e1e334fb158925 origin blake3:b9367f8b0665b938a011c96ec8f9d6cf
+level 1 51200x38144 ds 2.0000 tile 2048x128 centre blake3:6fd17c2f3f6c7df94b380a1e2785017d origin blake3:c7d9096433191c4c5db986acbd9ae893
+level 2 25600x19072 ds 4.0000 tile 1024x64 centre blake3:c8b1d799ea22b5fb67462762b201a9da origin blake3:ce4d853635e9a0ce51039fa553d848d1
+level 3 12800x9536 ds 8.0000 tile 512x256 centre blake3:9577c81fe79253ac5e63e72b7a25b639 origin blake3:331d635427c7ae30b08b358d335f61a1
+level 4 6400x4768 ds 16.0000 tile 256x128 centre blake3:ce9f3dd27eeb4e0ff3af50e4770ef98c origin blake3:36f8c248ce1255b1ae9cd4483f8605ca
+level 5 3200x2384 ds 32.0000 tile 128x64 centre blake3:7da0ee97f29bdd084d47b0121aba1c7f origin blake3:47926c11983ddabd5e5c82bc0094a78c
+level 6 1600x1192 ds 64.0000 tile 64x32 centre blake3:db0b9f5b8ffdab05284026c6ae32f654 origin blake3:ea0f332ef6bc60b042672ebdf5a745ec
+assoc macro 1191x408 blake3:b65a50668e10d5d1cfebe8a668409299
+== fmt/vms0/CMU_macro.jpg
+open: error
+== fmt/vms0/CMU_map2.jpg
+open: error
+== fmt/vsi0.vsi
+format olympus
+level 0 48502x77578 ds 1.0000 tile 512x512 centre blake3:1487b1a31ea384dbbbaba8997b3cb81c origin blake3:f74af0b8ba2270c496edece6564ab348
+level 1 24251x38789 ds 2.0000 tile 512x512 centre blake3:1e74e2ac6a9d457755b23365962dd6d4 origin blake3:d040d386d1ae7c0d8c0dc402307a8ee5
+level 2 12126x19395 ds 4.0000 tile 512x512 centre blake3:8495358b15440d556dcecaa058ae404b origin blake3:a32f7fe87791a8ce869c527b3e359b0b
+level 3 6063x9698 ds 8.0000 tile 512x512 centre blake3:f94e0bb4fecf1a230bd6fc2137104c2c origin blake3:d680686205c3508806b1a8b0654a1b06
+level 4 3032x4849 ds 16.0000 tile 512x512 centre blake3:20ebcd9c222aca35317c5afc48ac4eaf origin blake3:c9f03ac4fb525c7432fb11b26c8479f1
+level 5 1516x2425 ds 32.0000 tile 512x512 centre blake3:fa48cb7c76c1681711aed0652e016fee origin blake3:f2f835831909ea177dc83bc84898bb72
+level 6 758x1213 ds 64.0000 tile 512x512 centre blake3:bc0e9b6fbfc06f62bbcc666b544af942 origin blake3:3206ee785a1178f2027b68fbb2d01ca4
+level 7 379x607 ds 128.0000 tile 512x512 centre blake3:0ca029d21e332862f31d46d1ac5f4899 origin blake3:a1205538e215063bcbc0c856a29b9e18
+level 8 190x304 ds 256.0000 tile 512x512 centre blake3:05e465819a1befe0d65ea8deaa285a46 origin blake3:05e465819a1befe0d65ea8deaa285a46
+assoc macro 211x412 blake3:a21f24a23254416b9c03670ad5ac3ba9
+assoc label 676x1320 blake3:8a6c82204230a1c65fd1187bcf0ddb42
+== hamamatsu/OS-1.ndpi
+format hamamatsu
+level 0 122880x110592 ds 1.0000 tile 4096x16 centre blake3:a13804ddabc63359580fc15d633baf07 origin blake3:9411b9a86cb84ddb0e6e80f9bc6b1fdf
+level 1 61440x55296 ds 2.0000 tile 2048x32 centre blake3:687bc9ea4c9c1426ee6fbf48e30b47a8 origin blake3:0ac4256bacfc3bce4bc038eadf0b3a96
+level 2 30720x27648 ds 4.0000 tile 1024x64 centre blake3:0bb1324d9e75d0a1bbd8362e6131e4f0 origin blake3:22f3c40fdafdc7a0e43bc8a8eebaa76a
+level 3 15360x13824 ds 8.0000 tile 512x128 centre blake3:2a446accb8bf05940eca5ffda4e263ba origin blake3:2f8823021938edfd7545fb93174d3eb2
+level 4 7680x6912 ds 16.0000 tile 256x256 centre blake3:16158c20493ab89e6c6b69a94f242fcd origin blake3:6ea37998cc35b7c0476ac8f3d1557d16
+level 5 3840x3456 ds 32.0000 tile 128x512 centre blake3:64c697135bdcf9736e1717a47813f81f origin blake3:eb16b2332282d0da5fd8bc9a8be88b5a
+level 6 1920x1728 ds 64.0000 tile 128x512 centre blake3:09583b69fe5ec2cbce8626983a83d93b origin blake3:ec592ea7b5a0cb7430bb313b5760b640
+level 7 960x864 ds 128.0000 tile 128x512 centre blake3:942c56382ee3112cd8dd3f9299d24865 origin blake3:d8eb9d802a9a1d93c278289e91719187
+level 8 480x432 ds 256.0000 tile 128x432 centre blake3:a1af4b3b72363fd40335cbf98e992d8a origin blake3:a1af4b3b72363fd40335cbf98e992d8a
+level 9 240x216 ds 512.0000 tile 128x216 centre blake3:c430a0ca6356b12072666641903a8a58 origin blake3:c430a0ca6356b12072666641903a8a58
+level 10 120x108 ds 1024.0000 tile 120x108 centre blake3:f86b9a9562e94daa8c074a982df16132 origin blake3:f86b9a9562e94daa8c074a982df16132
+level 11 60x54 ds 2048.0000 tile 60x54 centre blake3:55c3b4db62e7565166eeb529185d3dad origin blake3:55c3b4db62e7565166eeb529185d3dad
+level 12 30x27 ds 4096.0000 tile 30x27 centre blake3:e1ee20d5cf1beccdcf5a9f9b2472d889 origin blake3:e1ee20d5cf1beccdcf5a9f9b2472d889
+assoc macro 1160x396 blake3:0a0c073d67b1b735c0eb439d41ecc66d
+== huron/Huron-1-40x.tif
+format huron
+level 0 12040x21006 ds 1.0000 tile 256x256 centre blake3:931a16c1ae6916bce9c36370ef14bad8 origin blake3:66ff15913e9265bdb974945672c3dba3
+level 1 3010x5252 ds 3.9998 tile 256x256 centre blake3:a3db73282cd57f0f326dbb68249d6d8e origin blake3:f2379c57a87ea01ff8d7de8a90a1155b
+level 2 753x1313 ds 15.9939 tile 256x256 centre blake3:18ac2f77abd9676b6d2994b3b88bed49 origin blake3:cc0e3054c02b2e273edc8f645a8ce048
+assoc thumbnail 753x1313 blake3:e9d73484106cbf5409084b4c7974c897
+assoc label 250x230 blake3:3f8834855f2136db755fb50d2df88e63
+assoc macro 273x530 blake3:c7670485ad37a701c7381ff181eaaf9c
+== huron/Huron-1-Uncompressed.tif
+format huron
+level 0 6022x10503 ds 1.0000 tile 256x256 centre blake3:89f50a44d5d1366b8fda2cd940df0f0d origin blake3:0ef4cb04faf82f8d747b819c8b0318f1
+level 1 1506x2626 ds 3.9991 tile 256x256 centre blake3:bfca6a38480d289fa5c3df5e3f2a65de origin blake3:ea50c8cab40e0e0450430cccd1d39fb4
+level 2 377x657 ds 15.9799 tile 256x256 centre blake3:a3158a1d183642f3ff3f12c3a42bbd52 origin blake3:d375a2ab52ea6d6293094619a0caa7cd
+assoc thumbnail 377x657 blake3:b0a6d471506ce098cdbae6ccac5d0d5e
+assoc label 250x230 blake3:3f8834855f2136db755fb50d2df88e63
+assoc macro 273x530 blake3:c7670485ad37a701c7381ff181eaaf9c
+== huron/Huron-1.tif
+format huron
+level 0 6022x10503 ds 1.0000 tile 256x256 centre blake3:cadbf99a93e80e57079aa4487c724538 origin blake3:bb45c1fdeba0a8b8fbd94a658316d405
+level 1 1506x2626 ds 3.9991 tile 256x256 centre blake3:e53a61437e0fec1c8bc9f0367e3ea456 origin blake3:ba79bc42bc010ef0d83f1575ae9a2f12
+level 2 377x657 ds 15.9799 tile 256x256 centre blake3:a3d99c72ff40eef5432001c97237b374 origin blake3:0bb85126265086fe87d6ca4d48cf9d91
+assoc thumbnail 377x657 blake3:f89231358010c58e47e315e6b5ba8132
+assoc label 250x230 blake3:3f8834855f2136db755fb50d2df88e63
+assoc macro 273x530 blake3:c7670485ad37a701c7381ff181eaaf9c
+== isyntax/v1.isyntax
+format philips
+level 0 158726x91142 ds 1.0000 tile 256x256 centre blake3:f67fb2ffa6fb26c02a4b68ed135f4440 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 79361x45569 ds 2.0000 tile 256x256 centre blake3:7fbed73f31140ef09734997807f06bb8 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 39678x22782 ds 4.0000 tile 256x256 centre blake3:9c211396e7bbcb51668729a513d1776c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 19837x11389 ds 8.0000 tile 256x256 centre blake3:b48dd4b18a47d5f32a21c6694303ae9c origin blake3:a297463a16d22b8f7ac841bffc42068a
+level 4 9917x5693 ds 16.0000 tile 256x256 centre blake3:2a5fe6e9bead134daaf59c8d58581ef9 origin blake3:86d0cee46fc7ae6ad6cef363851172c8
+level 5 4957x2845 ds 32.0000 tile 256x256 centre blake3:bc19f18f76eb580f7f3474246c79757d origin blake3:6f50b0f2a881d66521f7262394bfa5c8
+level 6 2477x1421 ds 64.0000 tile 256x256 centre blake3:c2afea272cd79ecfefd35382fe5cfaa8 origin blake3:ff0b12fb52c41f6264895203b28c0ff2
+level 7 1237x709 ds 128.0000 tile 256x256 centre blake3:1120444cb894ad050a4f7ad1bd1f2ace origin blake3:14de4c7d6eae34ecd2cf9d52ba82eb0b
+level 8 617x353 ds 256.0000 tile 256x256 centre blake3:83c4980959335ec23beedc7bdca9cb6c origin blake3:f7c3e957c443040b63774a19d2ac76fe
+assoc label 682x822 blake3:f9e85e0c868bdff76cef31c39e195594
+assoc macro 1797x822 blake3:271823a9c5ffb4a74eeab0ce7f64fdf5
+== isyntax/v2.i2syntax
+format philips
+level 0 171998x71111 ds 1.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 85997x35554 ds 2.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 42996x17775 ds 4.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 21496x8886 ds 8.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 10746x4441 ds 16.0000 tile 256x256 centre blake3:0aa691e6b748803506e175079c505aff origin blake3:b81f8962e87e634e2364b3fcd74de240
+level 5 5371x2219 ds 32.0000 tile 256x256 centre blake3:4482262566de2a2cd1493fe23776d88e origin blake3:abafa1ea5c5f639bdf7dc7d8c340ad7d
+level 6 2684x1108 ds 64.0000 tile 256x256 centre blake3:baa1606fdf75ad1caed615aadf7f58d9 origin blake3:8d0162bef125ac1a0dc998da1191592c
+level 7 1340x552 ds 128.0000 tile 256x256 centre blake3:afd9a1056ac0e306fc5caba3fdc3a4aa origin blake3:b6d21d0eabf11d85e2cc56f92a13ce25
+level 8 668x274 ds 256.0000 tile 256x256 centre blake3:fcaaaa5c625999d44cf9acbb09b05bcc origin blake3:9f510df01bba6261ba2c0758ecbc1794
+== macro-24x16.jpg
+open: error
+== ome-tiff/Leica-1.ome.tiff
+format ome-tiff
+level 0 36832x38432 ds 1.0000 tile 512x512 centre blake3:ab831b0342d7cd59603343118c200639 origin blake3:1c5590749f8d111c176fc59a2dc8ce75
+level 1 9208x9608 ds 4.0000 tile 512x512 centre blake3:ccacff172e52aa6f968d9372d29a337f origin blake3:cc40944463d6566c604b43f610d91855
+level 2 2302x2402 ds 16.0000 tile 2302x1 centre blake3:57feeaf1e0e476549db3165b64297db4 origin blake3:229532f54dc1898d28ecd92c37341073
+level 3 576x600 ds 63.9989 tile 576x1 centre blake3:0d8a6f538453acb4662d82db9018899b origin blake3:e59986dd717596421ee30f0c7af16b26
+level 4 144x150 ds 255.9956 tile 144x1 centre blake3:15033f3a932cd7499e7694f6f88690d9 origin blake3:15033f3a932cd7499e7694f6f88690d9
+assoc macro 1616x4668 blake3:0f27dc42b94ffa823c6d84298e56759f
+== philips-tiff/Philips-2.tiff
+format philips
+level 0 97280x217600 ds 1.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:fa6b07358066a31f70bac07c844cfb34
+level 1 48640x108800 ds 2.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:02722374d87de4a6ca2a5b8e061f6fcb
+level 2 24320x54400 ds 4.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:6eef054c77c4850fb718a42e99b6e14e
+level 3 12160x27200 ds 8.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:29cdd69ad07617c85c1f94534169ed35
+level 4 6080x13600 ds 16.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:ef22f52af7cc9a8d0dbde5df5f665dde
+level 5 3040x6800 ds 32.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:32250ddf094b389553293732ef298ddf
+level 6 1520x3400 ds 64.0000 tile 512x512 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:8e24fd6e4841775e233a85cc82f83c59
+level 7 760x1700 ds 128.0000 tile 512x512 centre blake3:f2878311e5b5627af776ae4c2f1a2c42 origin blake3:3cfa7afa148a282d5350ca8cebba5682
+level 8 380x850 ds 256.0000 tile 512x512 centre blake3:cde7c17cb69fa032942ec04bbe456216 origin blake3:c4944d4d4bce64a51f55bf44412dd34a
+level 9 190x425 ds 512.0000 tile 512x512 centre blake3:4a1f7e8cfcc7d04ca2b63e001392e9c1 origin blake3:4a1f7e8cfcc7d04ca2b63e001392e9c1
+assoc macro 3629x1577 blake3:20eda3c040806730549b55268c3be761
+== tiff-strips-gen/rgb_deflate_big_strips.tif
+format generic-tiff
+level 0 6000x4000 ds 1.0000 tile 6000x2048 centre blake3:a9fb83e2c9db985aae6c305502543507 origin blake3:05c7995b5c96578ca0abb9bb3828cfa9
+== tiff-strips-gen/rgb_lzw_big_strips.tif
+format generic-tiff
+level 0 6000x4000 ds 1.0000 tile 6000x1024 centre blake3:a9fb83e2c9db985aae6c305502543507 origin blake3:05c7995b5c96578ca0abb9bb3828cfa9
+== tiff-strips-gen/rgb_pyramid_deflate.tif
+format generic-tiff
+level 0 6000x4000 ds 1.0000 tile 6000x16 centre blake3:a9fb83e2c9db985aae6c305502543507 origin blake3:05c7995b5c96578ca0abb9bb3828cfa9
+level 1 3000x2000 ds 2.0000 tile 3000x32 centre blake3:f9d07aa23c3eb3489111d0b1dea02caa origin blake3:10a058e55d84112c36d194b4f099ce7c
+level 2 1500x1000 ds 4.0000 tile 1500x32 centre blake3:bf016068c8f536fb1aa82454eb529f82 origin blake3:72d564a23820b7e88e0223eccb7a9310
+level 3 750x500 ds 8.0000 tile 750x32 centre blake3:78ee62057219e583803b0f97e861cc82 origin blake3:f349a9db0d9a1c9dd9b202ebb68ec97a
+== trestle/CMU-1/CMU-1.FocalPlane
+open: error
+== trestle/CMU-1/CMU-1.FocalPlane-0
+open: error
+== trestle/CMU-1/CMU-1.FocalPlane-1
+open: error
+== trestle/CMU-1/CMU-1.FocalPlane-2
+open: error
+== trestle/CMU-1/CMU-1.FocalPlane-3
+open: error
+== trestle/CMU-1/CMU-1.FocalPlane-4
+open: error
+== trestle/CMU-1/CMU-1.FocalPlane-5
+open: error
+== trestle/CMU-1/CMU-1.FocalPlane-draw
+open: error
+== trestle/CMU-1/CMU-1.Full
+open: error
+== trestle/CMU-1/CMU-1.ROI
+open: error
+== trestle/CMU-1/CMU-1.ROI-draw
+open: error
+== trestle/CMU-1/CMU-1.Safe
+open: error
+== trestle/CMU-1/CMU-1.centerFocusObj
+open: error
+== trestle/CMU-1/CMU-1.centerScanObj
+open: error
+== trestle/CMU-1/CMU-1.hist
+open: error
+== trestle/CMU-1/CMU-1.sld
+open: error
+== trestle/CMU-1/CMU-1.slt
+open: error
+== trestle/CMU-1/CMU-1.slx
+open: error
+== trestle/CMU-1/CMU-1.tif
+format trestle
+level 0 40000x27712 ds 1.0000 tile 384x288 centre blake3:5e4de22cf2916be062df468d16cf4501 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 20000x13856 ds 2.0000 tile 384x288 centre blake3:f9e88a93fbdb7d030de5ccfe2e7339e7 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 10000x6928 ds 4.0000 tile 384x288 centre blake3:90c7febf80d293809286e6d470ed40aa origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 4992x3456 ds 8.0157 tile 256x256 centre blake3:09e6ef8fcafe376870affb1f400639f0 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 2496x1728 ds 16.0313 tile 256x256 centre blake3:38dfa4f4005c565e1d2b7082d42b2147 origin blake3:e5cf4c862074a3e1a442c84e71665fbb
+level 5 1248x864 ds 32.0627 tile 256x256 centre blake3:c9ed572a2bb0fd20bfc0815360038577 origin blake3:b50926d3e5103630428be89998c57c16
+level 6 624x432 ds 64.1254 tile 256x256 centre blake3:c7ff89aaa1a662e157534a38c813f92a origin blake3:cbb7e254fb24f8d9bda1c4e85925ce57
+assoc macro 2688x1248 blake3:7bd219dae61de0c0dea5b6420740da37
+== trestle/CMU-1/CMU-1.tif-0b
+open: error
+== trestle/CMU-1/CMU-1.tif-1b
+open: error
+== trestle/CMU-1/CMU-1.tif-2b
+open: error
+== trestle/CMU-3/CMU-3.FocalPlane
+open: error
+== trestle/CMU-3/CMU-3.FocalPlane-0
+open: error
+== trestle/CMU-3/CMU-3.FocalPlane-1
+open: error
+== trestle/CMU-3/CMU-3.FocalPlane-2
+open: error
+== trestle/CMU-3/CMU-3.FocalPlane-3
+open: error
+== trestle/CMU-3/CMU-3.FocalPlane-4
+open: error
+== trestle/CMU-3/CMU-3.FocalPlane-draw
+open: error
+== trestle/CMU-3/CMU-3.Full
+open: error
+== trestle/CMU-3/CMU-3.ROI
+open: error
+== trestle/CMU-3/CMU-3.ROI-draw
+open: error
+== trestle/CMU-3/CMU-3.Safe
+open: error
+== trestle/CMU-3/CMU-3.centerFocusObj
+open: error
+== trestle/CMU-3/CMU-3.centerScanObj
+open: error
+== trestle/CMU-3/CMU-3.hist
+open: error
+== trestle/CMU-3/CMU-3.sld
+open: error
+== trestle/CMU-3/CMU-3.slt
+open: error
+== trestle/CMU-3/CMU-3.slx
+open: error
+== trestle/CMU-3/CMU-3.tif
+format trestle
+level 0 56896x38080 ds 1.0000 tile 384x288 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 28448x19040 ds 2.0000 tile 384x288 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 14224x9520 ds 4.0000 tile 384x288 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 7104x4752 ds 8.0112 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 3552x2376 ds 16.0225 tile 256x256 centre blake3:c9af2b7d751b96ac48caf438b0816ac2 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 5 1776x1188 ds 32.0450 tile 256x256 centre blake3:30746997b6c0ebabc5051e43e6b8a223 origin blake3:4ff7f3903d8b387c9cbaefa96c6e1fd7
+level 6 888x594 ds 64.0899 tile 256x256 centre blake3:c378f65c9efab2101968123bde447ffc origin blake3:253ff2cdfcb337816698bf624288b87e
+level 7 444x297 ds 128.1798 tile 256x256 centre blake3:d4ad99ad3f8080841d445728156075cc origin blake3:d4ad99ad3f8080841d445728156075cc
+assoc macro 2688x1248 blake3:cd24f7b1a4f7703e4776961301857468
+== trestle/CMU-3/CMU-3.tif-0b
+open: error
+== trestle/CMU-3/CMU-3.tif-1b
+open: error
+== trestle/CMU-3/CMU-3.tif-2b
+open: error
+== vmu/columns/slide.ngr
+open: error
+== vmu/columns/slide.vmu
+format hamamatsu
+level 0 2400x2000 ds 1.0000 tile 400x64 centre blake3:48d3ae033bb889d7b71e4c836c49a65b origin blake3:a335ba9a49adc328cbd3fc070d51c017
+level 1 600x500 ds 4.0000 tile 200x64 centre blake3:d856537744495f4552226bb510404343 origin blake3:c5c765f6bd0c7f5e42e2952b3db7de11
+assoc macro 24x16 blake3:99e9763aac430503467d4068c387171a
+== vmu/columns/slide_macro.jpg
+open: error
+== vmu/columns/slide_map.ngr
+open: error
+== vmu/fract/slide.ngr
+open: error
+== vmu/fract/slide.vmu
+format hamamatsu
+level 0 2048x1600 ds 1.0000 tile 256x64 centre blake3:8c6886b146b21ba050125c340d526c67 origin blake3:58021bb79603db7d64f3493e955c394d
+level 1 683x533 ds 3.0002 tile 683x64 centre blake3:b2b3eedd93d5fec8322079ed0ec68520 origin blake3:58021bb79603db7d64f3493e955c394d
+assoc macro 24x16 blake3:99e9763aac430503467d4068c387171a
+== vmu/fract/slide_macro.jpg
+open: error
+== vmu/fract/slide_map.ngr
+open: error
+== vmu/odd/slide.ngr
+open: error
+== vmu/odd/slide.vmu
+format hamamatsu
+level 0 1001x777 ds 1.0000 tile 143x64 centre blake3:ac676659937b93e4a71570b7f83a6005 origin blake3:a335ba9a49adc328cbd3fc070d51c017
+level 1 143x111 ds 7.0000 tile 143x64 centre blake3:5a0b9652984079d273c0b3e280171867 origin blake3:5a0b9652984079d273c0b3e280171867
+== vmu/odd/slide_macro.jpg
+open: error
+== vmu/odd/slide_map.ngr
+open: error
+== vmu/partial/slide.ngr
+open: error
+== vmu/partial/slide.vmu
+open: error
+== vmu/partial/slide_macro.jpg
+open: error
+== vmu/partial/slide_map.ngr
+open: error
+== extra/1
+format ventana
+level 0 23432x21504 ds 1.0000 tile 1024x1024 centre blake3:1c7a8a2f4fa8327c6c2ce8bca09b5874 origin blake3:95e0b0a8aede75e1429449c6b78f1c2b
+level 1 11716x10752 ds 2.0000 tile 512x512 centre blake3:c66979d733d8df2b63694a4b458099a9 origin blake3:1395b7fd7febfb5fb844cf9f9b676e6c
+level 2 5858x5376 ds 4.0000 tile 256x256 centre blake3:a6c83b6503b3d82effdee9d866e3d3c3 origin blake3:81bf219df16886572e3be81e9abaf237
+level 3 2929x2688 ds 8.0000 tile 128x128 centre blake3:7c36a828187b951115fa6664f2e2b44e origin blake3:0f85e4951602ed4aa65b1e1bb5585d0c
+level 4 1465x1344 ds 16.0000 tile 64x64 centre blake3:b0e672b323608b41de69dbb447c56dae origin blake3:1182bd15c59bf4cc00bcf93db652f398
+level 5 733x672 ds 32.0000 tile 32x32 centre blake3:505d6e8436a3ebc7768348a78f01ebb2 origin blake3:0d04d1b00cea29546fd0c9f224c07c4a
+level 6 367x336 ds 64.0000 tile 16x16 centre blake3:8d2cca33b4fcc036bc0e5a76c6308a96 origin blake3:8d2cca33b4fcc036bc0e5a76c6308a96
+level 7 184x168 ds 128.0000 tile 8x8 centre blake3:eb967be6319c2b1ca3a870362d8633f0 origin blake3:eb967be6319c2b1ca3a870362d8633f0
+assoc macro 1251x3685 blake3:d4f1f514e879744077796e6ffe4ac713
+== extra/2
+format aperio
+level 0 93442x52162 ds 1.0000 tile 256x256 centre blake3:1631a7f8270c9aa1395d56c08b52124b origin blake3:ca599cac9b1d489ca64ffa26b0a63009
+level 1 23360x13040 ds 4.0001 tile 256x256 centre blake3:3ef6577265b41cd316459510954ad45b origin blake3:71362a42f9b2f4959741e9c634d639ce
+level 2 5840x3260 ds 16.0005 tile 256x256 centre blake3:9cb50a581281e2871a251a6fcb4b09ad origin blake3:db1a4e9d2ca45d841f852cb43c10bf64
+assoc thumbnail 1920x1071 blake3:79e59a3d0dc3ea862dbb698a2c520d8d
+assoc label 596x563 blake3:b37c64f8f4c363ffebf88c1f6f08e598
+assoc macro 1455x593 blake3:a4f0df2df79d28122cebe10791f838b1
+== extra/3
+format aperio
+level 0 80569x71061 ds 1.0000 tile 256x256 centre blake3:ce29d274cd85de69c2b6ce18e8b0c16a origin blake3:b46f9743e1a2055d678230146447183d
+level 1 20142x17765 ds 4.0001 tile 256x256 centre blake3:4673d5d33b135868998d24a6dedde47d origin blake3:8503c7a3eb27c10cee288a6bc363eba9
+level 2 5035x4441 ds 16.0015 tile 256x256 centre blake3:14404aac5b2434134d0af1907dc9689d origin blake3:e26c3267356bffa7f59b3391ce5c9874
+level 3 1258x1110 ds 64.0321 tile 256x256 centre blake3:631e7c2ef32ac7ec2a85bf6ab79f9d98 origin blake3:854f42a996fd51cf003ed98c90a24bed
+assoc thumbnail 1920x1693 blake3:ddaaf75e660e36330bdd1eb1c8535cde
+assoc label 595x738 blake3:0f5bdca671b9b60333705754103b6e95
+assoc macro 1468x592 blake3:2d3b0e3b46fb8cbefad8640ec9d9b34d
+== extra/4
+format aperio
+level 0 109702x87650 ds 1.0000 tile 256x256 centre blake3:7467873143e8581c78d8201602a333de origin blake3:d52aa397e324b2df225cb55b27367a08
+level 1 27425x21912 ds 4.0001 tile 256x256 centre blake3:ca2e75f2a96360878107c1006bdd1fc7 origin blake3:31f3d207131d336141ac0f428254626e
+level 2 6856x5478 ds 16.0006 tile 256x256 centre blake3:d18506a517a7a0c225c578e5ba5dd4a0 origin blake3:492f3901945eff5c064f17b6992b0271
+level 3 1714x1369 ds 64.0142 tile 256x256 centre blake3:260cf092330634c8a2306972eb0f418b origin blake3:b897289ba2c4fcb235f61fdbe1aa1045
+assoc thumbnail 1920x1534 blake3:e9983c6eaa2e96cfb7f3890d7149a3e5
+assoc label 595x738 blake3:24ba6ece00fefc570106abd2d63c4792
+assoc macro 1468x592 blake3:08b379a463981487811c1cb7d69f6882
+== extra/5
+format aperio
+level 0 11951x14826 ds 1.0000 tile 256x256 centre blake3:388f896b7dd8da7cb35dc13b9686ea5f origin blake3:fe3ff8483555ffbc7e3cfe5d8c23d4ae
+level 1 2987x3706 ds 4.0008 tile 256x256 centre blake3:6f7b62d4f6ab9f264b31274095541c74 origin blake3:6e1745da081fa6383e9cc30faea19640
+level 2 1493x1853 ds 8.0029 tile 256x256 centre blake3:d4921ec4d6e50148e01a177b7506234f origin blake3:915b846f921e09350d481e7346420a48
+assoc thumbnail 619x768 blake3:1f59055f5af4e66a264a6542dd000737
+assoc label 651x488 blake3:ddc6e869d91a93efa0da0df03c6ff813
+assoc label 651x488 blake3:ddc6e869d91a93efa0da0df03c6ff813
+== extra/6
+format aperio
+level 0 46000x32914 ds 1.0000 tile 256x256 centre blake3:3650482d7d11d866c0513cb581b53af6 origin blake3:bc770fc8b0067464e14c2be9f82e3953
+level 1 11500x8228 ds 4.0001 tile 256x256 centre blake3:b8793954eff1cb0cf84d1a427dcef111 origin blake3:05c7326d42f32cf3dc9a7d23cd6cf9b8
+level 2 2875x2057 ds 16.0005 tile 256x256 centre blake3:e383bf33c41813ce3cfecbac261b1c76 origin blake3:e9f02cd6814eef3c3c4753c68cf7bc76
+assoc thumbnail 1024x732 blake3:bd2132166663dc78e95ecb7072db384a
+assoc label 387x463 blake3:8436eea7ff63485a28a2183061403ca0
+assoc macro 1280x431 blake3:7bec29064087004c5e592da8cfe146ff
+== extra/7
+format aperio
+level 0 93442x52162 ds 1.0000 tile 256x256 centre blake3:1631a7f8270c9aa1395d56c08b52124b origin blake3:ca599cac9b1d489ca64ffa26b0a63009
+level 1 23360x13040 ds 4.0001 tile 256x256 centre blake3:3ef6577265b41cd316459510954ad45b origin blake3:71362a42f9b2f4959741e9c634d639ce
+level 2 5840x3260 ds 16.0005 tile 256x256 centre blake3:9cb50a581281e2871a251a6fcb4b09ad origin blake3:db1a4e9d2ca45d841f852cb43c10bf64
+assoc thumbnail 1920x1071 blake3:79e59a3d0dc3ea862dbb698a2c520d8d
+assoc label 596x563 blake3:b37c64f8f4c363ffebf88c1f6f08e598
+assoc macro 1455x593 blake3:a4f0df2df79d28122cebe10791f838b1
+== extra/8
+format mirax
+level 0 277504x294144 ds 1.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 138752x147072 ds 2.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 69376x73536 ds 4.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 34688x36768 ds 8.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 17344x18384 ds 16.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 5 8672x9192 ds 32.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 6 4336x4596 ds 64.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 7 2168x2298 ds 128.0000 tile 256x256 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 8 1084x1149 ds 256.0000 tile 256x256 centre blake3:f88fb6885b9c21f86fe6bf9051682159 origin blake3:1005962a4193a5163acc1a203bcb9dde
+level 9 542x574 ds 512.0000 tile 256x256 centre blake3:5dab66179face7ac5ff56ce952d4fc06 origin blake3:4deb636fe6e82f3de3d79b1766b19dbe
+assoc thumbnail 542x575 blake3:a481b1830d7d8cd1dab2337f4d4faf64
+== extra/9
+format mirax
+level 0 7436x15494 ds 1.0000 tile 85x64 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 3718x7747 ds 2.0000 tile 43x32 centre blake3:742d1ed0bbce78c05ca999fef82d068c origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 1859x3873 ds 4.0000 tile 21x16 centre blake3:e7b274dbef39042fcf323f44f874fece origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 929x1936 ds 8.0000 tile 11x8 centre blake3:90db93995ac44ebde9e154d84c39f1f5 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 464x968 ds 16.0000 tile 5x4 centre blake3:55d966c2a78405e8d2efc6009f31773f origin blake3:7db2ef3ecc1dafbb74ef263348a0c2d4
+level 5 232x484 ds 32.0000 tile 3x2 centre blake3:5c4996af7a5c1e18f7a28e897aaf5817 origin blake3:5c4996af7a5c1e18f7a28e897aaf5817
+assoc macro 563x1128 blake3:1ff1f0d3931fbedbf27875ea5cbfec97
+assoc label 615x462 blake3:d66f8f84c7b2ed9f298ca2ba2f02b5d0
+assoc thumbnail 854x1724 blake3:a2299676610eb958390cc485259100bf
+== extra/10
+format aperio
+level 0 2220x2967 ds 1.0000 tile 240x240 centre blake3:facedc236585ee4fac995a5d55f0a028 origin blake3:9c2d4d8f9ba80b5875ee0c383d9d938d
+assoc thumbnail 574x768 blake3:ef2021c1dc6db67cd26347c6147e0ad2
+assoc label 387x463 blake3:8436eea7ff63485a28a2183061403ca0
+assoc macro 1280x431 blake3:5bab2c38a1012bddc6027d37ffb88ab4

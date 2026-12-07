@@ -1,0 +1,22 @@
+[package]
+name = "lamelle-testkit"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Test kit of lamelle: synthetic slide builders and the golden corpus"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AzAvalon/lamelle"
+publish = false
+
+[dependencies]
+# the hashes of the golden corpus
+blake3 = { version = "1", default-features = false }
+# deflate strips of the synthetic TIFFs
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+
+[dev-dependencies]
+# table-driven unit tests
+rstest = { version = "0.29", default-features = false }
+
+[lints]
+workspace = true

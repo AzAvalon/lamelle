@@ -1,0 +1,174 @@
+[package]
+name = "lamelle"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Fast, thread-safe whole-slide image reader for digital pathology, from local files or object storage"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AzAvalon/lamelle"
+homepage = "https://github.com/AzAvalon/lamelle"
+documentation = "https://docs.rs/lamelle"
+readme = "README.md"
+keywords = ["wsi", "pathology", "microscopy", "openslide", "dicom"]
+categories = ["multimedia::images", "science", "parser-implementations"]
+# What crates.io gets: the library's sources, its two documents and the licences (symlinks to
+# the repository's root files). Tests, benches, examples and fuzz inputs stay in the repository.
+include = [
+    "/src/**/*.rs",
+    "/README.md",
+    "/GUIDE.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+    "/NOTICE",
+]
+
+# docs.rs: the API with every optional part. Not `fuzzing` or `testing` (not part of the API);
+# the C codecs change no signature.
+[package.metadata.docs.rs]
+features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "tracing"]
+
+[features]
+# The object-store back-end of the store: object_store, tokio, the disk tier, hedging.
+object-store = ["dep:object_store", "dep:tokio"]
+# Slides in S3 (and S3-compatible services), Google Cloud Storage, Azure, plain HTTP(S).
+s3 = ["object-store", "object_store/aws"]
+gcs = ["object-store", "object_store/gcp"]
+azure = ["object-store", "object_store/azure"]
+http = ["object-store", "object_store/http"]
+# Deep Zoom pyramids: geometry, resize, composed levels.
+deepzoom = ["dep:fast_image_resize"]
+# Events through the `tracing` crate: opens, engine settings, threads and caches started,
+# files skipped, one trace event per store request.
+tracing = ["dep:tracing"]
+# libjpeg-turbo (C, built from source, needs nasm and cmake): a JPEG back-end an engine may ask
+# for by name. Building it changes no default: the pure-Rust back-ends stay the default.
+turbojpeg = ["dep:turbojpeg"]
+# OpenJPEG (C, built from source): a JPEG 2000 back-end an engine may ask for by name.
+openjpeg = ["dep:openjpeg-sys"]
+# `lamelle::fuzzing`: entry points of the fuzz targets, not part of the API.
+fuzzing = []
+# Exposes the core to the test kit and to the tests in `tests/`. Not part of the API, and
+# nothing else may depend on it.
+testing = []
+default = ["tracing"]
+
+[dependencies]
+# the bytes every blob hands out; the one dependency type of the public API. 1.9 for
+# `Bytes::from_owner` (a mapped local file handed out without a copy)
+bytes = { version = "1.9", default-features = false }
+# Deep Zoom resize (feature `deepzoom`)
+fast_image_resize = { version = "6", optional = true, default-features = false, features = ["std"] }
+# the `tracing` feature: the crate's events (`std`: a subscriber set for a thread works too)
+tracing = { version = "0.1", optional = true, default-features = false, features = ["std"] }
+# one range, or a handful, without a heap allocation on the warm path
+smallvec = { version = "1", default-features = false }
+# JPEG 2000, HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203) and SIMD inverse transforms
+dicom-toolkit-jpeg2000 = { version = "0.5", default-features = false, features = ["std", "simd", "openjph-htj2k"] }
+# deflate TIFF samples
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# joins, shared futures (the flights of the store) and select; `std` for the shared future
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# std: run-time SIMD selection (JPEG markers in entropy-coded data)
+memchr = { version = "2", default-features = false, features = ["std"] }
+# threads: a large tile read alone decodes on several threads
+openjpeg-sys = { version = "1", optional = true, default-features = false, features = ["threads"] }
+# JPEG XR (Zeiss CZI): jxrlib's decoder ported to safe Rust, bit-exact with it
+openreadout-jpegxr = { version = "0.4", default-features = false }
+# MIRAX PNG images
+png = { version = "0.18", default-features = false }
+turbojpeg = { version = "1", optional = true, default-features = false, features = ["cmake", "require-simd"] }
+# LZW TIFF samples
+weezl = { version = "0.2", default-features = false, features = ["alloc"] }
+# std: run-time SIMD selection (AVX2 IDCT and colour conversion)
+zune-core = { version = "0.5", default-features = false, features = ["std"] }
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
+# Zstandard TIFF samples (compression 50000) and CZI subblocks
+zstd = { version = "0.14", default-features = false }
+# iSyntax: the XML header, and the base64 tables and images in it
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }
+# the chunk cache and the block cache of the store: caches with a byte budget. Not its `stats` feature: a counter written on
+# every hit costs 1.4 times the hit path without it (measured on the micro-benchmarks); the
+# executor counts its hits once per read instead
+quick_cache = { version = "0.7", default-features = false, features = ["custom-hasher", "parking_lot"] }
+
+# The decode pool on native targets (core/exec/native.rs). The browser runs a job on the calling
+# thread and does not link this. `tracing` is the only default feature, so the pool is not behind
+# a feature: rayon is a normal dependency on native targets.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# local files: the read-only file map, and O_NOFOLLOW and O_NONBLOCK for opens
+libc = { version = "0.2", default-features = false }
+memmap2 = { version = "0.9", default-features = false }
+rayon = { version = "1", default-features = false }
+# The store adapter (feature `object-store`): the clients of the object stores, and the private
+# I/O runtime their requests run on.
+object_store = { version = "0.14", optional = true, default-features = false }
+tokio = { version = "1", optional = true, default-features = false, features = ["rt-multi-thread", "time"] }
+
+[dev-dependencies]
+# synthetic slides and the golden corpus
+lamelle-testkit = { path = "../lamelle-testkit" }
+# table-driven unit tests
+rstest = { version = "0.29", default-features = false }
+# micro-benchmarks
+criterion = { version = "0.8", default-features = false }
+
+[[test]]
+name = "deepzoom"
+required-features = ["deepzoom", "testing"]
+
+[[test]]
+name = "deepzoom_edges"
+required-features = ["deepzoom", "testing"]
+
+[[test]]
+name = "deepzoom_bounded"
+required-features = ["deepzoom"]
+
+[[test]]
+name = "deepzoom_no_block_cache"
+required-features = ["deepzoom"]
+
+[[test]]
+name = "logs"
+required-features = ["tracing"]
+
+[[test]]
+name = "open_store"
+required-features = ["object-store"]
+
+[[test]]
+name = "open_store_disk"
+required-features = ["object-store"]
+
+[[test]]
+name = "deepzoom_golden"
+required-features = ["deepzoom"]
+
+[[bench]]
+name = "hot"
+harness = false
+required-features = ["testing"]
+
+[[example]]
+name = "object_store"
+required-features = ["s3"]
+
+[[example]]
+name = "thumbnail"
+required-features = ["deepzoom"]
+
+[[example]]
+name = "deepzoom"
+required-features = ["deepzoom"]
+
+[[example]]
+name = "custom_store"
+required-features = ["object-store"]
+
+[[example]]
+name = "disk_cache"
+required-features = ["s3"]
+
+[lints]
+workspace = true

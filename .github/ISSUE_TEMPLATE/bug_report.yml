@@ -1,0 +1,64 @@
+name: Bug report
+description: lamelle fails on a slide, returns wrong pixels or metadata, or misbehaves.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. A crash or hang on a crafted file may be a security issue:
+        report it privately instead (Security → Report a vulnerability).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected, what happened instead (error message, panic, wrong pixels).
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest code that shows it, Rust or Python.
+      render: rust
+  - type: input
+    id: format
+    attributes:
+      label: Format, vendor and scanner
+      placeholder: "e.g. Aperio SVS from a GT450, Philips iSyntax v2, DICOM from a Leica Aperio converter"
+    validations:
+      required: true
+  - type: textarea
+    id: metadata
+    attributes:
+      label: Slide metadata
+      description: >-
+        The output of `cargo run --release --example metadata -- your.slide out/` (or
+        `python examples/python/metadata.py your.slide out/`), if lamelle opens it.
+      render: text
+  - type: input
+    id: sample
+    attributes:
+      label: Where the slide can be downloaded
+      description: The most useful thing you can share. Leave empty if it cannot be shared.
+  - type: dropdown
+    id: openslide
+    attributes:
+      label: Does OpenSlide read it correctly?
+      options: ["Yes", "No", "Not tried", "OpenSlide does not support this format"]
+  - type: input
+    id: version
+    attributes:
+      label: lamelle version or commit
+      placeholder: "0.1.0, or a commit of develop"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: "Linux x86-64, macOS arm64, Python 3.13..."
+  - type: input
+    id: storage
+    attributes:
+      label: Storage and features
+      placeholder: "local file / S3 / GCS / Azure / HTTP; cargo features enabled"

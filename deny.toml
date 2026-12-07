@@ -1,0 +1,51 @@
+# cargo deny check: advisories (RustSec), licences, duplicate crates, sources.
+# Run by .github/workflows/audit.yml (daily, and on dependency changes).
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # unmaintained, no vulnerability: object_store (the `s3`, `gcs`, `azure`, `http` features)
+    # has chrono in its API and humantime in its configuration parsing, with no replacement yet
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained: object_store's dependency, no alternative" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained: object_store's dependency, no alternative" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# permissive licences of the dependency tree (cargo metadata, 2026-11-03)
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+
+[licenses.private]
+# the workspace crates are not published
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# path dependencies inside the workspace: private crates, and the test kit (a dev-dependency
+# of lamelle, which `cargo package` leaves out)
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

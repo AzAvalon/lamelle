@@ -1,0 +1,46 @@
+[package]
+name = "lamelle-wasm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "WebAssembly bindings of lamelle: whole-slide images read in the browser"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AzAvalon/lamelle"
+# Shipped as a WebAssembly module (wasm-bindgen), not as a crate.
+publish = false
+
+[lib]
+name = "lamelle_wasm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# the binding's library: pure-Rust codecs, every format; its store over this crate's sources;
+# `deepzoom` for the viewers' Deep Zoom tiles; `tracing` for its events on the console
+lamelle = { path = "../crates/lamelle", default-features = false, features = ["deepzoom", "tracing"] }
+bytes = { version = "1", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
+wasm-bindgen = { version = "0.2", default-features = false, features = ["std"] }
+# the requests of the store: `fetch` and `Blob.arrayBuffer` promises (src/binding/fetch.rs)
+wasm-bindgen-futures = { version = "0.4", default-features = false, features = ["std"] }
+js-sys = { version = "0.3", default-features = false, features = ["std"] }
+web-sys = { version = "0.3", default-features = false, features = [
+    "std",
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "console",
+    "File",
+    "Headers",
+    "ReadableStream",
+    "Response",
+] }
+# the store's timeouts and retry backoff, on the worker's timer (lamelle's own)
+futures-timer = { version = "3", default-features = false, features = ["wasm-bindgen"] }
+# lamelle's events (feature `tracing`) on the browser's console: tracing-web writes the lines
+# of tracing-subscriber's formatter (no time: a browser has no clock for it) to console.*
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tracing-web = { version = "0.1", default-features = false }
+
+[lints]
+workspace = true

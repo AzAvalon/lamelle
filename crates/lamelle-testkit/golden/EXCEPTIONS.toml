@@ -1,0 +1,7 @@
+# Approved differences from the golden corpus.
+#
+# Each entry is a [[exception]] table with: slide (the golden file's `slide`), request (the
+# pattern of the requests it covers), reason (why this crate's output differs and is right), and
+# approval (where the maintainers' approval is written down). Nothing is added without it.
+#
+# The file starts empty.

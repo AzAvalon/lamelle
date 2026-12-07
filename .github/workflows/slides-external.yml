@@ -1,0 +1,47 @@
+name: Slides (pull requests from forks)
+
+# A fork's pull request gets no secrets in ci.yml, so its slide tests are skipped there. This
+# workflow runs them, with the R2 credentials, once a maintainer has read the change and
+# approved the run (environment `external-pr`).
+#
+# pull_request_target runs this file as it is on the base branch, with the repository's secrets,
+# which is why the fork's code waits for the approval:
+#   * the commit tested is the one the event names, the one reviewed: a later push starts a new
+#     run, which needs a new approval (and cancels the waiting one);
+#   * no Rust cache is saved; the token reads only; the R2 token is read-only.
+#
+# Settings: environment `external-pr` with the maintainers as required reviewers, deployment
+# branches main and develop.
+
+on:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] the fork's code runs only once approved, see above
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: slides-external-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  approve:
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-slim
+    environment: external-pr
+    steps:
+      - name: Approved
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo "slide tests approved for $HEAD_SHA"
+
+  integration:
+    needs: approve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/slides.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      CI_APP_PRIVATE_KEY: ${{ secrets.CI_APP_PRIVATE_KEY }}

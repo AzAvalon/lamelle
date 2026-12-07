@@ -1,0 +1,199 @@
+name: Benchmark
+
+# lamelle-bench on GitHub's 4-vCPU Arm runner (4 cores, no SMT), in the CI image, which has
+# OpenSlide 4.0.1 and fastslide built in. Two modes, both `make` targets (Makefile, "The
+# benchmark"):
+#
+#   compare  every push to develop, and by hand: lamelle against OpenSlide and fastslide on every
+#            slide of bench/slides.toml, one runner per family of formats, local files with the
+#            blocking API. Each library's pixels are checked against lamelle's before it is
+#            timed; one that reads another image is recorded not comparable, with its reason.
+#            Then lamelle from the slide bucket with the async API, without and with its disk
+#            cache. Results: the job summaries and an artifact per family.
+#   self     a pull request carrying the label `bench` (added, or a push while it is there), and
+#            by hand: lamelle of the pull request against its base, both built in one job and
+#            run one after the other, alternating (A/B), on a few slides of each format; the
+#            report (PR ÷ base, flagged only past a noise bound: bench/ci/ab.py) in the job
+#            summary and in a comment on the pull request.
+#
+# Runs compare with each other only within one job: GitHub's runners are shared machines, so a
+# number of one run is never checked against another run's.
+#
+# Slides: the R2 bucket (as slides.yml): variables R2_BUCKET and R2_ENDPOINT, secrets
+# R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY. A fork's pull request gets no secrets: the label
+# does not run it.
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "compare (lamelle, OpenSlide, fastslide) or self (this ref against base)"
+        type: choice
+        options: [compare, self]
+        default: compare
+      base:
+        description: "self: the base (branch, tag or commit; the ref itself gives an A/A run)"
+        default: origin/develop
+      reps:
+        description: "Repetitions of each measurement"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'compare')
+    concurrency:
+      group: bench-compare-${{ github.ref }}-${{ matrix.family }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        # one family a runner: the formats of bench/slides.toml before their first `-`, read
+        # from local files and from the bucket (every slide is in both)
+        include:
+          - { family: svs, slides: svs }
+          - { family: ndpi, slides: ndpi }
+          - { family: philips, slides: philips }
+          - { family: bif, slides: bif }
+          - { family: mrxs, slides: mrxs }
+          - { family: dicom, slides: dicom }
+          - { family: scn, slides: scn }
+          - { family: vms, slides: vms }
+          - { family: isyntax, slides: "isyntax,isyntax-v2" }
+          - { family: vsi, slides: vsi }
+          - { family: avs, slides: "avs,avs-stack" }
+          - { family: huron, slides: "huron,huron-raw" }
+          - { family: trestle, slides: "trestle,trestle-cmu3" }
+          - { family: vmu, slides: "vmu,vmu-odd,vmu-fract" }
+          - { family: czi, slides: "czi,czi-zstd0,czi-zstd1,czi-jxr" }
+          - { family: ome, slides: ome }
+          - { family: tiff, slides: "tiff-strips,tiff-strip-deflate,tiff-strip-lzw" }
+    name: compare ${{ matrix.family }}
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: bench-${{ matrix.family }}
+      runner: ubuntu-26.04-arm
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      # root, with the runner's / at /host: free-disk makes room for the slides
+      container-options: --user root -v /:/host
+      free-disk: true
+      reports: false
+      cache-key: bench
+      skip-save-cache-github: true
+      env: |
+        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET }}
+        AWS_REGION=auto
+        AWS_DEFAULT_REGION=auto
+        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT }}
+        BENCH_SLIDES=${{ matrix.slides }}
+        BENCH_REPS=${{ inputs.reps || '3' }}
+      setup-cmd: make pull-slides
+      test-cmd: |
+        lscpu >> "$GITHUB_STEP_SUMMARY"
+        make bench-compare
+        for d in fs bucket; do cat "target/bench/$d/README.md" >> "$GITHUB_STEP_SUMMARY"; done
+      post-test-cmd: "true"
+      extra-upload: |
+        target/bench/*/summary.json
+        target/bench/*/results.jsonl
+        target/bench/*/README.md
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      env-secrets: |
+        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+  self:
+    # an unrelated label, or a label added while `bench` is there, starts no run; a fork's pull
+    # request has no secrets (the slides)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'self') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'bench') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'bench'))
+    concurrency:
+      group: bench-self-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: bench-self
+      runner: ubuntu-26.04-arm
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      container-options: --user root -v /:/host
+      free-disk: true
+      reports: false
+      # the base: the merge commit's first parent, or any commit given by hand
+      fetch-depth: 0
+      cache-key: bench-self
+      skip-save-cache-github: true
+      env: |
+        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET }}
+        AWS_REGION=auto
+        AWS_DEFAULT_REGION=auto
+        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT }}
+        BASE=${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
+        BENCH_SLIDES=svs,philips,dicom,isyntax,czi-jxr,huron,trestle,vmu,tiff-strips
+        BENCH_REPS=${{ inputs.reps || '5' }}
+      setup-cmd: make pull-slides
+      test-cmd: |
+        lscpu >> "$GITHUB_STEP_SUMMARY"
+        make bench-self
+        cat target/bench/ab.md >> "$GITHUB_STEP_SUMMARY"
+      post-test-cmd: "true"
+      extra-upload: |
+        target/bench/ab.md
+        target/bench/ab.json
+        target/bench/ab-*/results.jsonl
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      env-secrets: |
+        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+  # pull-requests: write; checks out nothing and runs no code of the repository: posts the report
+  # of `self` (an artifact, used as text)
+  comment:
+    needs: self
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.self.result != 'skipped' }}
+    runs-on: ubuntu-26.04
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: extra-${{ github.run_id }}-${{ github.run_attempt }}-bench-self
+      # one comment, replaced on each run (marker)
+      - name: Comment on the pull request
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          MARKER: "<!-- lamelle-bench-ab -->"
+        run: |
+          # the artifact keeps the paths under target/bench
+          report=ab.md
+          if [ ! -s "$report" ]; then report=none.md; echo "no report: the benchmark failed (see the self job)" > "$report"; fi
+          # at most 60000 characters (cut on a character, not a byte), and every `@` followed by a
+          # zero-width joiner, so that the report mentions nobody
+          python3 -I -c 'import sys; t = open(sys.argv[1], encoding="utf-8", errors="replace").read()[:60000]; print(sys.argv[2]); print(t.replace("@", "@‍"))' "$report" "$MARKER" > body.md
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$MARKER\"))) | .id" | tail -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@body.md >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@body.md >/dev/null
+          fi

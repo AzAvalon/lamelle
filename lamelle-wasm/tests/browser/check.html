@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>lamelle in the browser: the check</title>
+  </head>
+  <body>
+    <script type="module">
+      // Reads the slides of plan.json through the binding and posts every result to the server,
+      // which keeps it for the native check (run.sh). `?lib=lamelle` (the binding, pkg/) or
+      // `?lib=<name>` (another build of it, pkg-<name>/), `&workers=N`,
+      // `&set=golden|real|pair|deepzoom|all`, `&only=<name>`, `&memory=<MiB>`. `pair` (`lib=lamelle`): two
+      // slides of one layout read at once, then two files at one path told apart by a query. Before each phase of a slide the page posts
+      // /mark?<phase> <name>: the server's log then tells the requests of each open and read.
+      const q = new URLSearchParams(location.search);
+      const lib = q.get("lib") ?? "lamelle";
+      const workers = Number(q.get("workers") ?? 2);
+      const memoryMiB = q.get("memory") ? Number(q.get("memory")) : undefined;
+      const set = q.get("set") ?? "all";
+      const only = q.get("only");
+      window.errors = [];
+      window.notes = { crossOriginIsolated: globalThis.crossOriginIsolated === true, sharedArrayBuffer: typeof SharedArrayBuffer === "function" };
+      const put = (p, body) => fetch(`/results/${lib}/${p}`, { method: "POST", body });
+      const mark = (s) => fetch(`/mark?${encodeURIComponent(s)}`, { method: "POST" });
+      const json = (v) => JSON.stringify(v);
+
+      /** The binding's calls. */
+      async function newApi() {
+        // `lib=before` / `lib=after`: another build of the binding in pkg-<lib>/, to compare two builds
+        const { createEngine } = await import(lib === "lamelle" ? "./pkg/lamelle.js" : `./pkg-${lib}/lamelle.js`);
+        const engine = await createEngine({ workers, memoryMiB });
+        return {
+          engine,
+          async open(source) {
+            const s = await engine.open(source);
+            const i = s.info;
+            return {
+              info: { flavor: i.flavor, levels: i.levels, properties: i.properties, associated: i.associated.map((a) => a.name) },
+              read: (level, x, y, width, height, as) => s.read({ level, x, y, width, height, as }),
+              associated: (name) => s.readAssociated(name, { as: "rgba" }),
+              regions: (level) => s.dataRegions(level),
+              icc: () => s.icc(),
+              close: () => s.close(),
+            };
+          },
+          async openDeepZoom(source, options) {
+            const s = await engine.open(source);
+            const dz = await s.deepZoom(options);
+            return {
+              levels: dz.levels,
+              tiles: dz.tiles,
+              // the tile source's own geometry (no bounds: computed by the page)
+              tileSource: options.limitBounds ? null : s.tileSource(options),
+              tile: (level, col, row) => dz.tile(level, col, row, { as: "rgba" }),
+              thumbnail: (size) => s.thumbnail(size, size, { as: "rgba" }),
+              close: () => s.close(),
+            };
+          },
+          stats: () => engine.stats(),
+        };
+      }
+
+      /** The source of a slide of the plan: its one file by URL, or a manifest of its files. */
+      function source(e) {
+        if (e.files.length === 1 && e.files[0] === e.path) return { url: `${location.origin}/${e.base}/${e.path}` };
+        const manifest = {};
+        for (const f of e.files) manifest[f] = `${location.origin}/${e.base}/${f}`;
+        return { manifest, path: e.path };
+      }
+
+      /** The reads of a real slide: per level, its origin tile, the centre, past the last row and
+       *  column, and before the origin. */
+      function realReads(levels) {
+        const out = [];
+        levels.forEach((l, level) => {
+          const tw = Math.min(l.tileWidth || 256, 512);
+          const th = Math.min(l.tileHeight || 256, 512);
+          out.push([level, 0, 0, tw, th]);
+          out.push([level, Math.floor(l.width / 2) - 128, Math.floor(l.height / 2) - 128, 256, 256]);
+          out.push([level, l.width - 200, l.height - 150, 300, 300]);
+          out.push([level, -64, -32, 200, 100]);
+        });
+        return out;
+      }
+
+      async function golden(api, e) {
+        const dir = `golden/${e.name}`;
+        const expected = await (await fetch(`/golden/${e.name}.json`)).json();
+        const s = await api.open(source(e));
+        const levels = s.info.levels.map((l) => [l.width, l.height, l.downsample, l.tileWidth, l.tileHeight]);
+        await put(`${dir}/meta.json`, json({ flavor: s.info.flavor, levels, properties: s.info.properties }));
+        const formats = ["rgb", "rgba"];
+        const icc = await s.icc();
+        if (icc) await put(`${dir}/icc.bin`, icc);
+        for (let l = 0; l < levels.length; l++) await put(`${dir}/regions-${l}.json`, json(await s.regions(l)));
+        await put(`${dir}/associated.json`, json(s.info.associated));
+        for (const [i, name] of s.info.associated.entries()) {
+          try {
+            const a = await s.associated(name);
+            await put(`${dir}/assoc-${i}.rgba`, a.data);
+            await put(`${dir}/assoc-${i}.size`, json([a.width, a.height]));
+          } catch (err) {
+            await put(`${dir}/assoc-${i}.err`, String(err));
+          }
+        }
+        for (const r of expected.reads ?? []) {
+          for (const as of formats) {
+            const key = `${dir}/l${r.level}_${r.x}_${r.y}_${r.w}x${r.h}.${as}`;
+            try {
+              await put(key, (await s.read(r.level, r.x, r.y, r.w, r.h, as)).data);
+            } catch (err) {
+              await put(`${key}.err`, String(err));
+            }
+          }
+        }
+        s.close();
+      }
+
+      async function real(api, e) {
+        const dir = `real/${e.name}`;
+        await mark(`open ${e.name}`);
+        const t0 = performance.now();
+        const s = await api.open(source(e));
+        const openMs = performance.now() - t0;
+        await mark(`reads ${e.name}`);
+        const reads = realReads(s.info.levels);
+        const t1 = performance.now();
+        const failed = [];
+        for (const [i, [level, x, y, w, h]] of reads.entries()) {
+          try {
+            await put(`${dir}/r${i}.rgba`, (await s.read(level, x, y, w, h, "rgba")).data);
+          } catch (err) {
+            failed.push(i);
+            await put(`${dir}/r${i}.err`, String(err));
+          }
+        }
+        const readMs = performance.now() - t1;
+        await mark(`check ${e.name}`);
+        await put(`${dir}/info.json`, json({ ...s.info, openMs, readMs }));
+        await put(`${dir}/reads.json`, json(reads));
+        for (const [i, [level, x, y, w, h]] of reads.entries()) {
+          if (!failed.includes(i)) await put(`${dir}/r${i}.rgb`, (await s.read(level, x, y, w, h, "rgb")).data);
+        }
+        for (let l = 0; l < s.info.levels.length; l++) await put(`${dir}/regions-${l}.json`, json(await s.regions(l)));
+        const icc = await s.icc();
+        if (icc) await put(`${dir}/icc.bin`, icc);
+        for (const [i, name] of s.info.associated.entries()) {
+          try {
+            const a = await s.associated(name);
+            await put(`${dir}/assoc-${i}.rgba`, a.data);
+          } catch (err) {
+            await put(`${dir}/assoc-${i}.err`, String(err));
+          }
+        }
+        await mark(`end ${e.name}`);
+        s.close();
+        if (failed.length > 0) throw new Error(`reads ${failed.join(", ")} failed`);
+      }
+
+      /** The Deep Zoom option sets the page reads. */
+      const DZ_SETS = {
+        // OpenSlide's deepzoom.py overlap of 1 px (the default is 0, which `d` reads)
+        a: { overlap: 1 },
+        bounds: { overlap: 1, limitBounds: true },
+        composed: { overlap: 1, composedLevels: true },
+        d: { tileSize: 256, overlap: 0, limitBounds: true, composedLevels: true },
+      };
+
+      /** The first 16 bytes of the SHA-256 of `data`, in hexadecimal. */
+      async function sha(data) {
+        const d = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+        return Array.from(d.subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      /** An answer as a table value: `WxH sha256:<hex>`, or `error <kind>`. */
+      async function answer(p) {
+        try {
+          const img = await p;
+          return `${img.width}x${img.height} sha256:${await sha(img.data)}`;
+        } catch (err) {
+          return `error ${err?.kind ?? err?.name ?? "Other"}`;
+        }
+      }
+
+      /** The tiles read of each Deep Zoom level: its corners and its middle. */
+      function dzPicks([cols, rows]) {
+        const out = new Map();
+        for (const [c, r] of [[0, 0], [cols - 1, rows - 1], [Math.floor(cols / 2), Math.floor(rows / 2)], [cols - 1, 0], [0, rows - 1]]) {
+          out.set(`${c}/${r}`, [c, r]);
+        }
+        return [...out.values()];
+      }
+
+      /** Deep Zoom tiles of a slide (`deepzoom/<kind>/<name>.json`): each option set's geometry and
+       *  the tiles of `dzPicks`, and a thumbnail, hashed here (the native check compares the table). */
+      async function deepzoom(api, e) {
+        const out = {};
+        for (const [set, options] of Object.entries(DZ_SETS)) {
+          let dz;
+          try {
+            dz = await api.openDeepZoom(source(e), options);
+          } catch (err) {
+            out[`${set}/open`] = `error ${err?.kind ?? err?.name ?? "Other"}`;
+            continue;
+          }
+          out[`${set}/levels`] = dz.levels.map(([w, h]) => `${w}x${h}`).join(" ");
+          out[`${set}/tiles`] = dz.tiles.map(([c, r]) => `${c}x${r}`).join(" ");
+          if (dz.tileSource) {
+            const ts = dz.tileSource;
+            const last = dz.levels[dz.levels.length - 1];
+            if (ts.width !== last[0] || ts.height !== last[1] || ts.maxLevel !== dz.levels.length - 1) {
+              window.errors.push(`deepzoom ${e.name} ${set}: tileSource ${ts.width}x${ts.height} (${ts.maxLevel}) against ${last} (${dz.levels.length - 1})`);
+            }
+          }
+          const jobs = [];
+          dz.tiles.forEach((t, level) => {
+            for (const [c, r] of dzPicks(t)) jobs.push([`${set}/${level}/${c}/${r}`, dz.tile(level, c, r)]);
+          });
+          for (const [k, p] of jobs) out[k] = await answer(p);
+          if (set === "a") out["thumbnail/512"] = await answer(dz.thumbnail(512));
+          dz.close();
+        }
+        await put(`deepzoom/${e.kind}/${e.name}.json`, json(out));
+      }
+
+      /** `&bench=<n>`: n random 256 x 256 reads of level 0 of `only`, all at once, twice (cold,
+       *  then the same again warm): reads per second, for the worker-pool measurements. */
+      async function bench(api, e, n) {
+        const s = await api.open(source(e));
+        const l = s.info.levels[0];
+        let seed = 12345;
+        const rnd = (m) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % m);
+        const reads = Array.from({ length: n }, () => [Math.floor(rnd(Math.max(1, l.width - 256)) / 256) * 256, Math.floor(rnd(Math.max(1, l.height - 256)) / 256) * 256]);
+        const out = {};
+        for (const pass of ["cold", "warm"]) {
+          const t = performance.now();
+          await Promise.all(reads.map(([x, y]) => s.read(0, x, y, 256, 256, "rgba")));
+          out[pass] = n / ((performance.now() - t) / 1000);
+        }
+        await put(`bench/${e.name}-w${workers}.json`, json(out));
+        s.close();
+      }
+
+      /**
+       * The pair (pair/a/s.tif, pair/b/s.tif: one layout, one entity tag; tile t's first pixel
+       * is (t, 0x11, 0xAA) in a, (t, 0x22, 0xBB) in b) opened in one pool and read, every tile
+       * once: `interleaved`, a read of a then one of b, all at once (two slides in each worker,
+       * their byte asks in flight together); else a's reads, then b's. A read not answered in
+       * 20 s hangs. Every tile must come from its own file.
+       */
+      async function pair(name, poolWorkers, urls, interleaved) {
+        const { createEngine } = await import("./pkg/lamelle.js");
+        const engine = await createEngine({ workers: poolWorkers, memoryMiB: 1024 });
+        const want = { a: [0x11, 0xaa], b: [0x22, 0xbb] };
+        const n = 8;
+        const bad = [];
+        const one = async (slide, file, t) => {
+          const ac = new AbortController();
+          const timer = new Promise((r) => setTimeout(() => r("hung"), 20000));
+          const read = slide.read({ level: 0, x: (t % n) * 256, y: Math.floor(t / n) * 256, width: 256, height: 256, as: "rgba", signal: ac.signal });
+          const r = await Promise.race([read.catch((e) => ({ error: String(e?.message ?? e) })), timer]);
+          if (r === "hung") {
+            ac.abort();
+            bad.push(`${file} tile ${t}: hung`);
+          } else if (r.error) bad.push(`${file} tile ${t}: ${r.error}`);
+          else if (r.data[0] !== t || r.data[1] !== want[file][0] || r.data[2] !== want[file][1]) {
+            bad.push(`${file} tile ${t}: pixel ${r.data[0]},${r.data[1]},${r.data[2]}`);
+          }
+        };
+        try {
+          const a = await engine.open({ url: `${location.origin}${urls.a}` });
+          const b = await engine.open({ url: `${location.origin}${urls.b}` });
+          const tiles = Array.from({ length: n * n }, (_, t) => t);
+          if (interleaved) await Promise.all(tiles.flatMap((t) => [one(a, "a", t), one(b, "b", t)]));
+          else {
+            await Promise.all(tiles.map((t) => one(a, "a", t)));
+            await Promise.all(tiles.map((t) => one(b, "b", t)));
+          }
+        } catch (err) {
+          bad.push(`open: ${err?.message ?? err}`);
+        } finally {
+          engine.dispose();
+        }
+        window.notes[name] = bad.length;
+        if (bad.length > 0) window.errors.push(`pair ${name}: ${bad.length} bad reads, first ${bad.slice(0, 4).join("; ")}`);
+      }
+
+      try {
+        if (lib === "lamelle" && (set === "all" || set === "pair") && (!only || only === "pair") && !q.get("bench")) {
+          const files = { a: "/pair/a/s.tif", b: "/pair/b/s.tif" };
+          for (const w of [2, 4]) await pair(`two slides interleaved, ${w} workers`, w, files, true);
+          await pair("files named by a query, 2 workers", 2, { a: "/pair/q/s.tif?f=a", b: "/pair/q/s.tif?f=b" }, false);
+        }
+        const plan = await (await fetch("/plan.json")).json();
+        const api = await newApi();
+        if (q.get("bench")) {
+          for (const e of plan) if (e.name === only && e.kind === "real") await bench(api, e, Number(q.get("bench")));
+          window.done = true;
+          throw null;
+        }
+        for (const e of plan) {
+          if (only && e.name !== only) continue;
+          if (set === "pair") continue;
+          if (set !== "all" && set !== "deepzoom" && set !== e.kind) continue;
+          if (set !== "deepzoom") {
+            try {
+              await (e.kind === "golden" ? golden(api, e) : real(api, e));
+            } catch (err) {
+              window.errors.push(`${e.kind} ${e.name}: ${err?.message ?? err}`);
+              await put(`${e.kind}/${e.name}/open.err`, String(err?.message ?? err));
+            }
+          }
+          if (set === "all" || set === "deepzoom") {
+            try {
+              await deepzoom(api, e);
+            } catch (err) {
+              window.errors.push(`deepzoom ${e.name}: ${err?.message ?? err}`);
+            }
+          }
+        }
+        await put("stats.json", json(await api.stats()));
+        api.engine?.dispose();
+      } catch (err) {
+        if (err !== null) window.errors.push(`page: ${err?.stack ?? err}`);
+      }
+      window.done = true;
+    </script>
+  </body>
+</html>

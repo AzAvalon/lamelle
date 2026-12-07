@@ -1,0 +1,21 @@
+# cargo-nextest: every test in a process of its own (doc tests: `cargo test --doc`).
+[profile.default]
+# a test still running after a minute is reported, and killed after five: a hang fails the run
+# instead of blocking it
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Miri (make miri): tests run ~100x slower; a test past two minutes is too heavy for it and
+# fails (mark it `#[cfg_attr(miri, ignore)]`)
+[profile.miri]
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+# AddressSanitizer (sanitizers.yml): tests run several times slower, and the few that race
+# timers (hedged requests) can lose; a retry tells a slow race (FLAKY) from a failure
+[profile.asan]
+retries = 2
+
+# Tests that compare wall-clock times: run with no other test beside them, or the tests running
+# in parallel skew the ratio they check (8x the work under 14x the time).
+[[profile.default.overrides]]
+filter = "package(lamelle) & test(/scale_linearly/)"
+threads-required = "num-cpus"

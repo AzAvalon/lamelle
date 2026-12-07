@@ -1,0 +1,1 @@
+{"slide": "synthetic/seed-bundle-mrxs", "recorded_at": "initial", "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374", "build": {"jpeg": "zune", "j2k": "rust", "target_cpu": "x86-64-v3", "arch": "x86_64"}, "seed": 1, "centre": null, "open_error": {"error": "Corrupt", "message": "corrupt file: MRXS: [LAYER_0_LEVEL_0_SECTION] IMAGE_CONCAT_FACTOR missing"}}

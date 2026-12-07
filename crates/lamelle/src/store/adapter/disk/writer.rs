@@ -1,0 +1,96 @@
+//! The disk writer: one thread per disk tier writing the bytes fetches hand it, in order, so a
+//! fetch never waits for the disk. When the disk is behind by more than [`MAX_UNWRITTEN`], the
+//! bytes fetched are not kept.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::Ordering,
+        mpsc::{SyncSender, sync_channel},
+    },
+    thread::JoinHandle,
+};
+
+use bytes::Bytes;
+
+#[cfg(test)]
+use super::tier::Ending;
+use super::{
+    mirror::{Mirror, write_lock},
+    pread::write_all_at,
+    tier::warn,
+};
+use crate::core::sync::lock;
+
+/// Most bytes waiting for the disk: past it, the bytes fetched are not kept.
+pub(super) const MAX_UNWRITTEN: u64 = 256 << 20;
+
+/// Writes waiting in the channel: past it, a fetch writes its bytes itself.
+const QUEUE: usize = 4096;
+
+/// Bytes for the disk: (object, offset, number of the write in the object, bytes).
+pub(super) type Write = (Arc<Mirror>, u64, u64, Bytes);
+
+/// Starts the disk writer. It ends once its sender is dropped and the writes queued are done;
+/// `None` when the thread cannot start (every write is then made by its fetch). A test gives the
+/// thread an [`Ending`] to hold.
+pub(super) fn spawn(#[cfg(test)] ending: Ending) -> Option<(SyncSender<Write>, JoinHandle<()>)> {
+    let (tx, rx) = sync_channel::<Write>(QUEUE);
+    let handle = std::thread::Builder::new()
+        .name("lamelle-disk-write".into())
+        .spawn(move || {
+            #[cfg(test)]
+            let _ending = ending;
+            for (m, offset, seq, data) in rx {
+                #[cfg(test)]
+                if m.disk.faults.writer_dead.load(Ordering::Relaxed) {
+                    // killed: the bytes never reach the disk, and nothing else happens
+                    continue;
+                }
+                m.write_out(offset, seq, &data);
+            }
+        })
+        .ok()?;
+    Some((tx, handle))
+}
+
+impl Mirror {
+    /// On the disk writer: writes bytes handed to it, then lets reads take them from disk.
+    pub(super) fn write_out(&self, offset: u64, seq: u64, data: &Bytes) {
+        // No `file_io` here. A fetch must not wait for this pwrite, and an eviction of one
+        // object must not stall the writer for every other object (this thread is the only
+        // writer). Bytes written after an eviction are unlisted: `write` cannot add a span
+        // while `clear` holds `file_io`, and a span listed earlier was cleared with the rest.
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.disk.faults.during_pwrite).take() {
+            hook();
+        }
+        let wrote = write_all_at(&self.file, data, offset);
+        if let Err(e) = wrote {
+            warn(format_args!("disk cache: write failed: {e}"));
+            // unlisted: the bytes are fetched again
+            let mut have = write_lock(&self.have);
+            // `write` cut the bytes to end inside the object: no overflow
+            let hole = offset..offset + data.len() as u64;
+            let left = have.without(std::slice::from_ref(&hole));
+            self.disk
+                .total
+                .fetch_sub(have.bytes() - left.bytes(), Ordering::Relaxed);
+            *have = left;
+        }
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.disk.faults.after_pwrite).take() {
+            hook(self);
+        }
+        // only this write's piece: one listed at the offset since (after an eviction) is not on
+        // disk yet, even when it holds the same bytes, at the same address
+        let mut unwritten = lock(&self.unwritten);
+        if unwritten.get(&offset).is_some_and(|&(s, _)| s == seq) {
+            unwritten.remove(&offset);
+        }
+        drop(unwritten);
+        self.disk
+            .unwritten
+            .fetch_sub(data.len() as u64, Ordering::Relaxed);
+    }
+}

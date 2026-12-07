@@ -1,0 +1,469 @@
+//! The settings of a store and their defaults.
+
+use std::{path::PathBuf, time::Duration};
+
+use super::adapter::FILES;
+use crate::core::{
+    cursor::wide,
+    error::{Error, InvalidRequest, Result},
+};
+
+/// How an engine reads slides in object stores: its requests, its caches of object bytes, and
+/// the work it does ahead of the reads.
+///
+/// The settings of the clients the library builds from URLs (`io_threads`, the timeouts and
+/// retries, `max_clients`, `max_listed`) do not apply to a back-end a binding hands in, which
+/// keeps its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoreOptions {
+    /// Threads of the runtime that sends the requests (default 4).
+    pub io_threads: usize,
+    /// Requests in flight for the whole store (default 64, at least 1, at most 2^61 - 1 on
+    /// 64-bit targets): stores answer overload with errors, and more requests do not add
+    /// throughput.
+    pub max_requests: usize,
+    /// Requests in flight to one back-end (a bucket, an HTTP host), within `max_requests`
+    /// (default 0, or `max_requests`: no cap of its own; more is refused). Lower it on a server whose slides are on several
+    /// back-ends, so that one slow back-end cannot take every request slot and stall the
+    /// others.
+    pub max_requests_per_backend: usize,
+    /// Longest wait for one request, its body included (default 30 s).
+    pub request_timeout: Duration,
+    /// Retries of a failed request (default 3).
+    pub max_retries: usize,
+    /// Longest time a request is retried for, from its first try (default 30 s): past it the
+    /// read fails.
+    pub retry_timeout: Duration,
+    /// Clients kept, one per bucket or host (default 256): past it, the clients no open slide
+    /// uses are dropped.
+    pub max_clients: usize,
+    /// Most objects one listing reads, at any depth (default and most 10,000, at least 1): a
+    /// slide's directory (a DICOM series, a VSI stack) holds fewer, and a listing never pages
+    /// through a whole bucket. A bound on what a server can make the library read: it can be
+    /// lowered, never raised.
+    pub max_listed: usize,
+    /// Cache of aligned blocks serving metadata reads and the reads of formats that fetch
+    /// whole blocks (default 1 GiB, 128 MiB on 32-bit targets; 0 disables it; at most what
+    /// the target addresses).
+    pub block_cache_bytes: u64,
+    /// Hedged requests (default on): a request still unanswered after the 95th percentile of
+    /// the recent ones of its size (10 ms at least) sends a second, identical one, and the
+    /// first answer wins. Only with a free request slot, at most one request in twenty.
+    pub hedge: bool,
+    /// Readahead (default on): a read that continues one of the last reads of its file fetches
+    /// the next bytes of the file in the background, and the reads after it wait for those
+    /// instead of sending their own. Random reads do not start it, and it backs off on files
+    /// where the bytes it fetched go unused.
+    pub readahead: bool,
+    /// A cache of the bytes fetched on local disk (default `None`: off). Not in a browser.
+    pub disk_cache: Option<DiskCache>,
+    /// A directory where the opens of slides are traced (default `None`: traces kept in memory
+    /// only). The first open of a slide records what it read; the next open, in this process
+    /// or another one using the directory, fetches all of it at once instead of one dependent
+    /// request after the other. A trace only decides what to fetch early, so a stale one costs
+    /// requests, never correctness. The files go in `lamelle-<uid>` inside the directory,
+    /// readable by their owner only. Not in a browser.
+    pub open_traces: Option<PathBuf>,
+}
+
+/// A cache of object bytes on local disk: one sparse file per object, so bytes already fetched
+/// are read from local disk instead of going back to the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DiskCache {
+    /// The directory of the cache: give the library a directory of its own, used by one process
+    /// at a time. The cache's files go in `lamelle-<uid>` inside it (mode 0700, files readable
+    /// by their owner only); the cache is off when that subdirectory is someone else's or open
+    /// to others. A second process runs without the cache until it gets the first one's lock,
+    /// tried in the background (every 100 ms for 3 s, every 30 s after).
+    pub dir: PathBuf,
+    /// Byte budget (default 16 GiB): past it, the least recently used objects are dropped.
+    pub max_bytes: u64,
+    /// Keep the cache across processes (default false: its files are removed on first use).
+    /// The spans of each object on disk are recorded beside it, and a later process using the
+    /// directory starts with them. An object replaced in its store is fetched again.
+    pub keep: bool,
+}
+
+/// The most objects a listing may read (a limit is never raised).
+pub(crate) const MAX_LISTED: usize = 10_000;
+
+/// The most threads of the request runtime: four times the default request slots.
+const MAX_IO_THREADS: usize = 256;
+
+/// The most request slots (tokio's semaphore refuses more).
+const MAX_REQUESTS: usize = usize::MAX >> 3;
+
+impl Default for StoreOptions {
+    fn default() -> StoreOptions {
+        StoreOptions {
+            io_threads: 4,
+            max_requests: 64,
+            max_requests_per_backend: 0,
+            request_timeout: Duration::from_secs(30),
+            max_retries: 3,
+            retry_timeout: Duration::from_secs(30),
+            max_clients: 256,
+            max_listed: MAX_LISTED,
+            // a 32-bit target's whole address space is 4 GiB at most
+            block_cache_bytes: if usize::BITS < 64 { 128 << 20 } else { 1 << 30 },
+            hedge: true,
+            readahead: true,
+            disk_cache: None,
+            open_traces: None,
+        }
+    }
+}
+
+impl DiskCache {
+    /// A disk cache in `dir`, with the default budget, not kept across processes.
+    #[must_use]
+    pub fn new(dir: impl Into<PathBuf>) -> DiskCache {
+        DiskCache {
+            dir: dir.into(),
+            max_bytes: 16 << 30,
+            keep: false,
+        }
+    }
+
+    /// The byte budget.
+    #[must_use]
+    pub fn max_bytes(mut self, bytes: u64) -> DiskCache {
+        self.max_bytes = bytes;
+        self
+    }
+
+    /// Whether the cache is kept across processes.
+    #[must_use]
+    pub fn keep(mut self, on: bool) -> DiskCache {
+        self.keep = on;
+        self
+    }
+}
+
+impl StoreOptions {
+    /// Threads of the request runtime.
+    #[must_use]
+    pub fn io_threads(mut self, n: usize) -> StoreOptions {
+        self.io_threads = n;
+        self
+    }
+
+    /// Requests in flight for the whole store.
+    #[must_use]
+    pub fn max_requests(mut self, n: usize) -> StoreOptions {
+        self.max_requests = n;
+        self
+    }
+
+    /// Requests in flight to one back-end (0: no cap of its own).
+    #[must_use]
+    pub fn max_requests_per_backend(mut self, n: usize) -> StoreOptions {
+        self.max_requests_per_backend = n;
+        self
+    }
+
+    /// The deadline of one request.
+    #[must_use]
+    pub fn request_timeout(mut self, d: Duration) -> StoreOptions {
+        self.request_timeout = d;
+        self
+    }
+
+    /// Retries of a failed request, and how long they may go on for.
+    #[must_use]
+    pub fn retries(mut self, n: usize, within: Duration) -> StoreOptions {
+        self.max_retries = n;
+        self.retry_timeout = within;
+        self
+    }
+
+    /// Clients kept, one per bucket or host.
+    #[must_use]
+    pub fn max_clients(mut self, n: usize) -> StoreOptions {
+        self.max_clients = n;
+        self
+    }
+
+    /// Most objects one listing reads (at most 10,000).
+    #[must_use]
+    pub fn max_listed(mut self, n: usize) -> StoreOptions {
+        self.max_listed = n;
+        self
+    }
+
+    /// Bytes of the block cache (0 disables it).
+    #[must_use]
+    pub fn block_cache_bytes(mut self, bytes: u64) -> StoreOptions {
+        self.block_cache_bytes = bytes;
+        self
+    }
+
+    /// Hedged requests on or off.
+    #[must_use]
+    pub fn hedge(mut self, on: bool) -> StoreOptions {
+        self.hedge = on;
+        self
+    }
+
+    /// Readahead on or off.
+    #[must_use]
+    pub fn readahead(mut self, on: bool) -> StoreOptions {
+        self.readahead = on;
+        self
+    }
+
+    /// The disk cache, or none.
+    #[must_use]
+    pub fn disk_cache(mut self, cache: Option<DiskCache>) -> StoreOptions {
+        self.disk_cache = cache;
+        self
+    }
+
+    /// The directory of the open traces, or none (traces kept in memory only).
+    #[must_use]
+    pub fn open_traces(mut self, dir: Option<PathBuf>) -> StoreOptions {
+        self.open_traces = dir;
+        self
+    }
+
+    /// `Ok` when a store can run with these settings: its checks
+    /// and its bounds, which a setting may lower, never raise.
+    pub(crate) fn check(&self) -> Result<()> {
+        let refuse = |why: &'static str| -> Result<()> {
+            Err(Error::InvalidRequest(InvalidRequest::Settings(why.into())))
+        };
+        let d = StoreOptions::default();
+        if self.max_requests == 0 {
+            return refuse("a store needs one request slot at least (max_requests)");
+        }
+        if self.max_requests > MAX_REQUESTS {
+            return refuse("a store has too many request slots (max_requests)");
+        }
+        if self.max_requests_per_backend > self.max_requests {
+            return refuse(
+                "a back-end's request slots are within the store's (max_requests_per_backend)",
+            );
+        }
+        // the largest block cache: what the target addresses (4 GiB on 32-bit targets)
+        if self.block_cache_bytes > wide(usize::MAX) {
+            return refuse(
+                "the block cache holds what the target addresses at most (block_cache_bytes)",
+            );
+        }
+        if self.io_threads == 0 || self.io_threads > MAX_IO_THREADS {
+            return refuse("the request runtime runs 1 to 256 threads (io_threads)");
+        }
+        if self.max_listed == 0 {
+            return refuse("a listing must read one object at least (max_listed)");
+        }
+        if self.max_listed > MAX_LISTED {
+            return refuse("a listing reads 10,000 objects at most (max_listed)");
+        }
+        if self.max_clients == 0 || self.max_clients > d.max_clients {
+            return refuse("a store keeps 1 to 256 clients (max_clients)");
+        }
+        if self.request_timeout.is_zero() || self.request_timeout > d.request_timeout {
+            return refuse("a request is given more than 0 and at most 30 s (request_timeout)");
+        }
+        if self.retry_timeout.is_zero() || self.retry_timeout > d.retry_timeout {
+            return refuse("retries go on for more than 0 and at most 30 s (retry_timeout)");
+        }
+        if self.max_retries > d.max_retries {
+            return refuse("a request is retried 3 times at most (max_retries)");
+        }
+        if !FILES && (self.disk_cache.is_some() || self.open_traces.is_some()) {
+            return refuse("no files in a browser: no disk cache, no traces on disk");
+        }
+        if let Some(dc) = &self.disk_cache
+            && dc.dir.as_os_str().is_empty()
+        {
+            return refuse("the disk cache needs a directory (disk_cache.dir)");
+        }
+        if self
+            .open_traces
+            .as_ref()
+            .is_some_and(|t| t.as_os_str().is_empty())
+        {
+            return refuse("open traces on disk need a directory (open_traces)");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The defaults.
+    #[test]
+    fn defaults() {
+        let o = StoreOptions::default();
+        assert_eq!((o.max_requests, o.max_requests_per_backend), (64, 0));
+        let cache = if usize::BITS < 64 { 128 << 20 } else { 1 << 30 };
+        assert_eq!(o.block_cache_bytes, cache);
+        assert_eq!(o.io_threads, 4);
+        assert_eq!(o.request_timeout, Duration::from_secs(30));
+        assert_eq!(
+            (o.max_retries, o.retry_timeout),
+            (3, Duration::from_secs(30))
+        );
+        assert_eq!((o.max_clients, o.max_listed), (256, 10_000));
+        assert!(o.hedge && o.readahead);
+        assert!(o.check().is_ok());
+        assert_eq!((o.disk_cache, o.open_traces), (None, None));
+        let d = DiskCache::new("d");
+        assert_eq!((d.max_bytes, d.keep), (16 << 30, false));
+    }
+
+    /// The setters set their field and nothing else.
+    #[test]
+    fn setters() {
+        let o = StoreOptions::default()
+            .io_threads(2)
+            .max_requests(8)
+            .max_requests_per_backend(4)
+            .request_timeout(Duration::from_secs(5))
+            .retries(1, Duration::from_secs(2))
+            .max_clients(3)
+            .max_listed(50)
+            .block_cache_bytes(7)
+            .hedge(false)
+            .readahead(false)
+            .disk_cache(Some(DiskCache::new("c").max_bytes(9).keep(true)))
+            .open_traces(Some("t".into()));
+        assert_eq!(
+            (o.io_threads, o.max_requests, o.max_requests_per_backend),
+            (2, 8, 4)
+        );
+        assert_eq!(o.request_timeout, Duration::from_secs(5));
+        assert_eq!(
+            (o.max_retries, o.retry_timeout),
+            (1, Duration::from_secs(2))
+        );
+        assert_eq!(
+            (o.max_clients, o.max_listed, o.block_cache_bytes),
+            (3, 50, 7)
+        );
+        assert!(!o.hedge && !o.readahead);
+        let d = o.disk_cache.clone().unwrap();
+        assert_eq!((d.dir, d.max_bytes, d.keep), ("c".into(), 9, true));
+        assert_eq!(o.open_traces, Some("t".into()));
+    }
+
+    /// Settings a store cannot run with are refused: no request slot, no I/O thread, a listing
+    /// of nothing, a request with no time; and a listing cap above the library's (14.6: a
+    /// limit is lowered, never raised).
+    #[test]
+    fn settings_a_store_cannot_run_with() {
+        let bad = [
+            StoreOptions::default().max_requests(0),
+            StoreOptions::default().io_threads(0),
+            StoreOptions::default().max_listed(0),
+            StoreOptions::default().max_listed(MAX_LISTED + 1),
+            StoreOptions::default().max_listed(usize::MAX),
+            StoreOptions::default().request_timeout(Duration::ZERO),
+            // the checks
+            StoreOptions::default().retries(3, Duration::ZERO),
+            StoreOptions::default().disk_cache(Some(DiskCache::new(""))),
+            StoreOptions::default().open_traces(Some(PathBuf::new())),
+            // bounds raised
+            StoreOptions::default().max_clients(257),
+            StoreOptions::default().max_clients(usize::MAX),
+            StoreOptions::default().max_clients(0),
+            StoreOptions::default()
+                .request_timeout(Duration::from_secs(30) + Duration::from_nanos(1)),
+            StoreOptions::default().request_timeout(Duration::MAX),
+            StoreOptions::default().retries(4, Duration::from_secs(30)),
+            StoreOptions::default().retries(usize::MAX, Duration::MAX),
+            StoreOptions::default().retries(3, Duration::from_secs(31)),
+            StoreOptions::default().io_threads(257),
+            StoreOptions::default().io_threads(100_000),
+        ];
+        for o in bad {
+            assert!(
+                matches!(
+                    o.check(),
+                    Err(Error::InvalidRequest(InvalidRequest::Settings(_)))
+                ),
+                "{o:?}"
+            );
+        }
+    }
+
+    /// The capacities have upper bounds: request slots
+    /// (2^61 - 1 on 64-bit targets, the semaphore refuses more), a back-end's within the store's
+    /// (more is ignored), a block cache the target can address.
+    #[test]
+    fn capacities_are_bounded() {
+        let bad = [
+            StoreOptions::default().max_requests(MAX_REQUESTS + 1),
+            StoreOptions::default().max_requests(usize::MAX),
+            StoreOptions::default().max_requests_per_backend(65),
+            StoreOptions::default()
+                .max_requests(8)
+                .max_requests_per_backend(usize::MAX),
+        ];
+        for o in bad {
+            assert!(
+                matches!(
+                    o.check(),
+                    Err(Error::InvalidRequest(InvalidRequest::Settings(_)))
+                ),
+                "{o:?}"
+            );
+        }
+        let good = [
+            StoreOptions::default().max_requests(MAX_REQUESTS),
+            StoreOptions::default().max_requests_per_backend(64),
+            StoreOptions::default()
+                .max_requests(MAX_REQUESTS)
+                .max_requests_per_backend(MAX_REQUESTS),
+            StoreOptions::default().block_cache_bytes(wide(usize::MAX)),
+        ];
+        for o in good {
+            assert!(o.check().is_ok(), "{o:?}");
+        }
+        let past = StoreOptions::default().block_cache_bytes(wide(usize::MAX).saturating_add(1));
+        assert_eq!(past.check().is_ok(), usize::BITS == 64, "{past:?}");
+    }
+
+    /// Every bound can be lowered, and kept at its default: one client, one listed object,
+    /// no retry, a millisecond's deadline.
+    #[test]
+    fn bounds_can_be_lowered() {
+        let low = StoreOptions::default()
+            .max_clients(1)
+            .max_listed(1)
+            .retries(0, Duration::from_millis(1))
+            .request_timeout(Duration::from_millis(1))
+            .io_threads(1);
+        assert!(low.check().is_ok());
+        assert!(StoreOptions::default().io_threads(256).check().is_ok());
+        assert!(
+            StoreOptions::default()
+                .disk_cache(Some(DiskCache::new("d")))
+                .open_traces(Some("t".into()))
+                .check()
+                .is_ok()
+        );
+    }
+
+    /// The listing cap can be lowered down to one object, and kept at the library's.
+    #[test]
+    fn the_listing_cap_can_only_be_lowered() {
+        for n in [1, 50, MAX_LISTED - 1, MAX_LISTED] {
+            assert!(StoreOptions::default().max_listed(n).check().is_ok(), "{n}");
+        }
+        // the engine refuses a raised cap when it is built
+        let raised = crate::Engine::builder()
+            .threads(1)
+            .store(StoreOptions::default().max_listed(MAX_LISTED + 1))
+            .build();
+        assert!(matches!(
+            raised,
+            Err(Error::InvalidRequest(InvalidRequest::Settings(_)))
+        ));
+    }
+}

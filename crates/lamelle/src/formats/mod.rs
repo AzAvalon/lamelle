@@ -1,0 +1,125 @@
+//! Format detection and the drivers: the TIFF container and its vendors, DICOM, MIRAX, CZI,
+//! VSI, VMS and iSyntax.
+//!
+//! A driver probes what the registry has read of a slide and, on a hit, turns the slide into
+//! [`SlideParts`]: pure data plus a few pure functions. [`open`] tries the drivers in the order
+//! of [`drivers`], which is OpenSlide's precedence and must not change.
+
+// In a browser nothing is `Send` (one thread), and the traits of the core still hand out
+// `Arc`: the lint only speaks there.
+#![allow(
+    clippy::arc_with_non_send_sync,
+    reason = "blobs are shared as `Arc` on every target"
+)]
+
+/// `golden_summary!("<format>", path)`: the slide at `path` checked against its summary stored
+/// for the calling test (`recorded::check`).
+#[cfg(test)]
+macro_rules! golden_summary {
+    ($format:literal, $path:expr) => {
+        $crate::formats::recorded::check(
+            $format,
+            {
+                fn f() {}
+                ::std::any::type_name_of_val(&f)
+            },
+            ::std::path::Path::new(&$path),
+        )
+    };
+}
+
+/// `golden!("<format>", path)`: the slide at `path` answering as recorded for the calling
+/// test, a [`stored::Stored`].
+#[cfg(test)]
+macro_rules! golden {
+    ($format:literal, $path:expr) => {
+        $crate::formats::stored::Stored::open(
+            &$crate::formats::stored::Ledger::new(
+                $format,
+                {
+                    fn f() {}
+                    ::std::any::type_name_of_val(&f)
+                },
+                None,
+            ),
+            ::std::path::Path::new(&$path),
+            None,
+        )
+    };
+}
+
+/// `golden_many!("<format>", label)`: a [`stored::Ledger`] of many slides for the calling
+/// test, each opened with `Stored::open(&ledger, path, Some(name))`.
+#[cfg(test)]
+macro_rules! golden_many {
+    ($format:literal, $label:expr) => {
+        $crate::formats::stored::Ledger::new(
+            $format,
+            {
+                fn f() {}
+                ::std::any::type_name_of_val(&f)
+            },
+            Some(&$label),
+        )
+    };
+}
+
+/// `golden_summary_many!("<format>", label)`: a [`recorded::Many`] for the calling test.
+#[cfg(test)]
+macro_rules! golden_summary_many {
+    ($format:literal, $label:expr) => {
+        $crate::formats::recorded::Many::new(
+            $format,
+            {
+                fn f() {}
+                ::std::any::type_name_of_val(&f)
+            },
+            &$label,
+        )
+    };
+}
+
+mod aperio;
+mod argos;
+mod bif;
+mod czi;
+mod dicom;
+mod fields;
+mod generic_tiff;
+mod huron;
+mod isyntax;
+mod lazy;
+mod leica;
+mod mrxs;
+mod ndpi;
+mod ome_tiff;
+mod philips_tiff;
+mod placed;
+mod properties;
+#[cfg(test)]
+pub(crate) mod recorded;
+mod regions;
+mod registry;
+mod restart;
+#[cfg(test)]
+mod restart_damage;
+#[cfg(test)]
+pub(crate) mod stored;
+pub(crate) mod tiff;
+mod trestle;
+mod vms;
+mod vsi;
+mod xml;
+
+#[cfg(all(test, unix))]
+pub(crate) use registry::by_name_first;
+#[cfg(feature = "fuzzing")]
+pub(crate) use registry::fuzz_driver;
+pub(crate) use registry::{
+    Driver, Hit, LazyFiles, Loose, OpenCtx, Probe, SlideParts, background, bounds, drivers,
+    fails_the_open, mean_downsample, mpp, open_in,
+};
+#[cfg(test)]
+pub(crate) use registry::{open, test_cx};
+#[cfg(feature = "fuzzing")]
+pub(crate) use xml::{MAX_XML_NESTING, parse_xml};

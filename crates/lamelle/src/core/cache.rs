@@ -1,0 +1,1143 @@
+//! The chunk cache: decoded chunks under one byte budget, and the claims that make every chunk
+//! be produced once. A read that misses a chunk claims it; the reads that miss it meanwhile get
+//! a waiter on that claim instead of producing the chunk again.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    hash::{BuildHasher, RandomState},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+
+use quick_cache::{OptionsBuilder, Weighter, sync::Cache};
+
+use super::{
+    chunk::{Chunk, ChunkKey},
+    cursor::{saturating_usize, wide},
+    error::{Error, Result},
+    log,
+    sync::lock,
+};
+
+/// An entry's weight: its buffers' bytes and some overhead.
+#[derive(Clone)]
+struct ByteWeight;
+
+impl Weighter<ChunkKey, Arc<Chunk>> for ByteWeight {
+    fn weight(&self, _: &ChunkKey, c: &Arc<Chunk>) -> u64 {
+        wide(c.bytes())
+    }
+}
+
+type Values = Cache<ChunkKey, Arc<Chunk>, ByteWeight>;
+
+/// About one shard per this many bytes.
+const SHARD_BYTES: u64 = 16 << 20;
+/// Share of the cache for entries read more than once (quick_cache's default 0.97 let a scan's
+/// stale hot chunks evict new large chunks before their second use).
+const HOT_ALLOCATION: f64 = 0.5;
+
+/// Shards of a cache of `capacity` bytes: a shard must hold many large chunks (1024² RGB =
+/// 3 MiB), or big chunks are evicted early.
+fn shards(capacity: u64) -> usize {
+    saturating_usize((capacity / SHARD_BYTES).clamp(1, 64)).next_power_of_two()
+}
+
+/// At most this many large chunks.
+const LARGE_CHUNKS: usize = 4;
+
+/// Shards of the table of claims.
+const CLAIM_SHARDS: usize = 64;
+
+/// Large chunks, kept in a segment of their own: a chunk weighing more than the hot part of a
+/// shard is never admitted by the cache (a compressed TIFF strip of a few rows of a wide image,
+/// an image stored as one strip), and would be decoded again for every region read from it.
+/// The segment draws from the cache's budget: what it holds, the shards give up.
+#[derive(Default)]
+struct Large {
+    /// Least recently used first.
+    chunks: VecDeque<(ChunkKey, Arc<Chunk>)>,
+    bytes: u64,
+}
+
+/// What a cache counts and holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Bytes held, entries' overhead included.
+    pub bytes: u64,
+    pub budget: u64,
+    pub entries: u64,
+    pub hits: u64,
+    /// Claims given out: chunks that had to be produced.
+    pub misses: u64,
+    /// Regions produced that could not be cached: their rectangle does not pack into a key.
+    pub uncached_regions: u64,
+}
+
+/// The decoded chunks of one core.
+pub struct ChunkCache {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    values: Values,
+    budget: AtomicU64,
+    large: Mutex<Large>,
+    /// Chunks in `large`: a miss looks there only when it holds some.
+    large_count: AtomicUsize,
+    /// Chunks being produced, by key.
+    claims: Box<[ClaimTable]>,
+    hasher: RandomState,
+    /// Hits the readers added with `count_hits`.
+    hits: AtomicU64,
+    misses: AtomicU64,
+    uncached_regions: AtomicU64,
+    /// A test makes `keep` panic, as a weigher or the cache's insert could.
+    #[cfg(test)]
+    keep_panics: std::sync::atomic::AtomicBool,
+}
+
+/// One shard of the chunks being produced.
+type ClaimTable = Mutex<HashMap<ChunkKey, Arc<Slot>>>;
+
+/// One chunk being produced: how it ended, and who waits to know.
+#[derive(Default)]
+struct Slot {
+    state: Mutex<SlotState>,
+}
+
+#[derive(Default)]
+struct SlotState {
+    done: Option<Outcome>,
+    wakers: Vec<Waker>,
+    /// Waiters that exist, polled or not. The producer abandons a claim nobody is waiting on.
+    interest: usize,
+}
+
+/// What a look at the cache gives.
+pub enum Claimed {
+    /// The chunk is cached.
+    Hit(Arc<Chunk>),
+    /// Nobody produces the chunk: the caller does, and publishes it.
+    Mine(Claim),
+    /// Another read produces the chunk.
+    Theirs(Waiter),
+}
+
+/// How a claim ended.
+#[derive(Clone)]
+pub enum Outcome {
+    Ready(Arc<Chunk>),
+    Failed(Arc<Error>),
+    /// The claim was dropped without a result: its holder gave up.
+    Abandoned,
+}
+
+/// The right, and the duty, to produce one chunk. It always resolves: published with a chunk
+/// or an error, or abandoned when dropped.
+pub struct Claim {
+    cache: Arc<Inner>,
+    key: ChunkKey,
+    slot: Arc<Slot>,
+    open: bool,
+}
+
+/// The wait for a chunk another read produces.
+pub struct Waiter {
+    slot: Arc<Slot>,
+    /// Its waker's place in the slot, once it waited.
+    at: Option<usize>,
+    /// False once the interest count has been given back.
+    live: bool,
+}
+
+impl ChunkCache {
+    /// A cache of `bytes` bytes. With 0 it keeps nothing; chunks are still produced once at a
+    /// time.
+    pub fn new(bytes: u64) -> ChunkCache {
+        let shards = shards(bytes);
+        log::debug!("chunk cache created: {bytes} bytes, {shards} shards");
+        let opts = OptionsBuilder::new()
+            .estimated_items_capacity(saturating_usize((bytes / (192 << 10)).max(16)))
+            .weight_capacity(bytes)
+            .shards(shards)
+            .hot_allocation(HOT_ALLOCATION)
+            .build()
+            .unwrap_or_else(|_| unreachable!("every option is set"));
+        ChunkCache {
+            inner: Arc::new(Inner {
+                values: Cache::with_options(
+                    opts,
+                    ByteWeight,
+                    Default::default(),
+                    Default::default(),
+                ),
+                budget: AtomicU64::new(bytes),
+                large: Mutex::default(),
+                large_count: AtomicUsize::new(0),
+                claims: (0..CLAIM_SHARDS).map(|_| Mutex::default()).collect(),
+                hasher: RandomState::new(),
+                hits: AtomicU64::new(0),
+                misses: AtomicU64::new(0),
+                uncached_regions: AtomicU64::new(0),
+                #[cfg(test)]
+                keep_panics: std::sync::atomic::AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// The cached chunk, if any (no claim, no wait).
+    #[inline]
+    pub fn get(&self, key: &ChunkKey) -> Option<Arc<Chunk>> {
+        self.inner.get(key)
+    }
+
+    /// The cached chunk, or the claim on it, or a waiter on the read that holds the claim. A
+    /// hit takes no lock shared by the whole cache and allocates nothing.
+    #[inline]
+    pub fn claim(&self, key: ChunkKey) -> Claimed {
+        if let Some(c) = self.inner.get(&key) {
+            return Claimed::Hit(c);
+        }
+        self.claim_missed(key)
+    }
+
+    #[cold]
+    fn claim_missed(&self, key: ChunkKey) -> Claimed {
+        let inner = &self.inner;
+        let mut table = lock(inner.table(&key));
+        if let Some(slot) = table.get(&key) {
+            return Claimed::Theirs(Waiter::listening(slot.clone()));
+        }
+        // published between the look and the lock: the chunk is kept before its claim leaves
+        // the table
+        if let Some(c) = inner.get(&key) {
+            return Claimed::Hit(c);
+        }
+        inner.misses.fetch_add(1, Ordering::Relaxed);
+        let slot = Arc::new(Slot::default());
+        table.insert(key, slot.clone());
+        Claimed::Mine(Claim {
+            cache: inner.clone(),
+            key,
+            slot,
+            open: true,
+        })
+    }
+
+    /// Changes the budget; chunks past the new one are dropped.
+    pub fn resize(&self, bytes: u64) {
+        let inner = &self.inner;
+        let mut large = lock(&inner.large);
+        inner.budget.store(bytes, Ordering::Relaxed);
+        let (_, most) = inner.large_limits();
+        while large.bytes > most {
+            match large.chunks.pop_front() {
+                Some((_, old)) => large.bytes -= wide(old.bytes()),
+                None => break,
+            }
+        }
+        inner
+            .large_count
+            .store(large.chunks.len(), Ordering::Relaxed);
+        inner.fit_shards(large.bytes);
+    }
+
+    /// Drops every chunk. Claims go on: what they publish is kept.
+    pub fn clear(&self) {
+        let inner = &self.inner;
+        inner.values.clear();
+        let mut large = lock(&inner.large);
+        large.chunks.clear();
+        large.bytes = 0;
+        inner.large_count.store(0, Ordering::Relaxed);
+        inner.fit_shards(0);
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        let inner = &self.inner;
+        let (large_bytes, large_entries) = {
+            let l = lock(&inner.large);
+            (l.bytes, l.chunks.len())
+        };
+        CacheStats {
+            bytes: inner.values.weight() + large_bytes,
+            budget: inner.budget.load(Ordering::Relaxed),
+            entries: wide(inner.values.len() + large_entries),
+            hits: inner.hits.load(Ordering::Relaxed),
+            misses: inner.misses.load(Ordering::Relaxed),
+            uncached_regions: inner.uncached_regions.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Adds `n` hits to [`CacheStats::hits`]. A hit writes no shared counter: the reader counts
+    /// its hits and adds them once, so threads hitting one chunk do not share a cache line.
+    pub fn count_hits(&self, n: u64) {
+        if n > 0 {
+            self.inner.hits.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// Counts a region that was produced and could not be cached.
+    pub fn count_uncached_region(&self) {
+        self.inner.uncached_regions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Chunks being produced now.
+    #[cfg(test)]
+    pub(crate) fn claimed(&self) -> usize {
+        self.inner.claims.iter().map(|t| lock(t).len()).sum()
+    }
+
+    /// Waiters of the open claim on `key`; 0 when nobody holds one.
+    #[cfg(test)]
+    pub(crate) fn listeners(&self, key: &ChunkKey) -> usize {
+        lock(self.inner.table(key))
+            .get(key)
+            .map_or(0, |slot| lock(&slot.state).interest)
+    }
+}
+
+impl Inner {
+    #[inline]
+    fn get(&self, key: &ChunkKey) -> Option<Arc<Chunk>> {
+        match self.values.get(key) {
+            Some(c) => Some(c),
+            None => self.large_get(key),
+        }
+    }
+
+    fn table(&self, key: &ChunkKey) -> &ClaimTable {
+        let h = self.hasher.hash_one(key) % wide(CLAIM_SHARDS);
+        &self.claims[saturating_usize(h)]
+    }
+
+    /// The weight past which a chunk goes to the large segment, and the bytes that segment
+    /// holds at most: a quarter of the budget (a chunk larger than that is not kept). The
+    /// first is the hot part of a shard when the segment is full, a little under quick_cache's
+    /// own limit, which rounds the shards' share.
+    fn large_limits(&self) -> (u64, u64) {
+        let budget = self.budget.load(Ordering::Relaxed);
+        let most = budget / 4;
+        let shard = (budget - most) / wide(self.values.num_shards());
+        // the product of a share below 1 and a weight: within u64
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a share of a byte count"
+        )]
+        let max = (shard as f64 * HOT_ALLOCATION * 0.98) as u64;
+        (max, most)
+    }
+
+    /// One budget: the shards hold what the large segment, of `large` bytes, leaves. Rounded
+    /// down to a whole number of bytes a shard, so that the shards together never pass it.
+    fn fit_shards(&self, large: u64) {
+        let room = self.budget.load(Ordering::Relaxed).saturating_sub(large);
+        self.values
+            .set_capacity(room - room % wide(self.values.num_shards()));
+    }
+
+    fn large_get(&self, key: &ChunkKey) -> Option<Arc<Chunk>> {
+        if self.large_count.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        let mut l = lock(&self.large);
+        let i = l.chunks.iter().position(|(k, _)| k == key)?;
+        let e = l.chunks.remove(i)?;
+        let c = e.1.clone();
+        l.chunks.push_back(e);
+        Some(c)
+    }
+
+    /// Keeps a chunk: in the shards, or in the large segment when too heavy for them, whose
+    /// bytes the shards then give up. A chunk heavier than the segment may be is not kept.
+    ///
+    /// The segment's cap is read under `large`. [`ChunkCache::resize`] publishes the new budget
+    /// under that same lock, so a chunk that passed an older cap is admitted or refused against
+    /// the budget that is current once this holds the lock (invariant I10).
+    fn keep(&self, key: ChunkKey, c: &Arc<Chunk>) {
+        #[cfg(test)]
+        assert!(
+            !self.keep_panics.load(Ordering::Relaxed),
+            "a test's panicking keep"
+        );
+        let weight = wide(c.bytes());
+        let (max, _) = self.large_limits();
+        if weight <= max {
+            self.values.insert(key, c.clone());
+            return;
+        }
+        self.admit_large(key, c, weight);
+    }
+
+    /// Admits `c` into the large segment, or drops it, against the cap read under `large`.
+    fn admit_large(&self, key: ChunkKey, c: &Arc<Chunk>, weight: u64) {
+        let mut l = lock(&self.large);
+        let (_, most) = self.large_limits();
+        if weight > most || l.chunks.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        while !l.chunks.is_empty() && (l.chunks.len() >= LARGE_CHUNKS || l.bytes + weight > most) {
+            if let Some((_, old)) = l.chunks.pop_front() {
+                l.bytes -= wide(old.bytes());
+            }
+        }
+        if l.bytes + weight > most || l.chunks.len() >= LARGE_CHUNKS {
+            return;
+        }
+        l.bytes += weight;
+        l.chunks.push_back((key, c.clone()));
+        self.large_count.store(l.chunks.len(), Ordering::Relaxed);
+        self.fit_shards(l.bytes);
+    }
+
+    /// The large-segment half of [`Inner::keep`], split before the lock.
+    ///
+    /// `Some` when `c` is too heavy for a shard and within the cap read *now*. The caller can
+    /// [`ChunkCache::resize`] before [`Inner::finish_large_keep`]: admission still uses the cap
+    /// under the lock, which is the order a concurrent `resize` races with.
+    #[cfg(test)]
+    fn begin_large_keep(&self, key: ChunkKey, c: &Arc<Chunk>) -> Option<PendingLarge> {
+        let weight = wide(c.bytes());
+        let (max, most) = self.large_limits();
+        (weight > max && weight <= most).then_some(PendingLarge {
+            key,
+            chunk: Arc::clone(c),
+            weight,
+        })
+    }
+
+    #[cfg(test)]
+    fn finish_large_keep(&self, pending: PendingLarge) {
+        self.admit_large(pending.key, &pending.chunk, pending.weight);
+    }
+}
+
+/// A large chunk that passed the cap check and has not taken `large` yet.
+#[cfg(test)]
+struct PendingLarge {
+    key: ChunkKey,
+    chunk: Arc<Chunk>,
+    weight: u64,
+}
+
+impl Claim {
+    pub fn key(&self) -> ChunkKey {
+        self.key
+    }
+
+    /// Waiters that exist for this claim, whether or not they have been polled.
+    #[must_use]
+    pub fn listeners(&self) -> usize {
+        lock(&self.slot.state).interest
+    }
+
+    /// Ends the claim with the chunk produced, or the error. A chunk is checked (its samples
+    /// fill its size) and kept; an error is not kept: the next read tries again. Every waiter
+    /// learns the outcome.
+    ///
+    /// The claim stays open until it resolves: a panic before (in the check, or in the cache's
+    /// keep) leaves it to `Drop`, which abandons it, so no waiter waits on a slot nobody resolves.
+    pub fn publish(mut self, r: Result<Chunk>) -> Result<Arc<Chunk>, Arc<Error>> {
+        match r.and_then(Chunk::checked) {
+            Ok(c) => {
+                let c = Arc::new(c);
+                self.cache.keep(self.key, &c);
+                self.resolve(Outcome::Ready(c.clone()));
+                Ok(c)
+            }
+            Err(e) => {
+                let e = Arc::new(e);
+                self.resolve(Outcome::Failed(e.clone()));
+                Err(e)
+            }
+        }
+    }
+
+    /// Takes the claim out of the table, then tells its waiters. In that order a read that
+    /// looks meanwhile finds the chunk cached, or claims it anew. The claim is closed here, once
+    /// it resolves: `Drop` resolves only a claim that never got this far.
+    fn resolve(&mut self, outcome: Outcome) {
+        {
+            let mut table = lock(self.cache.table(&self.key));
+            if table
+                .get(&self.key)
+                .is_some_and(|s| Arc::ptr_eq(s, &self.slot))
+            {
+                table.remove(&self.key);
+            }
+        }
+        let wakers = {
+            let mut s = lock(&self.slot.state);
+            s.done = Some(outcome);
+            std::mem::take(&mut s.wakers)
+        };
+        for w in wakers {
+            w.wake();
+        }
+        self.open = false;
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.open {
+            self.resolve(Outcome::Abandoned);
+        }
+    }
+}
+
+impl Waiter {
+    fn listening(slot: Arc<Slot>) -> Waiter {
+        lock(&slot.state).interest += 1;
+        Waiter {
+            slot,
+            at: None,
+            live: true,
+        }
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        if self.live {
+            self.live = false;
+            let mut state = lock(&self.slot.state);
+            state.interest = state.interest.saturating_sub(1);
+        }
+    }
+}
+
+impl Future for Waiter {
+    type Output = Outcome;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Outcome> {
+        let slot = self.slot.clone();
+        let mut s = lock(&slot.state);
+        if let Some(done) = &s.done {
+            return Poll::Ready(done.clone());
+        }
+        match self.at {
+            Some(i) => {
+                if let Some(w) = s.wakers.get_mut(i)
+                    && !w.will_wake(cx.waker())
+                {
+                    *w = cx.waker().clone();
+                }
+            }
+            None => {
+                self.at = Some(s.wakers.len());
+                s.wakers.push(cx.waker().clone());
+            }
+        }
+        Poll::Pending
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{pin::pin, sync::Barrier, task::Wake, thread, time::Duration};
+
+    use super::*;
+    use crate::core::{
+        buf::PoolBuf,
+        chunk::{ChunkKind, SlideId},
+        error::{CorruptKind, corrupt},
+        geom::Size,
+        pixel::SampleLayout,
+        task::block_on,
+        test_rng::Rng,
+    };
+
+    fn key(slide: u32, index: u64) -> ChunkKey {
+        ChunkKey {
+            slide: SlideId(slide),
+            image: 0,
+            level: 0,
+            kind: ChunkKind::Pixels { reduce: 0 },
+            index,
+        }
+    }
+
+    /// An RGB chunk of `w` x `h` pixels, every sample `v`.
+    fn rgb(w: u32, h: u32, v: u8) -> Chunk {
+        Chunk::U8 {
+            size: Size { w, h },
+            layout: SampleLayout::RGB8,
+            data: PoolBuf::detached(vec![v; w as usize * h as usize * 3]),
+        }
+    }
+
+    fn first(c: &Chunk) -> u8 {
+        match c {
+            Chunk::U8 { data, .. } => data[0],
+            _ => panic!("pixels"),
+        }
+    }
+
+    /// The cached chunk, or decodes it once: callers missing on the same key wait for that
+    /// decode, and decode themselves when it fails.
+    fn get_or_decode(
+        cache: &ChunkCache,
+        key: ChunkKey,
+        decode: impl FnOnce() -> Result<Chunk>,
+    ) -> Result<Arc<Chunk>, Arc<Error>> {
+        let mut decode = Some(decode);
+        loop {
+            match cache.claim(key) {
+                Claimed::Hit(c) => {
+                    cache.count_hits(1);
+                    return Ok(c);
+                }
+                Claimed::Mine(claim) => return claim.publish(decode.take().unwrap()()),
+                Claimed::Theirs(w) => {
+                    if let Outcome::Ready(c) = block_on(w) {
+                        return Ok(c);
+                    }
+                }
+            }
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::zero(0, 1)]
+    #[case::one_byte(1, 1)]
+    #[case::under_one_shard((16 << 20) - 1, 1)]
+    #[case::one_shard(16 << 20, 1)]
+    #[case::two_shards(32 << 20, 2)]
+    #[case::three_round_up(48 << 20, 4)]
+    #[case::default_budget(256 << 20, 16)]
+    #[case::sixty_three(63 * (16 << 20), 64)]
+    #[case::at_the_cap(1 << 30, 64)]
+    #[case::past_the_cap(1 << 40, 64)]
+    #[case::u64_max(u64::MAX, 64)]
+    fn shards_are_a_power_of_two_up_to_64(#[case] capacity: u64, #[case] want: usize) {
+        assert_eq!(shards(capacity), want);
+    }
+
+    /// A chunk weighs what `Chunk::bytes` says.
+    #[test]
+    fn weights_are_the_bytes_of_the_chunk() {
+        let c = Arc::new(rgb(10, 10, 0));
+        assert_eq!(ByteWeight.weight(&key(0, 0), &c), 300 + 64);
+        assert_eq!(ByteWeight.weight(&key(0, 0), &Arc::new(Chunk::Absent)), 64);
+    }
+
+    /// A cache of no bytes keeps nothing, and still hands out one claim at a time.
+    #[test]
+    fn a_cache_of_zero_bytes_keeps_nothing() {
+        let cache = ChunkCache::new(0);
+        let k = key(1, 1);
+        let Claimed::Mine(claim) = cache.claim(k) else {
+            panic!("the first claim");
+        };
+        assert!(matches!(cache.claim(k), Claimed::Theirs(_)));
+        assert_eq!(first(&claim.publish(Ok(rgb(1, 1, 5))).unwrap()), 5);
+        assert!(cache.get(&k).is_none());
+        assert!(matches!(cache.claim(k), Claimed::Mine(_)));
+        assert_eq!(cache.stats().bytes, 0);
+        for bytes in [1, u64::MAX] {
+            assert_eq!(ChunkCache::new(bytes).stats().bytes, 0);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 (through quick_cache) passes a reference to syscall(SYS_futex): rejected by Miri"
+    )]
+    fn concurrent_misses_decode_once() {
+        let cache = ChunkCache::new(16 << 20);
+        let decodes = AtomicUsize::new(0);
+        let k = key(1, 7);
+        thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| {
+                    let c = get_or_decode(&cache, k, || {
+                        decodes.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(50));
+                        Ok(rgb(1, 1, 3))
+                    })
+                    .unwrap();
+                    assert_eq!(first(&c), 3);
+                });
+            }
+        });
+        assert_eq!(decodes.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.claimed(), 0);
+        let s = cache.stats();
+        assert_eq!((s.misses, s.entries), (1, 1));
+    }
+
+    /// A chunk too large for a shard of the cache (a compressed strip of a wide image) is kept
+    /// in the large segment: decoded once for every read, concurrent ones included; a chunk
+    /// larger than a quarter of the budget is not kept.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 (through quick_cache) passes a reference to syscall(SYS_futex): rejected by Miri"
+    )]
+    fn large_chunks_decode_once() {
+        let cache = ChunkCache::new(256 << 20);
+        let (max, most) = cache.inner.large_limits();
+        let side = saturating_usize(max / 3).isqrt() as u32 + 64;
+        assert!(
+            u64::from(side) * u64::from(side) * 3 + 64 <= most,
+            "the test chunk fits the segment"
+        );
+        let decodes = AtomicUsize::new(0);
+        let k = key(1, 1);
+        let decode = || {
+            decodes.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(20));
+            Ok(rgb(side, side, 7))
+        };
+        thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..4 {
+                        let c = get_or_decode(&cache, k, decode).unwrap();
+                        assert_eq!(c.size(), Some(Size { w: side, h: side }));
+                    }
+                });
+            }
+        });
+        assert_eq!(decodes.load(Ordering::SeqCst), 1);
+        // one budget: what the segment holds, the shards gave up
+        let s = cache.stats();
+        assert_eq!(s.entries, 1);
+        let room = (256 << 20) - s.bytes;
+        let shards = cache.inner.values.capacity();
+        assert!(shards <= room && shards + 16 > room, "{shards} of {room}");
+        // past the segment: decoded again, never held
+        let big = saturating_usize(most / 3).isqrt() as u32 + 64;
+        let k2 = key(1, 2);
+        for _ in 0..2 {
+            get_or_decode(&cache, k2, || Ok(rgb(big, big, 0))).unwrap();
+        }
+        assert!(cache.get(&k2).is_none());
+        cache.clear();
+        assert!(cache.get(&k).is_none());
+        assert_eq!(cache.inner.values.capacity(), 256 << 20);
+        assert_eq!(cache.stats().bytes, 0);
+    }
+
+    #[test]
+    fn failed_and_mis_sized_decodes_are_not_cached() {
+        let cache = ChunkCache::new(16 << 20);
+        let k = key(1, 9);
+        let calls = AtomicUsize::new(0);
+        for _ in 0..3 {
+            let e = get_or_decode(&cache, k, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(corrupt(CorruptKind::Other, "bad tile"))
+            })
+            .err()
+            .unwrap();
+            assert!(e.to_string().contains("bad tile"), "{e}");
+        }
+        let short = Chunk::U8 {
+            size: Size { w: 2, h: 2 },
+            layout: SampleLayout::RGB8,
+            data: PoolBuf::detached(vec![0; 11]),
+        };
+        let e = get_or_decode(&cache, k, || Ok(short)).err().unwrap();
+        assert!(
+            e.to_string()
+                .contains("2x2 chunk has 11 samples of pixels, not 12"),
+            "{e}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(cache.get(&k).is_none());
+        let c = get_or_decode(&cache, k, || Ok(rgb(1, 1, 4))).unwrap();
+        assert_eq!(first(&c), 4);
+        let again = get_or_decode(&cache, k, || panic!("decoded again")).unwrap();
+        assert!(Arc::ptr_eq(&c, &again));
+        assert!(Arc::ptr_eq(&cache.get(&k).unwrap(), &c));
+        assert!(matches!(cache.claim(k), Claimed::Hit(_)));
+    }
+
+    /// A chunk another read is decoding: a claim does not wait for it (a waiter is handed
+    /// out), and finds it once decoded.
+    #[rstest::rstest]
+    #[timeout(Duration::from_secs(30))]
+    fn a_chunk_being_decoded_is_theirs() {
+        let cache = ChunkCache::new(16 << 20);
+        let k = key(1, 1);
+        let (claimed, release) = (Barrier::new(2), Barrier::new(2));
+        thread::scope(|s| {
+            let h = s.spawn(|| {
+                get_or_decode(&cache, k, || {
+                    claimed.wait();
+                    release.wait();
+                    Ok(rgb(1, 1, 9))
+                })
+                .unwrap()
+            });
+            claimed.wait();
+            let Claimed::Theirs(waiter) = cache.claim(k) else {
+                panic!("claimed by the other read");
+            };
+            release.wait();
+            let c = h.join().unwrap();
+            let Outcome::Ready(got) = block_on(waiter) else {
+                panic!("the other read published");
+            };
+            assert!(Arc::ptr_eq(&c, &got));
+            let Claimed::Hit(hit) = cache.claim(k) else {
+                panic!("cached");
+            };
+            assert!(Arc::ptr_eq(&c, &hit));
+        });
+    }
+
+    /// Concurrent misses on a chunk whose decode fails: every caller gets the error, the
+    /// decodes never overlap (one claim at a time), and none is skipped (no error cached).
+    #[rstest::rstest]
+    #[timeout(Duration::from_secs(60))]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 (through quick_cache) passes a reference to syscall(SYS_futex): rejected by Miri"
+    )]
+    fn concurrent_failing_decodes_run_one_at_a_time() {
+        let cache = ChunkCache::new(16 << 20);
+        let k = key(1, 2);
+        let (running, most, calls) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        let start = Barrier::new(8);
+        thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    start.wait();
+                    let e = get_or_decode(&cache, k, || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let n = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(n, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(10));
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        Err(corrupt(CorruptKind::Other, "always bad"))
+                    })
+                    .err()
+                    .unwrap();
+                    assert!(e.to_string().contains("always bad"), "{e}");
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+        assert!(cache.get(&k).is_none());
+        assert_eq!(cache.claimed(), 0);
+    }
+
+    /// A waker counting its wakes.
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Every waiter of a claim learns how it ended: the chunk, the error (the same one for
+    /// all, not kept), or that its holder gave up; and each is woken once.
+    #[test]
+    fn waiters_learn_the_outcome() {
+        let cache = ChunkCache::new(16 << 20);
+        let wakes = Arc::new(Count::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        for (n, how) in ["ready", "failed", "abandoned"].into_iter().enumerate() {
+            let k = key(2, n as u64);
+            let Claimed::Mine(claim) = cache.claim(k) else {
+                panic!("the first claim");
+            };
+            let waiters: Vec<Waiter> = (0..3)
+                .map(|_| match cache.claim(k) {
+                    Claimed::Theirs(w) => w,
+                    _ => panic!("a waiter"),
+                })
+                .collect();
+            let mut waiters: Vec<_> = waiters.into_iter().map(Box::pin).collect();
+            for w in &mut waiters {
+                // polled twice: one waker kept
+                assert!(w.as_mut().poll(&mut cx).is_pending());
+                assert!(w.as_mut().poll(&mut cx).is_pending());
+            }
+            assert_eq!(lock(&claim.slot.state).wakers.len(), 3);
+            let before = wakes.0.load(Ordering::Relaxed);
+            match how {
+                "ready" => drop(claim.publish(Ok(rgb(1, 1, 8)))),
+                "failed" => drop(claim.publish(Err(corrupt(CorruptKind::Other, "bad")))),
+                _ => drop(claim),
+            }
+            assert_eq!(wakes.0.load(Ordering::Relaxed) - before, 3);
+            let mut errors = Vec::new();
+            for w in &mut waiters {
+                match (w.as_mut().poll(&mut cx), how) {
+                    (Poll::Ready(Outcome::Ready(c)), "ready") => assert_eq!(first(&c), 8),
+                    (Poll::Ready(Outcome::Failed(e)), "failed") => errors.push(e),
+                    (Poll::Ready(Outcome::Abandoned), "abandoned") => {}
+                    _ => panic!("{how}"),
+                }
+            }
+            assert!(errors.windows(2).all(|e| Arc::ptr_eq(&e[0], &e[1])));
+            assert_eq!(cache.claimed(), 0);
+            // a failed or abandoned chunk is claimed anew; a published one hits
+            match (cache.claim(k), how) {
+                (Claimed::Hit(_), "ready") | (Claimed::Mine(_), "failed" | "abandoned") => {}
+                _ => panic!("{how}"),
+            }
+        }
+    }
+
+    /// A waiter that arrives after the outcome was set still learns it.
+    #[test]
+    fn a_late_poll_sees_the_outcome() {
+        let cache = ChunkCache::new(0);
+        let k = key(3, 1);
+        let Claimed::Mine(claim) = cache.claim(k) else {
+            panic!("the first claim");
+        };
+        let Claimed::Theirs(waiter) = cache.claim(k) else {
+            panic!("a waiter");
+        };
+        drop(claim.publish(Ok(rgb(1, 1, 2))));
+        let mut waiter = pin!(waiter);
+        let mut cx = Context::from_waker(Waker::noop());
+        // not kept (no budget), and the waiter has it all the same
+        match waiter.as_mut().poll(&mut cx) {
+            Poll::Ready(Outcome::Ready(c)) => assert_eq!(first(&c), 2),
+            _ => panic!("ready"),
+        }
+    }
+
+    /// The bytes held stay within the budget, plus one entry at most, under a random workload
+    /// of mixed sizes with chunks for the large segment and chunks too large for it.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 (through quick_cache) passes a reference to syscall(SYS_futex): rejected by Miri"
+    )]
+    fn cache_budget_holds() {
+        let budget = 64 << 20;
+        let cache = ChunkCache::new(budget);
+        let (max, most) = cache.inner.large_limits();
+        let mut rng = Rng::new(7);
+        let mut largest = 0u64;
+        for i in 0..4000u64 {
+            let side = match rng.below(100) {
+                0 => saturating_usize(most / 3).isqrt() as u32 + 8,
+                1..=4 => saturating_usize(max / 3).isqrt() as u32 + 8,
+                5..=30 => 1024,
+                _ => 1 + rng.below(512) as u32,
+            };
+            let k = key(9, rng.below(600));
+            let c = get_or_decode(&cache, k, || Ok(rgb(side, side, i as u8))).unwrap();
+            largest = largest.max(wide(c.bytes()));
+            let s = cache.stats();
+            assert!(
+                s.bytes <= s.budget + largest,
+                "{} bytes of {} at step {i}",
+                s.bytes,
+                s.budget
+            );
+        }
+        let s = cache.stats();
+        assert!(s.bytes <= budget, "{} at rest", s.bytes);
+        assert!(s.entries > 4 && s.hits > 0 && s.misses > 0, "{s:?}");
+        // a smaller budget drops what is past it, at once
+        cache.resize(8 << 20);
+        let s = cache.stats();
+        assert!(s.bytes <= 8 << 20 && s.budget == 8 << 20, "{s:?}");
+        cache.resize(0);
+        assert_eq!(cache.stats().bytes, 0);
+    }
+
+    /// A chunk whose samples are exactly `weight` bytes in the cache, overhead included.
+    fn weighing(weight: usize) -> Chunk {
+        let samples = weight.saturating_sub(64) / 2;
+        Chunk::Coeffs(vec![0i16; samples].into_boxed_slice())
+    }
+
+    /// Two publishes that both passed the old large-segment cap, then a `resize`, must not
+    /// leave both chunks in the new budget. The check and the lock are split on one thread:
+    /// the same order as the race, without needing the two publishes to overlap in time.
+    #[test]
+    fn resize_between_cap_check_and_lock_is_honoured() {
+        let cache = ChunkCache::new(256 << 20);
+        let (max, most) = cache.inner.large_limits();
+        let weight = 30 << 20;
+        assert!(
+            wide(weight) > max && wide(weight) <= most,
+            "the chunk must take the large path under the old cap: max {max}, cap {most}"
+        );
+        let chunk = Arc::new(weighing(weight));
+        assert_eq!(chunk.bytes(), weight);
+        let a = cache
+            .inner
+            .begin_large_keep(key(1, 1), &chunk)
+            .expect("passes the old cap");
+        let b = cache
+            .inner
+            .begin_large_keep(key(1, 2), &chunk)
+            .expect("passes the old cap");
+        cache.resize(8 << 20);
+        cache.inner.finish_large_keep(a);
+        cache.inner.finish_large_keep(b);
+        let s = cache.stats();
+        let one = wide(weight);
+        assert!(
+            s.bytes <= s.budget + one,
+            "{} bytes in a budget of {}, one entry is {one}",
+            s.bytes,
+            s.budget
+        );
+        assert_eq!(s.budget, 8 << 20);
+    }
+
+    /// Two caches share nothing.
+    #[test]
+    fn two_caches_share_nothing() {
+        let (a, b) = (ChunkCache::new(1 << 20), ChunkCache::new(1 << 20));
+        let k = key(1, 1);
+        get_or_decode(&a, k, || Ok(rgb(1, 1, 1))).unwrap();
+        assert!(b.get(&k).is_none());
+        assert!(matches!(b.claim(k), Claimed::Mine(_)));
+        a.count_uncached_region();
+        assert_eq!(
+            (a.stats().uncached_regions, b.stats().uncached_regions),
+            (1, 0)
+        );
+        assert_eq!((a.stats().entries, b.stats().entries), (1, 0));
+    }
+
+    /// A read that missed, then lost the race to a publish before it took the claim table's
+    /// lock, finds the chunk under the lock: it gets a hit, not a second claim and a second
+    /// decode. The slow path is called directly, in the order of that race.
+    #[test]
+    fn a_publish_between_the_look_and_the_lock_is_a_hit() {
+        for weight in [64, 30 << 20] {
+            let cache = ChunkCache::new(256 << 20);
+            let k = key(1, 1);
+            let Claimed::Mine(claim) = cache.claim(k) else {
+                panic!("a cold chunk is the reader's to produce");
+            };
+            claim.publish(Ok(weighing(weight))).unwrap();
+            assert!(
+                cache.get(&k).is_some(),
+                "the chunk of {weight} bytes is kept"
+            );
+            let misses = cache.stats().misses;
+            assert!(
+                matches!(cache.claim_missed(k), Claimed::Hit(_)),
+                "a chunk of {weight} bytes published before the lock was claimed again"
+            );
+            assert_eq!(cache.stats().misses, misses, "no second miss");
+            assert_eq!(cache.claimed(), 0, "no claim is left in the table");
+        }
+    }
+
+    /// A publish that panics while it keeps the chunk (a weigher, the
+    /// cache's insert) still resolves the claim: its waiter learns it was abandoned and the next
+    /// claim of the key is the caller's, not a wait on a slot nobody resolves.
+    #[test]
+    fn a_publish_that_panics_in_keep_resolves_its_claim() {
+        let cache = ChunkCache::new(16 << 20);
+        let k = key(3, 0);
+        let Claimed::Mine(claim) = cache.claim(k) else {
+            panic!("the first claim");
+        };
+        let Claimed::Theirs(waiter) = cache.claim(k) else {
+            panic!("a waiter");
+        };
+        let mut waiter = Box::pin(waiter);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(waiter.as_mut().poll(&mut cx).is_pending());
+        cache.inner.keep_panics.store(true, Ordering::Relaxed);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            claim.publish(Ok(rgb(1, 1, 8)))
+        }));
+        cache.inner.keep_panics.store(false, Ordering::Relaxed);
+        assert!(caught.is_err(), "keep panicked");
+        let Poll::Ready(outcome) = waiter.as_mut().poll(&mut cx) else {
+            panic!("the waiter still waits");
+        };
+        assert!(matches!(outcome, Outcome::Abandoned));
+        assert!(matches!(cache.claim(k), Claimed::Mine(_)), "claimed anew");
+    }
+
+    /// "Claims resolve", at the claim itself: threads claim a few keys over and over
+    /// and end each claim every way there is (published, failed, dropped, dropped by a panic
+    /// that unwinds its holder), while others wait, drop their waiter unpolled, or drop it after
+    /// one poll. Every wait ends, with no deadline in the wait; the test's own deadline turns a
+    /// claim nobody resolves into a failure. Then no claim is left and no waiter is counted.
+    #[test]
+    fn every_claim_resolves_under_random_endings() {
+        let cache = Arc::new(ChunkCache::new(1 << 20));
+        let threads = 8;
+        let (tx, rx) = std::sync::mpsc::channel();
+        for t in 0..threads {
+            let (cache, tx) = (Arc::clone(&cache), tx.clone());
+            thread::spawn(move || {
+                let mut rng = Rng::new(31 + t);
+                for _ in 0..1000 {
+                    let k = key(1, rng.below(4));
+                    match cache.claim(k) {
+                        Claimed::Hit(_) => {
+                            if rng.below(8) == 0 {
+                                cache.clear();
+                            }
+                        }
+                        Claimed::Mine(claim) => {
+                            for _ in 0..rng.below(3) {
+                                thread::yield_now();
+                            }
+                            match rng.below(4) {
+                                0 => drop(claim.publish(Ok(rgb(1, 1, 1)))),
+                                1 => drop(claim.publish(Err(corrupt(CorruptKind::Other, "x")))),
+                                2 => drop(claim),
+                                _ => {
+                                    let caught = std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(move || {
+                                            let _held = claim;
+                                            panic!("a holder panicked");
+                                        }),
+                                    );
+                                    assert!(caught.is_err());
+                                }
+                            }
+                        }
+                        Claimed::Theirs(waiter) => match rng.below(3) {
+                            0 => drop(waiter),
+                            1 => {
+                                let mut waiter = pin!(waiter);
+                                let mut cx = Context::from_waker(Waker::noop());
+                                let _ = waiter.as_mut().poll(&mut cx);
+                            }
+                            _ => {
+                                let _ = block_on(waiter);
+                            }
+                        },
+                    }
+                }
+                tx.send(()).ok();
+            });
+        }
+        drop(tx);
+        for _ in 0..threads {
+            rx.recv_timeout(Duration::from_secs(60))
+                .expect("a waiter waited on a claim nobody resolved");
+        }
+        assert_eq!(cache.claimed(), 0, "a claim stayed open");
+    }
+}

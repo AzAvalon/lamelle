@@ -1,0 +1,1132 @@
+//! "Claims resolve": a claim ends when it is published, when it fails, and when it is
+//! dropped, whatever ends the read that holds it: a panic, a `Pool` read dropped half way, a
+//! producer whose waiters all left, a nested read. There is no wait deadline, so a `Caller` read
+//! waiting on a claim nobody resolves would wait forever. Each test waits for its readers with a
+//! deadline of its own: a claim left open fails the test instead of hanging it.
+//!
+//! Also here: the pool runs the oldest read's jobs first, which holds only while each read
+//! passes its number to `submit_for` (7.5).
+
+use std::{
+    collections::{BTreeSet, HashSet},
+    future::poll_fn,
+    ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::pin,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    task::{Context, Poll, Waker},
+    thread,
+    time::{Duration, Instant},
+};
+
+use bytes::Bytes;
+
+use super::{
+    ReadJob,
+    checks::{Fixed, Pattern, Queue, Window, grid_slide, pixel, state},
+    pool::DecodeJob,
+    read,
+    read::{Mode, SlideState},
+};
+use crate::core::{
+    chunk::{Chunk, ChunkKey, ChunkKind, SlideId},
+    error::{ChunkAt, CodecName, Result},
+    geom::{Extent, Rect, Size},
+    io::{Access, Blob, BoxFut, Version},
+    limits::Limits,
+    owner::{Core, CoreParts},
+    pixel::{PixelFormat, SampleLayout},
+    plan::{PlanError, Tables},
+    source::{
+        BlobId, CacheClass, Codec, DecodeCx, DecodeReq, Decoders, DerivedKey, FrameInfo, Input,
+        Layout, LevelSource, Loc, Missing, RawLayout, Synthesize,
+    },
+    task::{Spawn, block_on},
+    test_rng::Rng,
+    tuning::Tuning,
+};
+
+/// How long a test waits for a read that must end.
+const DEADLINE: Duration = Duration::from_secs(20);
+
+/// Runs each spawned future on a thread of its own, detached.
+struct Threads;
+
+impl Spawn for Threads {
+    fn spawn(&self, fut: BoxFut<'static, ()>) {
+        thread::spawn(move || block_on(fut));
+    }
+
+    fn spawn_blocking(&self, fut: BoxFut<'static, ()>) {
+        self.spawn(fut);
+    }
+}
+
+/// A blob that never answers `try_get`, so every chunk is fetched with `get`. A fetch of a
+/// gated offset waits until that offset is opened. Once its wait is over, a fetch panics while
+/// `panics` is above zero, or every `chaos`-th fetch panics when `chaos` is set.
+pub(super) struct Ctl {
+    len: u64,
+    gated: Mutex<HashSet<u64>>,
+    wakers: Mutex<Vec<Waker>>,
+    entered: AtomicUsize,
+    panics: AtomicUsize,
+    chaos: AtomicUsize,
+    gets: AtomicUsize,
+}
+
+impl Ctl {
+    pub(super) fn new(len: u64) -> Arc<Ctl> {
+        Arc::new(Ctl {
+            len,
+            gated: Mutex::new(HashSet::new()),
+            wakers: Mutex::new(Vec::new()),
+            entered: AtomicUsize::new(0),
+            panics: AtomicUsize::new(0),
+            chaos: AtomicUsize::new(0),
+            gets: AtomicUsize::new(0),
+        })
+    }
+
+    pub(super) fn gate(&self, at: u64) {
+        self.gated.lock().unwrap().insert(at);
+    }
+
+    pub(super) fn open(&self, at: u64) {
+        self.gated.lock().unwrap().remove(&at);
+        for w in self.wakers.lock().unwrap().drain(..) {
+            w.wake();
+        }
+    }
+
+    pub(super) fn wait_entered(&self, n: usize) {
+        until(
+            || self.entered.load(Ordering::SeqCst) >= n,
+            "no fetch started",
+        );
+    }
+}
+
+impl Blob for Ctl {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn version(&self) -> Option<Version> {
+        None
+    }
+
+    fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
+        None
+    }
+
+    fn get<'a>(&'a self, ranges: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            poll_fn(|cx| {
+                let gated = self.gated.lock().unwrap();
+                if ranges.iter().any(|r| gated.contains(&r.start)) {
+                    self.wakers.lock().unwrap().push(cx.waker().clone());
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            let n = self.gets.fetch_add(1, Ordering::SeqCst);
+            let chaos = self.chaos.load(Ordering::SeqCst);
+            let armed = self
+                .panics
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |p| p.checked_sub(1))
+                .is_ok();
+            if armed || (chaos > 0 && n.is_multiple_of(chaos)) {
+                panic!("a fetch panicked");
+            }
+            Ok(ranges
+                .iter()
+                .map(|r| Bytes::from(vec![7u8; (r.end - r.start) as usize]))
+                .collect())
+        })
+    }
+}
+
+/// `Pattern`'s pixels, with chosen decodes that panic once, every `chaos`-th decode panicking
+/// or failing, chunks whose decode blocks until released, and the order of decodes.
+pub(super) struct Dec {
+    pattern: Pattern,
+    pub(super) panic_once: Mutex<BTreeSet<u64>>,
+    pub(super) order: Mutex<Vec<u64>>,
+    block: BTreeSet<u64>,
+    released: Mutex<BTreeSet<u64>>,
+    cv: Condvar,
+    chaos: AtomicUsize,
+    n: AtomicUsize,
+    heavy: u64,
+}
+
+impl Dec {
+    pub(super) fn new() -> Arc<Dec> {
+        Dec::with(BTreeSet::new(), u64::MAX)
+    }
+
+    /// Decodes of the chunks in `block` wait for [`Dec::release`]; chunks of `heavy` pixels
+    /// or more are worth a pool hand-off.
+    pub(super) fn with(block: BTreeSet<u64>, heavy: u64) -> Arc<Dec> {
+        Arc::new(Dec {
+            pattern: Pattern {
+                calls: AtomicUsize::new(0),
+            },
+            panic_once: Mutex::new(BTreeSet::new()),
+            order: Mutex::new(Vec::new()),
+            block,
+            released: Mutex::new(BTreeSet::new()),
+            cv: Condvar::new(),
+            chaos: AtomicUsize::new(0),
+            n: AtomicUsize::new(0),
+            heavy,
+        })
+    }
+
+    pub(super) fn release(&self, index: u64) {
+        self.released.lock().unwrap().insert(index);
+        self.cv.notify_all();
+    }
+
+    pub(super) fn decoded(&self) -> Vec<u64> {
+        self.order.lock().unwrap().clone()
+    }
+}
+
+impl Decoders for Dec {
+    fn probe(&self, c: &Codec, p: &[Bytes]) -> Result<FrameInfo> {
+        self.pattern.probe(c, p)
+    }
+
+    fn decode(&self, c: &Codec, p: &[Bytes], req: &DecodeReq, cx: &DecodeCx<'_>) -> Result<Chunk> {
+        let index = req.at.index;
+        self.order.lock().unwrap().push(index);
+        if self.block.contains(&index) {
+            let mut released = self.released.lock().unwrap();
+            while !released.contains(&index) {
+                released = self.cv.wait(released).unwrap();
+            }
+        }
+        if self.panic_once.lock().unwrap().remove(&index) {
+            panic!("a decode panicked");
+        }
+        let chaos = self.chaos.load(Ordering::SeqCst);
+        if chaos > 0 {
+            match self.n.fetch_add(1, Ordering::SeqCst) % chaos {
+                0 => panic!("a decode panicked"),
+                1 => {
+                    return Err(crate::core::error::corrupt(
+                        crate::core::error::CorruptKind::Inconsistent,
+                        "a decode failed",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        self.pattern.decode(c, p, req, cx)
+    }
+
+    fn can_reduce(&self, c: &Codec, s: u8) -> bool {
+        self.pattern.can_reduce(c, s)
+    }
+
+    fn heavy_pixels(&self, _: &Codec) -> u64 {
+        self.heavy
+    }
+
+    fn name(&self, _: &Codec) -> CodecName {
+        CodecName::Raw
+    }
+}
+
+/// Level 1: one piece per 4 x 4 cell of level 0, made by a nested read of that cell. Its
+/// compose panics once for the cells in `panic_once`; its `inputs` panics while
+/// `inputs_panics` is above zero, after `inputs_gate` is opened.
+pub(super) struct Nest {
+    panic_once: Mutex<BTreeSet<u64>>,
+    inputs_panics: AtomicUsize,
+    inputs_gate: Mutex<bool>,
+    inputs_cv: Condvar,
+    inputs_entered: AtomicUsize,
+    chaos: AtomicUsize,
+    n: AtomicUsize,
+}
+
+impl Nest {
+    fn new() -> Arc<Nest> {
+        Arc::new(Nest {
+            panic_once: Mutex::new(BTreeSet::new()),
+            inputs_panics: AtomicUsize::new(0),
+            inputs_gate: Mutex::new(true),
+            inputs_cv: Condvar::new(),
+            inputs_entered: AtomicUsize::new(0),
+            chaos: AtomicUsize::new(0),
+            n: AtomicUsize::new(0),
+        })
+    }
+
+    fn cell(piece: Rect) -> u64 {
+        u64::try_from(piece.x / 4).unwrap()
+    }
+
+    fn open_inputs(&self) {
+        *self.inputs_gate.lock().unwrap() = true;
+        self.inputs_cv.notify_all();
+    }
+}
+
+impl Synthesize for Nest {
+    fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+        let x1 = rect.x + i64::from(rect.w);
+        let mut x = rect.x.div_euclid(4) * 4;
+        while x < x1 {
+            if x >= 0 && rect.y < 4 && rect.y + i64::from(rect.h) > 0 {
+                out.push(Rect::new(x, 0, 4, 4));
+            }
+            x += 4;
+        }
+    }
+
+    fn key(&self, piece: Rect) -> DerivedKey {
+        DerivedKey::Chunk(Nest::cell(piece))
+    }
+
+    fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
+        self.inputs_entered.fetch_add(1, Ordering::SeqCst);
+        if self
+            .inputs_panics
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            let mut open = self.inputs_gate.lock().unwrap();
+            while !*open {
+                open = self.inputs_cv.wait(open).unwrap();
+            }
+            panic!("inputs panicked");
+        }
+        Ok(vec![Input::Read {
+            level: 0,
+            rect: piece,
+            alpha: false,
+            reduce: 0,
+            fallback: false,
+        }])
+    }
+
+    fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+        if self.panic_once.lock().unwrap().remove(&Nest::cell(piece)) {
+            panic!("a compose panicked");
+        }
+        let chaos = self.chaos.load(Ordering::SeqCst);
+        if chaos > 0 && self.n.fetch_add(1, Ordering::SeqCst).is_multiple_of(chaos) {
+            panic!("a compose panicked");
+        }
+        let Some(Chunk::U8 { data, .. }) = got.first().map(Arc::as_ref) else {
+            panic!("a nested read gives pixels");
+        };
+        Ok(Chunk::U8 {
+            size: piece.size(),
+            layout: SampleLayout::RGB8,
+            data: cx.bufs.pixels_from(data),
+        })
+    }
+}
+
+/// A slide of `cols` x 1 chunks of 4 x 4 pixels over `blob`; with `nest`, a level 1 of the
+/// same size made by it.
+pub(super) fn slide(cols: u32, blob: Arc<Ctl>, nest: Option<Arc<Nest>>) -> Arc<SlideState> {
+    let (mut desc, _) = grid_slide(cols, 1, 4);
+    desc.blobs = vec![blob];
+    if let Some(nest) = nest {
+        desc.images[0].levels.push(LevelSource {
+            extent: Extent {
+                w: u64::from(cols) * 4,
+                h: 4,
+            },
+            downsample: 1.0,
+            tile_hint: Size { w: 4, h: 4 },
+            layout: Layout::Derived(nest),
+            codecs: smallvec::smallvec![Codec::Raw(RawLayout::Bgr { wide: false })],
+            missing: Missing::Background,
+            access: Access::Tiles,
+            regions: None,
+        });
+    }
+    state(desc)
+}
+
+pub(super) fn core(dec: Arc<dyn Decoders>, spawner: Arc<dyn Spawn>, threads: usize) -> Core {
+    Core::new(CoreParts {
+        limits: Limits::default(),
+        chunk_cache: 32 << 20,
+        metadata_cache: 1 << 20,
+        derived_cache: 1 << 20,
+        threads,
+        decoders: dec,
+        spawner,
+        tuning: Tuning::default(),
+    })
+    .unwrap()
+}
+
+fn job(slide: &Arc<SlideState>, level: u16, rect: Rect) -> ReadJob<'_> {
+    ReadJob {
+        slide,
+        image: 0,
+        level,
+        rect,
+        reduce: 0,
+        cache: true,
+    }
+}
+
+fn pixels(index: u64) -> ChunkKey {
+    ChunkKey {
+        slide: SlideId(1),
+        image: 0,
+        level: 0,
+        kind: ChunkKind::Pixels { reduce: 0 },
+        index,
+    }
+}
+
+fn piece(cell: u64) -> ChunkKey {
+    ChunkKey {
+        slide: SlideId(1),
+        image: 0,
+        level: 1,
+        kind: ChunkKind::Derived { variant: 0 },
+        index: cell,
+    }
+}
+
+type Answer = mpsc::Receiver<thread::Result<Result<Vec<u8>>>>;
+
+/// Reads `rect` of `level` on a thread of its own; the answer, or the panic, comes on the
+/// channel.
+pub(super) fn read_on_thread(
+    core: &Core,
+    slide: &Arc<SlideState>,
+    level: u16,
+    rect: Rect,
+    mode: Mode,
+) -> Answer {
+    let (tx, rx) = mpsc::channel();
+    let (core, slide) = (core.clone(), Arc::clone(slide));
+    thread::spawn(move || {
+        let got = catch_unwind(AssertUnwindSafe(|| {
+            let mut window = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+            block_on(read(&core, job(&slide, level, rect), &mut window, mode)).map(|()| window.buf)
+        }));
+        tx.send(got).ok();
+    });
+    rx
+}
+
+pub(super) fn until(done: impl Fn() -> bool, what: &str) {
+    let end = Instant::now() + DEADLINE;
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Waits until some read waits on the open claim of `key`.
+fn wait_listener(core: &Core, class: CacheClass, key: &ChunkKey) {
+    until(
+        || core.cache(class).listeners(key) > 0,
+        "nobody waits on the claim",
+    );
+}
+
+fn is_tile(buf: &[u8], index: u64) -> bool {
+    (0..4u32).all(|y| {
+        (0..4u32).all(|x| {
+            let at = ((y * 4 + x) * 3) as usize;
+            buf[at..at + 3] == pixel(index, x, y)
+        })
+    })
+}
+
+/// The read's result; a panic of the read is `None`.
+fn ended(rx: &Answer) -> Option<Result<Vec<u8>>> {
+    rx.recv_timeout(DEADLINE)
+        .expect("a read waited on a claim nobody resolved")
+        .ok()
+}
+
+fn no_claims(core: &Core) {
+    until(
+        || {
+            core.cache(CacheClass::Chunks).claimed() == 0
+                && core.cache(CacheClass::Derived).claimed() == 0
+        },
+        "a claim stayed open",
+    );
+}
+
+/// A decode that panics is caught where it ran and published as an error: the `Caller` read
+/// waiting on the chunk learns of it, claims the chunk again and decodes it. The owner's read
+/// fails. The owner decodes on its own thread (`Caller`) or on a pool thread (`Pool`).
+#[test]
+fn a_panicking_decode_fails_its_claim_for_every_waiter() {
+    for owner_mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+        let blob = Ctl::new(16);
+        blob.gate(0);
+        let dec = Dec::new();
+        dec.panic_once.lock().unwrap().insert(0);
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let s = slide(1, Arc::clone(&blob), None);
+        let owner = read_on_thread(&core, &s, 0, Rect::new(0, 0, 4, 4), owner_mode);
+        blob.wait_entered(1);
+        let waiter = read_on_thread(&core, &s, 0, Rect::new(0, 0, 4, 4), Mode::Caller);
+        wait_listener(&core, CacheClass::Chunks, &pixels(0));
+        blob.open(0);
+        let owned = ended(&owner).expect("the read caught the panic");
+        assert!(owned.is_err(), "{owner_mode:?}: the panic failed the read");
+        let got = ended(&waiter)
+            .expect("no panic")
+            .expect("the waiter decoded it");
+        assert!(is_tile(&got, 0), "{owner_mode:?}");
+        assert_eq!(dec.decoded(), vec![0, 0], "{owner_mode:?}");
+        no_claims(&core);
+    }
+}
+
+/// A panic that unwinds a read while it holds claims (here, in its fetch) drops them on the
+/// way: the `Caller` read waiting on one of them takes it over. The owner reads on its own
+/// thread (`Caller`) or through a producer task (`Pool`), whose thread the panic ends.
+#[test]
+fn a_read_unwound_by_a_panic_abandons_its_claims() {
+    for owner_mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+        let blob = Ctl::new(16);
+        blob.gate(0);
+        blob.panics.store(1, Ordering::SeqCst);
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let s = slide(2, Arc::clone(&blob), None);
+        // the owner claims chunks 0 and 1 and fetches both in one batch, held at the gate
+        let owner = read_on_thread(&core, &s, 0, Rect::new(0, 0, 8, 4), owner_mode);
+        blob.wait_entered(1);
+        let waiter = read_on_thread(&core, &s, 0, Rect::new(4, 0, 4, 4), Mode::Caller);
+        wait_listener(&core, CacheClass::Chunks, &pixels(1));
+        // the owner's fetch resumes and panics
+        blob.open(0);
+        match (owner_mode, ended(&owner)) {
+            // a `Lane` or `Here` read runs where it is polled, here the owner's thread, as a
+            // `Caller` read
+            (Mode::Caller | Mode::Lane | Mode::Here, None) => {}
+            (Mode::Pool, Some(Err(_))) => {}
+            (mode, other) => panic!("{mode:?}: the owner ended with {other:?}"),
+        }
+        let got = ended(&waiter)
+            .expect("no panic")
+            .expect("the waiter took over");
+        assert!(is_tile(&got, 1), "{owner_mode:?}");
+        no_claims(&core);
+    }
+}
+
+/// A panic in a compose job is published as the piece's error; the waiter composes it again.
+/// A panic in `Synthesize::inputs` unwinds the owner while it holds the piece's claim; the
+/// waiter takes the piece over.
+#[test]
+fn a_panicking_synthesis_resolves_the_piece_claim() {
+    for in_inputs in [false, true] {
+        let blob = Ctl::new(16);
+        let nest = Nest::new();
+        if in_inputs {
+            *nest.inputs_gate.lock().unwrap() = false;
+            nest.inputs_panics.store(1, Ordering::SeqCst);
+        } else {
+            blob.gate(0);
+            nest.panic_once.lock().unwrap().insert(0);
+        }
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let s = slide(1, Arc::clone(&blob), Some(Arc::clone(&nest)));
+        let owner = read_on_thread(&core, &s, 1, Rect::new(0, 0, 4, 4), Mode::Caller);
+        if in_inputs {
+            until(
+                || nest.inputs_entered.load(Ordering::SeqCst) > 0,
+                "inputs not asked",
+            );
+        } else {
+            blob.wait_entered(1);
+        }
+        let waiter = read_on_thread(&core, &s, 1, Rect::new(0, 0, 4, 4), Mode::Caller);
+        wait_listener(&core, CacheClass::Chunks, &piece(0));
+        if in_inputs {
+            nest.open_inputs();
+            assert!(ended(&owner).is_none(), "the owner was unwound");
+        } else {
+            blob.open(0);
+            assert!(
+                ended(&owner).is_some_and(|r| r.is_err()),
+                "the compose's panic failed the owner's read"
+            );
+        }
+        let got = ended(&waiter)
+            .expect("no panic")
+            .expect("the waiter made it");
+        assert!(is_tile(&got, 0), "inputs {in_inputs}");
+        no_claims(&core);
+    }
+}
+
+/// A `Pool` read dropped half way, its producer dropped with it mid-fetch (a runtime that
+/// shuts down drops its tasks): every claim the producer held is abandoned, and the `Caller`
+/// read waiting on one takes it over.
+#[test]
+fn a_pool_read_dropped_half_way_resolves_its_claims() {
+    let blob = Ctl::new(16);
+    blob.gate(0);
+    let queue = Queue::new();
+    let core = core(Dec::new(), queue.clone(), 2);
+    let s = slide(2, Arc::clone(&blob), None);
+    let mut window = Window::new(PixelFormat::Rgb8, 8, 4);
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut reading = pin!(read(
+            &core,
+            job(&s, 0, Rect::new(0, 0, 8, 4)),
+            &mut window,
+            Mode::Pool
+        ));
+        assert!(reading.as_mut().poll(&mut cx).is_pending());
+        let mut producer = queue.take();
+        assert!(
+            producer.as_mut().poll(&mut cx).is_pending(),
+            "held at the gate"
+        );
+        assert_eq!(core.cache(CacheClass::Chunks).claimed(), 2);
+        let waiter = read_on_thread(&core, &s, 0, Rect::new(4, 0, 4, 4), Mode::Caller);
+        wait_listener(&core, CacheClass::Chunks, &pixels(1));
+        drop(producer);
+        let got = ended(&waiter)
+            .expect("no panic")
+            .expect("the waiter took over");
+        assert!(is_tile(&got, 1));
+        // the read learns that its producer is gone
+        match reading.as_mut().poll(&mut cx) {
+            Poll::Ready(Err(_)) => {}
+            other => panic!("the read without a producer: {other:?}"),
+        }
+    }
+    blob.open(0);
+    no_claims(&core);
+}
+
+/// A producer whose read was dropped keeps only the chunks someone still waits on: it ends,
+/// and leaves no claim open, whether a `Caller` read waits on one of its chunks or nobody does.
+#[test]
+fn a_producer_whose_waiters_left_resolves_its_claims() {
+    for with_waiter in [false, true] {
+        let blob = Ctl::new(16);
+        blob.gate(0);
+        let queue = Queue::new();
+        let core = core(Dec::new(), queue.clone(), 2);
+        let s = slide(2, Arc::clone(&blob), None);
+        let mut window = Window::new(PixelFormat::Rgb8, 8, 4);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut producer = {
+            let mut reading = pin!(read(
+                &core,
+                job(&s, 0, Rect::new(0, 0, 8, 4)),
+                &mut window,
+                Mode::Pool
+            ));
+            assert!(reading.as_mut().poll(&mut cx).is_pending());
+            let mut producer = queue.take();
+            assert!(producer.as_mut().poll(&mut cx).is_pending());
+            producer
+            // the read and its waiters are dropped here
+        };
+        let waiter =
+            with_waiter.then(|| read_on_thread(&core, &s, 0, Rect::new(4, 0, 4, 4), Mode::Caller));
+        if with_waiter {
+            wait_listener(&core, CacheClass::Chunks, &pixels(1));
+        }
+        blob.open(0);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            block_on(producer.as_mut());
+            tx.send(()).ok();
+        });
+        rx.recv_timeout(DEADLINE).expect("the producer ended");
+        if let Some(waiter) = waiter {
+            let got = ended(&waiter)
+                .expect("no panic")
+                .expect("the waiter's chunk");
+            assert!(is_tile(&got, 1));
+        }
+        no_claims(&core);
+    }
+}
+
+/// A nested read inside a `Pool` read: the piece of level 1 and the chunk of level 0 its nested
+/// read claimed are both abandoned when the producer is dropped mid-fetch. The `Caller` reads
+/// waiting on each take them over.
+#[test]
+fn a_nested_read_of_a_dropped_pool_read_resolves_its_claims() {
+    let blob = Ctl::new(16);
+    blob.gate(0);
+    let queue = Queue::new();
+    let core = core(Dec::new(), queue.clone(), 2);
+    let s = slide(1, Arc::clone(&blob), Some(Nest::new()));
+    let mut window = Window::new(PixelFormat::Rgb8, 4, 4);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut reading = Box::pin(read(
+        &core,
+        job(&s, 1, Rect::new(0, 0, 4, 4)),
+        &mut window,
+        Mode::Pool,
+    ));
+    assert!(reading.as_mut().poll(&mut cx).is_pending());
+    let mut producer = queue.take();
+    assert!(producer.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(
+        core.cache(CacheClass::Chunks).claimed(),
+        2,
+        "piece and chunk"
+    );
+    let on_piece = read_on_thread(&core, &s, 1, Rect::new(0, 0, 4, 4), Mode::Caller);
+    let on_chunk = read_on_thread(&core, &s, 0, Rect::new(0, 0, 4, 4), Mode::Caller);
+    wait_listener(&core, CacheClass::Chunks, &piece(0));
+    wait_listener(&core, CacheClass::Chunks, &pixels(0));
+    drop(producer);
+    drop(reading);
+    blob.open(0);
+    for rx in [on_piece, on_chunk] {
+        let got = ended(&rx).expect("no panic").expect("the waiter took over");
+        assert!(is_tile(&got, 0));
+    }
+    no_claims(&core);
+}
+
+/// Stress: reads of both modes and both levels on several threads while fetches and decodes
+/// panic or fail and `Pool` reads are dropped after one poll. Every read ends (with pixels or
+/// an error), no claim stays open, and once the faults stop every read is right.
+#[test]
+fn claims_resolve_under_panics_failures_and_drops() {
+    let blob = Ctl::new(64);
+    let dec = Dec::new();
+    let nest = Nest::new();
+    blob.chaos.store(9, Ordering::SeqCst);
+    dec.chaos.store(7, Ordering::SeqCst);
+    nest.chaos.store(5, Ordering::SeqCst);
+    let core = core(dec.clone(), Arc::new(Threads), 2);
+    let s = slide(4, Arc::clone(&blob), Some(Arc::clone(&nest)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let threads = 6;
+    let rounds = 170;
+    for t in 0..threads {
+        let (core, s, tx, stop) = (core.clone(), Arc::clone(&s), tx.clone(), Arc::clone(&stop));
+        thread::spawn(move || {
+            let mut rng = Rng::new(17 + t);
+            for _ in 0..rounds {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let level = u16::try_from(rng.below(2)).unwrap();
+                let x = rng.range_i64(-2, 15);
+                let w = 1 + u32::try_from(rng.below(12)).unwrap();
+                let rect = Rect::new(x, rng.range_i64(-1, 1), w, 4);
+                let mode = match rng.below(4) {
+                    0 => Mode::Caller,
+                    1 => Mode::Pool,
+                    2 => Mode::Here,
+                    _ => Mode::Lane,
+                };
+                let mut window = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+                let drop_early = mode != Mode::Caller && rng.below(4) == 0;
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let mut reading = pin!(read(&core, job(&s, level, rect), &mut window, mode));
+                    if drop_early {
+                        let mut cx = Context::from_waker(Waker::noop());
+                        let _ = reading.as_mut().poll(&mut cx);
+                    } else {
+                        let _ = block_on(reading);
+                    }
+                }));
+                if rng.below(16) == 0 {
+                    core.cache(CacheClass::Chunks).clear();
+                }
+            }
+            tx.send(()).ok();
+        });
+    }
+    drop(tx);
+    for _ in 0..threads {
+        if rx.recv_timeout(Duration::from_secs(120)).is_err() {
+            stop.store(true, Ordering::SeqCst);
+            panic!("a read waited on a claim nobody resolved");
+        }
+    }
+    blob.chaos.store(0, Ordering::SeqCst);
+    dec.chaos.store(0, Ordering::SeqCst);
+    nest.chaos.store(0, Ordering::SeqCst);
+    no_claims(&core);
+    core.cache(CacheClass::Chunks).clear();
+    for level in [0, 1] {
+        for mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+            let got = ended(&read_on_thread(
+                &core,
+                &s,
+                level,
+                Rect::new(0, 0, 16, 4),
+                mode,
+            ))
+            .expect("no panic")
+            .expect("no fault left");
+            for i in 0..4u64 {
+                let tile: Vec<u8> = (0..4)
+                    .flat_map(|y| {
+                        let at = (y * 16 + i as usize * 4) * 3;
+                        got[at..at + 12].to_vec()
+                    })
+                    .collect();
+                assert!(is_tile(&tile, i), "level {level} chunk {i} {mode:?}");
+            }
+        }
+    }
+    no_claims(&core);
+}
+
+/// One decode job for chunk `index` of a 4 x 4 grid.
+pub(super) fn decode_job(index: u64) -> DecodeJob {
+    DecodeJob::Stored {
+        codec: Codec::Raw(RawLayout::Bgr { wide: false }),
+        parts: vec![Bytes::from_static(&[7])],
+        req: DecodeReq {
+            reduce: 0,
+            expect: Size { w: 4, h: 4 },
+            at: ChunkAt {
+                image: 0,
+                level: 0,
+                index,
+            },
+        },
+        limits: None,
+    }
+}
+
+/// Oldest read first, end to end. Read A starts, then read B; B's decodes are queued
+/// before A's (A's fetch waits at a gate), while the pool's one thread is busy. Once it is free
+/// it runs A's decode first: A's jobs carry A's read number. A read that queued its jobs
+/// without its number (`submit_for(job, None)`) would see them run after B's. A reads in both
+/// modes: as a `Pool` producer, and as a `Caller` read whose decodes queue on the pool because
+/// more reads run than the pool has threads.
+#[test]
+fn the_oldest_reads_decodes_run_first() {
+    for a_mode in [Mode::Pool, Mode::Caller, Mode::Lane, Mode::Here] {
+        let blob = Ctl::new(64);
+        blob.gate(0);
+        let dec = Dec::with(BTreeSet::from([99]), u64::MAX);
+        let core = core(dec.clone(), Arc::new(Threads), 1);
+        let s = slide(5, Arc::clone(&blob), None);
+        // the pool's one thread is busy until the test releases it
+        let blocker = core.pool().submit(decode_job(99));
+        until(
+            || dec.decoded() == vec![99u64],
+            "the pool thread took the blocker",
+        );
+        let a = read_on_thread(&core, &s, 0, Rect::new(0, 0, 4, 4), a_mode);
+        blob.wait_entered(1);
+        let b = read_on_thread(&core, &s, 0, Rect::new(4, 0, 16, 4), Mode::Pool);
+        until(|| core.pool().queued() == 4, "B queued its four decodes");
+        blob.open(0);
+        until(|| core.pool().queued() == 5, "A queued its decode");
+        dec.release(99);
+        block_on(blocker).unwrap();
+        for rx in [a, b] {
+            ended(&rx).expect("no panic").expect("the read");
+        }
+        assert_eq!(
+            dec.decoded(),
+            vec![99, 0, 1, 2, 3, 4],
+            "{a_mode:?}: A started first, its decode runs first"
+        );
+    }
+}
+
+/// Mutation W05: a `Caller` read that waits on another read's claim takes the chunk that read
+/// publishes: it does not claim the chunk and decode it again. With a cache of 0 bytes nothing
+/// is kept, so the outcome the waiter learns is the only way it gets the chunk.
+#[test]
+fn a_caller_waiter_takes_the_published_chunk() {
+    let blob = Ctl::new(16);
+    let slide = slide(2, Arc::clone(&blob), None);
+    let dec = Dec::with(BTreeSet::from([0]), u64::MAX);
+    let core = Core::new(CoreParts {
+        limits: Limits::default(),
+        chunk_cache: 0,
+        metadata_cache: 1 << 20,
+        derived_cache: 1 << 20,
+        threads: 2,
+        decoders: Arc::clone(&dec) as Arc<dyn Decoders>,
+        spawner: Arc::new(Threads),
+        tuning: Tuning::default(),
+    })
+    .unwrap();
+    let rect = Rect::new(0, 0, 4, 4);
+    let owner = read_on_thread(&core, &slide, 0, rect, Mode::Caller);
+    until(|| dec.decoded() == [0], "the owner's decode did not start");
+    let waiter = read_on_thread(&core, &slide, 0, rect, Mode::Caller);
+    wait_listener(&core, CacheClass::Chunks, &pixels(0));
+    dec.release(0);
+    for rx in [&owner, &waiter] {
+        let got = ended(rx).expect("no panic").expect("the read");
+        assert!(is_tile(&got, 0));
+    }
+    assert_eq!(dec.decoded(), [0], "decoded once");
+    no_claims(&core);
+}
+
+/// Two stored inputs of one derived piece, chunks 0 and 1 of level 0.
+struct Pair;
+
+impl Synthesize for Pair {
+    fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+        if !rect.is_empty() {
+            out.push(Rect::new(0, 0, 4, 4));
+        }
+    }
+
+    fn key(&self, _: Rect) -> DerivedKey {
+        DerivedKey::Chunk(0)
+    }
+
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
+        Ok((0..2u64)
+            .map(|i| Input::Stored {
+                level: 0,
+                kind: ChunkKind::Pixels { reduce: 0 },
+                index: i,
+                loc: Loc {
+                    blob: BlobId(0),
+                    ranges: smallvec::smallvec![i * 4..i * 4 + 4],
+                    codec: 0,
+                    size: Size { w: 4, h: 4 },
+                },
+            })
+            .collect())
+    }
+
+    fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+        let Some(Chunk::U8 { data, .. }) = got.first().map(Arc::as_ref) else {
+            panic!("pixels");
+        };
+        Ok(Chunk::U8 {
+            size: piece.size(),
+            layout: SampleLayout::RGB8,
+            data: cx.bufs.pixels_from(data),
+        })
+    }
+}
+
+/// Mutation W10 (the failure state at the inputs): when one stored input of a piece fails its
+/// decode, the inputs decoded with it are still published before the read fails: kept for the next
+/// read and told to their waiters, not abandoned.
+#[test]
+fn a_failed_input_does_not_drop_the_inputs_decoded_with_it() {
+    for mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+        let blob = Ctl::new(16);
+        let (mut desc, _) = grid_slide(2, 1, 4);
+        desc.blobs = vec![blob];
+        desc.images[0].levels.push(LevelSource {
+            extent: Extent { w: 8, h: 4 },
+            downsample: 1.0,
+            tile_hint: Size { w: 4, h: 4 },
+            layout: Layout::Derived(Arc::new(Pair)),
+            codecs: smallvec::smallvec![Codec::Raw(RawLayout::Bgr { wide: false })],
+            missing: Missing::Background,
+            access: Access::Tiles,
+            regions: None,
+        });
+        let slide = state(desc);
+        let dec = Dec::new();
+        dec.panic_once.lock().unwrap().insert(0);
+        let core = core(Arc::clone(&dec) as Arc<dyn Decoders>, Arc::new(Threads), 2);
+        let got = ended(&read_on_thread(
+            &core,
+            &slide,
+            1,
+            Rect::new(0, 0, 4, 4),
+            mode,
+        ));
+        assert!(matches!(got, Some(Err(_))), "{mode:?}: the read fails");
+        assert!(
+            core.cache(CacheClass::Chunks).get(&pixels(1)).is_some(),
+            "{mode:?}: input 1 was decoded and is kept"
+        );
+        no_claims(&core);
+    }
+}
+
+/// A location of no bytes: what an iSyntax tile without the codeblocks of a band gives. Its
+/// decoder makes the chunk from nothing.
+fn no_bytes() -> Loc {
+    Loc {
+        blob: BlobId(0),
+        ranges: smallvec::SmallVec::new(),
+        codec: 0,
+        size: Size { w: 4, h: 4 },
+    }
+}
+
+/// Two pieces, cells 0 and 1 of level 1, each made from the same stored input: chunk 0 of
+/// level 0, whose location holds no bytes.
+struct SharedBare;
+
+impl Synthesize for SharedBare {
+    fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+        for cell in 0..2 {
+            let piece = Rect::new(cell * 4, 0, 4, 4);
+            if rect.intersect(&piece).is_some_and(|r| !r.is_empty()) {
+                out.push(piece);
+            }
+        }
+    }
+
+    fn key(&self, piece: Rect) -> DerivedKey {
+        DerivedKey::Chunk(u64::try_from(piece.x / 4).unwrap())
+    }
+
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
+        Ok(vec![Input::Stored {
+            level: 0,
+            kind: ChunkKind::Pixels { reduce: 0 },
+            index: 0,
+            loc: no_bytes(),
+        }])
+    }
+
+    fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+        let Some(Chunk::U8 { data, .. }) = got.first().map(Arc::as_ref) else {
+            panic!("pixels");
+        };
+        Ok(Chunk::U8 {
+            size: piece.size(),
+            layout: SampleLayout::RGB8,
+            data: cx.bufs.pixels_from(data),
+        })
+    }
+}
+
+/// An iSyntax hang (claims resolve): two pieces of one read share a stored
+/// input whose location holds no bytes. The first piece claims it, the second waits on that
+/// claim. The input must still be fetched (nothing) and decoded, so its claim is published;
+/// left unfetched, the read waited on its own claim forever.
+#[test]
+fn an_input_of_no_bytes_shared_by_two_pieces_is_decoded_once() {
+    for mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+        let (mut desc, _) = grid_slide(2, 1, 4);
+        desc.images[0].levels.push(LevelSource {
+            extent: Extent { w: 8, h: 4 },
+            downsample: 1.0,
+            tile_hint: Size { w: 4, h: 4 },
+            layout: Layout::Derived(Arc::new(SharedBare)),
+            codecs: smallvec::smallvec![Codec::Raw(RawLayout::Bgr { wide: false })],
+            missing: Missing::Background,
+            access: Access::Tiles,
+            regions: None,
+        });
+        let slide = state(desc);
+        let dec = Dec::new();
+        let core = core(Arc::clone(&dec) as Arc<dyn Decoders>, Arc::new(Threads), 2);
+        let got = ended(&read_on_thread(
+            &core,
+            &slide,
+            1,
+            Rect::new(0, 0, 8, 4),
+            mode,
+        ))
+        .expect("no panic")
+        .expect("the read");
+        for cell in 0..2 {
+            let row = |y: usize| &got[y * 24 + cell * 12..y * 24 + cell * 12 + 12];
+            let one: Vec<u8> = (0..4).flat_map(|y| row(y).to_vec()).collect();
+            assert!(is_tile(&one, 0), "{mode:?}: piece {cell} is input 0");
+        }
+        assert_eq!(dec.decoded(), [0], "{mode:?}: the input is decoded once");
+        no_claims(&core);
+    }
+}
+
+/// The same flaw on a step of the read itself: a stored chunk whose location holds no bytes is
+/// decoded, as `read::whole` decodes one, not left unfetched with its claim open.
+#[test]
+fn a_stored_chunk_of_no_bytes_is_decoded() {
+    for mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+        let (mut desc, _) = grid_slide(1, 1, 4);
+        let Layout::Grid { grid, .. } = &desc.images[0].levels[0].layout else {
+            panic!("a grid");
+        };
+        desc.images[0].levels[0].layout = Layout::Grid {
+            grid: *grid,
+            index: Arc::new(Fixed {
+                locs: vec![Some(no_bytes())],
+            }),
+        };
+        let slide = state(desc);
+        let dec = Dec::new();
+        let core = core(Arc::clone(&dec) as Arc<dyn Decoders>, Arc::new(Threads), 2);
+        let got = ended(&read_on_thread(
+            &core,
+            &slide,
+            0,
+            Rect::new(0, 0, 4, 4),
+            mode,
+        ))
+        .expect("no panic")
+        .expect("the read");
+        assert!(is_tile(&got, 0), "{mode:?}: chunk 0's pixels");
+        assert_eq!(dec.decoded(), [0], "{mode:?}");
+        no_claims(&core);
+    }
+}
+
+/// A `Lane` read waits on a chunk while three owners of it are dropped in
+/// turn. An abandoned claim is not a failure: the waiter claims it again, uncounted, and reads.
+#[test]
+fn a_waiter_outlives_three_dropped_owners() {
+    for owner_mode in [Mode::Pool, Mode::Lane, Mode::Here] {
+        let blob = Ctl::new(16);
+        blob.gate(0);
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let s = slide(2, Arc::clone(&blob), None);
+        let mut cx = Context::from_waker(Waker::noop());
+        let rect = Rect::new(0, 0, 4, 4);
+        let mut ww = Window::new(PixelFormat::Rgb8, 4, 4);
+        let mut w = Box::pin(read(&core, job(&s, 0, rect), &mut ww, Mode::Lane));
+        let mut res = None;
+        for _ in 0..3 {
+            let mut ow = Window::new(PixelFormat::Rgb8, 4, 4);
+            let mut owner = Box::pin(read(&core, job(&s, 0, rect), &mut ow, owner_mode));
+            let _ = owner.as_mut().poll(&mut cx);
+            thread::sleep(Duration::from_millis(50));
+            if let Poll::Ready(r) = w.as_mut().poll(&mut cx) {
+                res = Some(r);
+                break;
+            }
+            drop(owner);
+            thread::sleep(Duration::from_millis(50));
+        }
+        blob.open(0);
+        let r = match res {
+            Some(r) => r,
+            None => block_on(w.as_mut()),
+        };
+        assert!(r.is_ok(), "owner {owner_mode:?}: the waiter got {r:?}");
+        drop(w);
+        no_claims(&core);
+    }
+}

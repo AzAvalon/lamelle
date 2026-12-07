@@ -1,0 +1,101 @@
+name: Slides
+
+# The tests on real slides, in the CI image like ci.yml: local files and the R2 bucket, the golden
+# checks (`make non-regression-pixels`: one pixel changed fails), the pixel parity with OpenSlide
+# and with fastslide on iSyntax (`make parity-fastslide`), and the browser binding on one real slide of each format. Called by ci.yml (this repository's
+# branches and pull requests) and by slides-external.yml (a fork's pull request, once a
+# maintainer has approved it).
+#
+# The slides (16.5 GB) are downloaded from R2 on every run, and no Rust cache is saved (a fork's
+# approved code runs here). They and an optimised build of every test outgrow the runner's free
+# disk: the job container (AzAvalon/workflows' _tests_app.yml) runs as root with the runner's /
+# mounted, and frees it first.
+#
+# R2: repository variables R2_BUCKET and R2_ENDPOINT, repository secrets R2_ACCESS_KEY_ID and
+# R2_SECRET_ACCESS_KEY (a read-only token: these tests run a fork's code once it is approved).
+# Dependabot's pull requests read Dependabot secrets: the same two names must be set there too
+# (Settings > Secrets and variables > Dependabot). Without them the job fails in this
+# repository; in a fork's own repository (its pushes) it is skipped with a notice.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to test"
+        type: string
+        required: true
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: false
+      R2_SECRET_ACCESS_KEY:
+        required: false
+      CI_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  bucket:
+    runs-on: ubuntu-slim
+    outputs:
+      configured: ${{ steps.bucket.outputs.configured }}
+    steps:
+      - name: Slide bucket configured
+        id: bucket
+        env:
+          HAS_SLIDES: ${{ vars.R2_BUCKET != '' && secrets.R2_ACCESS_KEY_ID != '' }}
+          UPSTREAM: ${{ github.repository == 'AzAvalon/lamelle' }}
+        run: |
+          echo "configured=$HAS_SLIDES" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_SLIDES" = true ]; then
+            exit 0
+          fi
+          if [ "$UPSTREAM" != true ]; then
+            echo "::notice::no slide bucket in this repository: the real-slide tests are skipped"
+            exit 0
+          fi
+          echo "::error::no slide bucket: variables R2_BUCKET, R2_ENDPOINT and secrets R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY (repository and Dependabot)"
+          exit 1
+
+  integration:
+    needs: bucket
+    if: needs.bucket.outputs.configured == 'true'
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: integration
+      ref: ${{ inputs.ref }}
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      # root, with the runner's / at /host: free-disk deletes the runner's unused toolchains from
+      # inside the container
+      container-options: --user root -v /:/host
+      free-disk: true
+      reports: false
+      cache-key: slides
+      skip-save-cache-github: true
+      env: |
+        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET }}
+        AWS_REGION=auto
+        AWS_DEFAULT_REGION=auto
+        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT }}
+      setup-cmd: make pull-slides check-slides
+      # every check runs after another fails, and a failure says which; the browser's HTTP
+      # behaviour runs in ci.yml's wasm job (its hedging timings need a quiet machine)
+      test-cmd: |
+        rc=0
+        for t in test-slides non-regression-pixels parity parity-fastslide "wasm-build wasm-test HTTP=0"; do
+          echo "::group::make $t"
+          make $t || { echo "::error::make $t failed"; rc=1; }
+          echo "::endgroup::"
+        done
+        exit $rc
+      post-test-cmd: "true"
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      # read by the AWS CLI and by object_store (the bucket tests)
+      env-secrets: |
+        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}

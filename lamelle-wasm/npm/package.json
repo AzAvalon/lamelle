@@ -1,0 +1,46 @@
+{
+  "name": "lamelle",
+  "version": "0.1.0",
+  "description": "Whole-slide images for digital pathology, read in the browser: lamelle in WebAssembly",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AzAvalon/lamelle.git",
+    "directory": "lamelle-wasm"
+  },
+  "homepage": "https://github.com/AzAvalon/lamelle/tree/main/lamelle-wasm#readme",
+  "bugs": "https://github.com/AzAvalon/lamelle/issues",
+  "keywords": [
+    "wsi",
+    "whole-slide-image",
+    "pathology",
+    "microscopy",
+    "openslide",
+    "dicom",
+    "deep-zoom",
+    "webassembly"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lamelle.d.ts",
+      "default": "./lamelle.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./lamelle.d.ts",
+  "sideEffects": false,
+  "files": [
+    "lamelle.js",
+    "lamelle.d.ts",
+    "lamelle_wasm.js",
+    "lamelle_wasm_bg.wasm",
+    "errors.js",
+    "pool.js",
+    "worker.js",
+    "snippets/",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD-PARTY-LICENSES.txt"
+  ]
+}

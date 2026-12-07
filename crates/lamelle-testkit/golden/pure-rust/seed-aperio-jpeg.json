@@ -1,0 +1,105 @@
+{
+  "slide": "synthetic/seed-aperio-jpeg",
+  "recorded_at": "initial",
+  "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374",
+  "build": {"jpeg": "zune", "j2k": "rust", "target_cpu": "x86-64-v3", "arch": "x86_64"},
+  "seed": 1,
+  "centre": null,
+  "format": "aperio",
+  "levels": [
+    {"width": 32, "height": 32, "downsample": 1.0, "tile": [16, 16]}
+  ],
+  "properties": "blake3:f8749c3e3642a989c724b4b90ce91d60",
+  "properties_keys": ["aperio.AppMag", "aperio.MPP", "openslide.comment", "openslide.mpp-x", "openslide.mpp-y", "openslide.objective-power", "openslide.vendor", "tiff.ImageDescription"],
+  "associated": [],
+  "icc": null,
+  "data_regions": [
+    {"level": 0, "hash": "blake3:bd6fa70afddd5c6419ebf81e8964e24b"}
+  ],
+  "reads": [
+    {"level": 0, "x": 0, "y": 0, "w": 32, "h": 32, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 0, "y": 0, "w": 32, "h": 32, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 0, "y": 0, "w": 32, "h": 32, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 0, "y": 0, "w": 512, "h": 512, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 16, "y": 16, "w": 16, "h": 16, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 8, "y": 8, "w": 16, "h": 16, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 16, "y": 16, "w": 16, "h": 16, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": -32, "y": -16, "w": 64, "h": 64, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": -16, "y": -32, "w": 64, "h": 64, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 0, "y": -16, "w": 64, "h": 64, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": -16, "y": 0, "w": 64, "h": 64, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 132, "y": 132, "w": 64, "h": 64, "rgb": "blake3:575a55ad67a134e82c0103b4e0830043", "rgba": "blake3:111f6c2f2ac0fc43154414a6e3e4c104"},
+    {"level": 0, "x": -100, "y": -100, "w": 300, "h": 300, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 16, "y": 16, "w": 1, "h": 1, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 30, "y": 11, "w": 949, "h": 1243, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 5, "y": 21, "w": 135, "h": 312, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 1, "y": 30, "w": 1274, "h": 194, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 8, "y": 27, "w": 1628, "h": 1226, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 14, "y": 8, "w": 1929, "h": 1635, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 13, "y": 12, "w": 1700, "h": 1923, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 21, "y": 11, "w": 1642, "h": 1823, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 4, "y": 26, "w": 1815, "h": 953, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 23, "y": 12, "w": 1427, "h": 1860, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 24, "y": 28, "w": 2017, "h": 1760, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 3, "y": 18, "w": 1416, "h": 1683, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 30, "y": 22, "w": 1335, "h": 786, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 20, "y": 5, "w": 998, "h": 267, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 15, "y": 15, "w": 1037, "h": 837, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 18, "y": 18, "w": 117, "h": 1186, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 28, "y": 27, "w": 394, "h": 1118, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 19, "y": 11, "w": 752, "h": 2041, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 1, "y": 7, "w": 929, "h": 1401, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 14, "y": 3, "w": 1864, "h": 559, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+    {"level": 0, "x": 21, "y": 29, "w": 1816, "h": 1301, "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}, "rgba": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}}
+  ],
+  "deepzoom": [
+    {
+      "set": "default",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1], [16, 16, 1, 1], [32, 32, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 1, 1], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 2, 2], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 4, 4], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 8, 8], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 16, 16], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 32, 32], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}}
+      ]
+    },
+    {
+      "set": "osd",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1], [16, 16, 1, 1], [32, 32, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 1, 1], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 2, 2], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 4, 4], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 8, 8], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 16, 16], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 32, 32], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}}
+      ]
+    },
+    {
+      "set": "reduced",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1], [16, 16, 1, 1], [32, 32, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 1, 1], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 2, 2], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 4, 4], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 8, 8], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 16, 16], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 32, 32], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}}
+      ]
+    },
+    {
+      "set": "composed",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1], [16, 16, 1, 1], [32, 32, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 1, 1], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 2, 2], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 4, 4], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 8, 8], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 16, 16], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 32, 32, 32, 32], "rgb": {"error": "Corrupt", "message": "corrupt file: JPEG frame 24x16 larger than the 16x16 declared"}}
+      ]
+    }
+  ]
+}

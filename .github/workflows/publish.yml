@@ -1,0 +1,131 @@
+name: Publish
+
+# crates.io (the `lamelle` crate), PyPI (the `lamelle` package: lamelle-py's wheels and the
+# source distribution) and npm (the `lamelle` package: lamelle-wasm, the browser module) when
+# release.yml publishes a GitHub release, through AzAvalon/workflows' reusable workflows. All
+# three have the crate's version (Cargo.toml). On develop, on pull requests that touch
+# packaging and by hand, everything is built and checked, nothing is uploaded.
+#
+# Setup: the GitHub App (variable CI_APP_CLIENT_ID, secret CI_APP_PRIVATE_KEY); environments
+# `crates-io`, `pypi` and `npm`, with required reviewers, each the environment of its registry's
+# trusted publisher (this repository, workflow publish.yml, that environment). crates.io and npm
+# create a trusted publisher on an existing package only: the first version is published with a
+# token, the repository secrets CARGO_REGISTRY_TOKEN and NPM_TOKEN (a reusable workflow's job
+# cannot take an environment's secrets), deleted once the trusted publishers exist. The
+# environments gate the uploads only: the dry runs of develop and pull requests run without them.
+
+on:
+  release:
+    types: [published]
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+    paths:
+      - .github/workflows/publish.yml
+      - Cargo.toml
+      - pyproject.toml
+      - lamelle-py/Cargo.toml
+      - lamelle-wasm/Cargo.toml
+      - lamelle-wasm/npm/**
+      - crates/lamelle/Cargo.toml
+  # by hand: a dry run of every package, nothing uploaded
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # the wheels of every platform, each tested on the oldest and newest CPython, and the source
+  # distribution, with the third-party licences of the Rust crates inside. The x86-64 wheels are
+  # built for x86-64-v3 (Haswell, Zen and later) and say so in lamelle/_cpu.py, which refuses an
+  # older CPU at import; the others for their baseline CPU (not the Graviton2 features of
+  # .cargo/config.toml)
+  wheels:
+    uses: AzAvalon/workflows/.github/workflows/_publish_pypi.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      platforms: >-
+        [
+          {"os": "ubuntu-26.04", "target": "x86_64-unknown-linux-gnu", "manylinux": "2_28", "before": "dnf install -y cmake nasm"},
+          {"os": "ubuntu-26.04-arm", "target": "aarch64-unknown-linux-gnu", "manylinux": "2_28", "before": "dnf install -y cmake"},
+          {"os": "macos-15", "target": "aarch64-apple-darwin", "macos_target": "11.0"},
+          {"os": "windows-2025", "target": "x86_64-pc-windows-msvc"}
+        ]
+      # abi3: one wheel for every CPython from 3.11
+      python-versions: "3.11"
+      install-tools: cargo-about@0.9.3
+      pre-build-cmd: |
+        rm .cargo/config.toml
+        if [ "$RUNNER_ARCH" = X64 ]; then
+          printf '%s\n' '[build]' 'rustflags = ["-C", "target-cpu=x86-64-v3"]' '[env]' \
+            'CFLAGS_x86_64_unknown_linux_gnu = "-O3 -march=x86-64-v3 -ffp-contract=off -fno-math-errno"' \
+            > .cargo/config.toml
+          sed -i 's/^X86_64_V3 = False$/X86_64_V3 = True/' lamelle-py/python/lamelle/_cpu.py
+          grep -q '^X86_64_V3 = True$' lamelle-py/python/lamelle/_cpu.py
+        fi
+        cargo about generate -c .github/about/about.toml -m lamelle-py/Cargo.toml --all-features \
+          -o licenses/rust-crates.txt .github/about/about.hbs
+        if [ "$RUNNER_OS" = Windows ]; then
+          choco install nasm --no-progress -y
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+        fi
+      test-cmd: python -m pytest lamelle-py/tests -q
+      test-python-versions: "3.11 3.15"
+      test-requirements: pytest>=8
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  # PyPI's trusted publishing does not accept a reusable workflow: this job uploads
+  publish-pypi:
+    name: Publish to PyPI
+    needs: wheels
+    if: github.event_name == 'release'
+    runs-on: ubuntu-26.04
+    environment: pypi
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pypi-*
+          merge-multiple: true
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/
+
+  crate:
+    uses: AzAvalon/workflows/.github/workflows/_publish_cargo.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+      id-token: write  # crates.io trusted publishing, when no token is set
+    with:
+      package: lamelle
+      dry-run: ${{ github.event_name != 'release' }}
+      environment: ${{ github.event_name == 'release' && 'crates-io' || '' }}
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      cargo-registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # the module (`make wasm-build`), packed by lamelle-wasm/npm/pack.mjs into target/npm/lamelle;
+  # wasm-bindgen-cli is the wasm-bindgen of Cargo.lock
+  npm:
+    uses: AzAvalon/workflows/.github/workflows/_publish_npm.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+      id-token: write  # npm trusted publishing, provenance
+    with:
+      setup-cmd: rustup target add wasm32-unknown-unknown
+      install-tools: wasm-bindgen@0.2.130,cargo-about@0.9.3
+      build-cmd: make wasm-build && node lamelle-wasm/npm/pack.mjs
+      package-dir: target/npm/lamelle
+      dry-run: ${{ github.event_name != 'release' }}
+      environment: ${{ github.event_name == 'release' && 'npm' || '' }}
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      npm-token: ${{ secrets.NPM_TOKEN }}

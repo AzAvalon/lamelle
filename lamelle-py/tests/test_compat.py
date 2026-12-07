@@ -1,0 +1,26 @@
+"""OpenSlide's interface over lamelle (with Pillow)."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from conftest import LEVELS, expected
+
+pytest.importorskip("PIL")
+from lamelle.compat.openslide import OpenSlide  # noqa: E402
+
+
+def test_openslide_interface(grid: Path) -> None:
+    with OpenSlide(grid) as s:
+        assert s.level_count == 3
+        assert s.dimensions == (1000, 700)
+        assert s.level_dimensions == tuple(LEVELS)
+        assert s.level_downsamples == (1.0, 2.0, 4.0)
+        assert s.get_best_level_for_downsample(2.5) == 1
+        assert s.properties["openslide.vendor"] == "generic-tiff"
+        assert len(s.associated_images) == 0
+        tile = s.read_region((400, 200), 2, (50, 40))
+        assert tile.mode == "RGBA" and tile.size == (50, 40)
+        np.testing.assert_array_equal(np.asarray(tile)[..., :3], expected(100, 50, 50, 40))
+        thumb = s.get_thumbnail((100, 100))
+        assert thumb.size == (100, 70)

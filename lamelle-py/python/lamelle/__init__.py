@@ -1,0 +1,80 @@
+"""Fast, thread-safe whole-slide image reader. See ``__init__.pyi``."""
+
+import logging
+import os
+import threading
+
+from . import _cpu
+
+# before the native module: on a CPU without x86-64-v3, loading it would kill the process
+_cpu.check()
+
+from . import _native
+from ._native import DeepZoom, Engine, Info, Level, Slide, TileRegion, __version__
+from .errors import (
+    CorruptSlideError,
+    DecodeError,
+    ForkError,
+    InvalidLocationError,
+    LamelleError,
+    LimitExceededError,
+    SlideNotFoundError,
+    StorageError,
+    UnknownFormatError,
+    UnsupportedError,
+)
+
+__all__ = [
+    "CorruptSlideError",
+    "DecodeError",
+    "DeepZoom",
+    "Engine",
+    "ForkError",
+    "Info",
+    "InvalidLocationError",
+    "LamelleError",
+    "Level",
+    "LimitExceededError",
+    "Slide",
+    "SlideNotFoundError",
+    "StorageError",
+    "TileRegion",
+    "UnknownFormatError",
+    "UnsupportedError",
+    "__version__",
+    "default_engine",
+    "open",
+]
+
+# The module's engine, made on first use, one per process: a child made by `fork` gets its own
+# (the parent's threads are not in the child). The parent's engine is kept, never dropped, in a
+# child: dropping it there would touch threads that do not exist.
+_lock = threading.Lock()
+_engine: Engine | None = None
+_engine_pid = 0
+_inherited: list[Engine] = []
+
+
+def default_engine() -> Engine:
+    """The engine :func:`open` uses: made on first use with the default settings."""
+    global _engine, _engine_pid
+    with _lock:
+        if _engine is None or _engine_pid != os.getpid():
+            if _engine is not None:
+                _inherited.append(_engine)
+            _engine = Engine()
+            _engine_pid = os.getpid()
+        return _engine
+
+
+def open(location: "str | os.PathLike[str]") -> Slide:  # noqa: A001 (the package's verb)
+    """Opens a slide on the module's engine: a path, or an ``s3://``, ``gs://``, ``az://``,
+    ``abfs(s)://`` or ``http(s)://`` URL."""
+    return default_engine().open(location)
+
+
+# a child made by `fork` tells the native module, which then refuses the parent's engines
+os.register_at_fork(after_in_child=_native.after_fork)
+
+# A library logs, the application decides what is shown: silent until `logging` is configured.
+logging.getLogger("lamelle").addHandler(logging.NullHandler())

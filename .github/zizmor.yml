@@ -1,0 +1,6 @@
+rules:
+  # reusable workflows called with ./ run from the caller's commit (GitHub's rule for local
+  # workflow calls): slides-external.yml's call of slides.yml runs the base branch's copy, never
+  # the fork's
+  self-repository:
+    disable: true

@@ -1,0 +1,58 @@
+name: Coverage
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+# read-only token unless a job asks for more
+permissions:
+  contents: read
+
+jobs:
+  # unit and synthetic-slide tests (the real-slide tests are ignored by default: slides.yml runs
+  # them). The instrumented build and a profile per test process (~30 GB) outgrow the runner's
+  # free disk: the job container runs as root with the runner's / at /host and frees it first.
+  coverage:
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: coverage
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      container-options: --user root -v /:/host
+      free-disk: true
+      reports: false
+      cache-key: coverage
+      # the instrumented build is too big to cache
+      skip-save-cache-github: true
+      setup-cmd: "true"
+      test-cmd: make coverage
+      post-test-cmd: "true"
+      extra-upload: lcov.info
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  codecov:
+    needs: coverage
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write  # Codecov upload with OIDC, no token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: extra-${{ github.run_id }}-${{ github.run_attempt }}-coverage
+      - uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          use_oidc: true
+          files: lcov.info
+          name: codecov-lamelle
+          verbose: true

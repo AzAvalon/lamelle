@@ -1,0 +1,670 @@
+//! The engine: the core a read needs, the lanes its tasks run on, how local files are read,
+//! and the ids of the slides it opened.
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, RwLock},
+};
+
+use crate::{
+    codecs::{CodecOptions, CodecSet},
+    core::{
+        Core, CoreParts,
+        cache::CacheStats,
+        error::{CorruptKind, Error, Result, corrupt},
+        exec::{PoolStats, SlideState},
+        io::{Dir, MemDir, Version},
+        limits::Limits,
+        log,
+        plan::SharedTables,
+        source::SlideDesc,
+        task::Spawn,
+        tuning::Tuning,
+    },
+    formats::{self, LazyFiles},
+    local::{LocalOptions, slide_dir},
+    store::{Backend, Remotes, Session, StoreOptions, StoreStats},
+};
+
+use super::{
+    ids::{Ids, KEEP_UNPINNED, pin},
+    lanes::default_lanes,
+    location::Location,
+    oneshot::oneshot,
+    options::OpenOptions,
+    slide::{Level, Slide},
+};
+
+/// What an engine's caches, decode pool and store hold and have done.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Decoded stored tiles.
+    pub tiles: CacheStats,
+    /// Parsed tables and the table bytes kept with them.
+    pub metadata: CacheStats,
+    /// Composed levels (Deep Zoom). Separate from [`Stats::tiles`] so a pyramid does not
+    /// evict stored tiles.
+    pub deepzoom: CacheStats,
+    /// Decode threads, jobs waiting, and reads in progress.
+    pub pool: PoolStats,
+    /// The store, once a slide of a store or a binding's back-end was opened.
+    pub store: Option<StoreStats>,
+}
+
+/// Every cache, thread and setting of one set of slides. Cheap to clone: a handle to one
+/// engine. Two engines share nothing; several in one process each have their own threads and
+/// budgets, which together may oversubscribe the machine unless the application sizes them.
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    core: Core,
+    local: LocalOptions,
+    /// The object stores, built on the first URL.
+    remotes: Remotes,
+    /// The ids of slide contents, shared with the pins of the open slides.
+    ids: Arc<Mutex<Ids>>,
+}
+
+/// The settings of an engine. Each one left unset keeps its default.
+#[derive(Clone)]
+pub struct EngineBuilder {
+    tile_cache: u64,
+    metadata_cache: u64,
+    deepzoom_cache: u64,
+    threads: usize,
+    limits: Limits,
+    codecs: CodecOptions,
+    local: LocalOptions,
+    store: StoreOptions,
+    /// A binding's spawner; the engine's own lanes when `None`.
+    spawner: Option<Arc<dyn Spawn>>,
+    /// A binding's connection to other engines' parsed tables.
+    shared: Option<Arc<dyn SharedTables>>,
+    tuning: Tuning,
+}
+
+/// 4 GiB of address space at most on 32-bit targets: every cache and buffer of a process (of a
+/// browser worker) shares it.
+const fn native_or_32bit(native: u64, small: u64) -> u64 {
+    if cfg!(target_pointer_width = "32") {
+        small
+    } else {
+        native
+    }
+}
+
+impl Default for EngineBuilder {
+    fn default() -> EngineBuilder {
+        EngineBuilder {
+            tile_cache: native_or_32bit(256 << 20, 128 << 20),
+            metadata_cache: native_or_32bit(64 << 20, 32 << 20),
+            deepzoom_cache: native_or_32bit(64 << 20, 32 << 20),
+            // one per core
+            threads: 0,
+            limits: Limits::default(),
+            codecs: CodecOptions::default(),
+            local: LocalOptions::default(),
+            store: StoreOptions::default(),
+            spawner: None,
+            shared: None,
+            tuning: Tuning::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for EngineBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineBuilder")
+            .field("tile_cache", &self.tile_cache)
+            .field("metadata_cache", &self.metadata_cache)
+            .field("deepzoom_cache", &self.deepzoom_cache)
+            .field("threads", &self.threads)
+            .field("limits", &self.limits)
+            .field("codecs", &self.codecs)
+            .field("local", &self.local)
+            .field("store", &self.store)
+            .field("spawner", &self.spawner.is_some())
+            .field("shared", &self.shared.is_some())
+            .field("tuning", &self.tuning)
+            .finish()
+    }
+}
+
+impl EngineBuilder {
+    /// Bytes of decoded tiles kept.
+    #[must_use]
+    pub fn tile_cache(mut self, bytes: u64) -> EngineBuilder {
+        self.tile_cache = bytes;
+        self
+    }
+
+    /// Bytes of parsed tables and table bytes kept.
+    #[must_use]
+    pub fn metadata_cache(mut self, bytes: u64) -> EngineBuilder {
+        self.metadata_cache = bytes;
+        self
+    }
+
+    /// Bytes of Deep Zoom blocks kept: the composed levels of `deepzoom` pyramids, apart from
+    /// decoded tiles so they never evict them (default 64 MiB, 32 MiB on 32-bit targets). 0
+    /// keeps none: each block is made again when a read needs it.
+    #[must_use]
+    pub fn deepzoom_cache(mut self, bytes: u64) -> EngineBuilder {
+        self.deepzoom_cache = bytes;
+        self
+    }
+
+    /// Decode threads; 0 is one per core. Local slides read async use as many local-I/O
+    /// threads.
+    #[must_use]
+    pub fn threads(mut self, n: usize) -> EngineBuilder {
+        self.threads = n;
+        self
+    }
+
+    #[must_use]
+    pub fn limits(mut self, limits: Limits) -> EngineBuilder {
+        self.limits = limits;
+        self
+    }
+
+    /// The decoders' back-ends. `Auto` is the pure-Rust back-end on every build.
+    #[must_use]
+    pub fn codecs(mut self, codecs: CodecOptions) -> EngineBuilder {
+        self.codecs = codecs;
+        self
+    }
+
+    /// How local files are read.
+    #[must_use]
+    pub fn local(mut self, local: LocalOptions) -> EngineBuilder {
+        self.local = local;
+        self
+    }
+
+    /// How slides in object stores are read: requests, caches of object bytes, readahead.
+    #[must_use]
+    pub fn store(mut self, store: StoreOptions) -> EngineBuilder {
+        self.store = store;
+        self
+    }
+
+    /// Where the engine runs the futures nobody awaits: a browser binding's event loop. Not for
+    /// applications: by default the engine has threads of its own.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn spawner(mut self, spawner: Arc<dyn Spawn>) -> EngineBuilder {
+        self.spawner = Some(spawner);
+        self
+    }
+
+    /// The switches benchmarks change between runs. Unstable and exempt from
+    /// semver: not for applications.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn tuning(mut self, tuning: Tuning) -> EngineBuilder {
+        self.tuning = tuning;
+        self
+    }
+
+    /// Where the engine asks for parsed tables other engines built, and gives those it builds:
+    /// a browser binding's page, between its workers. Not for applications.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn shared_tables(mut self, shared: Arc<dyn SharedTables>) -> EngineBuilder {
+        self.shared = Some(shared);
+        self
+    }
+
+    /// The engine.
+    ///
+    /// # Errors
+    ///
+    /// The limits are 0 or past their ceilings, a C back-end asked for is not built, the store
+    /// settings cannot run, or the engine's threads cannot start.
+    pub fn build(self) -> Result<Engine> {
+        log::debug!("engine settings: {self:?}");
+        self.store.check()?;
+        let threads = if self.threads == 0 {
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+        } else {
+            self.threads
+        };
+        let spawner: Arc<dyn Spawn> = match self.spawner {
+            Some(s) => s,
+            None => default_lanes(threads)?,
+        };
+        let remotes = Remotes::new(self.limits, Arc::clone(&spawner), self.store);
+        let core = Core::new_shared(
+            CoreParts {
+                limits: self.limits,
+                chunk_cache: self.tile_cache,
+                metadata_cache: self.metadata_cache,
+                derived_cache: self.deepzoom_cache,
+                threads,
+                decoders: Arc::new(CodecSet::new(self.codecs)?),
+                spawner,
+                tuning: self.tuning,
+            },
+            self.shared,
+        )?;
+        Ok(Engine {
+            inner: Arc::new(Inner {
+                core,
+                local: self.local,
+                remotes,
+                ids: Arc::new(Mutex::new(Ids::new(KEEP_UNPINNED))),
+            }),
+        })
+    }
+}
+
+/// Levels a slide may have: pyramids have a dozen; some formats draw a level from the one
+/// before it, recursively.
+const MAX_LEVELS: usize = 64;
+
+/// The widest and tallest level.
+const MAX_LEVEL_SIDE: u64 = 1 << 31;
+
+impl Engine {
+    #[must_use]
+    pub fn builder() -> EngineBuilder {
+        EngineBuilder::default()
+    }
+
+    /// Opens the slide at `loc` without blocking the caller's executor: a local slide is
+    /// opened on the engine's local-I/O threads.
+    ///
+    /// # Errors
+    ///
+    /// The slide cannot be found or read, no driver knows it, or it is damaged.
+    pub async fn open_async(&self, loc: impl Into<Location>) -> Result<Slide> {
+        self.open_with_async(loc, OpenOptions::default()).await
+    }
+
+    /// [`Engine::open_async`] with options of its own.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::open_async`], and limits of the options that are 0.
+    pub async fn open_with_async(
+        &self,
+        loc: impl Into<Location>,
+        opts: OpenOptions,
+    ) -> Result<Slide> {
+        let loc = loc.into();
+        if !loc.is_local() {
+            return self.open_here(loc, opts).await;
+        }
+        let (tx, rx) = oneshot();
+        let engine = self.clone();
+        self.core().spawn_on(
+            true,
+            Box::pin(async move { tx.send(engine.open_here(loc, opts).await) }),
+        );
+        rx.await.ok_or(Error::Cancelled)?
+    }
+
+    /// The objects under `prefix` of a binding's `backend` (a browser's `fetch`), read through
+    /// this engine's store: open a slide there with [`Location::Dir`]. Not for applications.
+    ///
+    /// # Errors
+    ///
+    /// The store cannot be made with this engine's limits.
+    #[doc(hidden)]
+    pub fn backend_dir(&self, backend: Arc<dyn Backend>, prefix: &str) -> Result<Arc<dyn Dir>> {
+        self.inner.remotes.backend_dir(backend, prefix)
+    }
+
+    /// The limits the engine's slides are read under, for a binding that reports its
+    /// settings (Python's `Engine.config()`). Not for applications.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn limits(&self) -> Limits {
+        *self.core().limits()
+    }
+
+    /// What the engine's caches, decode pool and store hold and have done.
+    ///
+    /// ```no_run
+    /// let engine = lamelle::Engine::builder().build().unwrap();
+    /// let stats = engine.stats();
+    /// let _ = (stats.tiles, stats.metadata, stats.deepzoom, stats.pool, stats.store);
+    /// ```
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        let core = self.core().stats();
+        Stats {
+            tiles: core.chunks,
+            metadata: core.metadata,
+            deepzoom: core.derived,
+            pool: core.pool,
+            store: self.inner.remotes.stats(),
+        }
+    }
+
+    /// Empties every cache of this engine: decoded tiles, tile tables and the object bytes of
+    /// its store. Its threads, its store's clients and the slides open on it stay; a slide read
+    /// after this reads from storage again.
+    pub fn clear(&self) {
+        self.core().clear();
+        self.inner.remotes.clear();
+    }
+
+    /// Opens on this task: blocking reads of local files run here.
+    pub(super) async fn open_here(&self, loc: Location, opts: OpenOptions) -> Result<Slide> {
+        // the location is formatted only for a logger that takes the record
+        let shown = log::debug_on().then(|| loc.shown());
+        let opened = self.open_unlogged(loc, opts).await;
+        match (&opened, shown) {
+            (Ok(s), Some(shown)) => log::debug!(
+                "{shown}: slide opened, {}, {} levels",
+                s.info().flavor,
+                s.levels().len()
+            ),
+            (Err(e), Some(shown)) => log::debug!("{shown}: slide not opened: {e}"),
+            (_, None) => {}
+        }
+        opened
+    }
+
+    /// [`Engine::open_here`], not logged.
+    async fn open_unlogged(&self, loc: Location, opts: OpenOptions) -> Result<Slide> {
+        let limits = self.limits_of(&opts)?;
+        let place = self.place(loc, &opts)?;
+        let opened = formats::open_in(
+            formats::drivers(),
+            place.dir.as_ref(),
+            lazy_companions(&place),
+            &place.path,
+            &limits,
+        )
+        .await;
+        // the store keeps what this open read, for the next opens of the slide
+        if let Some(trace) = &place.trace {
+            trace.finish(opened.is_ok());
+        }
+        let desc = opened.map_err(|e| unknown_as_opened(e, &place))?;
+        self.named(place, desc, &opts, limits)
+    }
+
+    /// The limits of a slide opened with `opts`: the engine's, tightened.
+    fn limits_of(&self, opts: &OpenOptions) -> Result<Limits> {
+        match &opts.limits {
+            None => Ok(*self.core().limits()),
+            Some(l) => {
+                let tightened = self.core().limits().tightened(l);
+                tightened.check()?;
+                Ok(tightened)
+            }
+        }
+    }
+
+    /// [`Engine::open_here`] with the drivers `list`, for the tests of the identity and the
+    /// fuzz targets of one driver.
+    #[cfg(any(all(test, unix), feature = "fuzzing"))]
+    pub(crate) async fn open_by(
+        &self,
+        loc: Location,
+        list: &[&dyn formats::Driver],
+    ) -> Result<Slide> {
+        let opts = OpenOptions::default();
+        let place = self.place(loc, &opts)?;
+        let opened = formats::open_in(
+            list,
+            place.dir.as_ref(),
+            lazy_companions(&place),
+            &place.path,
+            self.core().limits(),
+        )
+        .await;
+        if let Some(trace) = &place.trace {
+            trace.finish(opened.is_ok());
+        }
+        let desc = opened.map_err(|e| unknown_as_opened(e, &place))?;
+        self.named(place, desc, &opts, *self.core().limits())
+    }
+
+    /// The slide of `desc`, its identity naming `place`, read under `limits`.
+    fn named(
+        &self,
+        place: Place,
+        mut desc: SlideDesc,
+        opts: &OpenOptions,
+        limits: Limits,
+    ) -> Result<Slide> {
+        let shared = place.location.is_some();
+        desc.identity.location = match place.location {
+            Some(Named::Local(path)) => local_place(&desc.identity.versions, path),
+            Some(Named::Url(url)) => url,
+            None => String::new(),
+        };
+        let own = opts.limits.map(|_| limits);
+        // a slide under limits of its own reads none of the chunks cached under the engine's,
+        // nor they its own: drivers plan and cache by them
+        desc.identity.limits = own
+            .filter(|l| l != self.core().limits())
+            .map(|l| l.values());
+        self.adopt(desc, place.blocking_io, shared, own)
+    }
+
+    /// The directory of the slide, its path in it, and whether its reads block their thread.
+    fn place(&self, loc: Location, opts: &OpenOptions) -> Result<Place> {
+        match loc {
+            Location::Path(p) => {
+                let local = LocalOptions {
+                    map: opts.mmap.unwrap_or(self.inner.local.map),
+                };
+                let (dir, name) = slide_dir(&p, local)?;
+                Ok(Place {
+                    dir,
+                    path: name,
+                    blocking_io: true,
+                    location: Some(Named::Local(p)),
+                    trace: None,
+                })
+            }
+            Location::Url(url) => {
+                let (dir, name, trace) = self.inner.remotes.dir_of(&url)?;
+                Ok(Place {
+                    dir,
+                    path: name,
+                    blocking_io: false,
+                    location: Some(Named::Url(url)),
+                    trace,
+                })
+            }
+            // a caller's directory or blob names no place: its address is reused once it is
+            // dropped, so each open of one is a slide of its own
+            Location::Dir(dir, path) => Ok(Place {
+                dir,
+                path,
+                blocking_io: false,
+                location: None,
+                trace: None,
+            }),
+            Location::Blob(blob) => {
+                // a directory holding only the blob: companions are not found
+                let mut dir = MemDir::new();
+                dir.insert("blob", blob)?;
+                Ok(Place {
+                    dir: Arc::new(dir),
+                    path: "blob".into(),
+                    blocking_io: false,
+                    location: None,
+                    trace: None,
+                })
+            }
+        }
+    }
+
+    /// The slide of `desc`, its levels checked and its identity given an id, pinned while the
+    /// slide lives; `shared`: the identity names a place that other opens may share. A slide
+    /// that names no place (a caller's blob or directory) or has a file of no version (a store
+    /// object without a strong tag) cannot be told from another content: it gets an id of its
+    /// own, shared with no other open.
+    fn adopt(
+        &self,
+        desc: SlideDesc,
+        blocking_io: bool,
+        shared: bool,
+        limits: Option<Limits>,
+    ) -> Result<Slide> {
+        let levels = levels_of(&desc)?;
+        let (id, pinned) = pin(&self.inner.ids, &desc.identity, shared)?;
+        let state = Arc::new(SlideState {
+            limits: limits.map(Arc::new),
+            desc: Arc::new(desc),
+            id,
+            blocking_io,
+            extra: RwLock::default(),
+        });
+        Ok(Slide::new(self.clone(), state, levels, pinned))
+    }
+
+    /// The registry of slide ids, for the tests of its release.
+    #[cfg(test)]
+    pub(super) fn ids(&self) -> &Arc<Mutex<Ids>> {
+        &self.inner.ids
+    }
+
+    pub(crate) fn core(&self) -> &Core {
+        &self.inner.core
+    }
+
+    /// Opens `path` of `dir` as a local slide (its reads may block their thread, its lazy files
+    /// are opened at once), for the tests of the local-I/O lane with a directory of their own.
+    #[cfg(test)]
+    pub(crate) async fn open_as_local(&self, dir: Arc<dyn Dir>, path: &str) -> Result<Slide> {
+        let lazy = LazyFiles::NowOrOnRead(Arc::clone(&dir));
+        let desc = formats::open_in(
+            formats::drivers(),
+            dir.as_ref(),
+            lazy,
+            path,
+            self.core().limits(),
+        )
+        .await?;
+        self.adopt(desc, true, false, None)
+    }
+
+    /// The engine's object stores: [`Slide::open_store`] adds a caller's client to them, and
+    /// the tests put a store in memory behind a URL.
+    #[cfg_attr(
+        not(feature = "object-store"),
+        allow(dead_code, reason = "open_store and its tests only")
+    )]
+    pub(crate) fn remotes(&self) -> &Remotes {
+        &self.inner.remotes
+    }
+}
+
+/// Where a slide is: its directory, its path there, whether its reads block their thread, and
+/// the whole place as its identity names it.
+struct Place {
+    dir: Arc<dyn Dir>,
+    path: String,
+    blocking_io: bool,
+    /// What names the place for the slide's identity; `None`: nothing does.
+    location: Option<Named>,
+    /// The store's trace of this open, ended once the open is over.
+    trace: Option<Arc<Session>>,
+}
+
+/// How a slide's open opens the files its drivers open on first read
+/// ([`formats::OpenCtx::open_lazy`]): local files at once (an open is no request there, and
+/// their versions name the slide), again by their first read when that open failed for a
+/// passing reason; elsewhere by their first read.
+fn lazy_companions(place: &Place) -> LazyFiles {
+    let dir = Arc::clone(&place.dir);
+    if place.blocking_io {
+        LazyFiles::NowOrOnRead(dir)
+    } else {
+        LazyFiles::OnRead(dir)
+    }
+}
+
+/// A file of no known format is named as it was opened, not by its name in its directory.
+fn unknown_as_opened(e: Error, place: &Place) -> Error {
+    match (e, &place.location) {
+        (Error::UnknownFormat { .. }, Some(Named::Url(url))) => Error::unknown_format(url),
+        (Error::UnknownFormat { .. }, Some(Named::Local(path))) => {
+            Error::unknown_format(&path.display().to_string())
+        }
+        (e, _) => e,
+    }
+}
+
+/// What names the place of a slide.
+enum Named {
+    /// A local path: the place is named after the open, from the files it opened
+    /// ([`local_place`]).
+    Local(PathBuf),
+    Url(String),
+}
+
+/// The place of a local slide, for its identity: the device and inode of the first file the
+/// open read, which every path to that file shares and no other file has, so two paths of one
+/// file are one slide and two files of one name in two directories are two. The open already
+/// knows them (the file's version), where the canonical path cost a `readlink` per component of
+/// the path. A file system that gives no inode (`0`), or a slide with no version of its first
+/// file, is named by its canonical path.
+pub(super) fn local_place(versions: &[Option<Version>], path: PathBuf) -> String {
+    match versions.first() {
+        Some(Some(Version::Local { dev, ino, .. })) if *ino != 0 => format!("file-id:{dev}:{ino}"),
+        _ => {
+            let full = std::fs::canonicalize(&path)
+                .or_else(|_| std::path::absolute(&path))
+                .unwrap_or(path);
+            format!("file://{}", full.display())
+        }
+    }
+}
+
+/// The public levels of the main image, checked as the golden tables expect.
+fn levels_of(desc: &SlideDesc) -> Result<Vec<Level>> {
+    let levels: Vec<Level> = desc
+        .images
+        .first()
+        .map(|img| {
+            img.levels
+                .iter()
+                .map(|l| Level {
+                    width: l.extent.w,
+                    height: l.extent.h,
+                    downsample: l.downsample,
+                    tile_width: l.tile_hint.w,
+                    tile_height: l.tile_hint.h,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if levels.is_empty() || levels.len() > MAX_LEVELS {
+        return Err(corrupt(
+            CorruptKind::Other,
+            format!("{} levels", levels.len()),
+        ));
+    }
+    for (i, l) in levels.iter().enumerate() {
+        let side = 1..=MAX_LEVEL_SIDE;
+        if !side.contains(&l.width)
+            || !side.contains(&l.height)
+            || l.tile_width == 0
+            || l.tile_height == 0
+            || !(l.downsample.is_finite() && l.downsample > 0.0)
+        {
+            return Err(corrupt(
+                CorruptKind::Other,
+                format!(
+                    "level {i}: {}x{} pixels, tiles {}x{}, downsample {}",
+                    l.width, l.height, l.tile_width, l.tile_height, l.downsample
+                ),
+            ));
+        }
+    }
+    Ok(levels)
+}

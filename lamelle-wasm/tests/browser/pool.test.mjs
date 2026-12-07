@@ -1,0 +1,533 @@
+// The worker pool (js/pool.js, js/lamelle.js) with a fake Worker: no browser, no module.
+// Routing, cancellation, restarts during opens, dispose. Run by `make wasm-test`:
+//   node --test lamelle-wasm/tests/browser/pool.test.mjs
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let made = [];
+
+/** A worker that answers as worker.js does, with knobs: open delay, reads held. */
+class FakeWorker {
+  constructor() {
+    this.n = made.length;
+    this.terminated = false;
+    this.slides = new Set();
+    this.hold = new Map();
+    this.openDelay = FakeWorker.openDelay;
+    this.reads = 0;
+    this.answers = [];
+    made.push(this);
+  }
+  postMessage(m) {
+    if (this.terminated) return; // a terminated worker drops messages, as a browser does
+    if (m.type === "bytes-answer") {
+      this.answers.push(m);
+      this.module?.(m);
+      return;
+    }
+    const reply = (d, ms = 0) => setTimeout(() => !this.terminated && this.onmessage?.({ data: d }), ms);
+    if (m.type === "init") reply({ id: m.id, result: true });
+    else if (m.type === "open") {
+      setTimeout(() => {
+        if (this.terminated) return;
+        this.slides.add(m.slide);
+        const info = { levels: [{ width: 4096, height: 4096, downsample: 1, tileWidth: 256, tileHeight: 256 }] };
+        if (m.keepSeed) info.seed = { metas: [], pieces: [] };
+        this.onmessage?.({ data: { id: m.id, result: info } });
+      }, this.openDelay);
+    } else if (m.type === "close") {
+      this.slides.delete(m.slide);
+      reply({ id: m.id, result: true });
+    } else if (m.type === "read") {
+      this.reads++;
+      if (!this.slides.has(m.slide)) {
+        return reply({ id: m.id, error: { name: "LamelleError", kind: "InvalidArgument", message: `no slide ${m.slide} open in worker ${this.n}` } });
+      }
+      const answer = () => reply({ id: m.id, result: { worker: this.n, msg: m } });
+      if (FakeWorker.holdReads) this.hold.set(m.id, answer);
+      else answer();
+    } else if (m.type === "cancel") {
+      const h = this.hold.get(m.target);
+      if (h) {
+        this.hold.delete(m.target);
+        reply({ id: m.target, error: { name: "AbortError", message: "aborted" } });
+      }
+    } else if (m.type === "stats") reply({ id: m.id, result: {} });
+    else if (m.type === "deepzoom") reply({ id: m.id, result: { levels: [[1, 1]], tiles: [[1, 1]], routes: [], msg: m } });
+    else if (m.type === "thumbnail" || m.type === "associated" || m.type === "tile") reply({ id: m.id, result: { worker: this.n, msg: m } });
+  }
+  release() {
+    for (const [k, f] of this.hold) {
+      this.hold.delete(k);
+      f();
+    }
+  }
+  /** A message of the module to the page (bytes.js). */
+  say(m) {
+    this.onmessage?.({ data: m });
+  }
+  /** The page's answer to ask `req`: `undefined` while it waits. */
+  answer(req) {
+    const a = this.answers.find((x) => x.req === req);
+    return a ? a.bytes : undefined;
+  }
+  trap() {
+    this.onerror?.({ message: `worker ${this.n} trapped`, preventDefault() {} });
+  }
+  terminate() {
+    this.terminated = true;
+  }
+}
+globalThis.Worker = FakeWorker;
+console.error = () => {};
+const { Pool } = await import("../../js/pool.js");
+const { createEngine } = await import("../../js/lamelle.js");
+
+const within = (p, ms) => Promise.race([p.then((v) => ({ ok: v }), (e) => ({ err: e })), sleep(ms).then(() => ({ hung: true }))]);
+
+async function pool(n, inFlight = 2) {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const p = new Pool({ workers: n, workerUrl: "x", inFlight });
+  await p.ready();
+  return p;
+}
+
+test("a route always goes to the same worker, every read answered once", async () => {
+  const p = await pool(3);
+  const { id } = await p.open({ url: "u" }, {});
+  const seen = new Map();
+  let answers = 0;
+  await Promise.all(
+    Array.from({ length: 200 }, (_, i) =>
+      p.request({ type: "read", slide: id }, undefined, i % 11).then((v) => {
+        answers++;
+        if (seen.has(i % 11)) assert.equal(seen.get(i % 11), v.worker);
+        seen.set(i % 11, v.worker);
+      }),
+    ),
+  );
+  assert.equal(answers, 200);
+  assert.ok(new Set(seen.values()).size > 1, "routes spread over the workers");
+  p.dispose();
+});
+
+test("a full owner holds back only its own reads", async () => {
+  const p = await pool(2);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.holdReads = true;
+  const a = [0, 1, 2, 3].map(() => p.request({ type: "read", slide: id }, undefined, 0));
+  const b = p.request({ type: "read", slide: id }, undefined, 1);
+  await sleep(20);
+  assert.equal(made[0].hold.size, 2, "the owner gets inFlight reads, no more");
+  made[1].release();
+  assert.ok((await within(b, 200)).ok, "another worker's read is not held back");
+  FakeWorker.holdReads = false;
+  for (let i = 0; i < 3; i++) {
+    made[0].release();
+    await sleep(10);
+  }
+  assert.ok((await within(Promise.all(a), 500)).ok);
+  p.dispose();
+});
+
+test("reads cancelled queued and in flight reject once with AbortError", async () => {
+  const p = await pool(1);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.holdReads = true;
+  const ac = [new AbortController(), new AbortController(), new AbortController()];
+  const settled = [0, 0, 0];
+  const pr = ac.map((c, i) =>
+    p
+      .request({ type: "read", slide: id }, c.signal, 0)
+      .then(() => "ok", (e) => e.name)
+      .finally(() => settled[i]++),
+  );
+  await sleep(10); // two in flight, one queued
+  ac[2].abort();
+  // queued: rejected at once, without waiting for another reply
+  assert.equal((await within(pr[2], 50)).ok, "AbortError");
+  ac[0].abort();
+  assert.equal((await within(pr[0], 200)).ok, "AbortError");
+  made[0].release();
+  assert.equal((await within(pr[1], 200)).ok, "ok");
+  await sleep(20);
+  assert.deepEqual(settled, [1, 1, 1]);
+  p.dispose();
+});
+
+test("a reply that arrives after its read was cancelled rejects", async () => {
+  const p = await pool(1);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.holdReads = true;
+  const ac = new AbortController();
+  const r = p.request({ type: "read", slide: id }, ac.signal, 0).then(() => "ok", (e) => e.name);
+  await sleep(10);
+  // the worker answers before it sees the cancellation
+  const held = [...made[0].hold.values()];
+  made[0].hold.clear();
+  ac.abort();
+  for (const f of held) f();
+  assert.equal((await within(r, 200)).ok, "AbortError");
+  p.dispose();
+});
+
+test("a read in flight during a trap is answered by the restarted worker", async () => {
+  const p = await pool(2);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.holdReads = true;
+  const r = p.request({ type: "read", slide: id }, undefined, 0);
+  await sleep(10);
+  FakeWorker.holdReads = false;
+  made[0].trap();
+  const got = await within(r, 500);
+  assert.equal(got.ok?.worker, 2);
+  p.dispose();
+});
+
+test("reads routed to a restarting worker wait until it opened its slides again", async () => {
+  const p = await pool(2);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.openDelay = 40; // the restarted worker reopens slowly
+  made[0].trap();
+  const r = await within(Promise.all([0, 2, 4, 6].map((k) => p.request({ type: "read", slide: id }, undefined, k))), 1000);
+  assert.ok(r.ok, JSON.stringify(r.err?.message));
+  assert.ok(r.ok.every((v) => v.worker === 2));
+  p.dispose();
+});
+
+test("a trap in another worker during an open: the open settles", async () => {
+  const p = await pool(2);
+  await p.open({ url: "u1" }, {});
+  for (const w of made) w.openDelay = 50;
+  const opening = p.open({ url: "u2" }, {});
+  await sleep(10); // worker 0 opening slide 2; worker 1 not sent yet
+  made[1].trap();
+  const got = await within(opening, 2000);
+  assert.ok(!got.hung, "the open never settles");
+  assert.ok(got.ok, `rejected: ${got.err?.message}`);
+  // the slide reads on every worker, the restarted one included
+  const reads = await within(Promise.all([0, 1, 2, 3].map((k) => p.request({ type: "read", slide: got.ok.id }, undefined, k))), 1000);
+  assert.ok(reads.ok, reads.err?.message);
+  p.dispose();
+});
+
+test("an open caught by a trap rejects when the caller aborts, and when the pool is disposed", async () => {
+  for (const how of ["abort", "dispose"]) {
+    const p = await pool(2);
+    // the first open answers at 50 ms; every other open (the restarted worker's too) takes 300
+    FakeWorker.openDelay = 300;
+    made[0].openDelay = 50;
+    made[1].openDelay = 300;
+    const ac = new AbortController();
+    const o = p.open({ url: "u" }, { signal: ac.signal }).then(() => "opened", (e) => `rejected ${e.name}`);
+    await sleep(10);
+    made[1].trap();
+    // after the first open answered: the others' opens are under way
+    await sleep(100);
+    if (how === "abort") ac.abort();
+    else p.dispose();
+    const got = await within(o, 1000);
+    assert.ok(!got.hung, `${how}: still pending`);
+    if (how === "abort") assert.equal(got.ok, "rejected AbortError");
+    if (how === "abort") p.dispose();
+  }
+});
+
+test("an open pending in a stopped worker is failed by dispose", async () => {
+  const p = await pool(2);
+  for (const w of made) w.openDelay = 1000;
+  const o = p.open({ url: "u" }, {}).then(() => "opened", (e) => `rejected ${e.name}`);
+  await sleep(10);
+  p.dispose();
+  assert.equal((await within(o, 500)).ok, "rejected AbortError");
+});
+
+test("a trap between two workers' opens: the restarted worker opens the slide too", async () => {
+  const p = await pool(3);
+  await p.open({ url: "u1" }, {});
+  made[2].openDelay = 80; // the third worker opens slowly
+  const opening = p.open({ url: "u2" }, {});
+  await sleep(30); // workers 0 and 1 opened slide 2; worker 2 still opening
+  made[1].trap();
+  const s2 = await within(opening, 2000);
+  assert.ok(s2.ok, s2.err?.message ?? "hung");
+  await sleep(50);
+  let failures = 0;
+  await within(
+    Promise.all(Array.from({ length: 30 }, (_, k) => p.request({ type: "read", slide: s2.ok.id }, undefined, k).catch(() => failures++))),
+    1000,
+  );
+  assert.equal(failures, 0, "reads of the new slide fail on the restarted worker");
+  p.dispose();
+});
+
+test("lamelle.js routes a read by its first tile, the same worker for every read in it", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 4, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  const owners = new Map();
+  for (let i = 0; i < 64; i++) {
+    const col = i % 8;
+    const row = Math.floor(i / 8);
+    // two reads starting inside the same 256 x 256 tile
+    for (const d of [0, 100]) {
+      const v = await slide.read({ level: 0, x: col * 256 + d, y: row * 256 + d, width: 300, height: 300, as: "rgba" });
+      const k = `${col},${row}`;
+      if (owners.has(k)) assert.equal(owners.get(k), v.worker, `tile ${k}`);
+      owners.set(k, v.worker);
+    }
+  }
+  assert.ok(new Set(owners.values()).size >= 3, "tiles spread over the workers");
+  engine.dispose();
+});
+
+test("Deep Zoom defaults: 254 px tiles, no overlap, as in Rust and Python", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 2, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  const dz = await slide.deepZoom();
+  assert.equal(dz.tileSize, 254);
+  assert.equal(dz.overlap, 0);
+  const t = await dz.tile(0, 0, 0, { as: "rgba" });
+  assert.equal(t.msg.options.overlap, 0);
+  const ts = slide.tileSource();
+  assert.equal(ts.tileSize, 254);
+  assert.equal(ts.tileOverlap, 0);
+  assert.equal(slide.tileSource({ overlap: 1 }).tileOverlap, 1);
+  engine.dispose();
+});
+
+test("read, readAssociated and thumbnail take the Rust and Python API's arguments", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 4, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  // the fake slide's one level has a downsample of 1: level-0 coordinates route as level ones
+  for (let i = 0; i < 16; i++) {
+    const at = { level: 0, x: i * 256, y: 0, width: 8, height: 8 };
+    const a = await slide.read({ ...at, as: "gray16" });
+    const b = await slide.read({ ...at, as: "bgra", coords: "level0" });
+    assert.equal(a.worker, b.worker, `tile ${i}`);
+    assert.equal(a.msg.coords, "level");
+    assert.equal(b.msg.coords, "level0");
+    assert.equal(b.msg.as, "bgra");
+  }
+  const t = await slide.thumbnail(300, 200, { as: "rgb" });
+  assert.deepEqual([t.msg.maxWidth, t.msg.maxHeight, t.msg.as], [300, 200, "rgb"]);
+  await assert.rejects(slide.thumbnail(300), { kind: "InvalidArgument" });
+  await assert.rejects(slide.thumbnail(300, { as: "rgb" }), { kind: "InvalidArgument" });
+  const label = await slide.readAssociated("label", { as: "gray" });
+  assert.deepEqual([label.msg.name, label.msg.as], ["label", "gray"]);
+  engine.dispose();
+});
+
+test("lamelle.js spreads reads a power of two of tiles apart over the workers", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 4, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  // a scan of 1024 x 1024 regions over 256 x 256 tiles: every 4th column and row
+  const count = new Map();
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const v = await slide.read({ level: 0, x: col * 1024, y: row * 1024, width: 1024, height: 1024, as: "rgba" });
+      count.set(v.worker, (count.get(v.worker) ?? 0) + 1);
+    }
+  }
+  assert.equal(count.size, 4, `every worker gets reads: ${[...count]}`);
+  for (const [w, n] of count) assert.ok(n >= 8, `worker ${w} gets ${n} reads of 64`);
+  engine.dispose();
+});
+
+// --- byte ranges shared between the workers (bytes.js, page_bytes.rs) ---
+
+const F = "http://h/s.vms\n\"e\"";
+const bytes = (start, end) => Uint8Array.from({ length: end - start }, (_, i) => (start + i) & 0xff);
+
+test("a range another worker fetched is answered from the page, from the pieces that cover it", async () => {
+  const p = await pool(2);
+  const [a, b] = made;
+  a.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 100 });
+  assert.equal(a.answer(1), null, "nobody has it: the asker fetches it");
+  a.say({ type: "bytes-give", file: F, start: 0, end: 100, bytes: bytes(0, 100) });
+  a.say({ type: "bytes-ask", req: 2, file: F, start: 100, end: 200 });
+  a.say({ type: "bytes-give", file: F, start: 100, end: 200, bytes: bytes(100, 200) });
+  // another range, covered by two pieces fetched as other ranges
+  b.say({ type: "bytes-ask", req: 3, file: F, start: 50, end: 150 });
+  assert.deepEqual(b.answer(3), bytes(50, 150));
+  // another file, or a range not covered: fetched by the asker
+  b.say({ type: "bytes-ask", req: 4, file: "other", start: 50, end: 150 });
+  b.say({ type: "bytes-ask", req: 5, file: F, start: 150, end: 250 });
+  assert.equal(b.answer(4), null);
+  assert.equal(b.answer(5), null);
+  p.dispose();
+});
+
+test("an ask overlapping a range being fetched waits for it, then is answered", async () => {
+  const p = await pool(2);
+  const [a, b] = made;
+  a.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 300 });
+  b.say({ type: "bytes-ask", req: 2, file: F, start: 100, end: 200 });
+  assert.equal(b.answer(2), undefined, "waits for the worker fetching it");
+  a.say({ type: "bytes-give", file: F, start: 0, end: 300, bytes: bytes(0, 300) });
+  assert.deepEqual(b.answer(2), bytes(100, 200));
+  p.dispose();
+});
+
+test("a fetch released, cancelled or lost to a trap hands the range to the next asker", async () => {
+  for (const how of ["release", "cancel", "trap"]) {
+    const p = await pool(2);
+    const [a, b] = made;
+    a.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 100 });
+    b.say({ type: "bytes-ask", req: 2, file: F, start: 0, end: 100 });
+    assert.equal(b.answer(2), undefined, how);
+    if (how === "release") a.say({ type: "bytes-release", file: F, start: 0, end: 100 });
+    if (how === "cancel") a.say({ type: "bytes-cancel", req: 1, file: F });
+    if (how === "trap") a.trap();
+    assert.equal(b.answer(2), null, `${how}: the waiting worker fetches it`);
+    p.dispose();
+  }
+});
+
+test("a waiting ask cancelled is never answered; a give of the wrong length is not kept", async () => {
+  const p = await pool(2);
+  const [a, b] = made;
+  a.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 100 });
+  b.say({ type: "bytes-ask", req: 2, file: F, start: 0, end: 100 });
+  b.say({ type: "bytes-cancel", req: 2, file: F });
+  a.say({ type: "bytes-give", file: F, start: 0, end: 100, bytes: bytes(0, 99) });
+  assert.equal(b.answer(2), undefined);
+  b.say({ type: "bytes-ask", req: 3, file: F, start: 0, end: 100 });
+  assert.equal(b.answer(3), null, "nothing kept from a short give");
+  p.dispose();
+});
+
+test("the kept pieces stay within the budget, the least recently used out first", async () => {
+  made = [];
+  const p = new Pool({ workers: 2, workerUrl: "x", memoryMiB: 10 }); // 1 MiB of pieces
+  await p.ready();
+  const [a, b] = made;
+  const half = 600 * 1024;
+  for (const [req, start] of [[1, 0], [2, half]]) {
+    a.say({ type: "bytes-ask", req, file: F, start, end: start + half });
+    a.say({ type: "bytes-give", file: F, start, end: start + half, bytes: new Uint8Array(half) });
+  }
+  b.say({ type: "bytes-ask", req: 3, file: F, start: 0, end: 10 });
+  b.say({ type: "bytes-ask", req: 4, file: F, start: half, end: half + 10 });
+  assert.equal(b.answer(3), null, "the oldest piece went");
+  assert.ok(b.answer(4) instanceof Uint8Array);
+  p.dispose();
+});
+
+test("a cancel drops only its worker's ask: another worker's ask of the same number is answered", async () => {
+  const p = await pool(2);
+  const [a, b] = made;
+  // each worker numbers its own asks: both have an ask 7
+  a.say({ type: "bytes-ask", req: 7, file: F, start: 0, end: 100 });
+  b.say({ type: "bytes-ask", req: 7, file: F, start: 0, end: 100 });
+  assert.equal(b.answer(7), undefined, "b waits for a");
+  // a cancel of another file, then a's own: b's ask stays, and fetches once a dropped its fetch
+  a.say({ type: "bytes-cancel", req: 7, file: "other" });
+  assert.equal(b.answer(7), undefined);
+  a.say({ type: "bytes-cancel", req: 7, file: F });
+  assert.equal(b.answer(7), null, "b's ask is answered: it fetches the range");
+  p.dispose();
+});
+
+test("a range with a gap between the pieces kept is not covered: the asker fetches it", async () => {
+  const p = await pool(2);
+  const [a, b] = made;
+  for (const [req, start] of [[1, 0], [2, 200]]) {
+    a.say({ type: "bytes-ask", req, file: F, start, end: start + 100 });
+    a.say({ type: "bytes-give", file: F, start, end: start + 100, bytes: bytes(start, start + 100) });
+  }
+  b.say({ type: "bytes-ask", req: 3, file: F, start: 50, end: 250 });
+  assert.equal(b.answer(3), null, "100..200 is in no piece");
+  b.say({ type: "bytes-ask", req: 4, file: F, start: 210, end: 290 });
+  assert.deepEqual(b.answer(4), bytes(210, 290));
+  p.dispose();
+});
+
+test("an ask waits for another worker's fetch BYTES_WAIT_MS at most, then fetches itself", async () => {
+  const p = await pool(2);
+  const [a, b] = made;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    a.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 100 });
+    b.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 100 });
+    mock.timers.tick(4999);
+    assert.equal(b.answer(1), undefined, "still waiting for a");
+    mock.timers.tick(1);
+    assert.equal(b.answer(1), null, "a never gave it: b fetches it");
+  } finally {
+    mock.timers.reset();
+    p.dispose();
+  }
+});
+
+test("two workers each asking a batch of the same two ranges do not wait for each other", async () => {
+  const p = await pool(2);
+  const [a, b] = made;
+  // two batches of the same windows: a's batch [x, y] and b's batch [x, y], the page sees a.x, b.x, b.y, a.y;
+  // a worker fetches only once every ask of its batch is answered (page_bytes.rs, join_all)
+  const x = [0, 100];
+  const y = [100, 200];
+  const batch = { a: [[1, ...x], [2, ...y]], b: [[1, ...x], [2, ...y]] };
+  const ask = (w, [req, start, end]) => w.say({ type: "bytes-ask", req, file: F, start, end });
+  ask(a, batch.a[0]);
+  ask(b, batch.b[0]);
+  ask(b, batch.b[1]);
+  ask(a, batch.a[1]);
+  const given = new Set();
+  for (let round = 0; round < 4; round++) {
+    for (const [name, w] of [["a", a], ["b", b]]) {
+      if (given.has(name) || !batch[name].every(([req]) => w.answer(req) !== undefined)) continue;
+      given.add(name);
+      for (const [req, start, end] of batch[name]) {
+        if (w.answer(req) === null) w.say({ type: "bytes-give", file: F, start, end, bytes: bytes(start, end) });
+      }
+    }
+  }
+  // no timer ran: everything above is synchronous
+  assert.deepEqual([...given].sort(), ["a", "b"], "both batches answered at once, without the 5 s wait");
+  for (const [w, [req, start, end]] of [[a, batch.a[0]], [a, batch.a[1]], [b, batch.b[0]], [b, batch.b[1]]]) {
+    const got = w.answer(req);
+    assert.ok(got === null || got.length === end - start, `${req}: ${got}`);
+  }
+  p.dispose();
+});
+
+test("two slides open in one worker: their asks at once each get their own file's answer (bytes.js)", async () => {
+  // the worker's module side: bytes.js in this process, wired to worker a
+  let listener = null;
+  globalThis.addEventListener = (type, f) => type === "message" && (listener = f);
+  const { bytesAsk, bytesNext } = await import("../../js/bytes.js");
+  const p = await pool(2);
+  const [a, b] = made;
+  globalThis.postMessage = (m) => a.say(m);
+  a.module = (m) => listener?.({ data: m });
+  const A = "http://h/a.tif\n\"e\"";
+  const B = "http://h/b.tif\n\"e\"";
+  // b is fetching 0..100 of A
+  b.say({ type: "bytes-ask", req: 1, file: A, start: 0, end: 100 });
+  // in a, slide 1 asks 0..100 of A (waits for b), slide 2 asks 0..100 of B (to fetch): both
+  // numbered by the worker, as page_bytes.rs numbers them
+  const one = bytesAsk(bytesNext(), A, 0, 100);
+  const two = bytesAsk(bytesNext(), B, 0, 100);
+  b.say({ type: "bytes-give", file: A, start: 0, end: 100, bytes: new Uint8Array(100).fill(0xaa) });
+  const pending = sleep(200).then(() => "pending");
+  assert.equal(await Promise.race([two, pending]), null, "slide 2 fetches B itself");
+  assert.deepEqual(await Promise.race([one, pending]), new Uint8Array(100).fill(0xaa), "slide 1 gets A's bytes");
+  delete globalThis.addEventListener;
+  delete globalThis.postMessage;
+  p.dispose();
+});

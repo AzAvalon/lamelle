@@ -1,0 +1,478 @@
+//! The module's exports, run in a worker of `lamelle.js`'s pool: `Engine`, an engine the page
+//! holds as a JavaScript object (no default engine of the thread), and `Slide`.
+
+use std::{rc::Rc, sync::Arc};
+
+use bytes::Bytes;
+
+use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
+use lamelle::{Engine, Location, Region, Slide};
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_web::MakeWebConsoleWriter;
+use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+use wasm_bindgen_futures::future_to_promise;
+use web_sys::AbortSignal;
+
+use super::{
+    cancel::cancellable,
+    convert::{int, level, num_field, pixel_format, pixels, set, signal_of, size},
+    disk::Disk,
+    errors::{err, invalid},
+    fetch::EventLoop,
+    fetch::Requests,
+    paths, seed,
+    shared::Page,
+    source::{Fetched, Sources},
+    sources,
+};
+
+/// MiB as bytes, for the cache budgets the page gives.
+fn mib(options: &JsValue, k: &str) -> Result<Option<u64>, JsValue> {
+    Ok(num_field(options, k)?.map(|m| m.saturating_mul(1 << 20)))
+}
+
+/// lamelle's events on the console from `logLevel` (`"off"`, `"error"`, `"warn"` (the
+/// default), `"info"`, `"debug"`): once per worker, the first engine's level kept.
+fn logger(options: &JsValue) -> Result<(), JsValue> {
+    let level = super::convert::string_field(options, "logLevel").unwrap_or_else(|| "warn".into());
+    let level = match level.as_str() {
+        "off" => return Ok(()),
+        "error" => LevelFilter::ERROR,
+        "warn" => LevelFilter::WARN,
+        "info" => LevelFilter::INFO,
+        "debug" => LevelFilter::DEBUG,
+        l => {
+            return Err(invalid(&format!(
+                "logLevel {l:?}: off, error, warn, info or debug"
+            )));
+        }
+    };
+    let console = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(MakeWebConsoleWriter::new());
+    // a second engine of the worker keeps the first subscriber
+    let _ = tracing_subscriber::registry()
+        .with(console)
+        .with(level)
+        .try_init();
+    Ok(())
+}
+
+/// One engine: its caches, its store, its decode work, all on this worker's thread.
+#[wasm_bindgen(js_name = Engine)]
+pub struct JsEngine {
+    engine: Engine,
+    /// Ranges of URLs shared with the page's other workers.
+    share: bool,
+    /// The parsed tables other workers gave.
+    page: Arc<Page>,
+    /// Ranges of URLs kept across visits.
+    disk: Option<Rc<Disk>>,
+    /// How requests are sent.
+    how: Requests,
+}
+
+#[wasm_bindgen(js_class = Engine)]
+impl JsEngine {
+    /// An engine. `options` (every field optional, sizes in MiB): `tileCacheMiB`,
+    /// `metadataCacheMiB`, `blockCacheMiB`, `deepZoomCacheMiB`, `diskCacheMiB` (ranges of URLs
+    /// with a strong ETag kept across visits in the browser's private storage, every worker's
+    /// together; 0 or absent: off); `requestTimeoutMs` (one request's deadline, default
+    /// 30000), `maxRetries` (tries again of a request that met no answer, throttling or a
+    /// server error, default 2, at most 10: a larger value is 10), `maxRequests` (requests in
+    /// flight at once, every slide's together, default 64), `logLevel` (lamelle's records on
+    /// the console, default "warn"), `hedge` (false: no twin of a slow request),
+    /// `maxRegionMiB` (the largest read, default 1024); `shareBytes`: ranges of URLs are asked
+    /// of the page's other workers before they are fetched (a pool of several workers).
+    #[wasm_bindgen(constructor)]
+    pub fn new(options: JsValue) -> Result<JsEngine, JsValue> {
+        let page = Arc::new(Page::default());
+        let mut b = Engine::builder()
+            .threads(1)
+            .spawner(Arc::new(EventLoop))
+            .shared_tables(page.clone());
+        if let Some(n) = mib(&options, "tileCacheMiB")? {
+            b = b.tile_cache(n);
+        }
+        if let Some(n) = mib(&options, "metadataCacheMiB")? {
+            b = b.metadata_cache(n);
+        }
+        if let Some(n) = mib(&options, "deepZoomCacheMiB")? {
+            b = b.deepzoom_cache(n);
+        }
+        let mut store = lamelle::StoreOptions::default();
+        if let Some(n) = mib(&options, "blockCacheMiB")? {
+            store = store.block_cache_bytes(n);
+        }
+        if let Some(n) = num_field(&options, "maxRequests")? {
+            store = store.max_requests(usize::try_from(n).unwrap_or(usize::MAX));
+        }
+        b = b.store(store);
+        let mut how = Requests::default();
+        if let Some(ms) = num_field(&options, "requestTimeoutMs")? {
+            how.timeout = std::time::Duration::from_millis(ms);
+        }
+        if Reflect::get(&options, &"hedge".into()).is_ok_and(|v| v.as_bool() == Some(false)) {
+            how.hedge = None;
+        }
+        if let Some(n) = num_field(&options, "maxRetries")? {
+            how.tries = super::rules::tries(n);
+        }
+        if let Some(n) = mib(&options, "maxRegionMiB")? {
+            let mut limits = lamelle::Limits::default();
+            limits.read_bytes = n;
+            b = b.limits(limits);
+        }
+        logger(&options)?;
+        let share = Reflect::get(&options, &"shareBytes".into()).is_ok_and(|v| v.is_truthy());
+        let disk = Disk::new(mib(&options, "diskCacheMiB")?.unwrap_or(0)).map(Rc::new);
+        Ok(JsEngine {
+            engine: b.build().map_err(err)?,
+            share,
+            page,
+            disk,
+            how,
+        })
+    }
+
+    /// Keeps the parsed table `key` another worker built (the page's `shared-put`).
+    pub fn share(&self, key: String, bytes: &Uint8Array) {
+        self.page.put(key, Bytes::from(bytes.to_vec()));
+    }
+
+    /// Opens the slide of `source` (`{ url }`, `{ manifest, path }`, `{ files, path }`,
+    /// `{ blob, name }` or `{ name, bytes }`). `options`: `{ signal, seed, keepSeed }`: `seed`,
+    /// what another worker's open of the same slide fetched, answers this open's requests;
+    /// with `keepSeed`, what this open fetches is kept for [`JsSlide::seed`]. A promise of the
+    /// slide.
+    pub fn open(&self, source: JsValue, options: JsValue) -> Promise {
+        let engine = self.engine.clone();
+        let share = self.share;
+        let disk = self.disk.clone();
+        let how = self.how.clone();
+        future_to_promise(async move {
+            let signal = signal_of(&options);
+            let (files, path) = sources::of(&source)?;
+            let path = match path {
+                Some(p) => p,
+                None => paths::slide_path(files.iter().map(|(p, _)| p.as_str()))
+                    .ok_or_else(super::errors::no_slide)?,
+            };
+            #[allow(
+                clippy::arc_with_non_send_sync,
+                reason = "a browser engine runs on one thread"
+            )]
+            let src = Arc::new(Sources::new(files, share, disk, how));
+            let planted = Reflect::get(&options, &"seed".into()).unwrap_or(JsValue::UNDEFINED);
+            if planted.is_object() {
+                src.plant(seed::from_js(&planted)?);
+            }
+            let keep = Reflect::get(&options, &"keepSeed".into()).is_ok_and(|v| v.is_truthy());
+            if keep {
+                src.record();
+            }
+            let dir = engine.backend_dir(src.clone(), "").map_err(err)?;
+            let opened = cancellable(signal.as_ref(), async {
+                engine
+                    .open_async(Location::Dir(dir, path))
+                    .await
+                    .map_err(err)
+            })
+            .await;
+            let fetched = src.recorded();
+            src.unplant();
+            Ok(JsValue::from(JsSlide {
+                slide: opened?,
+                seed: keep.then_some(fetched),
+            }))
+        })
+    }
+
+    /// What the engine's caches and store hold and did: `{ tiles, metadata, store, requests,
+    /// disk }` (`requests.hedges`: twins of slow requests sent),
+    /// each an object of counters (`disk`: ranges read from the disk cache, their bytes, and
+    /// ranges written to it; with the disk cache only).
+    pub fn stats(&self) -> Object {
+        let s = self.engine.stats();
+        let o = Object::new();
+        for (k, c) in [("tiles", s.tiles), ("metadata", s.metadata)] {
+            let v = Object::new();
+            for (f, n) in [
+                ("bytes", c.bytes),
+                ("budget", c.budget),
+                ("entries", c.entries),
+                ("hits", c.hits),
+                ("misses", c.misses),
+            ] {
+                set(&v, f, &(n as f64).into());
+            }
+            set(&o, k, &v);
+        }
+        if let Some(st) = s.store {
+            let v = Object::new();
+            for (f, n) in [
+                ("requests", st.requests),
+                ("bytesRequested", st.bytes_requested),
+                ("merged", st.merged),
+                ("blockCacheBytes", st.block_cache_bytes),
+                ("blocks", st.blocks),
+                ("hedges", st.hedges),
+            ] {
+                set(&v, f, &(n as f64).into());
+            }
+            set(&o, "store", &v);
+        }
+        if let Some(h) = &self.how.hedge {
+            let v = Object::new();
+            set(&v, "hedges", &(h.hedged() as f64).into());
+            set(&o, "requests", &v);
+        }
+        if let Some(d) = &self.disk {
+            let (hits, bytes, writes) = d.counts();
+            let v = Object::new();
+            for (f, n) in [("hits", hits), ("bytes", bytes), ("writes", writes)] {
+                set(&v, f, &(n as f64).into());
+            }
+            set(&o, "disk", &v);
+        }
+        o
+    }
+
+    /// Empties the engine's caches.
+    pub fn clear(&self) {
+        self.engine.clear();
+    }
+}
+
+/// An open slide.
+#[wasm_bindgen(js_name = Slide)]
+pub struct JsSlide {
+    slide: Slide,
+    seed: Option<Fetched>,
+}
+
+/// Whether `coords` takes `x` and `y` in level-0 pixels: `"level"` (default) or `"level0"`.
+fn level0(coords: Option<String>) -> Result<bool, JsValue> {
+    match coords.as_deref() {
+        None | Some("level") => Ok(false),
+        Some("level0") => Ok(true),
+        Some(c) => Err(invalid(&format!("coords {c:?}: \"level\" or \"level0\""))),
+    }
+}
+
+impl JsSlide {
+    /// The slide, for the Deep Zoom pyramids made of it.
+    pub(super) fn inner(&self) -> &Slide {
+        &self.slide
+    }
+}
+
+#[wasm_bindgen(js_class = Slide)]
+impl JsSlide {
+    /// What the open learnt: `{ container, vendor, flavor, mpp, objectivePower, bounds,
+    /// background, levels, properties, associated }`.
+    pub fn info(&self) -> Object {
+        let s = &self.slide;
+        let m = s.info();
+        let o = Object::new();
+        set(&o, "container", &m.container.to_string().into());
+        set(
+            &o,
+            "vendor",
+            &m.vendor
+                .map_or(JsValue::NULL, |v| format!("{v:?}").to_lowercase().into()),
+        );
+        set(&o, "flavor", &m.flavor.into());
+        set(
+            &o,
+            "mpp",
+            &m.mpp.map_or(JsValue::NULL, |(x, y)| {
+                Array::of2(&x.into(), &y.into()).into()
+            }),
+        );
+        set(
+            &o,
+            "objectivePower",
+            &m.objective_power.map_or(JsValue::NULL, JsValue::from),
+        );
+        set(
+            &o,
+            "bounds",
+            &m.bounds.map_or(JsValue::NULL, |b| {
+                let a = Array::new();
+                for v in [b.x as f64, b.y as f64, b.width as f64, b.height as f64] {
+                    a.push(&v.into());
+                }
+                a.into()
+            }),
+        );
+        let bg = Array::new();
+        for c in m.background {
+            bg.push(&c.into());
+        }
+        set(&o, "background", &bg);
+        let levels = Array::new();
+        for l in s.levels() {
+            let v = Object::new();
+            set(&v, "width", &(l.width as f64).into());
+            set(&v, "height", &(l.height as f64).into());
+            set(&v, "downsample", &l.downsample.into());
+            set(&v, "tileWidth", &l.tile_width.into());
+            set(&v, "tileHeight", &l.tile_height.into());
+            levels.push(&v);
+        }
+        set(&o, "levels", &levels);
+        let props = Object::new();
+        for (k, v) in s.properties() {
+            set(&props, k, &v.into());
+        }
+        set(&o, "properties", &props);
+        let assoc = Array::new();
+        for a in s.associated() {
+            let v = Object::new();
+            set(&v, "name", &a.name.as_str().into());
+            set(&v, "width", &a.width.into());
+            set(&v, "height", &a.height.into());
+            assoc.push(&v);
+        }
+        set(&o, "associated", &assoc);
+        o
+    }
+
+    /// A promise of `width` x `height` pixels of `level` from (`x`, `y`): `{ width, height,
+    /// data }` in `format` (`"rgba"` by default, alpha 0 where the slide has no data; `"rgb"`,
+    /// `"bgra"`, `"gray"`, or the native 16-bit `"gray16"` and `"rgb16"` of a slide stored so,
+    /// `data` then a `Uint16Array`). `coords`: `"level"` (default, `x` and `y` in the level's
+    /// pixels) or `"level0"` (in level-0 pixels, as OpenSlide's `read_region`; the size stays
+    /// in the level's pixels). `signal` cancels the read.
+    #[allow(clippy::too_many_arguments, reason = "the page's call, checked here")]
+    pub fn read(
+        &self,
+        lvl: f64,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        format: Option<String>,
+        coords: Option<String>,
+        signal: Option<AbortSignal>,
+    ) -> Promise {
+        let slide = self.slide.clone();
+        future_to_promise(async move {
+            let (l, x, y) = (level(lvl)?, int(x, "x")?, int(y, "y")?);
+            let (w, h) = (size(width, "width")?, size(height, "height")?);
+            let req = if level0(coords)? {
+                Region::level0(l, x, y, w, h)
+            } else {
+                Region::level(l, x, y, w, h)
+            }
+            .format(pixel_format(format)?);
+            let img = cancellable(signal.as_ref(), async {
+                slide.read_async(req).await.map_err(err)
+            })
+            .await?;
+            Ok(pixels(&img).into())
+        })
+    }
+
+    /// A promise of the associated image `name` (`info().associated`) in `format`, as
+    /// [`JsSlide::read`] (RGB images: `"rgba"` and `"bgra"` are opaque).
+    #[wasm_bindgen(js_name = readAssociated)]
+    pub fn read_associated(
+        &self,
+        name: String,
+        format: Option<String>,
+        signal: Option<AbortSignal>,
+    ) -> Promise {
+        let slide = self.slide.clone();
+        future_to_promise(async move {
+            let format = pixel_format(format)?;
+            let img = cancellable(signal.as_ref(), async {
+                slide.read_associated_async(&name).await.map_err(err)
+            })
+            .await?;
+            Ok(pixels(&img.into_format(format).map_err(err)?).into())
+        })
+    }
+
+    /// A promise of the regions of `level` that hold data: `[[x, y, width, height], ...]`.
+    /// `signal` cancels it.
+    #[wasm_bindgen(js_name = dataRegions)]
+    pub fn data_regions(&self, lvl: f64, signal: Option<AbortSignal>) -> Promise {
+        let slide = self.slide.clone();
+        future_to_promise(async move {
+            let lvl = level(lvl)?;
+            let r = cancellable(signal.as_ref(), async {
+                slide.data_regions_async(lvl).await.map_err(err)
+            })
+            .await?;
+            let out = Array::new();
+            for r in r {
+                let a = Array::new();
+                for v in [r.x as f64, r.y as f64, r.width as f64, r.height as f64] {
+                    a.push(&v.into());
+                }
+                out.push(&a);
+            }
+            Ok(out.into())
+        })
+    }
+
+    /// A promise of the ICC profile's bytes, `null` without one. `signal` cancels it.
+    pub fn icc(&self, signal: Option<AbortSignal>) -> Promise {
+        let slide = self.slide.clone();
+        future_to_promise(async move {
+            let icc = cancellable(signal.as_ref(), async {
+                slide.icc_profile_async().await.map_err(err)
+            })
+            .await?;
+            Ok(match icc {
+                Some(b) => Uint8Array::from(b.as_ref()).into(),
+                None => JsValue::NULL,
+            })
+        })
+    }
+
+    /// A promise of the whole slide within `max_width` x `max_height`, its aspect ratio kept,
+    /// resized from the coarsest level large enough: `{ width, height, data }` in `format`, as
+    /// [`JsSlide::read`] (opaque). `signal` cancels it.
+    pub fn thumbnail(
+        &self,
+        max_width: f64,
+        max_height: f64,
+        format: Option<String>,
+        signal: Option<AbortSignal>,
+    ) -> Promise {
+        let slide = self.slide.clone();
+        future_to_promise(async move {
+            let (w, h) = (size(max_width, "maxWidth")?, size(max_height, "maxHeight")?);
+            let format = pixel_format(format)?;
+            let img = cancellable(signal.as_ref(), async {
+                slide.thumbnail_async(w, h).await.map_err(err)
+            })
+            .await?;
+            Ok(pixels(&img.into_format(format).map_err(err)?).into())
+        })
+    }
+
+    /// The grid of stored chunks of each level, `[[width, height] | null, ...]` (`null`: not a
+    /// regular grid): the pool sends the reads of one chunk to one worker, so the chunk is
+    /// fetched and decoded once. For NDPI and VMS, the block grid.
+    pub fn chunks(&self) -> Array {
+        let out = Array::new();
+        for l in 0..self.slide.levels().len() {
+            out.push(&self.slide.tiles(l).map_or(JsValue::NULL, |g| {
+                Array::of2(&g.tile_width().into(), &g.tile_height().into()).into()
+            }));
+        }
+        out
+    }
+
+    /// What this slide's open fetched, once (`keepSeed`): `{ metas, pieces }`, for the other
+    /// workers' opens. `null` after the first call or without `keepSeed`.
+    pub fn seed(&mut self) -> JsValue {
+        self.seed.take().map_or(JsValue::NULL, |s| seed::to_js(&s))
+    }
+}

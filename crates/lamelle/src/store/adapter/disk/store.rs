@@ -1,0 +1,102 @@
+//! The disk tier as the store logic sees it ([`DiskTier`], [`DiskObject`]): reads of bytes only
+//! on disk run on the blocking threads of the store's runtime, so that the request threads never
+//! wait for the disk.
+
+use std::{ops::Range, sync::Arc};
+
+use bytes::Bytes;
+use tokio::runtime::Handle;
+
+use super::{
+    mirror::{Mirror, OnDisk as MirrorOnDisk},
+    tier::Disk,
+};
+use crate::{
+    core::io::{BoxFut, Version},
+    store::{Claimed, DiskObject, DiskStats, DiskTier, OnDisk},
+};
+
+/// A disk tier and the runtime its blocking reads run on.
+pub(crate) struct OnRuntime {
+    disk: Arc<Disk>,
+    rt: Handle,
+}
+
+impl OnRuntime {
+    pub(crate) fn new(disk: Arc<Disk>, rt: Handle) -> OnRuntime {
+        OnRuntime { disk, rt }
+    }
+}
+
+/// One object's copy, and the runtime its blocking reads run on.
+struct Object {
+    mirror: Arc<Mirror>,
+    rt: Handle,
+}
+
+impl DiskTier for OnRuntime {
+    fn object(
+        &self,
+        backend: &str,
+        key: &str,
+        len: u64,
+        version: &Version,
+    ) -> Option<Arc<dyn DiskObject>> {
+        // an object is named by its version's entity tag: another size or tag is
+        // another object
+        let Version::Object { etag, .. } = version else {
+            return None;
+        };
+        let mirror = self.disk.object(backend, key, len, etag)?;
+        Some(Arc::new(Object {
+            mirror,
+            rt: self.rt.clone(),
+        }))
+    }
+
+    fn stats(&self) -> DiskStats {
+        let s = self.disk.stats();
+        DiskStats {
+            hits: s.hits,
+            hit_bytes: s.hit_bytes,
+            bytes: s.bytes_on_disk,
+            skipped: s.skipped_bytes,
+        }
+    }
+}
+
+impl DiskObject for Object {
+    fn has(&self, r: &Range<u64>) -> bool {
+        self.mirror.has(r)
+    }
+
+    fn has_if_free(&self, r: &Range<u64>) -> Option<bool> {
+        self.mirror.has_if_free(r)
+    }
+
+    fn read_nowait(&self, r: &Range<u64>) -> Result<Option<Bytes>, OnDisk> {
+        self.mirror.read_nowait(r).map_err(|MirrorOnDisk| OnDisk)
+    }
+
+    fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
+        let m = Arc::clone(&self.mirror);
+        let task = self.rt.spawn_blocking(move || m.read(&r));
+        Box::pin(async move { task.await.ok().flatten() })
+    }
+
+    fn claim(&self, r: &Range<u64>, bridge: u64) -> Claimed {
+        let (gaps, claim, waits) = self.mirror.claim(r, bridge);
+        Claimed {
+            gaps,
+            guard: claim.map(|c| -> Box<dyn crate::core::io::MaybeSend> { Box::new(c) }),
+            waits: waits
+                .into_iter()
+                .map(|w| -> BoxFut<'static, ()> { Box::pin(w) })
+                .collect(),
+        }
+    }
+
+    fn write(&self, offset: u64, data: &Bytes) {
+        self.mirror.write(offset, data);
+    }
+}

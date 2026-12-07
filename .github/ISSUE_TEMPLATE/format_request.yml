@@ -1,0 +1,28 @@
+name: Format or feature request
+description: A slide format, a vendor variant or a feature lamelle does not support yet.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you need
+      description: The format or feature, and what you would use it for.
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: Format, vendor and scanner (for a format)
+      placeholder: "e.g. Motic MDSX, Sakura SVSlide, KFBio KFB"
+  - type: input
+    id: samples
+    attributes:
+      label: Public samples
+      description: >-
+        Where sample slides can be downloaded, under which terms. A new format needs at least
+        one shareable sample to be tested.
+  - type: textarea
+    id: docs
+    attributes:
+      label: Documentation
+      description: Public specifications, readers that support it (OpenSlide, Bio-Formats...), notes on the file structure.

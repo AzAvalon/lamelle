@@ -1,0 +1,218 @@
+"""Settings read back with `Engine.config()`, the limits (defaults, ceilings, a raised one), and
+the counters of the store and its disk cache."""
+
+import email.utils
+import struct
+import http.server
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import numpy as np
+import pytest
+from conftest import expected
+
+import lamelle
+
+LIMIT_DEFAULTS = {
+    "read_bytes": 1 << 30,
+    "tile_bytes": 256 << 20,
+    "image_bytes": 1 << 30,
+    "decode_pixels": 1 << 27,
+    "j2k_decoder_bytes": 512 << 20,
+    "tag_bytes": 64 << 20,
+    "tiff_entries": 1 << 20,
+    "tile_table_bytes": 1 << 30,
+    "planned_tiles": 1 << 20,
+    "plan_rounds": 8,
+    "derive_depth": 16,
+    "open_requests": 4096,
+}
+
+
+def test_defaults() -> None:
+    cfg = lamelle.Engine().config()
+    assert cfg["limits"] == LIMIT_DEFAULTS
+    assert (cfg["tile_cache"], cfg["metadata_cache"], cfg["deepzoom_cache"]) == (
+        256 << 20,
+        64 << 20,
+        64 << 20,
+    )
+    assert cfg["threads"] >= 1
+    assert (cfg["jpeg"], cfg["j2k"]) == ("turbo", "openjpeg")
+    assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (30.0, 3, 30.0)
+    assert (cfg["io_threads"], cfg["max_requests"], cfg["max_requests_per_backend"]) == (4, 64, 0)
+    assert (cfg["block_cache"], cfg["hedge"], cfg["readahead"]) == (1 << 30, True, True)
+    assert cfg["disk_cache_dir"] is None and cfg["open_traces_dir"] is None
+
+
+def test_settings_are_read_back(tmp_path: Path) -> None:
+    cfg = lamelle.Engine(
+        tile_cache="8MiB",
+        deepzoom_cache="2MiB",
+        threads=2,
+        jpeg="auto",
+        j2k="rust",
+        mmap=False,
+        max_requests=8,
+        max_requests_per_backend=2,
+        request_timeout=5,
+        retries=1,
+        retry_timeout=2,
+        disk_cache_dir=tmp_path,
+        disk_cache_max="1GiB",
+        disk_cache_keep=True,
+    ).config()
+    assert (cfg["tile_cache"], cfg["deepzoom_cache"], cfg["threads"]) == (8 << 20, 2 << 20, 2)
+    assert (cfg["jpeg"], cfg["j2k"], cfg["mmap"]) == ("auto", "rust", False)
+    assert (cfg["max_requests"], cfg["max_requests_per_backend"]) == (8, 2)
+    assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (5.0, 1, 2.0)
+    assert cfg["disk_cache_dir"] == tmp_path
+    assert (cfg["disk_cache_max"], cfg["disk_cache_keep"]) == (1 << 30, True)
+
+
+def test_deepzoom_cache_is_the_deepzoom_budget() -> None:
+    engine = lamelle.Engine(deepzoom_cache="3MiB")
+    assert engine.stats()["deepzoom"]["budget"] == 3 << 20
+
+
+def test_more_requests_per_store_than_in_all_is_refused() -> None:
+    with pytest.raises(ValueError):
+        lamelle.Engine(max_requests=4, max_requests_per_backend=5)
+
+
+@pytest.mark.parametrize("value", [0, (256 << 20) + 1])
+def test_zero_and_past_the_ceiling_are_refused(value: int) -> None:
+    # the message names the field and its ceiling
+    with pytest.raises(ValueError, match=r"limits\.tag_bytes .*268435456 \(its ceiling\)"):
+        lamelle.Engine(limits={"tag_bytes": value})
+
+
+def _tiff_with_icc(icc_len: int) -> bytes:
+    """A 128 x 128 RGB slide of one tile, with an ICC profile of `icc_len` bytes."""
+    tile = expected(0, 0, 128, 128).tobytes()
+    out = bytearray(b"II*\0" + b"\0\0\0\0")
+    tile_at = len(out)
+    out += tile
+    icc_at = len(out)
+    out += bytes(icc_len)
+    entries = [
+        (256, 4, 1, 128),
+        (257, 4, 1, 128),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (277, 3, 1, 3),
+        (284, 3, 1, 1),
+        (322, 3, 1, 128),
+        (323, 3, 1, 128),
+        (324, 4, 1, tile_at),
+        (325, 4, 1, len(tile)),
+        (34675, 7, icc_len, icc_at),
+    ]
+    struct.pack_into("<I", out, 4, len(out))
+    out += struct.pack("<H", len(entries))
+    for tag, typ, count, value in entries:
+        out += struct.pack("<HHII", tag, typ, count, value)
+    out += b"\0\0\0\0"
+    return bytes(out)
+
+
+def test_a_raised_limit_is_in_force(tmp_path: Path) -> None:
+    # an ICC profile past the default tag_bytes (64 MiB): refused by the default engine, read by
+    # an engine whose limit is raised, and the engine reports the limit it holds
+    size = (64 << 20) + 1
+    path = tmp_path / "icc.tif"
+    path.write_bytes(_tiff_with_icc(size))
+    with pytest.raises(lamelle.LimitExceededError, match="tag_bytes"):
+        lamelle.Engine().open(path).icc_profile()
+    engine = lamelle.Engine(limits={"tag_bytes": 256 << 20, "planned_tiles": 1 << 21})
+    limits = engine.config()["limits"]
+    assert (limits["tag_bytes"], limits["planned_tiles"]) == (256 << 20, 1 << 21)
+    assert limits["tile_bytes"] == LIMIT_DEFAULTS["tile_bytes"]
+    s = engine.open(path)
+    assert len(s.icc_profile()) == size
+    np.testing.assert_array_equal(s.read(0, 0, 0, 128), expected(0, 0, 128, 128))
+
+
+class _Ranges(http.server.BaseHTTPRequestHandler):
+    """A server of one directory's files with HEAD and ranged GETs, as an object store."""
+
+    root: Path
+    requests: list[str]
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+    def _file(self) -> bytes | None:
+        p = self.root / self.path.lstrip("/")
+        return p.read_bytes() if p.is_file() else None
+
+    def _head(self, data: bytes) -> None:
+        self.send_header("ETag", f'"{len(data)}"')
+        self.send_header("Last-Modified", email.utils.formatdate(0, usegmt=True))
+        self.send_header("Accept-Ranges", "bytes")
+
+    def do_HEAD(self) -> None:
+        data = self._file()
+        self.requests.append("HEAD " + self.path)
+        if data is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self._head(data)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        data = self._file()
+        self.requests.append("GET " + self.path)
+        if data is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        rng = self.headers.get("Range")
+        if rng is None:
+            start, end = 0, len(data) - 1
+            self.send_response(200)
+        else:
+            a, b = rng.removeprefix("bytes=").split("-")
+            start, end = int(a), min(int(b) if b else len(data) - 1, len(data) - 1)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        body = data[start : end + 1]
+        self._head(data)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def server(grid: Path) -> Iterator[tuple[str, list[str]]]:
+    handler = type("Handler", (_Ranges,), {"root": grid.parent, "requests": []})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}/{grid.name}", handler.requests
+    srv.shutdown()
+
+
+def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) -> None:
+    url, requests = server
+    engine = lamelle.Engine(disk_cache_dir=tmp_path, hedge=False)
+    assert engine.stats()["store"] is None
+    s = engine.open(url)
+    np.testing.assert_array_equal(s.read(0, 3, 4, 300), expected(3, 4, 300, 300))
+    first = engine.stats()["store"]
+    assert first["requests"] > 0 and first["bytes_requested"] > 0
+    # a small object is fetched whole onto disk at its open: reads may already find it there
+    # the block cache emptied: the same read is served from disk, without a request
+    engine.clear()
+    sent = len(requests)
+    np.testing.assert_array_equal(s.read(0, 3, 4, 300), expected(3, 4, 300, 300))
+    st = engine.stats()["store"]
+    assert st["disk_hits"] > first["disk_hits"]
+    assert st["disk_hit_bytes"] > first["disk_hit_bytes"]
+    assert st["disk_bytes"] > 0 and st["disk_skipped_bytes"] >= 0
+    assert len(requests) == sent

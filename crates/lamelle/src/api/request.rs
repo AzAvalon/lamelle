@@ -1,0 +1,188 @@
+//! What a read asks for, and the pixels it returns.
+
+use crate::core::{
+    error::{InvalidRequest, Result},
+    geom::Region,
+    pixel::{PixelFormat, rgb8_to},
+};
+
+/// One read: a window of a level, in that level's pixels, and the pixel format wanted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRequest {
+    pub(super) level: usize,
+    pub(super) x: i64,
+    pub(super) y: i64,
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) format: PixelFormat,
+    pub(super) image: usize,
+    pub(super) reduce: u8,
+    /// `x` and `y` are in level-0 pixels.
+    pub(super) level0: bool,
+}
+
+impl ReadRequest {
+    /// The pixel format; `Rgb8` by default.
+    #[must_use]
+    pub fn format(mut self, format: PixelFormat) -> ReadRequest {
+        self.format = format;
+        self
+    }
+
+    /// The image of the slide; 0, the main image, by default.
+    #[must_use]
+    pub fn image(mut self, image: usize) -> ReadRequest {
+        self.image = image;
+        self
+    }
+
+    /// Decoded at 1/2^`shift` of the level's resolution, where the codec can: opt-in, as the
+    /// pixels differ from a full decode scaled down.
+    #[must_use]
+    pub fn reduce(mut self, shift: u8) -> ReadRequest {
+        self.reduce = shift;
+        self
+    }
+}
+
+impl Region {
+    /// A `w` x `h` window of `level` whose top-left is (`x`, `y`) in that level's pixels.
+    #[must_use]
+    pub fn level(level: usize, x: i64, y: i64, w: u32, h: u32) -> ReadRequest {
+        ReadRequest {
+            level,
+            x,
+            y,
+            w,
+            h,
+            format: PixelFormat::Rgb8,
+            image: 0,
+            reduce: 0,
+            level0: false,
+        }
+    }
+
+    /// A `w` x `h` window of `level` whose top-left is (`x0`, `y0`) in level-0 pixels, as
+    /// `openslide_read_region` takes it: the origin is divided by the level's downsample and
+    /// truncated toward zero; the size stays in the level's pixels.
+    #[must_use]
+    pub fn level0(level: usize, x0: i64, y0: i64, w: u32, h: u32) -> ReadRequest {
+        ReadRequest {
+            level0: true,
+            ..Region::level(level, x0, y0, w, h)
+        }
+    }
+}
+
+/// Pixels of a read, rows packed top to bottom.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    data: Vec<u8>,
+}
+
+impl Image {
+    pub(crate) fn new(width: u32, height: u32, format: PixelFormat, data: Vec<u8>) -> Image {
+        Image {
+            width,
+            height,
+            format,
+            data,
+        }
+    }
+
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    #[must_use]
+    pub fn format(&self) -> PixelFormat {
+        self.format
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// The samples of a 16-bit image, in the machine's byte order. `None` for an 8-bit image.
+    /// The samples are copied: the image stores bytes, and reading them as `u16` without
+    /// `unsafe` cannot borrow them.
+    ///
+    /// ```no_run
+    /// # fn main() -> lamelle::Result<()> {
+    /// let slide = lamelle::Slide::open("slide.svs")?;
+    /// let image = slide.read(lamelle::Region::level(0, 0, 0, 16, 16))?;
+    /// let _ = image.as_u16();
+    /// # Ok(()) }
+    /// ```
+    #[must_use]
+    pub fn as_u16(&self) -> Option<Vec<u16>> {
+        if !matches!(self.format, PixelFormat::Gray16 | PixelFormat::Rgb16) {
+            return None;
+        }
+        let (pairs, _) = self.data.as_chunks::<2>();
+        Some(pairs.iter().map(|&b| u16::from_ne_bytes(b)).collect())
+    }
+
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.data
+    }
+
+    /// The same pixels in `format`: RGB to RGBA or BGRA is opaque (alpha 255), RGBA to RGB
+    /// drops the alpha. No copy when the image is in `format` already.
+    ///
+    /// # Errors
+    ///
+    /// Any other pair of formats: [`InvalidRequest::Format`].
+    pub fn into_format(self, format: PixelFormat) -> Result<Image> {
+        let data = match (self.format, format) {
+            (a, b) if a == b => self.data,
+            (PixelFormat::Rgb8, PixelFormat::Rgba8 | PixelFormat::Bgra8) => {
+                let px = self.data.len() / 3;
+                let n = px
+                    .checked_mul(format.bytes_per_pixel())
+                    .ok_or(InvalidRequest::Format { format })?;
+                let mut out = vec![0; n];
+                if !rgb8_to(format, &self.data, &mut out) {
+                    return Err(InvalidRequest::Format { format }.into());
+                }
+                out
+            }
+            (PixelFormat::Rgba8, PixelFormat::Rgb8) => self
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b, _]| [r, g, b])
+                .collect(),
+            _ => return Err(InvalidRequest::Format { format }.into()),
+        };
+        Ok(Image {
+            format,
+            data,
+            ..self
+        })
+    }
+
+    /// A packed image, for tests of [`Image::as_u16`].
+    #[cfg(test)]
+    pub(crate) fn packed(width: u32, height: u32, format: PixelFormat, data: Vec<u8>) -> Image {
+        Image {
+            width,
+            height,
+            format,
+            data,
+        }
+    }
+}

@@ -1,0 +1,137 @@
+name: Build and test
+
+# lamelle (crates/lamelle), its test kit and its Python and browser bindings. Every job runs
+# Makefile targets in the CI image (ghcr.io/azavalon/base:<version>-lamelle-debian-dev, from
+# AzAvalon/base-images) through AzAvalon/workflows' _tests_app.yml, so `make <target>` in that
+# image reproduces a job on a laptop.
+#
+#   checks       lint, rules, hack, test, test-features, test-baseline-cpu, test-32bit, semver,
+#                fuzz-build
+#   pre-commit   the commit hooks and the pull request's title (AzAvalon/workflows' _pre_commit.yml)
+#   python       the Python package, oldest and newest CPython
+#   wasm         the browser binding without slide files: module, headless Firefox on the
+#                golden corpus, npm package
+#   integration  the real slides (slides.yml)
+#
+# Linux x86-64 only: the Python wheels and the npm package (publish.yml) build on the other
+# platforms.
+
+on:
+  schedule:
+    - cron: "0 0 * * 1,5"
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+  workflow_dispatch:
+
+# read-only token unless a job asks for more
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - lint
+          - rules
+          - hack
+          - test
+          - test-features
+          - test-baseline-cpu
+          - test-32bit
+          - semver
+          - fuzz-build
+    name: ${{ matrix.target }}
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: ${{ matrix.target }}
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      reports: false
+      # semver: the release tags
+      fetch-depth: ${{ fromJSON(matrix.target == 'semver' && '0' || '1') }}
+      cache-key: ${{ matrix.target }}
+      cache-workspaces: ${{ matrix.target == 'fuzz-build' && 'crates/lamelle/fuzz' || '' }}
+      skip-save-cache-github: ${{ github.event_name == 'pull_request' }}
+      setup-cmd: "true"
+      test-cmd: make ${{ matrix.target }}
+      post-test-cmd: "true"
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        # the bounds of pyproject.toml: the oldest Python with the lowest versions it allows,
+        # the newest Python with the highest
+        include:
+          - { python: "3.11", resolution: lowest-direct }
+          - { python: "3.15", resolution: highest }
+    name: python ${{ matrix.python }}
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: python-${{ matrix.python }}
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      reports: false
+      cache-key: python
+      skip-save-cache-github: ${{ github.event_name == 'pull_request' }}
+      setup-cmd: "true"
+      test-cmd: make python PYTHON=${{ matrix.python }} RESOLUTION=${{ matrix.resolution }}
+      post-test-cmd: "true"
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  # the browser binding without slide files: every event, forks' pull requests included (the
+  # real slides in the browser: slides.yml)
+  wasm:
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: wasm
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      reports: false
+      cache-key: wasm
+      skip-save-cache-github: ${{ github.event_name == 'pull_request' }}
+      setup-cmd: "true"
+      test-cmd: make wasm-build wasm-test wasm-pack SLIDES=0
+      post-test-cmd: "true"
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  # the real slides: local files, the R2 bucket, the golden checks, the pixel parity with
+  # OpenSlide and the browser. A fork's pull request has no secrets here: slides-external.yml
+  # runs it once a maintainer approves.
+  integration:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/slides.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ github.sha }}
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      CI_APP_PRIVATE_KEY: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  # the commit hooks run on the runner, which lacks NASM (libjpeg-turbo, clippy's build)
+  pre-commit:
+    uses: AzAvalon/workflows/.github/workflows/_pre_commit.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      setup-pre-commit-cmd: sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}

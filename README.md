@@ -1,0 +1,99 @@
+# lamelle
+
+[![CI](https://github.com/AzAvalon/lamelle/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/AzAvalon/lamelle/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/lamelle)](https://crates.io/crates/lamelle)
+[![docs.rs](https://img.shields.io/docsrs/lamelle)](https://docs.rs/lamelle)
+[![PyPI](https://img.shields.io/pypi/v/lamelle)](https://pypi.org/project/lamelle/)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![MSRV](https://img.shields.io/badge/rustc-1.99%2B-orange.svg)](#support)
+
+lamelle reads whole-slide images: the very large image pyramids of digital pathology. It is
+written in Rust. It reads local files, and files in object storage (S3, GCS, Azure, HTTP),
+without downloading them first.
+
+- **17 formats, one API.** Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS,
+  Leica SCN, Roche BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI,
+  Zeiss CZI and Philips iSyntax. The format is found from the file's content; VSI and MIRAX
+  also by their extension.
+- **Built for servers.** A `Slide` is a cheap handle that every thread can share. An engine
+  holds one tile cache and one pool of decode threads for all its slides.
+- **Fast on object storage.** A read fetches only the bytes it needs, in as few requests as it
+  can. Fetched bytes can be kept in memory and on disk.
+- **Close to OpenSlide.** Same levels and property names. With the C decoders, the same pixels
+  as OpenSlide 4.0.1, apart from a few cases (see the
+  [crate README](crates/lamelle/README.md#pixels-and-openslide)).
+- **Rust decoders by default.** Every default decoder is Rust except Zstandard (C). The C JPEG
+  and JPEG 2000 decoders (libjpeg-turbo, OpenJPEG) are optional.
+
+## Example
+
+This example is copied from [crates/lamelle/README.md](crates/lamelle/README.md), where the
+doc tests compile it.
+
+```rust no_run
+use lamelle::{Region, Slide};
+
+fn main() -> lamelle::Result<()> {
+    let slide = Slide::open("CMU-1.svs")?; // or "s3://bucket/CMU-1.svs" with the feature `s3`
+    println!("{:?}, {} levels", slide.info().vendor, slide.levels().len());
+
+    // 512 x 512 RGB pixels of the level closest to a 4x downsample, in that level's pixels
+    let level = slide.best_level(4.0);
+    let image = slide.read(Region::level(level, 1024, 2048, 512, 512))?;
+    assert_eq!(image.as_bytes().len(), 512 * 512 * 3);
+    Ok(())
+}
+```
+
+The [guide](crates/lamelle/GUIDE.md) shows the rest: engines and settings, your own buffers,
+async reads, object storage, files you provide, tiles, Deep Zoom, errors, untrusted
+files and logs. The
+[examples](examples/README.md) are small programs you can run.
+
+## Python and the browser
+
+- [Python](lamelle-py/README.md): NumPy arrays, reads from many threads.
+- [WebAssembly](lamelle-wasm/README.md): slides read in the browser, with a tile source for
+  OpenSeadragon.
+
+## Features
+
+The default build reads local files. Each Cargo feature adds one thing:
+
+| Feature | Adds |
+|---|---|
+| `s3`, `gcs`, `azure`, `http` | opening `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://` URLs |
+| `object-store` | `Slide::open_store`, with an `object_store` client of your own |
+| `deepzoom` | Deep Zoom tiles (`lamelle::deepzoom`) and `Slide::thumbnail` |
+| `turbojpeg`, `openjpeg` | libjpeg-turbo and OpenJPEG, C decoders an engine can ask for |
+| `tracing` (default) | the library's events sent to the `tracing` crate |
+
+## Support
+
+- Linux (x86-64, aarch64), macOS (Apple silicon) and Windows (x86-64).
+- Rust 1.99 or later, edition 2024.
+- Every slide is treated as untrusted input. Report a vulnerability as
+  [SECURITY.md](SECURITY.md) explains.
+
+## Documentation
+
+- [GUIDE.md](crates/lamelle/GUIDE.md): the Rust API, with examples. The API docs:
+  `cargo doc --open -p lamelle --all-features`.
+- [ARCHITECTURE.md](ARCHITECTURE.md): how lamelle works inside.
+  [specs/design-notes.md](specs/design-notes.md): why it is built this way.
+- [specs/](specs/README.md): one file per slide format.
+- [bench/](bench/README.md): the benchmark and the pixel tests against OpenSlide.
+- [ROADMAP.md](ROADMAP.md): what is planned after 0.1.0, and where lamelle is still slower.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and send changes.
+
+## Acknowledgements
+
+[OpenSlide](https://openslide.org) defined the property names, the level geometry and the test
+data that lamelle follows. [fastslide](https://github.com/NKI-AI/fastslide) was an inspiration
+and the pixel reference for iSyntax, VSI and CZI JPEG XR.
+[libisyntax](https://github.com/LUMCPathAI/libisyntax) showed how iSyntax files are laid out.
+
+## License
+
+MIT or Apache-2.0, at your option. Unless you state otherwise, a contribution you submit is
+licensed the same way, without any other terms.

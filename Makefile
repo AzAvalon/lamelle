@@ -1,0 +1,312 @@
+# Every task of lamelle, the same on a laptop and in CI: each CI job runs one or more of these
+# targets in the CI image (ghcr.io/azavalon/base:<version>-lamelle-debian-dev), which has every
+# tool and library they need (Rust toolchains and targets, cargo tools, OpenSlide, fastslide,
+# Firefox, Node.js, uv, the AWS CLI). Outside that image, CONTRIBUTING.md lists what to install.
+#
+# Real slides: a Cloudflare R2 bucket, read with the AWS CLI and the AWS_* variables
+# (AWS_ENDPOINT_URL, AWS_REGION=auto, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY), downloaded to
+# LAMELLE_TEST_DATA (default tests/data, ignored by git).
+
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+LAMELLE_TEST_DATA ?= $(CURDIR)/tests/data
+SLIDES_BUCKET ?= s3://lamelle-ci-assets
+# Python of `make python` (uv downloads it when missing) and the dependency resolution
+PYTHON ?= 3.15
+RESOLUTION ?= highest
+# The pinned nightly of the CI image (Miri, sanitizers, cargo-fuzz), else the latest
+NIGHTLY ?= $(or $(RUST_NIGHTLY),nightly)
+# Firefox of `make wasm-test`: Firefox ESR in the CI image
+FIREFOX ?= $(or $(shell command -v firefox-esr || command -v firefox),/snap/bin/firefox)
+export FIREFOX
+
+# The golden corpus is recorded for x86-64-v3 and its checker (api::golden) refuses another build:
+# its tests run only on an x86-64 Linux CPU with the x86-64-v3 features, which .cargo/config.toml
+# builds for. Elsewhere they are left out.
+X86_64_V3 := $(shell [ "$$(uname -m)" = x86_64 ] && grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' \
+	| grep -cxE 'avx2|bmi2|fma|movbe')
+NOT_GOLDEN := $(if $(filter 4,$(X86_64_V3)),,-E 'not test(/^api::golden::/)')
+
+# The real-slide golden checks: every real slide read and compared with its stored answers.
+GOLDEN := test(/^api::golden::/) | binary(deepzoom_golden)
+# Ignored tests that a harness runs, not `--run-ignored all`: through a local S3 server, and the
+# browser's (`make wasm-test` runs those)
+HARNESS := test(/local_s3_server|from_a_browser|write_browser_site/)
+
+# The machine's target: cargo-fuzz builds for its own target by default, which is musl when it was
+# installed as a static binary (as in the CI image)
+HOST := $(shell rustc -vV | sed -n 's/^host: //p')
+
+.PHONY: fmt lint rules hack pre-commit semver \
+        test test-features test-baseline-cpu test-32bit python fuzz-build fuzz \
+        wasm-build wasm-test wasm-pack \
+        pull-slides check-slides slides-manifest test-slides non-regression-pixels parity parity-fastslide \
+        bench-compare bench-self coverage miri asan
+
+## Formats the code (`make lint` checks it).
+fmt:
+	cargo fmt --all
+
+## rustfmt, clippy on every feature set (all, default, none, the browser target), the test kit,
+## the benchmark (with fastslide: the CI image has it) and the bindings, rustdoc.
+lint:
+	cargo fmt --all --check
+	cargo clippy -p lamelle --all-targets --all-features -- -D warnings
+	cargo clippy -p lamelle --all-targets -- -D warnings
+	cargo clippy -p lamelle --all-targets --no-default-features -- -D warnings
+	cargo clippy -p lamelle --no-default-features --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy -p lamelle --no-default-features --features deepzoom --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy -p lamelle-testkit --all-targets -- -D warnings
+	cargo clippy -p lamelle-bench --all-targets --features fastslide -- -D warnings
+	cargo clippy -p lamelle-py --all-targets -- -D warnings
+	cargo clippy -p lamelle-wasm --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy -p lamelle-wasm --all-targets -- -D warnings
+	RUSTDOCFLAGS="-D warnings" cargo doc -p lamelle --no-deps --all-features
+
+## The module rules and invariants of ARCHITECTURE.md, and the bench's A/B report (no build).
+rules:
+	python3 tools/ci/module_rules.py
+	python3 tools/ci/invariants.py
+	python3 -m unittest discover -s bench/ci -p 'test_*.py'
+
+## Every Cargo feature of lamelle builds alone.
+hack:
+	cargo hack check -p lamelle --each-feature --no-dev-deps
+
+## The commit hooks on the whole tree (.pre-commit-config.yaml).
+pre-commit:
+	CI=1 uvx prek@0.5.12 run --all-files --show-diff-on-failure
+
+## The public API against the last release (cargo-semver-checks). Release tags are the bare
+## version (.releaserc): the newest without a prerelease part. Before the first release of
+## `lamelle` there is nothing to compare with.
+semver:
+	base=$$(git tag --list '[0-9]*' --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$$' | head -1 || true); \
+	if [ -z "$$base" ] || ! git cat-file -e "$$base:crates/lamelle/Cargo.toml" 2> /dev/null; then \
+		echo "semver: no release of lamelle yet: nothing to compare"; \
+	else \
+		cargo semver-checks check-release -p lamelle --baseline-rev "$$base"; \
+	fi
+
+## Unit and synthetic-slide tests (no slides needed, debug build) on every feature and on the
+## default ones, the browser binding's native tests, then the doc tests.
+test:
+	cargo nextest run -p lamelle -p lamelle-testkit --all-features --no-fail-fast $(NOT_GOLDEN)
+	cargo nextest run -p lamelle --no-fail-fast $(NOT_GOLDEN)
+	cargo test -p lamelle-wasm
+	cargo test -p lamelle --doc --all-features
+
+## The tests of `make test` on two more feature sets: none, and a mixed one.
+test-features:
+	cargo nextest run -p lamelle -p lamelle-testkit --no-fail-fast --no-default-features $(NOT_GOLDEN)
+	cargo test -p lamelle --doc --no-default-features
+	cargo nextest run -p lamelle -p lamelle-testkit --no-fail-fast --no-default-features --features s3,deepzoom $(NOT_GOLDEN)
+	cargo test -p lamelle --doc --no-default-features --features s3,deepzoom
+
+## x86-64 without the repository's x86-64-v3 default (.cargo/config.toml): the build a baseline
+## CPU runs. RUSTFLAGS and CFLAGS replace the configured ones; the golden corpus is left out.
+test-baseline-cpu:
+	RUSTFLAGS="-C target-cpu=x86-64" \
+	CFLAGS_x86_64_unknown_linux_gnu="-O3 -ffp-contract=off -fno-math-errno" \
+		cargo nextest run -p lamelle --all-features --no-fail-fast -E 'not test(/^api::golden::/)'
+
+## The tests on i686 Linux, a 32-bit target: sizes and offsets past 4 GiB fail with
+## Error::LimitExceeded (Limit::AddressSpace) instead of truncating. Every feature but `turbojpeg` (its i386 assembly does
+## not link as position-independent code); the golden corpus is left out. Needs gcc-multilib and
+## g++-multilib (in the amd64 CI image).
+LAMELLE_32BIT_FEATURES := tracing,openjpeg,s3,gcs,azure,http,deepzoom
+test-32bit:
+	cargo nextest run -p lamelle --target i686-unknown-linux-gnu --no-fail-fast \
+		--no-default-features --features $(LAMELLE_32BIT_FEATURES) -E 'not test(/^api::golden::/)'
+	cargo test -p lamelle --doc --target i686-unknown-linux-gnu \
+		--no-default-features --features $(LAMELLE_32BIT_FEATURES)
+
+## The Python package built in place by maturin, then pytest, on Python PYTHON with the
+## RESOLUTION of uv (highest, or lowest-direct for the oldest versions pyproject.toml allows).
+python:
+	uv venv --allow-existing --python $(PYTHON)
+	uv pip install --resolution $(RESOLUTION) -e ".[test]"
+	uv run --no-sync pytest -v lamelle-py/tests
+
+## Every fuzz target builds (nightly, AddressSanitizer). The seeds and regressions replay in a
+## normal test (fuzzing::tests); fuzz.yml runs the targets.
+fuzz-build:
+	cd crates/lamelle && cargo +$(NIGHTLY) fuzz build -a --target $(HOST)
+
+## One fuzz target (FUZZ_TARGET, one of `cargo fuzz list` in crates/lamelle) for FUZZ_SECONDS, from
+## its seeds and the corpus of earlier runs (fuzz/corpus/<target>, kept by fuzz.yml's cache).
+## Failing inputs go to fuzz/artifacts/<target>.
+FUZZ_SECONDS ?= 60
+fuzz:
+	mkdir -p crates/lamelle/fuzz/corpus/$(FUZZ_TARGET)
+	cd crates/lamelle && ASAN_OPTIONS=detect_odr_violation=0 cargo +$(NIGHTLY) fuzz run -a --target $(HOST) $(FUZZ_TARGET) \
+		fuzz/corpus/$(FUZZ_TARGET) fuzz/seeds/$(FUZZ_TARGET) -- \
+		-max_total_time=$(FUZZ_SECONDS) -rss_limit_mb=2048 -max_len=65536 -timeout=30
+
+## The WebAssembly module of the browser binding, its JavaScript and its workers
+## (lamelle-wasm/js) in examples/wasm/pkg. wasm-bindgen-cli must be the version of Cargo.lock's
+## wasm-bindgen.
+WASM_OUT = $(or $(CARGO_TARGET_DIR),target)/wasm32-unknown-unknown/wasm/lamelle_wasm.wasm
+wasm-build:
+	cargo build -p lamelle-wasm --target wasm32-unknown-unknown --profile wasm
+	rm -rf examples/wasm/pkg
+	wasm-bindgen --target web --no-typescript --out-dir examples/wasm/pkg $(WASM_OUT)
+	cp lamelle-wasm/js/lamelle.js lamelle-wasm/js/lamelle.d.ts \
+		lamelle-wasm/js/pool.js lamelle-wasm/js/worker.js \
+		lamelle-wasm/js/errors.js examples/wasm/pkg/
+
+## The module (`make wasm-build` first) in headless Firefox: the pool's tests (node), the HTTP
+## behaviour, every format of the golden corpus, and one real slide of each format from
+## LAMELLE_TEST_DATA, checked against the stored answers. SLIDES=0 skips the real slides.
+wasm-test:
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) uv run --no-project --with pillow -- \
+		lamelle-wasm/tests/browser/run.sh
+
+## The npm package of the module (`make wasm-build` first; needs cargo-about).
+wasm-pack:
+	node lamelle-wasm/npm/pack.mjs
+
+## Downloads the slide bucket to LAMELLE_TEST_DATA.
+pull-slides:
+	mkdir -p $(LAMELLE_TEST_DATA)
+	aws s3 sync --only-show-errors --size-only $(SLIDES_BUCKET)/ $(LAMELLE_TEST_DATA)/
+
+## Every file of tests/slides.txt is in LAMELLE_TEST_DATA with its size: a download that missed a
+## file fails here, not as a skipped test.
+check-slides:
+	bad=0; while read -r size key; do \
+		case "$$size" in ''|'#'*) continue ;; esac; \
+		f="$(LAMELLE_TEST_DATA)/$$key"; \
+		if [ ! -f "$$f" ]; then echo "missing: $$key"; bad=1; \
+		elif [ "$$(wc -c < "$$f" | tr -d ' ')" != "$$size" ]; then echo "size differs: $$key"; bad=1; fi; \
+	done < tests/slides.txt; \
+	[ $$bad = 0 ] && echo "slides: every file of tests/slides.txt is in $(LAMELLE_TEST_DATA)"; exit $$bad
+
+## Rewrites tests/slides.txt from the slide bucket (its comment kept; keys may hold spaces,
+## directory markers `dir/` are left out), after a change of the bucket.
+slides-manifest:
+	{ grep '^#' tests/slides.txt; \
+		aws s3api list-objects-v2 --bucket $(patsubst s3://%,%,$(SLIDES_BUCKET)) \
+			--query 'Contents[].[Size,Key]' --output text \
+		| awk -F'\t' '$$2 !~ /\/$$/ {print $$1 " " $$2}' | LC_ALL=C sort -k2; } > tests/slides.txt.new
+	mv tests/slides.txt.new tests/slides.txt
+
+# The real-slide tests link slides into temporary directories: TMPDIR on the slides' file system
+# (a job container's /tmp is not), outside LAMELLE_TEST_DATA (the recorded answers name files
+# there by their path)
+SLIDES_TMPDIR := $(CURDIR)/target/tmp
+
+## Every test on the real slides but the golden checks (`make non-regression-pixels`): local
+## files (`make pull-slides` first) and the bucket, read in place (AWS_* variables set).
+test-slides:
+	mkdir -p $(SLIDES_TMPDIR)
+	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_TEST_BUCKET=$(SLIDES_BUCKET) \
+		cargo nextest run -p lamelle -p lamelle-testkit --cargo-profile ci --all-features \
+		--no-fail-fast --run-ignored all -E 'not ($(GOLDEN)) & not ($(HARNESS))'
+
+## No pixel changed: the golden corpus and every real slide (`make pull-slides` first) read and
+## compared with their stored answers (crates/lamelle-testkit/golden-real). One pixel changed
+## fails.
+non-regression-pixels:
+	mkdir -p $(SLIDES_TMPDIR)
+	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) \
+		cargo nextest run -p lamelle --cargo-profile ci --all-features \
+		--no-fail-fast --run-ignored all -E '($(GOLDEN)) & not ($(HARNESS))'
+
+## Pixels against OpenSlide on every slide of bench/slides.toml it reads (`make pull-slides`
+## first; OpenSlide found by pkg-config, as in the CI image).
+parity:
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) cargo test --profile ci -p lamelle-bench --test parity
+
+## iSyntax pixels against fastslide 0.8.3 or later (its pixels match the Philips SDK), found
+## under FASTSLIDE_PREFIX as for the benchmark.
+parity-fastslide:
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LD_LIBRARY_PATH=$(FASTSLIDE_PREFIX)/lib/fastslide:$(LD_LIBRARY_PATH) \
+		cargo test --profile ci -p lamelle-bench --features fastslide --test parity_fastslide
+
+## The benchmark (bench/README.md, BENCH.md), in two modes. Both read the real slides from
+## LAMELLE_TEST_DATA (`make pull-slides` first) and from the slide bucket in place (AWS_*
+## variables; every slide is in both, under the same path); results go to BENCH_OUT. BENCH_SLIDES:
+## formats of bench/slides.toml (empty: every slide).
+BENCH_OUT ?= $(CURDIR)/target/bench
+BENCH_REPS ?= 3
+BENCH_SLIDES ?=
+BENCH_THREADS ?= 1,$(shell nproc)
+# bench-compare's scenarios, the same in every pass, each at every thread count (--all-threads)
+BENCH_SCENARIOS ?= viewer,random,scan224@0.5,scan512@4
+BENCH := $(CURDIR)/target/release/lamelle-bench
+BENCH_RUN = --threads $(BENCH_THREADS) --reps $(BENCH_REPS)
+BENCH_COMPARE = --scenarios $(BENCH_SCENARIOS) --all-threads $(BENCH_RUN)
+
+## compare: lamelle against OpenSlide and fastslide on local files with the blocking API (in the CI
+## image; fastslide found under FASTSLIDE_PREFIX). Each library's pixels are checked against
+## lamelle's before it is timed: one that reads another image is recorded not comparable, with its
+## reason. Then lamelle from the bucket with the async API, without and with its disk cache: each
+## storage with the API it is used with (local files block for microseconds; object storage waits
+## on the network). Both passes read the same scenarios (BENCH_SCENARIOS) at every thread count.
+bench-compare:
+	cargo build --release --locked -p lamelle-bench --features fastslide --bin lamelle-bench
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) $(BENCH) matrix --storage fs --libs lamelle,openslide,fastslide \
+		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) $(BENCH_COMPARE) --out $(BENCH_OUT)/fs
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH) matrix --storage bucket \
+		--libs lamelle --api async --variants plain,dc --no-verify $(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) \
+		$(BENCH_COMPARE) --out $(BENCH_OUT)/bucket
+	$(BENCH) report $(BENCH_OUT)/fs
+	$(BENCH) report $(BENCH_OUT)/bucket
+
+## self: this tree against BASE (a commit), lamelle alone: both builds made here, then run one
+## after the other in an order that alternates from one repetition to the next, from local files
+## (blocking API) and from the bucket (async API, without and with its disk cache). Report:
+## BENCH_OUT/ab.md (PR / base, flagged only
+## past the noise bound of bench/ci/ab.py).
+BASE ?= origin/develop
+bench-self:
+	rm -rf $(BENCH_OUT)/base-src $(BENCH_OUT)/bin && mkdir -p $(BENCH_OUT)/bin
+	git worktree prune
+	git worktree add --detach $(BENCH_OUT)/base-src $(BASE)
+	cd $(BENCH_OUT)/base-src && CARGO_TARGET_DIR=$(BENCH_OUT)/base-target \
+		cargo build --release --locked -p lamelle-bench --bin lamelle-bench
+	cp $(BENCH_OUT)/base-target/release/lamelle-bench $(BENCH_OUT)/bin/lamelle-bench-base
+	git worktree remove --force $(BENCH_OUT)/base-src
+	cargo build --release --locked -p lamelle-bench --bin lamelle-bench
+	cp $(BENCH) $(BENCH_OUT)/bin/lamelle-bench-pr
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
+		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage fs --no-verify \
+		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random $(BENCH_RUN) \
+		--out $(BENCH_OUT)/ab-fs
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) \
+		$(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
+		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage bucket --api async --variants plain,dc --no-verify \
+		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random \
+		$(BENCH_RUN) --out $(BENCH_OUT)/ab-bucket
+	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(BENCH_OUT)/ab-bucket \
+		--json $(BENCH_OUT)/ab.json > $(BENCH_OUT)/ab.md
+
+## Coverage of the nextest tests (lcov.info, cargo-llvm-cov). Coverage needs its own mappings,
+## not debug info.
+coverage:
+	cargo llvm-cov clean --workspace
+	CARGO_PROFILE_DEV_DEBUG=0 cargo llvm-cov nextest -p lamelle --all-features --lcov --output-path lcov.info
+
+## Miri (nightly) on the unit tests of the pure-Rust paths, for undefined behaviour: a selection of
+## modules, Miri being ~100x slower (lamelle's own unsafe code is FFI and the memory map, which
+## Miri cannot run: `make asan` covers those).
+MIRI_TESTS ?= test(/^(core::(buf|cursor|geom|limits|pixel|error)|codecs::(ycbcr|samples|rle|jpeg|j2k))::/)
+miri:
+	MIRIFLAGS=-Zmiri-disable-isolation cargo +$(NIGHTLY) miri nextest run -p lamelle --lib \
+		--no-default-features --no-fail-fast --profile miri -E '$(MIRI_TESTS)'
+
+## The tests under AddressSanitizer (nightly): the Rust code, its standard library and the C
+## codecs instrumented. The C codecs are built by clang with the same sanitizer (one ASan
+## runtime); --target keeps build scripts and proc macros uninstrumented; -Zbuild-std
+## instruments the standard library. OpenJPEG defines a static `dec` twice: ASan would report it
+## as an ODR violation. Line tables only: reports keep their file:line stacks. RUSTFLAGS replaces
+## the repository's x86-64-v3 default: the golden corpus (recorded for it) is left out.
+asan:
+	RUSTFLAGS=-Zsanitizer=address CARGO_PROFILE_DEV_DEBUG=line-tables-only CC=clang CXX=clang++ \
+	CFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer -ffp-contract=off" \
+	CXXFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer" \
+	ASAN_OPTIONS=detect_odr_violation=0:detect_leaks=1 \
+		cargo +$(NIGHTLY) nextest run -p lamelle -p lamelle-testkit --all-features --no-fail-fast \
+		--profile asan -Zbuild-std --target x86_64-unknown-linux-gnu -E 'not test(/^api::golden::/)'

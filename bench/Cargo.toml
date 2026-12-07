@@ -1,0 +1,42 @@
+[package]
+name = "lamelle-bench"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Benchmark (lamelle-bench) and pixel-parity tests of lamelle against OpenSlide (openslide-rs)"
+
+[lib]
+bench = false
+
+[features]
+# fastslide as a reference backend (`--lib fastslide`) over its C API, `libfastslide_c.so` of
+# the fastslide-capi package: linked from FASTSLIDE_PREFIX/lib/fastslide (build.rs; default
+# prefix /usr), run with that directory on LD_LIBRARY_PATH
+fastslide = []
+
+[dependencies]
+# the library, with the C decoders OpenSlide has too
+lamelle = { path = "../crates/lamelle", default-features = false, features = ["turbojpeg", "openjpeg", "s3"] }
+# image: read_image_rgb (RGB over the background colour, as the other backends return)
+openslide-rs = { version = "3", default-features = false, features = ["openslide4", "image"] }
+serde = { version = "1", default-features = false, features = ["std", "derive"] }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync"] }
+# lamelle-bench: JSON records, process measurements (getrusage, CPU affinity, page cache),
+# and jemalloc for every library (C allocations included), as a tile
+# server runs them
+serde_json = { version = "1", default-features = false, features = ["std"] }
+libc = { version = "0.2", default-features = false }
+tikv-jemallocator = { version = "0.7", default-features = false, features = ["default", "override_allocator_on_supported_platforms"] }
+
+# verify --against: the hashes and build of the stored reads, as in the golden tables
+lamelle-testkit = { path = "../crates/lamelle-testkit" }
+
+[dev-dependencies]
+# parity: CMU-1 read from an object store (in memory)
+object_store = { version = "0.14", default-features = false }
+
+[lints]
+workspace = true

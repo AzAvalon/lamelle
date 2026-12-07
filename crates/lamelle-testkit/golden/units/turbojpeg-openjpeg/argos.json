@@ -1,0 +1,29 @@
+{
+  "table": "units",
+  "build": {"jpeg": "turbojpeg", "j2k": "openjpeg", "target_cpu": "x86-64-v3", "arch": "x86_64"},
+  "recorded_at": "initial",
+  "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374",
+  "recorder": "the format unit tests (formats::recorded)",
+  "entries": [
+    {"k": "argos::tests::bounds_come_from_level_0/cd22de06dd5a/calls/associated", "v": ""},
+    {"k": "argos::tests::bounds_come_from_level_0/cd22de06dd5a/calls/format", "v": "argos"},
+    {"k": "argos::tests::bounds_come_from_level_0/cd22de06dd5a/calls/levels", "v": "64x64 1.0 16x16; 32x32 2.0 16x16"},
+    {"k": "argos::tests::bounds_come_from_level_0/cd22de06dd5a/calls/open", "v": "ok"},
+    {"k": "argos::tests::bounds_come_from_level_0/cd22de06dd5a/calls/properties", "v": "7 blake3:d6f68735d36da7f4291619bbceaa0109"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1-Stacked.avs/calls/associated", "v": "thumbnail, macro"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1-Stacked.avs/calls/format", "v": "argos"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1-Stacked.avs/calls/levels", "v": "130546x57440 1.0 512x512; 65273x28720 2.0 512x512; 32636x14360 4.000030641009928 512x512; 16318x7180 8.000061282019855 512x512; 8159x3590 16.00012256403971 512x512; 4079x1795 32.00220642314292 512x512; 2039x897 64.03009814744041 512x512; 1019x448 128.16308005046966 512x512"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1-Stacked.avs/calls/open", "v": "ok"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1-Stacked.avs/calls/properties", "v": "22 blake3:cd53ba2ecd8f2824fdfa58ad2d4ac55d"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1.avs/calls/associated", "v": "thumbnail, macro"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1.avs/calls/format", "v": "argos"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1.avs/calls/levels", "v": "130546x57440 1.0 512x512; 65273x28720 2.0 512x512; 32636x14360 4.000030641009928 512x512; 16318x7180 8.000061282019855 512x512; 8159x3590 16.00012256403971 512x512; 4079x1795 32.00220642314292 512x512; 2039x897 64.03009814744041 512x512; 1019x448 128.16308005046966 512x512"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1.avs/calls/open", "v": "ok"},
+    {"k": "argos::tests::openslide_samples/real:argos:Argos-1.avs/calls/properties", "v": "22 blake3:252d17cf9ca3b282dadb0945a4fc96d2"},
+    {"k": "argos::tests::the_last_two_stripped_directories_are_thumbnail_and_macro/f7a39482f491/calls/associated", "v": "thumbnail, macro"},
+    {"k": "argos::tests::the_last_two_stripped_directories_are_thumbnail_and_macro/f7a39482f491/calls/format", "v": "argos"},
+    {"k": "argos::tests::the_last_two_stripped_directories_are_thumbnail_and_macro/f7a39482f491/calls/levels", "v": "64x48 1.0 16x16; 32x24 2.0 16x16"},
+    {"k": "argos::tests::the_last_two_stripped_directories_are_thumbnail_and_macro/f7a39482f491/calls/open", "v": "ok"},
+    {"k": "argos::tests::the_last_two_stripped_directories_are_thumbnail_and_macro/f7a39482f491/calls/properties", "v": "3 blake3:2715fc9b69862e1b38b83bd6d5177350"}
+  ]
+}

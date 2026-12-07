@@ -1,0 +1,148 @@
+"""OpenSlide's Python interface over lamelle: level-0 coordinates, PIL images in RGBA.
+
+Needs Pillow (``pip install pillow``), which lamelle itself does not depend on.
+
+    from lamelle.compat.openslide import OpenSlide
+
+    with OpenSlide("CMU-1.svs") as s:
+        tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL.Image, RGBA
+        dz = DeepZoomGenerator(s)                           # 254 px tiles, no overlap
+        top = dz.get_tile(dz.level_count - 1, (0, 0))       # PIL.Image, RGB
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from typing import Iterator
+
+from .. import DeepZoom, Slide, open as _open
+
+try:
+    from PIL import Image
+except ImportError as e:  # pragma: no cover - depends on the environment
+    raise ImportError("lamelle.compat.openslide needs Pillow: pip install pillow") from e
+
+__all__ = ["DeepZoomGenerator", "OpenSlide"]
+
+
+class _Associated(Mapping[str, "Image.Image"]):
+    """The associated images, read when asked."""
+
+    def __init__(self, slide: Slide) -> None:
+        self._slide = slide
+        self._names = slide.associated
+
+    def __getitem__(self, name: str) -> Image.Image:
+        if name not in self._names:
+            raise KeyError(name)
+        return Image.fromarray(self._slide.read_associated(name)).convert("RGBA")
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+
+class OpenSlide:
+    """A slide with the methods of ``openslide.OpenSlide``."""
+
+    def __init__(self, filename: str | os.PathLike[str]) -> None:
+        self._slide = _open(filename)
+
+    @property
+    def level_count(self) -> int:
+        return len(self._slide.levels)
+
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        return self._slide.dimensions
+
+    @property
+    def level_dimensions(self) -> tuple[tuple[int, int], ...]:
+        return tuple((lv.width, lv.height) for lv in self._slide.levels)
+
+    @property
+    def level_downsamples(self) -> tuple[float, ...]:
+        return tuple(lv.downsample for lv in self._slide.levels)
+
+    @property
+    def properties(self) -> dict[str, str]:
+        return self._slide.properties
+
+    @property
+    def associated_images(self) -> Mapping[str, Image.Image]:
+        return _Associated(self._slide)
+
+    def get_best_level_for_downsample(self, downsample: float) -> int:
+        return self._slide.best_level(downsample)
+
+    def read_region(
+        self, location: tuple[int, int], level: int, size: tuple[int, int]
+    ) -> Image.Image:
+        """``size`` pixels of ``level``, the top-left at ``location`` in level-0 pixels;
+        transparent where the slide has no data."""
+        x, y = location
+        rgba = self._slide.read(level, x, y, tuple(size), coords="level0", format="rgba")
+        return Image.fromarray(rgba, "RGBA")
+
+    def get_thumbnail(self, size: tuple[int, int]) -> Image.Image:
+        """The whole slide fitting in ``size``, RGB (``Slide.thumbnail``: the coarsest native
+        level large enough, read whole and resized once)."""
+        return Image.fromarray(self._slide.thumbnail(size[0], size[1]), "RGB")
+
+    def close(self) -> None:
+        self._slide.close()
+
+    def __enter__(self) -> OpenSlide:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+class DeepZoomGenerator:
+    """``openslide.deepzoom.DeepZoomGenerator`` over an :class:`OpenSlide`.
+
+    ``overlap`` defaults to 0, as everywhere in lamelle, where OpenSlide's default is 1: pass
+    ``overlap=1`` for OpenSlide's tiles (``DeepZoomGenerator(s, overlap=1)``)."""
+
+    def __init__(
+        self, osr: OpenSlide, tile_size: int = 254, overlap: int = 0, limit_bounds: bool = False
+    ) -> None:
+        self._dz = DeepZoom(
+            osr._slide, tile_size=tile_size, overlap=overlap, limit_bounds=limit_bounds
+        )
+        self._dz_tile_size, self._overlap = tile_size, overlap
+
+    @property
+    def level_count(self) -> int:
+        return self._dz.level_count
+
+    @property
+    def level_tiles(self) -> tuple[tuple[int, int], ...]:
+        return tuple(self._dz.level_tiles)
+
+    @property
+    def level_dimensions(self) -> tuple[tuple[int, int], ...]:
+        return tuple(self._dz.level_dimensions)
+
+    @property
+    def tile_count(self) -> int:
+        return self._dz.tile_count
+
+    def get_tile(self, level: int, address: tuple[int, int]) -> Image.Image:
+        col, row = address
+        return Image.fromarray(self._dz.tile(level, col, row), "RGB")
+
+    def get_dzi(self, format: str) -> str:  # noqa: A002 (OpenSlide's name)
+        """The ``.dzi`` XML of the pyramid; ``format`` is the tiles' file type (``"jpeg"``)."""
+        w, h = self._dz.level_dimensions[-1]
+        size = self._dz_tile_size
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" '
+            f'Format="{format}" Overlap="{self._overlap}" TileSize="{size}">'
+            f'<Size Height="{h}" Width="{w}"/></Image>'
+        )

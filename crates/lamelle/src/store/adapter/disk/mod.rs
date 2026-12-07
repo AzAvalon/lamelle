@@ -1,0 +1,37 @@
+//! The disk tier of the store adapter: sparse local files of the objects read, their bytes
+//! written as they are fetched, so that bytes fetched once are read from local disk after.
+//!
+//! * `tier.rs`: [`Disk`], one per store: the directory, its lock, the objects, the budget.
+//! * `mirror.rs`: [`Mirror`], one object's file, its spans, and the fetches in progress.
+//! * `spans.rs`: the byte spans of an object that are on disk.
+//! * `writer.rs`: the thread that writes fetched bytes behind the reads.
+//! * `record.rs`: the persistent record of the spans (`keep`), from one snapshot.
+//! * `files.rs`: the private directory, file names and how files are opened.
+//! * `pread.rs`: reads that do not wait for the disk (FFI).
+//! * `stats.rs`: [`DiskStats`].
+
+mod files;
+mod mirror;
+mod pread;
+mod record;
+mod spans;
+mod stats;
+mod store;
+mod tier;
+mod writer;
+
+#[allow(
+    unused_imports,
+    reason = "the interface of the disk tier, for the fetch path of the store adapter"
+)]
+pub(in crate::store::adapter) use self::files::{open_local, private_dir};
+#[allow(
+    unused_imports,
+    reason = "the interface of the disk tier, for the fetch path of the store adapter"
+)]
+pub(crate) use self::{
+    mirror::{Claim, Fetched, Mirror, OnDisk},
+    stats::DiskStats,
+    store::OnRuntime,
+    tier::{Disk, DiskOptions},
+};

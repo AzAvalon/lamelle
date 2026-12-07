@@ -1,0 +1,192 @@
+# cargo-fuzz targets of lamelle (libFuzzer, nightly): `cargo +nightly fuzz run <target>`
+# from this directory (README.md here). One target per driver of the registry, the codecs and
+# the XML parse. Kept out of the workspace.
+[package]
+name = "lamelle-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+# the C codecs too; the input picks the back-end
+# of a codec target.
+lamelle = { path = "..", default-features = false, features = ["fuzzing", "turbojpeg", "openjpeg"] }
+libfuzzer-sys = "0.4"
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "jpeg"
+path = "fuzz_targets/jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "j2k"
+path = "fuzz_targets/j2k.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpegxr"
+path = "fuzz_targets/jpegxr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tiff_samples"
+path = "fuzz_targets/tiff_samples.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dicom_rle"
+path = "fuzz_targets/dicom_rle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml"
+path = "fuzz_targets/xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dicom-series"
+path = "fuzz_targets/dicom_series.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mrxs"
+path = "fuzz_targets/mrxs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vsi"
+path = "fuzz_targets/vsi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dicom"
+path = "fuzz_targets/dicom.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vms"
+path = "fuzz_targets/vms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vmu"
+path = "fuzz_targets/vmu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "isyntax"
+path = "fuzz_targets/isyntax.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "czi"
+path = "fuzz_targets/czi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ndpi"
+path = "fuzz_targets/ndpi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aperio"
+path = "fuzz_targets/aperio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "huron"
+path = "fuzz_targets/huron.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "philips"
+path = "fuzz_targets/philips.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "argos"
+path = "fuzz_targets/argos.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ome-tiff"
+path = "fuzz_targets/ome_tiff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generic-tiff"
+path = "fuzz_targets/generic_tiff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trestle"
+path = "fuzz_targets/trestle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "leica"
+path = "fuzz_targets/leica.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bif"
+path = "fuzz_targets/bif.rs"
+test = false
+doc = false
+bench = false

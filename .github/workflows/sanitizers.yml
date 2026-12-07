@@ -1,0 +1,66 @@
+name: Sanitizers
+
+# Memory errors and undefined behaviour the tests alone would not show.
+#
+#   asan  AddressSanitizer: the test suite (synthetic slides, every feature) with the Rust code,
+#         its standard library and the C codecs (libjpeg-turbo, OpenJPEG) instrumented: out of
+#         bounds and use-after-free in lamelle's FFI calls and inside the C libraries.
+#   miri  Miri: the unit tests of the pure-Rust paths (the default build: zune-jpeg, the
+#         pure-Rust JPEG 2000 decoder, JPEG XR, buffers, caches, canvas) for undefined behaviour,
+#         in lamelle and in the unsafe code of those dependencies. lamelle's own unsafe code is FFI
+#         and the memory map of local files, which Miri cannot run: asan covers those.
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/sanitizers.yml"
+  workflow_dispatch:
+
+# read-only token unless a job asks for more
+permissions:
+  contents: read
+
+jobs:
+  # about 40 instrumented test binaries, statically linked, outgrow the runner's free disk: the
+  # job container runs as root with the runner's / at /host and frees it first
+  asan:
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: asan
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      container-options: --user root -v /:/host
+      free-disk: true
+      reports: false
+      cache-key: asan
+      # the instrumented build is too big to cache
+      skip-save-cache-github: true
+      setup-cmd: "true"
+      test-cmd: make asan
+      post-test-cmd: "true"
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+  miri:
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    permissions:
+      contents: read
+    with:
+      test-id: miri
+      container-image: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+      reports: false
+      cache-key: miri
+      skip-save-cache-github: ${{ github.event_name == 'pull_request' }}
+      setup-cmd: "true"
+      test-cmd: make miri
+      post-test-cmd: "true"
+      github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
+    secrets:
+      github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}

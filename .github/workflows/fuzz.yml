@@ -1,0 +1,82 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  pull_request:
+    paths:
+      - "crates/lamelle/**"
+      - "Cargo.toml"
+      - ".github/workflows/fuzz.yml"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per target"
+        default: "600"
+
+env:
+  CARGO_TERM_COLOR: always
+
+# read-only token unless a job asks for more
+permissions:
+  contents: read
+
+jobs:
+  # lamelle: one target per driver, the codecs and the XML (crates/lamelle/fuzz), each
+  # seeded from crates/lamelle/fuzz/seeds/<target>
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - dicom-series
+          - mrxs
+          - vsi
+          - dicom
+          - vms
+          - vmu
+          - isyntax
+          - czi
+          - ndpi
+          - trestle
+          - leica
+          - aperio
+          - huron
+          - bif
+          - philips
+          - argos
+          - ome-tiff
+          - generic-tiff
+          - jpeg
+          - j2k
+          - jpegxr
+          - tiff_samples
+          - dicom_rle
+          - xml
+    env:
+      SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '600' }}
+    runs-on: ubuntu-26.04
+    container: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: crates/lamelle/fuzz
+          key: fuzz
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Corpus of earlier runs
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: crates/lamelle/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz ${{ matrix.target }}
+        run: make fuzz FUZZ_TARGET=${{ matrix.target }} FUZZ_SECONDS="$SECONDS_PER_TARGET"
+      - name: Failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: crates/lamelle/fuzz/artifacts/${{ matrix.target }}/

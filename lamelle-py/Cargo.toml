@@ -1,0 +1,31 @@
+[package]
+name = "lamelle-py"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Python bindings of lamelle: the lamelle package"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AzAvalon/lamelle"
+# Shipped as a Python wheel (`pyproject.toml`), not as a crate.
+publish = false
+
+[lib]
+name = "lamelle_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The library: object stores; the C decoders, which `lamelle.Engine()` uses by
+# default; `deepzoom` for `DeepZoom` and thumbnails;
+# `tracing` so that its events reach Python's `logging` (src/logs.rs).
+lamelle = { path = "../crates/lamelle", features = ["s3", "gcs", "azure", "http", "turbojpeg", "openjpeg", "deepzoom", "tracing"] }
+# abi3: one wheel per platform for every CPython from 3.11. maturin adds
+# `pyo3/extension-module` when it builds the wheel.
+pyo3 = { version = "0.30", default-features = false, features = ["macros", "abi3-py311"] }
+# Pixels as NumPy arrays, handed over without a copy.
+numpy = { version = "0.30", default-features = false }
+# The library's events, forwarded to Python's `logging` under the `lamelle` logger by a small
+# subscriber of our own (src/logs.rs): no maintained bridge supports pyo3 0.30.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

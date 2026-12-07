@@ -1,0 +1,97 @@
+{
+  "slide": "synthetic/dicom-sparse",
+  "recorded_at": "initial",
+  "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374",
+  "build": {"jpeg": "turbojpeg", "j2k": "openjpeg", "target_cpu": "x86-64-v3", "arch": "x86_64"},
+  "seed": 1,
+  "centre": null,
+  "format": "dicom",
+  "levels": [
+    {"width": 8, "height": 8, "downsample": 1.0, "tile": [4, 4]}
+  ],
+  "properties": "blake3:4e5df5b7bf90848773d43ee38cb3abbc",
+  "properties_keys": ["dicom.SeriesInstanceUID", "openslide.vendor"],
+  "associated": [],
+  "icc": null,
+  "data_regions": [
+    {"level": 0, "hash": "blake3:a31c613a8a996d7905231d1bcb6ef59a"}
+  ],
+  "reads": [
+    {"level": 0, "x": 0, "y": 0, "w": 8, "h": 8, "rgb": "blake3:f96d70ffd4e0090850def45cbbe9c0cc", "rgba": "blake3:90ac003566df20bc3512aedfb536e8f7"},
+    {"level": 0, "x": 0, "y": 0, "w": 8, "h": 8, "rgb": "blake3:f96d70ffd4e0090850def45cbbe9c0cc", "rgba": "blake3:90ac003566df20bc3512aedfb536e8f7"},
+    {"level": 0, "x": 0, "y": 0, "w": 8, "h": 8, "rgb": "blake3:f96d70ffd4e0090850def45cbbe9c0cc", "rgba": "blake3:90ac003566df20bc3512aedfb536e8f7"},
+    {"level": 0, "x": 0, "y": 0, "w": 512, "h": 512, "rgb": "blake3:a52ad0119bea67787e242bea4cd72a7c", "rgba": "blake3:165ce1d9e06a517d0f319d73dc5be444"},
+    {"level": 0, "x": 4, "y": 4, "w": 4, "h": 4, "rgb": "blake3:aeb9e7a8c9271c58ebf4cad1e9672d9b", "rgba": "blake3:3b96a45ae72bc1bf495448c23e2b1842"},
+    {"level": 0, "x": 2, "y": 2, "w": 4, "h": 4, "rgb": "blake3:bcd418a1ba45d2235dbd010043fd7ad6", "rgba": "blake3:60b9fb467f1b05e52ee91220a4e34b71"},
+    {"level": 0, "x": 4, "y": 4, "w": 4, "h": 4, "rgb": "blake3:aeb9e7a8c9271c58ebf4cad1e9672d9b", "rgba": "blake3:3b96a45ae72bc1bf495448c23e2b1842"},
+    {"level": 0, "x": -32, "y": -28, "w": 64, "h": 64, "rgb": "blake3:05d904d57091b127be8ceb9946a066cc", "rgba": "blake3:6a36755dd596bf5c35180b1083d6d965"},
+    {"level": 0, "x": -28, "y": -32, "w": 64, "h": 64, "rgb": "blake3:d7f409e332a27c1c93d692620bc79847", "rgba": "blake3:b82fe9edbcb11da500bf50e62f004c48"},
+    {"level": 0, "x": -24, "y": -28, "w": 64, "h": 64, "rgb": "blake3:66c35526be2670deefb99af6832c9960", "rgba": "blake3:f39f0d97982ce00476cae353e3d8464b"},
+    {"level": 0, "x": -28, "y": -24, "w": 64, "h": 64, "rgb": "blake3:59931435e9fd5cf7d0ff3cfddc7d72fe", "rgba": "blake3:e91c986b16e2cf7db465f8c709d6c3cb"},
+    {"level": 0, "x": 108, "y": 108, "w": 64, "h": 64, "rgb": "blake3:575a55ad67a134e82c0103b4e0830043", "rgba": "blake3:111f6c2f2ac0fc43154414a6e3e4c104"},
+    {"level": 0, "x": -100, "y": -100, "w": 300, "h": 300, "rgb": "blake3:6681987fe0901d659a130f34d6b9e850", "rgba": "blake3:c324d304136a100d9d58741c834fb93f"},
+    {"level": 0, "x": 4, "y": 4, "w": 1, "h": 1, "rgb": "blake3:612db6813c2687cb71202c60c700add5", "rgba": "blake3:518f83c263be36ba5d09f82093132513"},
+    {"level": 0, "x": 6, "y": 3, "w": 949, "h": 1243, "rgb": "blake3:583bfad7b61ae2c3c674a6f24bfe2567", "rgba": "blake3:97e0c781b9d52e7bc8916af6650a2a24"},
+    {"level": 0, "x": 5, "y": 5, "w": 135, "h": 312, "rgb": "blake3:268506c259643f1d2f5eab8971390e08", "rgba": "blake3:b034c16183d79d79e1aec09f56f1011c"},
+    {"level": 0, "x": 1, "y": 6, "w": 1274, "h": 194, "rgb": "blake3:fcffe581f3c8b642d7117c67b6be5f8f", "rgba": "blake3:f4b69e0738999c8b276c882a97e650af"},
+    {"level": 0, "x": 0, "y": 3, "w": 1628, "h": 1226, "rgb": "blake3:f7b3183ce2bd1421cf5a4bfaddd8b3ad", "rgba": "blake3:edad2a1daf6797d18c9cc62fadc10ed2"},
+    {"level": 0, "x": 6, "y": 0, "w": 1929, "h": 1635, "rgb": "blake3:120732d7b1382739967c3b540a910de8", "rgba": "blake3:7c5d02036afa14f60526db056d13b4f4"},
+    {"level": 0, "x": 5, "y": 4, "w": 1700, "h": 1923, "rgb": "blake3:929f5fe7e302bb7aa118bc82bb593a8c", "rgba": "blake3:2ae85ecdb218ce29f5634fbc7cb18827"},
+    {"level": 0, "x": 5, "y": 3, "w": 1642, "h": 1823, "rgb": "blake3:5c0cf3f4d3b0f42c088a217020f6442e", "rgba": "blake3:d01e480be93da62527e46c77f0e53c9e"},
+    {"level": 0, "x": 4, "y": 2, "w": 1815, "h": 953, "rgb": "blake3:41100ddcefbf0de1b0461b584857de9c", "rgba": "blake3:90a3a15276a5ce7d3384f5bbc4c024d1"},
+    {"level": 0, "x": 7, "y": 4, "w": 1427, "h": 1860, "rgb": "blake3:fc3848b24d6d4a0974285845a9c7c94a", "rgba": "blake3:3f7606b9c3e488f334af679c8d2e1083"},
+    {"level": 0, "x": 0, "y": 4, "w": 2017, "h": 1760, "rgb": "blake3:645250a9c474a426384d7b4b4af46614", "rgba": "blake3:1cc8ff64683acd4d9ce02f233692a839"},
+    {"level": 0, "x": 3, "y": 2, "w": 1416, "h": 1683, "rgb": "blake3:04e5678554f0e262ff54ccf33a1a06df", "rgba": "blake3:61ab75a31f108e65be5237c87706df33"},
+    {"level": 0, "x": 6, "y": 6, "w": 1335, "h": 786, "rgb": "blake3:576d449aff142d8feb1f46d9c7254917", "rgba": "blake3:0f8d0a647f1f1ed2d14c57c303743a30"},
+    {"level": 0, "x": 4, "y": 5, "w": 998, "h": 267, "rgb": "blake3:1d51adff1f6ebce32da429f93d24ccef", "rgba": "blake3:902cf0bd9921ef181ed7077cf701c9e3"},
+    {"level": 0, "x": 7, "y": 7, "w": 1037, "h": 837, "rgb": "blake3:8fb9c595df6dc7649455a15cb9807c9a", "rgba": "blake3:ad010b9bbd91238c1ebf5b41f40f9939"},
+    {"level": 0, "x": 2, "y": 2, "w": 117, "h": 1186, "rgb": "blake3:673961a2654ccffc0aa86fd9e16bff6e", "rgba": "blake3:177a54adf1be7b2e864ca83597771ab1"},
+    {"level": 0, "x": 4, "y": 3, "w": 394, "h": 1118, "rgb": "blake3:a4f703b3b99f9b382d4c04c9947da65e", "rgba": "blake3:a0be3064b5abb2b7aed8858870246534"},
+    {"level": 0, "x": 3, "y": 3, "w": 752, "h": 2041, "rgb": "blake3:2ba76b504e84ca5b8e7457bf5aed0dc0", "rgba": "blake3:faa8a0cbb610932d7d3a53f8ae631f7a"},
+    {"level": 0, "x": 1, "y": 7, "w": 929, "h": 1401, "rgb": "blake3:2473c1723207288974238e3bb2eac508", "rgba": "blake3:a34054101d8b898781adfd5effdc1c5b"},
+    {"level": 0, "x": 6, "y": 3, "w": 1864, "h": 559, "rgb": "blake3:32fe82e9295434489ea17c108f35dcea", "rgba": "blake3:9025d75ff50798963b38740094fe4a89"},
+    {"level": 0, "x": 5, "y": 5, "w": 1816, "h": 1301, "rgb": "blake3:cf631d8317f548da331051a5159fe3a9", "rgba": "blake3:ec97360fc64d33241cc995b11586f232"}
+  ],
+  "deepzoom": [
+    {
+      "set": "default",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 1, 1], "rgb": "blake3:eacc12d043628cfe713836bcbb3097d9"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 2, 2], "rgb": "blake3:1502b5a5fa1d7b4efe27f7749c0ade10"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 4, 4], "rgb": "blake3:a128f2637ee9be8a6280cac341dbbecf"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 8, 8], "rgb": "blake3:f96d70ffd4e0090850def45cbbe9c0cc"}
+      ]
+    },
+    {
+      "set": "osd",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 1, 1], "rgb": "blake3:eacc12d043628cfe713836bcbb3097d9"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 2, 2], "rgb": "blake3:1502b5a5fa1d7b4efe27f7749c0ade10"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 4, 4], "rgb": "blake3:a128f2637ee9be8a6280cac341dbbecf"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 8, 8], "rgb": "blake3:f96d70ffd4e0090850def45cbbe9c0cc"}
+      ]
+    },
+    {
+      "set": "reduced",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 1, 1], "rgb": "blake3:eacc12d043628cfe713836bcbb3097d9"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 2, 2], "rgb": "blake3:1502b5a5fa1d7b4efe27f7749c0ade10"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 4, 4], "rgb": "blake3:a128f2637ee9be8a6280cac341dbbecf"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 8, 8], "rgb": "blake3:f96d70ffd4e0090850def45cbbe9c0cc"}
+      ]
+    },
+    {
+      "set": "composed",
+      "levels": [[1, 1, 1, 1], [2, 2, 1, 1], [4, 4, 1, 1], [8, 8, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 1, 1], "rgb": "blake3:57390ede4d1d1aaa316bfbcee7968198"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 2, 2], "rgb": "blake3:6d4f76ed848912ff3d8b7a598c04b31c"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 4, 4], "rgb": "blake3:a128f2637ee9be8a6280cac341dbbecf"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 8, 8, 8, 8], "rgb": "blake3:f96d70ffd4e0090850def45cbbe9c0cc"}
+      ]
+    }
+  ]
+}

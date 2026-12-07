@@ -1,0 +1,139 @@
+# lamelle for Python
+
+lamelle reads whole-slide images: the very large image pyramids of digital pathology. It reads
+local files, and files in object storage (S3, GCS, Azure, HTTP) without downloading them first.
+This package is the Python binding of the Rust library
+[lamelle](https://github.com/AzAvalon/lamelle).
+
+It reads Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche
+BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI and
+Philips iSyntax.
+
+## Install
+
+```sh
+pip install lamelle
+```
+
+Wheels exist for Linux (x86-64 and aarch64), macOS (Apple silicon) and Windows (x86-64), for
+CPython 3.11 and later. The only dependency is NumPy. The x86-64 wheels need an x86-64-v3 CPU
+(AVX2: Intel Haswell from 2013, AMD Zen, every x86 cloud instance); on an older one,
+`import lamelle` raises `ImportError`, and `pip install --no-binary lamelle lamelle` builds
+lamelle for it from source.
+
+## Quick start
+
+```python
+import lamelle
+
+with lamelle.open("CMU-1.svs") as s:               # or "s3://bucket/CMU-1.svs"
+    print(s.info.vendor, s.info.mpp, s.dimensions)
+    level = s.best_level(4.0)
+    a = s.read(level, 1024, 2048, (512, 512))      # (512, 512, 3) uint8
+```
+
+The [examples](https://github.com/AzAvalon/lamelle/blob/main/examples/README.md#python-python)
+are small programs you can run.
+
+## Reading
+
+`s.read(level, x, y, size)` returns a NumPy array of shape `(height, width, channels)`.
+`size` is `(width, height)`, or one number for a square.
+
+- `x` and `y` are in pixels of the level read. With `coords="level0"` they are in level-0
+  pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels.
+- `format` is `"rgb"` (the default), `"rgba"`, `"bgra"` or `"gray"`. Areas outside the slide
+  are the background colour in RGB and transparent in RGBA.
+- `out=array` writes into an array of yours (C-contiguous, the same shape) and returns it.
+- `s.read_associated("label")`, `s.icc_profile()`, `s.data_regions(level)`, `s.properties`
+  (OpenSlide's property names) and `s.levels` give the rest.
+
+NumPy arrays export DLPack, so `torch.from_dlpack(a)` takes a window without a copy.
+
+## Deep Zoom
+
+```python
+dz = lamelle.DeepZoom(s)                             # 254 px tiles, no overlap (overlap=1: deepzoom.py's)
+tile = dz.tile(dz.level_count - 1, 0, 0)             # (h, w, 3) uint8
+thumb = s.thumbnail(512, 512)
+```
+
+`composed_levels=True` makes the overview levels from the next finer level, in bounded memory
+whatever the slide.
+`lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over it.
+
+## Engines
+
+An engine holds the tile cache, the decode threads, the limits and the storage settings.
+`lamelle.open` uses the module's engine. Make your own to choose the settings:
+
+```python
+engine = lamelle.Engine(tile_cache="1GiB", threads=8)
+s = engine.open("slide.svs")
+engine.stats()      # cache bytes, hits and misses, store requests
+```
+
+JPEG and JPEG 2000 are decoded by libjpeg-turbo and OpenJPEG, built into the wheel: the
+pixels are byte for byte OpenSlide's where OpenSlide copies the stored pixels.
+`Engine(jpeg="auto", j2k="auto")` uses the pure-Rust decoders instead, whose JPEG bytes may
+differ from OpenSlide's by a few levels.
+
+Two engines share nothing. Each has its own threads, so several engines in one process may use
+more cores than you have unless you set `threads`.
+
+## Threads and processes
+
+- A slide is shared by every thread. Reads release the GIL and run in parallel. To read many
+  regions at once, read them from a thread pool (`concurrent.futures.ThreadPoolExecutor`).
+  From asyncio, hand the calls to threads with `asyncio.to_thread`.
+- Ctrl-C interrupts an open and the reads of a slide in object storage: they wait on the
+  network. A read of a local file and `Engine()` run to their end (bounded by
+  the engine's limits).
+- After a `fork`, an engine or a slide of the parent raises `lamelle.ForkError` in the child:
+  its threads do not exist there. Open slides in the worker process. A slide pickles as its location and is opened again where it is unpickled, on that
+  process's default engine (the settings of an engine of yours are not pickled).
+- Before Python 3.14, a program that ends while a daemon thread still waits on a read may abort
+  (`FATAL: exception not rethrown`): CPython ends such threads in a way native code cannot
+  survive. Join your threads, or wait for their reads, before the program ends.
+- `lamelle.torch.PatchDataset` is a dataset of patches for PyTorch's `DataLoader`. It holds
+  locations and opens the slides in each worker.
+
+## Object storage
+
+Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
+`AWS_REGION`, `AWS_ENDPOINT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_STORAGE_*` and so on).
+The engine's `block_cache`, `readahead`, `hedge`, `request_timeout`, `retries` and
+`disk_cache_dir` settings tune how a slide in a store is read.
+
+## Coming from openslide-python
+
+```python
+from lamelle.compat.openslide import OpenSlide    # needs Pillow
+
+s = OpenSlide("CMU-1.svs")
+tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL image, RGBA, level-0 origin
+```
+
+## Errors
+
+Errors about a slide raise subclasses of `lamelle.LamelleError`: `SlideNotFoundError` (also a
+`FileNotFoundError`), `InvalidLocationError` (also a `ValueError`: an unknown URL scheme, a bad
+store configuration), `StorageError` (also an `OSError`), `UnknownFormatError`,
+`UnsupportedError`, `CorruptSlideError`, `DecodeError`, `LimitExceededError`, `ForkError`.
+Bad arguments raise `IndexError` (a level out of range), `KeyError` (no such associated image)
+or `ValueError`.
+
+## Logging
+
+The library logs to the `lamelle` logger, silent until `logging` is configured. Its own
+events arrive from DEBUG, those of the libraries under it (object storage, HTTP) from WARN.
+
+## Development
+
+```sh
+uv venv && uv pip install -e ".[test]" && uv run --no-sync pytest
+```
+
+## License
+
+MIT or Apache-2.0, at your choice.

@@ -1,0 +1,21 @@
+lamelle
+Copyright (c) 2026 Hicham Azimani. Licensed under the MIT licence or the Apache License 2.0,
+at your option (LICENSE-MIT, LICENSE-APACHE).
+
+This product includes software developed by others, built into it from source:
+
+- Zstandard (C), built into every build by the zstd-sys crate, used under its BSD licence:
+  licenses/zstd.txt.
+- libjpeg-turbo (C), built into builds with the Cargo feature `turbojpeg` and into the Python
+  wheels: licenses/libjpeg-turbo.txt (the IJG licence, the Modified BSD licence and the zlib
+  licence).
+- OpenJPEG (C), built into builds with the Cargo feature `openjpeg` and into the Python
+  wheels: licenses/openjpeg.txt (the 2-clause BSD licence).
+- AWS-LC (C), the TLS library of HTTPS requests, built into builds with an object-store
+  feature (`s3`, `gcs`, `azure`, `http`) and into the Python wheels: licenses/aws-lc.txt.
+
+The Rust crates lamelle depends on keep their own licences. The Python wheels list them in
+licenses/rust-crates.txt, written at release by cargo-about (.github/about/).
+
+Property names and level geometry follow OpenSlide (https://openslide.org), which lamelle does
+not include or link.

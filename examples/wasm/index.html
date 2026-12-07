@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>lamelle viewer</title>
+    <style>
+      :root {
+        --bg: #f6f7f9;
+        --panel: #ffffff;
+        --text: #1d2129;
+        --muted: #5f6774;
+        --line: #dde1e7;
+        --accent: #3b5bdb;
+        --error: #c92a2a;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15171c;
+          --panel: #1d2027;
+          --text: #e6e8ec;
+          --muted: #9aa2ae;
+          --line: #2e323b;
+          --accent: #7c93f5;
+          --error: #ff8787;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        height: 100vh;
+        display: grid;
+        grid-template-rows: auto 1fr;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.4 system-ui, sans-serif;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 20px;
+        align-items: center;
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      header h1 {
+        font-size: 16px;
+        margin: 0;
+      }
+      label.button {
+        padding: 6px 12px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      label.button:hover {
+        border-color: var(--accent);
+      }
+      label.button input {
+        display: none;
+      }
+      input[type="text"],
+      input[type="url"] {
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--text);
+      }
+      #url {
+        width: 260px;
+      }
+      #path {
+        width: 140px;
+      }
+      #status {
+        color: var(--muted);
+        margin-left: auto;
+      }
+      #status.error {
+        color: var(--error);
+      }
+      main {
+        display: grid;
+        grid-template-columns: 1fr 320px;
+        min-height: 0;
+      }
+      #viewer {
+        min-height: 0;
+        background: var(--bg);
+      }
+      #empty {
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+        text-align: center;
+        padding: 16px;
+      }
+      body.open #empty {
+        display: none;
+      }
+      body:not(.open) #viewer {
+        display: none;
+      }
+      aside {
+        overflow: auto;
+        border-left: 1px solid var(--line);
+        background: var(--panel);
+        padding: 12px 16px;
+      }
+      aside h2 {
+        font-size: 13px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 16px 0 8px;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 4px 12px;
+        margin: 0;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      #associated canvas {
+        max-width: 100%;
+        border: 1px solid var(--line);
+      }
+      figure {
+        margin: 0 0 12px;
+      }
+      figcaption {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      table {
+        border-collapse: collapse;
+        font-size: 12px;
+        width: 100%;
+      }
+      td {
+        border-top: 1px solid var(--line);
+        padding: 3px 4px;
+        vertical-align: top;
+        overflow-wrap: anywhere;
+      }
+      td:first-child {
+        color: var(--muted);
+        width: 45%;
+      }
+      @media (max-width: 760px) {
+        main {
+          grid-template-columns: 1fr;
+          grid-template-rows: 60vh auto;
+        }
+        aside {
+          border-left: 0;
+          border-top: 1px solid var(--line);
+        }
+      }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/openseadragon@4.1.1/build/openseadragon/openseadragon.min.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>lamelle</h1>
+      <label class="button">Open files<input id="files" type="file" multiple /></label>
+      <label class="button">Open folder<input id="folder" type="file" webkitdirectory /></label>
+      <input id="path" type="text" placeholder="file to open (optional)" title="Among the files: the slide's file, or a DICOM folder. Guessed when empty." />
+      <form id="url-form"><input id="url" type="url" placeholder="or a slide URL, or a manifest (.json)" /></form>
+      <span id="status">Choose or drop a slide: read here, in your browser.</span>
+    </header>
+    <main>
+      <div id="empty">
+        <p>
+          Open or drop a whole-slide image (SVS, NDPI, CZI, iSyntax…) or its folder (MRXS, VMS, VSI,
+          DICOM series), or give its URL.<br />
+          It is decoded by lamelle in WebAssembly: nothing is uploaded.
+        </p>
+      </div>
+      <div id="viewer"></div>
+      <aside>
+        <h2>Slide</h2>
+        <dl id="info"><dt>No slide</dt><dd></dd></dl>
+        <p id="tiles" style="color: var(--muted)"></p>
+        <h2>Associated images</h2>
+        <div id="associated"></div>
+        <h2>Properties <span id="properties-count"></span></h2>
+        <table><tbody id="properties"></tbody></table>
+      </aside>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

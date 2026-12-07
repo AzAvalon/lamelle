@@ -1,0 +1,55 @@
+[workspace]
+# crates/: the library (lamelle) and its test kit; the bindings, the benchmark. The fuzz targets
+# (crates/lamelle/fuzz, nightly) are a workspace of their own.
+members = [
+    "bench",
+    "lamelle-py",
+    "lamelle-wasm",
+    "crates/lamelle",
+    "crates/lamelle-testkit",
+]
+resolver = "3"
+
+[profile.release]
+debug = 1
+codegen-units = 1
+lto = "thin"
+
+# the release-mode tests (real slides, parity): optimised like release, built in a fraction of
+# its time (no LTO, parallel code generation, no debug info)
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug = 0
+
+[profile.bench]
+debug = 1
+
+# the WebAssembly module (lamelle-wasm, `make wasm-build`): optimised, without debug info, which
+# would ship to every browser
+[profile.wasm]
+inherits = "release"
+debug = 0
+lto = "fat"
+
+[workspace.lints.rust]
+# warned by edition 2024: an error here, for every crate of the workspace (lamelle denies it too)
+unsafe_op_in_unsafe_fn = "deny"
+# edition 2024's prelude has Future, size_of, ...: no paths spelled out for them
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+# pointers (FFI, the file map): `.cast()` and `&raw` instead of `as`, which can change the
+# pointee's mutability or make a reference on the way
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+borrow_as_ptr = "warn"
+cast_ptr_alignment = "warn"
+# every unsafe block says why it is sound, for one unsafe operation
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+# a range check before a cast is a `try_from`
+checked_conversions = "warn"
+# widening casts through `From`: they stop compiling if a type ever narrows or changes sign
+cast_lossless = "warn"

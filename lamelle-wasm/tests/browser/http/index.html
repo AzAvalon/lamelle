@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>lamelle in the browser: HTTP behaviour</title>
+  </head>
+  <body>
+    <script type="module">
+      // The binding's behaviour against slides served like a bucket (server.mjs: Range, ETag,
+      // HEAD refused as presigned URLs do; slow, flaky, hostile and silent files), run in
+      // headless Firefox by run.mjs: each test logs `ok` or pushes its failure to
+      // `window.errors`.
+      window.errors = [];
+      console.log("the HTTP tests start");
+      const { createEngine } = await import("./pkg/lamelle.js").catch((e) => {
+        window.errors.push(`import: ${e}`);
+        window.done = true;
+        throw e;
+      });
+      window.notes = {};
+      const log = async () => (await fetch("/log")).json();
+      const clearLog = () => fetch("/log", { method: "POST" });
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const abs = (p) => new URL(p, location.href).href;
+
+      /** A digest of RGBA pixels, to compare reads of the same slide. */
+      const digest = (d) => {
+        let h = 2166136261;
+        for (let i = 0; i < d.length; i++) {
+          h ^= d[i];
+          h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(16);
+      };
+      /** The share of pixels drawn on (not the fixtures' background). */
+      const colored = (d) => {
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && (d[i] < 200 || d[i + 1] < 200)) n++;
+        return n / (d.length / 4);
+      };
+      const filesOf = async (dir, names) => Promise.all(names.map(async (n) => ({ file: new File([await (await fetch(dir + n)).blob()], n), path: n })));
+      const outcome = (p) => p.then(() => "ok", (e) => `${e.kind ?? e.name}: ${e.message}`);
+
+      function assert(cond, msg) {
+        if (!cond) throw new Error(msg);
+      }
+
+      async function test(name, f) {
+        const t = performance.now();
+        try {
+          const note = await f();
+          console.log(`ok   ${name} (${Math.round(performance.now() - t)} ms)${note ? `: ${note}` : ""}`);
+        } catch (e) {
+          window.errors.push(`${name}: ${e?.stack ?? e}`);
+          console.log(`FAIL ${name}: ${e?.message ?? e}`);
+        }
+      }
+
+      /** Empties the disk cache of every earlier run (the profile is new, but not always). */
+      async function clearDisk() {
+        try {
+          await (await navigator.storage.getDirectory()).removeEntry("lamelle-ranges", { recursive: true });
+        } catch {
+          // none yet
+        }
+      }
+
+      const ready = new Promise((_, no) => setTimeout(() => no(new Error("createEngine hangs")), 20000));
+      const engine = await Promise.race([createEngine({ workers: 2, diskCacheMiB: 0 }), ready]).catch((e) => {
+        window.errors.push(`createEngine: ${e?.stack ?? e}`);
+        window.done = true;
+        throw e;
+      });
+      const tile = (s, l, x, y, w, h) => s.read({ level: l, x, y, width: w, height: h, as: "rgba" });
+      let tiff = null;
+      let tiffDigest = null;
+
+      await test("a URL presigned for GET (HEAD refused): opened, regions read", async () => {
+        await clearLog();
+        const s = await engine.open({ url: "/data/slide.tif?X-Amz-Signature=secret" });
+        const { data } = await tile(s, 0, 1000, 1000, 128, 128);
+        const lower = await s.read({ level: 1, x: 0, y: 0, width: 1024, height: 768 });
+        const dz = await s.deepZoom();
+        tiff = s;
+        tiffDigest = digest(data);
+        assert(s.info.flavor === "generic-tiff", s.info.flavor);
+        assert(JSON.stringify(s.info.levels.map((l) => [l.width, l.height])) === "[[4096,3072],[1024,768]]", JSON.stringify(s.info.levels));
+        assert(colored(data) > 0.05, `blank region (${colored(data)})`);
+        assert(lower.width === 1024 && lower.height === 768, `${lower.width} x ${lower.height}`);
+        lower.close();
+        assert(dz.levels.length === 13, `Deep Zoom levels ${dz.levels.length}`);
+        const sent = await log();
+        assert(!sent.some((l) => l.startsWith("HEAD")), "a HEAD was sent");
+        return `${sent.length} requests`;
+      });
+
+      await test("URLs relative to the page, of a slide and of a manifest's files", async () => {
+        const a = await engine.open({ url: "data/slide.tif" });
+        const b = await engine.open({ manifest: { "s.vms": "data/vms/s.vms", "s.jpg": "data/vms/s.jpg", "s(1,0).jpg": { url: "./data/vms/s(1,0).jpg" }, "s_map.jpg": "data/vms/s_map.jpg" }, path: "s.vms" });
+        const { data } = await tile(a, 0, 1000, 1000, 128, 128);
+        a.close();
+        b.close();
+        assert(digest(data) === tiffDigest, "other pixels");
+        assert(b.info.flavor === "hamamatsu", b.info.flavor);
+      });
+
+      await test("the same slide from its bytes, as a user's file and as a blob: the same pixels", async () => {
+        const bytes = new Uint8Array(await (await fetch("/data/slide.tif")).arrayBuffer());
+        const a = await engine.open({ name: "slide.tif", bytes });
+        const b = await engine.open({ files: await filesOf("/data/", ["slide.tif"]) });
+        const c = await engine.open({ blob: new Blob([bytes]), name: "slide.tif" });
+        const got = [];
+        for (const s of [a, b, c]) {
+          got.push(digest((await tile(s, 0, 1000, 1000, 128, 128)).data));
+          s.close();
+        }
+        assert(got.every((d) => d === tiffDigest), `${got} vs ${tiffDigest}`);
+      });
+
+      let vms = null;
+      await test("a multi-file slide over HTTP from a manifest, and from a folder", async () => {
+        await clearLog();
+        const files = { "s.vms": "/data/vms/s.vms", "s.jpg": "/data/vms/s.jpg", "s(1,0).jpg": "/data/vms/s(1,0).jpg", "s_map.jpg": { url: "/data/vms/s_map.jpg" } };
+        for (const [k, v] of Object.entries(files)) files[k] = typeof v === "string" ? abs(v) : { url: abs(v.url) };
+        const m = await engine.open({ manifest: files, path: "s.vms" });
+        const f = await engine.open({ files: await filesOf("/data/vms/", ["s.vms", "s.jpg", "s(1,0).jpg", "s_map.jpg"]) });
+        const a = await tile(m, 0, 1900, 700, 300, 100);
+        const b = await tile(f, 0, 1900, 700, 300, 100);
+        const dz = await m.deepZoom();
+        (await dz.tile(dz.levels.length - 1, 8, 3)).close();
+        vms = { slide: m, dz };
+        f.close();
+        assert(m.info.flavor === "hamamatsu", m.info.flavor);
+        assert(digest(a.data) === digest(b.data), "manifest and folder read different pixels");
+        assert(colored(a.data) > 0.05, "blank region");
+        return `${m.info.levels.length} levels, ${(await log()).length} requests`;
+      });
+
+      await test("two slides open at once, read in turns; a closed slide is no longer read", async () => {
+        const tdz = await tiff.deepZoom();
+        const reads = [];
+        for (let i = 0; i < 6; i++) {
+          reads.push(tdz.tile(12, i, 2, { as: "rgba" }), vms.dz.tile(vms.dz.levels.length - 1, i, 1, { as: "rgba" }));
+        }
+        const got = await Promise.all(reads);
+        vms.slide.close();
+        const closed = await outcome(vms.dz.tile(5, 0, 0));
+        assert(got.filter((g) => g.width > 0).length === 12, "reads missing");
+        assert(closed.startsWith("InvalidArgument"), `closed: ${closed}`);
+      });
+
+      await test("a cancelled read rejects with AbortError", async () => {
+        const dz = await tiff.deepZoom();
+        const a = new AbortController();
+        a.abort();
+        const before = await outcome(dz.tile(12, 3, 3, { signal: a.signal }));
+        const b = new AbortController();
+        const p = tiff.read({ level: 0, x: 3000, y: 2000, width: 1000, height: 1000, signal: b.signal });
+        b.abort();
+        const during = await outcome(p);
+        // the slide still reads
+        (await dz.tile(12, 0, 0)).close();
+        assert(before.startsWith("AbortError") && during.startsWith("AbortError"), `${before} | ${during}`);
+      });
+
+      await test("errors have a kind", async () => {
+        const kinds = [];
+        for (const src of [{ url: "/data/missing.tif" }, { url: "/data/not-a-slide.bin" }, {}]) {
+          kinds.push((await outcome(engine.open(src))).split(":")[0]);
+        }
+        const out = await outcome(tiff.read({ level: 7, x: 0, y: 0, width: 8, height: 8 }));
+        kinds.push(out.split(":")[0]);
+        const dz = await tiff.deepZoom();
+        kinds.push((await outcome(dz.tile(12, 999, 0))).split(":")[0]);
+        assert(JSON.stringify(kinds) === '["NotFound","UnknownFormat","InvalidArgument","OutOfRange","OutOfRange"]', JSON.stringify(kinds));
+      });
+
+      await test("read, readAssociated and thumbnail: lamelle's pixel formats and level-0 coordinates", async () => {
+        const r = (as, more = {}) => tiff.read({ level: 1, x: 100, y: 50, width: 64, height: 32, as, ...more });
+        const rgba = await r("rgba");
+        const rgb = await r("rgb");
+        const bgra = await r("bgra");
+        assert(rgba.data instanceof Uint8ClampedArray && rgba.data.length === 64 * 32 * 4, `rgba ${rgba.data.length}`);
+        assert(rgb.data.length === 64 * 32 * 3 && bgra.data.length === 64 * 32 * 4, `rgb ${rgb.data.length}, bgra ${bgra.data.length}`);
+        for (let i = 0; i < 64 * 32; i++) {
+          const [p, q, b] = [rgba.data.subarray(4 * i, 4 * i + 4), rgb.data.subarray(3 * i, 3 * i + 3), bgra.data.subarray(4 * i, 4 * i + 4)];
+          if (p[0] !== q[0] || p[1] !== q[1] || p[2] !== q[2] || p[3] !== 255 || b[0] !== p[2] || b[1] !== p[1] || b[2] !== p[0] || b[3] !== 255) {
+            throw new Error(`pixel ${i}: rgba ${p}, rgb ${q}, bgra ${b}`);
+          }
+        }
+        // level 1 is a quarter of level 0: (100, 50) of it is (400, 200) of level 0
+        const level0 = await r("rgba", { x: 400, y: 200, coords: "level0" });
+        assert(digest(level0.data) === digest(rgba.data), "coords level0 reads another window");
+        // a colour slide has no grey nor 16-bit pixels; an unknown name is refused
+        const kinds = [];
+        for (const as of ["gray", "gray16", "rgb16", "png"]) kinds.push((await outcome(r(as))).split(":")[0]);
+        kinds.push((await outcome(r("rgba", { coords: "level1" }))).split(":")[0]);
+        assert(JSON.stringify(kinds) === '["InvalidArgument","InvalidArgument","InvalidArgument","InvalidArgument","InvalidArgument"]', JSON.stringify(kinds));
+        const t = await tiff.thumbnail(256, 100, { as: "rgb" });
+        assert(t.width <= 256 && t.height <= 100 && (t.width === 256 || t.height === 100), `thumbnail ${t.width} x ${t.height}`);
+        assert(t.data.length === t.width * t.height * 3, `thumbnail ${t.data.length} bytes`);
+        const tb = await tiff.thumbnail(256, 100, { as: "bgra" });
+        assert(tb.data.length === t.width * t.height * 4 && tb.data[0] === t.data[2] && tb.data[2] === t.data[0] && tb.data[3] === 255, "thumbnail bgra");
+        const bitmap = await tiff.thumbnail(256, 100);
+        assert(bitmap.width === t.width && bitmap.height === t.height, `thumbnail bitmap ${bitmap.width} x ${bitmap.height}`);
+        bitmap.close();
+        kinds.length = 0;
+        kinds.push((await outcome(tiff.thumbnail(256))).split(":")[0]);
+        kinds.push((await outcome(tiff.readAssociated("none", { as: "rgb" }))).split(":")[0]);
+        assert(JSON.stringify(kinds) === '["InvalidArgument","NotFound"]', JSON.stringify(kinds));
+      });
+
+      await test("a body longer than its range is cut, not downloaded (a hostile server)", async () => {
+        const t = performance.now();
+        const r = await outcome(engine.open({ url: "/data/endless.tif" }));
+        assert(r.startsWith("Storage"), r);
+        assert(performance.now() - t < 10000, `${performance.now() - t} ms`);
+        return r;
+      });
+
+      await test("a whole file larger than its limit is refused before it is fetched", async () => {
+        await clearLog();
+        // an MRXS whose Slidedat.ini (at most 1 MiB) is a 16 MiB file
+        const r = await outcome(engine.open({ manifest: { "s.mrxs": abs("/data/not-a-slide.bin"), "s/Slidedat.ini": abs("/data/big.tif") }, path: "s.mrxs" }));
+        assert(!r.startsWith("ok"), r);
+        // no range of it longer than the limit
+        const big = (await log()).filter((l) => l.includes("big.tif"));
+        for (const l of big) {
+          const m = /bytes=(\d+)-(\d+)/.exec(l);
+          assert(m && Number(m[2]) - Number(m[1]) + 1 <= 1 << 20, l);
+        }
+        return `${r} (${big.length} requests of big.tif)`;
+      });
+
+      await test("regions far apart, not fetched yet, read at once", async () => {
+        await clearLog();
+        const big = await engine.open({ url: "/data/big.tif" });
+        const before = await engine.stats();
+        const got = await Promise.all([0, 1, 2, 3, 4, 5].map((k) => tile(big, 0, 1300 * k, 7800 - 1200 * k, 600, 400)));
+        const after = await engine.stats();
+        big.close();
+        const blank = got.filter((g) => colored(g.data) < 0.01).length;
+        const requests = after.store.requests - before.store.requests;
+        assert(blank === 0, `${blank} blank regions`);
+        assert(requests > 0, "nothing fetched: the regions were cached");
+        return `${requests} requests for 6 regions`;
+      });
+
+      await test("a transient failure is retried: the slide reads the same", async () => {
+        await clearLog();
+        const s = await engine.open({ url: "/data/flaky.tif" });
+        const { data } = await tile(s, 0, 1000, 1000, 128, 128);
+        s.close();
+        assert(digest(data) === tiffDigest, "other pixels");
+        // every range was refused once (503), then asked again
+        const sent = (await log()).filter((l) => l.includes("flaky.tif"));
+        const again = sent.length - new Set(sent).size;
+        assert(again > 0, `no range asked again: ${sent.join(" | ")}`);
+        return `${sent.length} requests, ${again} sent again`;
+      });
+
+      await test("a read needing more than every cache still completes", async () => {
+        const small = await createEngine({ workers: 1, tileCacheMiB: 1, metadataCacheMiB: 1, blockCacheMiB: 1, deepZoomCacheMiB: 1, diskCacheMiB: 0 });
+        try {
+          const s = await small.open({ url: "/data/big.tif" });
+          // 4096 x 4096 pixels of the full resolution: 256 tiles, about 4 MB of JPEG
+          const img = await tile(s, 0, 2048, 2048, 4096, 4096);
+          assert(img.width === 4096, `width ${img.width}`);
+          assert(colored(img.data) > 0.05, "blank region");
+          const st = await small.stats();
+          return `${(st.store.bytesRequested / 1048576).toFixed(1)} MiB fetched`;
+        } finally {
+          small.dispose();
+        }
+      });
+
+      await test("slow requests are hedged", async () => {
+        // caches smaller than the file (4 MiB): every read sends a request, of a 1 or 2 MiB block
+        const e = await createEngine({ workers: 1, diskCacheMiB: 0, tileCacheMiB: 1, blockCacheMiB: 1 });
+        try {
+          const s = await e.open({ url: "/data/hedge.tif" });
+          // tiles one at a time, far apart: one request each; once a size class had SAMPLES + 6
+          // requests (hedging needs SAMPLES latencies of it, 1 to 4 MiB one class; both
+          // read from hedge.rs by server.mjs), every 25th of it is answered 1.5 s late: each
+          // of those is hedged
+          const times = [];
+          for (let k = 0; k < 400; k++) {
+            const t = performance.now();
+            (await s.read({ level: 0, x: (k % 32) * 256, y: ((k * 5 + Math.floor(k / 32)) % 32) * 256, width: 256, height: 256 })).close();
+            times.push(performance.now() - t);
+          }
+          const st = await e.stats();
+          const slow = times.filter((t) => t > 1000).length;
+          assert(st.requests.hedges >= 2, `${st.requests.hedges} hedged (${st.store.requests} requests)`);
+          assert(slow === 0, `${slow} reads waited for a late answer (${st.requests.hedges} hedged, ${st.store.requests} requests)`);
+          return `${st.requests.hedges} hedged, ${st.store.requests} requests, slowest ${Math.round(Math.max(...times))} ms`;
+        } finally {
+          e.dispose();
+        }
+      });
+
+      /** `f(engine)` on an engine of its own with the disk cache, then a pause for the cache's
+       *  writes (in the background: a worker stopped before they end loses them). */
+      async function withDisk(f) {
+        const e = await createEngine({ workers: 2 });
+        try {
+          const out = await f(e);
+          await sleep(1000);
+          return { ...out, disk: (await e.stats()).disk };
+        } finally {
+          e.dispose();
+        }
+      }
+
+      /** big.tif (4 MiB: past the open's first block, so its reads ask for ranges) at `url`:
+       *  a digest of a region of level 0 and of level 1. */
+      const readBig = (url) => async (e) => {
+        const s = await e.open({ url });
+        const a = digest((await tile(s, 0, 5000, 6000, 700, 500)).data);
+        const b = digest((await tile(s, 1, 100, 200, 512, 512)).data);
+        return { d: `${a} ${b}` };
+      };
+
+      await test("the disk cache: a second engine opens and reads the slide from it", async () => {
+        await clearDisk();
+        const url = "/data/big.tif?X-Amz-Signature=other";
+        const a = await withDisk(readBig(url));
+        await clearLog();
+        const b = await withDisk(readBig(url));
+        const sent = (await log()).filter((l) => l.includes("big.tif"));
+        assert(a.d === b.d, "other pixels");
+        assert(a.disk.writes > 1, `${a.disk.writes} written`);
+        // the open asks whether the file changed (304): every byte from the disk
+        assert(sent.length === 1 && sent[0].includes("if-none-match"), `${sent.length} requests: ${sent.join(" | ")}`);
+        assert(b.disk.hits > 1, `${b.disk.hits} disk hits`);
+        return `${a.disk.writes} ranges written, ${b.disk.hits} read back, ${sent.length} request`;
+      });
+
+      await test("the disk cache keeps nothing of a file without an ETag", async () => {
+        const a = await withDisk(async (e) => {
+          const s = await e.open({ url: "/data/noetag.tif" });
+          return { d: digest((await tile(s, 0, 1000, 1000, 128, 128)).data) };
+        });
+        await clearLog();
+        const b = await withDisk(async (e) => {
+          const s = await e.open({ url: "/data/noetag.tif" });
+          return { d: digest((await tile(s, 0, 1000, 1000, 128, 128)).data) };
+        });
+        const sent = (await log()).filter((l) => l.includes("noetag.tif"));
+        assert(a.d === tiffDigest && b.d === tiffDigest, "other pixels");
+        assert(a.disk.writes === 0 && b.disk.hits === 0, JSON.stringify([a.disk, b.disk]));
+        assert(sent.length >= 1 && sent.every((l) => !l.includes("if-none-match")), sent.join(" | "));
+        return `${sent.length} request(s) the second time`;
+      });
+
+      await test("the disk cache keeps two files at one path told apart by a query apart", async () => {
+        await clearDisk();
+        const read = (f) =>
+          withDisk(async (e) => {
+            const s = await e.open({ url: `/data/q/s.tif?f=${f}` });
+            const { data } = await tile(s, 0, 100, 100, 8, 8);
+            return { rgb: [data[0], data[1], data[2]].join() };
+          });
+        const a = await read("a");
+        const b = await read("b");
+        const a2 = await read("a");
+        const b2 = await read("b");
+        assert(a.rgb === "220,20,20" && a2.rgb === a.rgb, `a: ${a.rgb}, again ${a2.rgb}`);
+        assert(b.rgb === "20,20,220" && b2.rgb === b.rgb, `b: ${b.rgb}, again ${b2.rgb}`);
+        assert(a2.disk.hits > 0 && b2.disk.hits > 0, `again: not from the disk cache`);
+        return `again: ${a2.disk.hits} and ${b2.disk.hits} disk hits`;
+      });
+
+      await test("the disk cache counts the ranges it kept, not the writes it tried", async () => {
+        await clearDisk();
+        // a file where the cache's directory goes: every write fails
+        const root = await navigator.storage.getDirectory();
+        await root.getFileHandle("lamelle-ranges", { create: true });
+        try {
+          const a = await withDisk(readBig("/data/big.tif?k=nowrite"));
+          assert(a.disk.writes === 0, `${a.disk.writes} writes counted, none kept`);
+        } finally {
+          await root.removeEntry("lamelle-ranges");
+        }
+        const b = await withDisk(readBig("/data/big.tif?k=write"));
+        assert(b.disk.writes > 1, `${b.disk.writes} written`);
+        return `none counted while the directory cannot be made, ${b.disk.writes} after`;
+      });
+
+      await test("the disk cache stays within its budget", async () => {
+        await clearDisk();
+        // far larger than a range (1 to 3 MiB here), two workers writing
+        const budget = 16 * 1048576;
+        const workers = 2;
+        const e = await createEngine({ workers, diskCacheMiB: 16, tileCacheMiB: 1, blockCacheMiB: 1 });
+        let fetched;
+        try {
+          // one file at six keys, about 8 MB fetched each: three times the budget, read two at
+          // a time so both workers write
+          for (const k of [1, 3, 5]) {
+            await Promise.all(
+              [k, k + 1].map(async (j) => {
+                const s = await e.open({ url: `/data/big.tif?k=budget${j}` });
+                await tile(s, 0, 2048, 2048, 4096, 4096);
+                s.close();
+              }),
+            );
+          }
+          await sleep(1500);
+          fetched = (await e.stats()).store.bytesRequested;
+        } finally {
+          e.dispose();
+        }
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("lamelle-ranges");
+        let total = 0;
+        let largest = 0;
+        let n = 0;
+        for await (const [, h] of dir.entries()) {
+          const size = (await h.getFile()).size;
+          total += size;
+          largest = Math.max(largest, size);
+          n++;
+        }
+        const kept = `${n} files, ${total} bytes kept of ${fetched} fetched, budget ${budget}, largest file ${largest}`;
+        assert(fetched > 2 * budget, `not past the budget: ${kept}`);
+        // not swept out: two sweeps of one listing at once once took out every file
+        assert(total >= budget / 2, `too little kept: ${kept}`);
+        // a tenth of the budget and one range per worker past it at most
+        assert(total <= budget * (1 + workers / 10) + workers * largest, `too much kept: ${kept}`);
+        return kept;
+      });
+
+      await test("a damaged disk cache falls back to the network", async () => {
+        await clearDisk();
+        const url = "/data/big.tif";
+        const a = await withDisk(readBig(url));
+        // every file kept: its key changed, or cut short (a write the tab's end cut)
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("lamelle-ranges");
+        let n = 0;
+        for await (const [, h] of dir.entries()) {
+          const buf = new Uint8Array(await (await h.getFile()).arrayBuffer());
+          const w = await h.createWritable();
+          if (n % 2 === 0) {
+            buf[buf.length - 13] ^= 0xff;
+            await w.write(buf);
+          } else {
+            await w.write(buf.subarray(0, buf.length - 1));
+          }
+          await w.close();
+          n++;
+        }
+        await clearLog();
+        const b = await withDisk(readBig(url));
+        const sent = (await log()).filter((l) => l.includes("big.tif"));
+        assert(n > 2, `${n} files kept`);
+        assert(a.d === b.d, "other pixels");
+        assert(b.disk.hits === 0, `${b.disk.hits} damaged files read`);
+        assert(sent.length > 1, `${sent.length} requests`);
+        return `${n} files damaged, ${sent.length} requests`;
+      });
+
+      await test("one request slot (maxRequests: 1): neighbouring tiles and far regions read, nothing waits forever", async () => {
+        const one = await createEngine({ workers: 1, maxRequests: 1, diskCacheMiB: 0 });
+        try {
+          const hung = new Promise((_, no) => setTimeout(() => no(new Error("reads hang")), 30000));
+          const s = await Promise.race([one.open({ url: "/data/big.tif" }), hung]);
+          const dz = await s.deepZoom();
+          const last = dz.levels.length - 1;
+          const [cols] = dz.tiles[last];
+          let n = 0;
+          for (let row = 0; row < 2; row++) {
+            for (let col = 0; col < cols; col += 4) {
+              const reads = [0, 1, 2, 3].filter((k) => col + k < cols).map((k) => dz.tile(last, col + k, row, { as: "rgba" }));
+              n += (await Promise.race([Promise.all(reads), hung])).filter((g) => g.width > 0).length;
+            }
+          }
+          const far = await Promise.race([Promise.all([0, 1, 2].map((k) => tile(s, 0, 2500 * k, 7000 - 2500 * k, 300, 300))), hung]);
+          assert(n === 2 * cols, `${n} of ${2 * cols} tiles`);
+          assert(far.length === 3, `${far.length} regions`);
+          return `${n} tiles`;
+        } finally {
+          one.dispose();
+        }
+      });
+
+      await test("a worker that stops gets no read before its slides are open again; one that keeps stopping leaves", async () => {
+        // one read at a time: none is sent along with a trap (those are sent again only once)
+        const crashy = await createEngine({ workers: 1, inFlight: 1, workerUrl: abs("/crash-worker.js"), diskCacheMiB: 0 });
+        try {
+          const s = await crashy.open({ url: "/data/slide.tif" });
+          // a trap (sent again once: a second trap), and reads queued behind it while the
+          // worker starts again
+          const trap = () => outcome(s.read({ level: 0, x: 13, y: 13, width: 64, height: 64 }));
+          const first = trap();
+          const reads = Array.from({ length: 12 }, (_, k) => outcome(s.read({ level: 0, x: 256 * k, y: 256, width: 64, height: 64 })));
+          const afterTrap = { trap: await first, reads: await Promise.all(reads) };
+          // two more traps sent twice each: the worker stopped four times in a row leaves the
+          // pool, and with none left a read fails at once
+          const more = [await trap(), await trap()];
+          const t = performance.now();
+          const last = await outcome(s.read({ level: 0, x: 0, y: 0, width: 64, height: 64 }));
+          const ms = performance.now() - t;
+          assert(afterTrap.trap.startsWith("Panic"), afterTrap.trap);
+          const failed = afterTrap.reads.filter((x) => x !== "ok");
+          assert(failed.length === 0, `reads failed after a restart: ${failed.join(" | ")}`);
+          assert(more.every((x) => x.startsWith("Panic")), more.join(" | "));
+          assert(last.startsWith("Panic") && last.includes("every lamelle worker stopped"), last);
+          assert(ms < 1000, `${ms} ms`);
+          return last;
+        } finally {
+          crashy.dispose();
+        }
+      });
+
+      await test("an open of a server that never answers times out, and is cancelled by its signal", async () => {
+        const quick = await createEngine({ workers: 2, requestTimeoutMs: 400, maxRetries: 1, diskCacheMiB: 0 });
+        try {
+          const hung = new Promise((resolve) => setTimeout(() => resolve("hung"), 10000));
+          const timed = async (p) => {
+            const t = performance.now();
+            const got = await Promise.race([outcome(p), hung]);
+            return `${got} (${Math.round(performance.now() - t)} ms)`;
+          };
+          const cancelled = (source, ms) => {
+            const c = new AbortController();
+            setTimeout(() => c.abort(), ms);
+            return timed(quick.open(source, { signal: c.signal }));
+          };
+          const silent = abs("/data/silent.tif");
+          const r = {
+            // two tries of 400 ms
+            timeout: await timed(quick.open({ url: silent })),
+            open: await cancelled({ url: silent }, 100),
+            manifest: await cancelled({ manifest: { "s.svs": silent } }, 100),
+            // the workers still open and read
+            after: await timed(quick.open({ url: "/data/slide.tif" }).then((s) => s.read({ level: 0, x: 0, y: 0, width: 64, height: 64 }))),
+          };
+          assert(r.timeout.startsWith("Storage") && r.timeout.includes("timeout"), r.timeout);
+          for (const k of ["open", "manifest"]) assert(r[k].startsWith("AbortError"), `${k}: ${r[k]}`);
+          assert(r.after.startsWith("ok"), r.after);
+          return Object.entries(r).map(([k, v]) => `${k}: ${v.replace(/^.*\(/, "(")}`).join(", ");
+        } finally {
+          quick.dispose();
+        }
+      });
+
+      engine.dispose();
+      window.done = true;
+    </script>
+  </body>
+</html>

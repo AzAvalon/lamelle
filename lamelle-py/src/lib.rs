@@ -1,0 +1,30 @@
+//! `lamelle`, the Python package: whole-slide images read by the lamelle library.
+//!
+//! The Rust side is the native module `lamelle._native`; the package's `__init__.py` re-exports
+//! it with the exceptions of `lamelle.errors`, and `__init__.pyi` documents it.
+
+#![deny(unsafe_code)]
+
+mod deepzoom;
+mod engine;
+mod error;
+mod logs;
+mod pixels;
+mod slide;
+mod wait;
+
+use pyo3::prelude::*;
+
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    logs::forward(m.py());
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add_class::<engine::Engine>()?;
+    m.add_function(wrap_pyfunction!(wait::after_fork, m)?)?;
+    m.add_class::<slide::Slide>()?;
+    m.add_class::<slide::Level>()?;
+    m.add_class::<slide::Info>()?;
+    m.add_class::<deepzoom::DeepZoom>()?;
+    m.add_class::<deepzoom::TileRegion>()?;
+    Ok(())
+}

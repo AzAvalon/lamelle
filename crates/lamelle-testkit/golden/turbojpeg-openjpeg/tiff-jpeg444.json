@@ -1,0 +1,117 @@
+{
+  "slide": "synthetic/tiff-jpeg444",
+  "recorded_at": "initial",
+  "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374",
+  "build": {"jpeg": "turbojpeg", "j2k": "openjpeg", "target_cpu": "x86-64-v3", "arch": "x86_64"},
+  "seed": 1,
+  "centre": null,
+  "format": "generic-tiff",
+  "levels": [
+    {"width": 160, "height": 100, "downsample": 1.0, "tile": [64, 64]}
+  ],
+  "properties": "blake3:b98587ef928a2d0ca1ce684e6bd8a402",
+  "properties_keys": ["openslide.vendor"],
+  "associated": [],
+  "icc": null,
+  "data_regions": [
+    {"level": 0, "hash": "blake3:ecd980bdd8659135e3ec2649235d66df"}
+  ],
+  "reads": [
+    {"level": 0, "x": 0, "y": 0, "w": 160, "h": 100, "rgb": "blake3:9f5c596a5af4a029b3df3463e8682124", "rgba": "blake3:fd36e1227509767a29a827b024a6a46f"},
+    {"level": 0, "x": 0, "y": 0, "w": 160, "h": 100, "rgb": "blake3:9f5c596a5af4a029b3df3463e8682124", "rgba": "blake3:fd36e1227509767a29a827b024a6a46f"},
+    {"level": 0, "x": 0, "y": 0, "w": 160, "h": 100, "rgb": "blake3:9f5c596a5af4a029b3df3463e8682124", "rgba": "blake3:fd36e1227509767a29a827b024a6a46f"},
+    {"level": 0, "x": 0, "y": 0, "w": 512, "h": 512, "rgb": "blake3:e741ee669e704f5bed5d7f814251ae22", "rgba": "blake3:dfc0ccdaa98d2a5276ec00102324a0a7"},
+    {"level": 0, "x": 64, "y": 64, "w": 64, "h": 64, "rgb": "blake3:ac5010d14447072ff8cd4a39043b3e51", "rgba": "blake3:8745b08ad7aef5674696cdffc3140eea"},
+    {"level": 0, "x": 32, "y": 32, "w": 64, "h": 64, "rgb": "blake3:100e317bf280861a70a2a2dcc2cdcc38", "rgba": "blake3:471f92f139f16c86e0a8c6e73cb68cda"},
+    {"level": 0, "x": 128, "y": 64, "w": 64, "h": 64, "rgb": "blake3:bcef1f4dd9647bebe5df2847b070f64d", "rgba": "blake3:fc0fdab9c529f1f9747ee756db3ebaa8"},
+    {"level": 0, "x": -32, "y": 18, "w": 64, "h": 64, "rgb": "blake3:56ea9122a9d9498cb95e9d97aaf36a88", "rgba": "blake3:9cb938309e9970933b2beab4c19a4947"},
+    {"level": 0, "x": 48, "y": -32, "w": 64, "h": 64, "rgb": "blake3:2819c70a4f2830db8758c670dbe66be4", "rgba": "blake3:a92acc683549dedb294075c22d5e990a"},
+    {"level": 0, "x": 128, "y": 18, "w": 64, "h": 64, "rgb": "blake3:ea767884db7b1652620256be9c9d333e", "rgba": "blake3:355dcccf54e371ab5d5518afb32fc218"},
+    {"level": 0, "x": 48, "y": 68, "w": 64, "h": 64, "rgb": "blake3:6ac4f41d236364a271784dc95b1e80eb", "rgba": "blake3:30b143b3534b4d63cd6eb1f4999bcd8b"},
+    {"level": 0, "x": 260, "y": 200, "w": 64, "h": 64, "rgb": "blake3:575a55ad67a134e82c0103b4e0830043", "rgba": "blake3:111f6c2f2ac0fc43154414a6e3e4c104"},
+    {"level": 0, "x": -100, "y": -100, "w": 300, "h": 300, "rgb": "blake3:b5b7a5b3f20ec43fbd8d73af0c770de1", "rgba": "blake3:ea6f98d20b7131a57029e279c429a49f"},
+    {"level": 0, "x": 80, "y": 50, "w": 1, "h": 1, "rgb": "blake3:55523723aef43997a086c74b539df798", "rgba": "blake3:65f3c3170fe5d3e4db75e265906222c6"},
+    {"level": 0, "x": 30, "y": 35, "w": 949, "h": 1243, "rgb": "blake3:f1a3843a43be0f96ea8035309a824663", "rgba": "blake3:7075807e23a759394d83c09479ad9236"},
+    {"level": 0, "x": 5, "y": 33, "w": 135, "h": 312, "rgb": "blake3:edd39794ed5a3a326531a1d189ff3418", "rgba": "blake3:30a1c6dd58cde06c20c892b71eabd16d"},
+    {"level": 0, "x": 97, "y": 70, "w": 1274, "h": 194, "rgb": "blake3:714f0c8d1f5509fe35469b24e0f3a6ab", "rgba": "blake3:f409bfe82326bda5bf90bd0cb4c63f85"},
+    {"level": 0, "x": 136, "y": 39, "w": 1628, "h": 1226, "rgb": "blake3:eee6c9f59c40fc67193dcfac5dc6aeb8", "rgba": "blake3:2de5614c1e24a69ec1fa9321dce5b45f"},
+    {"level": 0, "x": 14, "y": 92, "w": 1929, "h": 1635, "rgb": "blake3:39aab2f41ed72a47c53dd69965f8894f", "rgba": "blake3:6deae55b5bba8ea7cb309802cebda96c"},
+    {"level": 0, "x": 45, "y": 76, "w": 1700, "h": 1923, "rgb": "blake3:b4e6729f8b985f3f67dcea6a84ab8e29", "rgba": "blake3:3a5beaa9c23a9ec98825478a2f2337ea"},
+    {"level": 0, "x": 149, "y": 11, "w": 1642, "h": 1823, "rgb": "blake3:c4e93275f878c2d9a889d638d1e47f8c", "rgba": "blake3:34f0df22e72456e756b5fe581caec927"},
+    {"level": 0, "x": 36, "y": 22, "w": 1815, "h": 953, "rgb": "blake3:874145660ce83e387f397f21d1108c0e", "rgba": "blake3:172bed85d2f0d212ade3ab0354814c1b"},
+    {"level": 0, "x": 55, "y": 80, "w": 1427, "h": 1860, "rgb": "blake3:5db640215c142bdfa6b9674d633af919", "rgba": "blake3:a58d3d5b1276791027a9d2eb80628a17"},
+    {"level": 0, "x": 88, "y": 64, "w": 2017, "h": 1760, "rgb": "blake3:5997e6baf558a2074cefe8e7383d2144", "rgba": "blake3:cfd7a66c20bf166a795479c7c9ab93cc"},
+    {"level": 0, "x": 35, "y": 18, "w": 1416, "h": 1683, "rgb": "blake3:a37901542f2d16ab67ec573278cb99aa", "rgba": "blake3:edc8fac9aca72bab0e912a9f0eceb6c2"},
+    {"level": 0, "x": 158, "y": 18, "w": 1335, "h": 786, "rgb": "blake3:8cab8c6b8e9c843818e7237dcdfb7930", "rgba": "blake3:a2f264fe6bc8fe2d9c66ab84d201944b"},
+    {"level": 0, "x": 52, "y": 37, "w": 998, "h": 267, "rgb": "blake3:904cff07c1d989a102ee6d9765fa66a1", "rgba": "blake3:6c6e8f41749825873f46da67d2f867aa"},
+    {"level": 0, "x": 111, "y": 79, "w": 1037, "h": 837, "rgb": "blake3:ad25872a87c0a6dd8bedb016679e3b21", "rgba": "blake3:cfc2c350a09d4097a612e4001dc56792"},
+    {"level": 0, "x": 18, "y": 46, "w": 117, "h": 1186, "rgb": "blake3:ac7fbde2cbed370faa9ef173fbcbc906", "rgba": "blake3:5233d44be06bda06f19bc314bcc90e8c"},
+    {"level": 0, "x": 60, "y": 3, "w": 394, "h": 1118, "rgb": "blake3:43a44339e47197b3bb69860c51c6279a", "rgba": "blake3:4a58adf9243c9a59d57520f6ef4984c5"},
+    {"level": 0, "x": 51, "y": 3, "w": 752, "h": 2041, "rgb": "blake3:6ab891c3d15e4fa1f348cb5eb7ee81b2", "rgba": "blake3:635fae6b56a5d23e0c7bf00b2f8fb12a"},
+    {"level": 0, "x": 33, "y": 31, "w": 929, "h": 1401, "rgb": "blake3:02785a3b1dbb0a2e10d8d859b1bbca4a", "rgba": "blake3:ffa7cd774d8febb0e64b8d5f4559a0b7"},
+    {"level": 0, "x": 78, "y": 75, "w": 1864, "h": 559, "rgb": "blake3:ebd0e1aff04d2a805c097a25b5ca1410", "rgba": "blake3:343e7f1ce9eeb6245f0e12a71b977e5d"},
+    {"level": 0, "x": 53, "y": 53, "w": 1816, "h": 1301, "rgb": "blake3:28dca3831e4bda4c1d2a7efb0b4f4d51", "rgba": "blake3:ce9efc3d568a25d2436644fe4ed781ca"}
+  ],
+  "deepzoom": [
+    {
+      "set": "default",
+      "levels": [[1, 1, 1, 1], [2, 1, 1, 1], [3, 2, 1, 1], [5, 4, 1, 1], [10, 7, 1, 1], [20, 13, 1, 1], [40, 25, 1, 1], [80, 50, 1, 1], [160, 100, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 1, 1], "rgb": "blake3:d40bf07551a1f4645a50d6279224749c"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 2, 1], "rgb": "blake3:39e4621f396bd1752e58b2204d1775a1"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 3, 2], "rgb": "blake3:4bcfc3ad62213f7a93caeab46018f9f7"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 5, 4], "rgb": "blake3:87ec3af84b5f114d021945009358c497"},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 10, 7], "rgb": "blake3:25b7dcb4e87855e8518c4ea98918f0a4"},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 20, 13], "rgb": "blake3:56662d86de5a8e0d4cfa7d41385ac27b"},
+        {"level": 6, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 40, 25], "rgb": "blake3:5d1863167afbcb0c6d097746f41a45c0"},
+        {"level": 7, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 80, 50], "rgb": "blake3:37fe1d8579287fbfab6384be095b44c1"},
+        {"level": 8, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 160, 100], "rgb": "blake3:9f5c596a5af4a029b3df3463e8682124"}
+      ]
+    },
+    {
+      "set": "osd",
+      "levels": [[1, 1, 1, 1], [2, 1, 1, 1], [3, 2, 1, 1], [5, 4, 1, 1], [10, 7, 1, 1], [20, 13, 1, 1], [40, 25, 1, 1], [80, 50, 1, 1], [160, 100, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 1, 1], "rgb": "blake3:d40bf07551a1f4645a50d6279224749c"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 2, 1], "rgb": "blake3:39e4621f396bd1752e58b2204d1775a1"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 3, 2], "rgb": "blake3:4bcfc3ad62213f7a93caeab46018f9f7"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 5, 4], "rgb": "blake3:87ec3af84b5f114d021945009358c497"},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 10, 7], "rgb": "blake3:25b7dcb4e87855e8518c4ea98918f0a4"},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 20, 13], "rgb": "blake3:56662d86de5a8e0d4cfa7d41385ac27b"},
+        {"level": 6, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 40, 25], "rgb": "blake3:5d1863167afbcb0c6d097746f41a45c0"},
+        {"level": 7, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 80, 50], "rgb": "blake3:37fe1d8579287fbfab6384be095b44c1"},
+        {"level": 8, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 160, 100], "rgb": "blake3:9f5c596a5af4a029b3df3463e8682124"}
+      ]
+    },
+    {
+      "set": "reduced",
+      "levels": [[1, 1, 1, 1], [2, 1, 1, 1], [3, 2, 1, 1], [5, 4, 1, 1], [10, 7, 1, 1], [20, 13, 1, 1], [40, 25, 1, 1], [80, 50, 1, 1], [160, 100, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 1, 1], "rgb": "blake3:80f5b9004873f2aeea1db76484271f3f"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 2, 1], "rgb": "blake3:e39bb00f4d0458cb84c7b05a26fa916c"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 3, 2], "rgb": "blake3:2072e5354129fed7549ff10b1669dcc0"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 5, 4], "rgb": "blake3:ebda85ff1e7bfbbbabaf337647d402ce"},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 10, 7], "rgb": "blake3:94e4a04fa2e5d6a1d1b43fbdb24bac22"},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 20, 13], "rgb": "blake3:510f501b290fb313e797910bdf162fdc"},
+        {"level": 6, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 40, 25], "rgb": "blake3:6a9993e17822d7ca37c722a24f8783fe"},
+        {"level": 7, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 80, 50], "rgb": "blake3:1bf51662824b120a34235dc3da51f8e0"},
+        {"level": 8, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 160, 100], "rgb": "blake3:9f5c596a5af4a029b3df3463e8682124"}
+      ]
+    },
+    {
+      "set": "composed",
+      "levels": [[1, 1, 1, 1], [2, 1, 1, 1], [3, 2, 1, 1], [5, 4, 1, 1], [10, 7, 1, 1], [20, 13, 1, 1], [40, 25, 1, 1], [80, 50, 1, 1], [160, 100, 1, 1]],
+      "tiles": [
+        {"level": 0, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 1, 1], "rgb": "blake3:d40bf07551a1f4645a50d6279224749c"},
+        {"level": 1, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 2, 1], "rgb": "blake3:dc77e2deae2f1739c9aaa4fe816706f7"},
+        {"level": 2, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 3, 2], "rgb": "blake3:5bcda354afb459e0a757f058122fe29a"},
+        {"level": 3, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 5, 4], "rgb": "blake3:fbb8c816249aad5bdd3dc4fb8c0a0273"},
+        {"level": 4, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 10, 7], "rgb": "blake3:20f4fd8182f2b19c956da83c9c3d6015"},
+        {"level": 5, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 20, 13], "rgb": "blake3:dd8288c30be404c4e1c79442ca968037"},
+        {"level": 6, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 40, 25], "rgb": "blake3:72dddb2c811fa7d7dbe01cc14ec73a47"},
+        {"level": 7, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 80, 50], "rgb": "blake3:37fe1d8579287fbfab6384be095b44c1"},
+        {"level": 8, "col": 0, "row": 0, "region": [0, 0, 0, 160, 100, 160, 100], "rgb": "blake3:9f5c596a5af4a029b3df3463e8682124"}
+      ]
+    }
+  ]
+}

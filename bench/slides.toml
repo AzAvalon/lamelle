@@ -1,0 +1,170 @@
+# Slides used by the benchmarks and the parity tests.
+#
+#   path    file (or DICOM series directory) relative to LAMELLE_TEST_DATA (make: tests/data, filled by
+#           `make pull-slides` from the slide bucket; also the default when unset), and its key in the
+#           slide bucket (LAMELLE_BENCH_BUCKET, LAMELLE_TEST_BUCKET): one layout for both, every slide
+#           in both
+#   file    for a directory: the suffix of the file to give libraries that open one file of a series
+#   centre  level-0 point the benchmark scans around (default: the slide centre)
+#   openslide  whether OpenSlide reads the format
+#
+# The `format` is also the slide's name for `lamelle-bench --slide`.
+
+# Aperio SVS (OpenSlide test data CMU-2.svs, CC0): JPEG, 78000 x 30462
+[[slide]]
+format = "svs"
+path = "aperio/CMU-2.svs"
+
+# Hamamatsu NDPI (OpenSlide test data OS-1.ndpi, distributable): 122880 x 110592
+[[slide]]
+format = "ndpi"
+path = "hamamatsu/OS-1.ndpi"
+
+# Philips TIFF (OpenSlide test data Philips-2.tiff, CC0, CAMELYON16): 97280 x 217600
+[[slide]]
+format = "philips"
+path = "philips-tiff/Philips-2.tiff"
+# on its tissue: the slide's centre is blank (no tile there)
+centre = [54464, 145728]
+
+# Ventana BIF (OpenSlide test data OS-2.bif, distributable): iScan, RIGHT joints
+[[slide]]
+format = "bif"
+path = "fmt/bif0.bif"
+
+# 3DHISTECH MIRAX (OpenSlide test data Mirax2.2-4-BMP, distributable): the .mrxs and its mrxs0/
+# directory
+[[slide]]
+format = "mrxs"
+path = "fmt/mrxs0.mrxs"
+centre = [45392, 131566]
+
+# DICOM WSI (OpenSlide test data 3DHISTECH-1, CC0): a directory of one series
+[[slide]]
+format = "dicom"
+path = "fmt/dcm0"
+file = "000005.dcm"
+
+# Leica SCN (OpenSlide test data Leica-1.scn, distributable)
+[[slide]]
+format = "scn"
+path = "fmt/scn0.scn"
+centre = [29194, 54312]
+
+# Hamamatsu VMS (OpenSlide test data Hamamatsu-vms/CMU-1, CC0): a directory of files (key file,
+# JPEG grid, map, .opt); centred on the corner of the four JPEGs
+[[slide]]
+format = "vms"
+path = "fmt/vms0/CMU.vms"
+centre = [61440, 61440]
+
+# Philips iSyntax, v1 (158726 x 91142) and v2 (171998 x 71111); OpenSlide does not read it
+[[slide]]
+format = "isyntax"
+path = "isyntax/v1.isyntax"
+openslide = false
+
+[[slide]]
+format = "isyntax-v2"
+path = "isyntax/v2.i2syntax"
+# on its tissue: the slide's centre is glass
+centre = [149568, 18368]
+openslide = false
+
+# Olympus VSI (OpenSlide test data Olympus/OS-2, distributable): the .vsi file and its _vsi0_
+# directory of .ets files; OpenSlide does not read it
+[[slide]]
+format = "vsi"
+path = "fmt/vsi0.vsi"
+openslide = false
+
+# ARGOS AVS (OpenSlide test data, under argos/); the Z-stack shows its middle plane
+[[slide]]
+format = "avs"
+path = "argos/Argos-1.avs"
+
+[[slide]]
+format = "avs-stack"
+path = "argos/Argos-1-Stacked.avs"
+
+# Huron TissueScope (OpenSlide test data Huron-1.tif): 20x JPEG, and the same slide
+# uncompressed
+[[slide]]
+format = "huron"
+path = "huron/Huron-1.tif"
+
+[[slide]]
+format = "huron-raw"
+path = "huron/Huron-1-Uncompressed.tif"
+
+# Trestle: tiles overlapping on levels 0-2 (OpenSlide test data Trestle/CMU-1.zip, CMU-3.zip)
+[[slide]]
+format = "trestle"
+path = "trestle/CMU-1/CMU-1.tif"
+
+# centred on its tissue: the slide's centre is glass, where a scan reads blank tiles only
+[[slide]]
+format = "trestle-cmu3"
+path = "trestle/CMU-3/CMU-3.tif"
+centre = [51047, 18169]
+
+# Hamamatsu VMU, synthetic (no public sample): key file + image and map NGRs (+ macro), kept with the
+# other slides under vmu/
+[[slide]]
+format = "vmu"
+path = "vmu/columns/slide.vmu"
+
+[[slide]]
+format = "vmu-odd"
+path = "vmu/odd/slide.vmu"
+
+[[slide]]
+format = "vmu-fract"
+path = "vmu/fract/slide.vmu"
+
+# Zeiss CZI (OpenSlide test data Zeiss-5-*): mouse kidney, two scenes, uncompressed pyramid; the
+# slide previews as CZIs of their own (48-bit, zstd v0, zstd v1 with HiLo packing)
+[[slide]]
+format = "czi"
+path = "czi/Zeiss-5-Uncompressed.czi"
+centre = [6000, 6000]
+
+[[slide]]
+format = "czi-zstd0"
+path = "czi/Zeiss-5-SlidePreview-Zstd0.czi"
+
+[[slide]]
+format = "czi-zstd1"
+path = "czi/Zeiss-5-SlidePreview-Zstd1-HiLo.czi"
+
+# the same slide as a JPEG XR pyramid (OpenSlide does not read JPEG XR)
+[[slide]]
+format = "czi-jxr"
+path = "czi/Zeiss-5-JXR.czi"
+centre = [6000, 6000]
+openslide = false
+
+# OME-TIFF (OME sample data Leica-1): 8-bit RGB, SubIFD pyramid
+[[slide]]
+format = "ome"
+path = "ome-tiff/Leica-1.ome.tiff"
+openslide = false
+
+# Stripped TIFFs written by tifffile from Natural Earth rasters (6000x4000 RGB, public domain): a
+# deflate pyramid of 16-32 row strips, and strips
+# too large for a shard of the tile cache (deflate 2048 rows = 36.9 MB, LZW 1024 rows = 18.4 MB
+# decoded), kept beside it
+[[slide]]
+format = "tiff-strips"
+path = "tiff-strips-gen/rgb_pyramid_deflate.tif"
+openslide = false
+
+[[slide]]
+format = "tiff-strip-deflate"
+path = "tiff-strips-gen/rgb_deflate_big_strips.tif"
+openslide = false
+
+[[slide]]
+format = "tiff-strip-lzw"
+path = "tiff-strips-gen/rgb_lzw_big_strips.tif"
+openslide = false
