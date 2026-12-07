@@ -198,21 +198,22 @@ slides-manifest:
 SLIDES_TMPDIR := $(CURDIR)/target/tmp
 
 ## Every test on the real slides but the golden checks (`make non-regression-pixels`): local
-## files (`make pull-slides` first) and the bucket, read in place (AWS_* variables set).
+## files (`make pull-slides` first) and the bucket, read in place (AWS_* variables set). Only
+## these tests, ignored without the slides: `make test` runs the others.
 test-slides:
 	mkdir -p $(SLIDES_TMPDIR)
 	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_TEST_BUCKET=$(SLIDES_BUCKET) \
 		cargo nextest run -p lamelle -p lamelle-testkit --cargo-profile ci --all-features \
-		--no-fail-fast --run-ignored all -E 'not ($(GOLDEN)) & not ($(HARNESS))'
+		--no-fail-fast --run-ignored only -E 'not ($(GOLDEN)) & not ($(HARNESS))'
 
-## No pixel changed: the golden corpus and every real slide (`make pull-slides` first) read and
-## compared with their stored answers (crates/lamelle-testkit/golden-real). One pixel changed
-## fails.
+## No pixel changed: every real slide (`make pull-slides` first) read and compared with its
+## stored answers (crates/lamelle-testkit/golden-real). One pixel changed fails. The golden
+## corpus, which needs no slide, runs in `make test`.
 non-regression-pixels:
 	mkdir -p $(SLIDES_TMPDIR)
 	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) \
 		cargo nextest run -p lamelle --cargo-profile ci --all-features \
-		--no-fail-fast --run-ignored all -E '($(GOLDEN)) & not ($(HARNESS))'
+		--no-fail-fast --run-ignored only -E '($(GOLDEN)) & not ($(HARNESS))'
 
 ## Pixels against OpenSlide on every slide of bench/slides.toml it reads (`make pull-slides`
 ## first; OpenSlide found by pkg-config, as in the CI image).
