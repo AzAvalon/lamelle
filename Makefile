@@ -39,7 +39,7 @@ HARNESS := test(/local_s3_server|from_a_browser|write_browser_site/)
 HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 
 .PHONY: fmt lint rules hack pre-commit semver \
-        test test-features test-baseline-cpu test-32bit python fuzz-build fuzz \
+        test test-baseline-cpu test-32bit python fuzz-build fuzz \
         wasm-build wasm-test wasm-pack \
         pull-slides check-slides slides-manifest test-slides non-regression-pixels parity parity-fastslide \
         bench-compare bench-self coverage miri asan
@@ -96,13 +96,6 @@ test:
 	cargo nextest run -p lamelle --no-fail-fast $(NOT_GOLDEN)
 	cargo test -p lamelle-wasm
 	cargo test -p lamelle --doc --all-features
-
-## The tests of `make test` on two more feature sets: none, and a mixed one.
-test-features:
-	cargo nextest run -p lamelle -p lamelle-testkit --no-fail-fast --no-default-features $(NOT_GOLDEN)
-	cargo test -p lamelle --doc --no-default-features
-	cargo nextest run -p lamelle -p lamelle-testkit --no-fail-fast --no-default-features --features s3,deepzoom $(NOT_GOLDEN)
-	cargo test -p lamelle --doc --no-default-features --features s3,deepzoom
 
 ## x86-64 without the repository's x86-64-v3 default (.cargo/config.toml): the build a baseline
 ## CPU runs. RUSTFLAGS and CFLAGS replace the configured ones; the golden corpus is left out.

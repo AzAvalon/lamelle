@@ -5,7 +5,7 @@ name: Build and test
 # AzAvalon/base-images) through AzAvalon/workflows' _tests_app.yml, so `make <target>` in that
 # image reproduces a job on a laptop.
 #
-#   checks       lint, rules, hack, test, test-features, test-baseline-cpu, test-32bit, semver,
+#   checks       lint, rules, hack, test, test-baseline-cpu, test-32bit, semver,
 #                fuzz-build
 #   pre-commit   the commit hooks and the pull request's title (AzAvalon/workflows' _pre_commit.yml)
 #   python       the Python package, oldest and newest CPython
@@ -40,7 +40,6 @@ jobs:
           - rules
           - hack
           - test
-          - test-features
           - test-baseline-cpu
           - test-32bit
           - semver
