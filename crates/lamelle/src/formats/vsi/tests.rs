@@ -918,7 +918,9 @@ fn two_stacks() -> Vec<(&'static str, Vec<u8>)> {
 /// cut): opened and read at every level, an error or pixels, never a panic.
 #[test]
 fn damaged_vsi_fails_cleanly() {
-    crate::formats::restart_damage::run(&two_stacks(), "s.vsi", 1 << 12, 600, 0x5eed_0f51);
+    // under AddressSanitizer, a fifth of the cases: they are minutes there
+    let cases = if cfg!(lamelle_asan) { 120 } else { 600 };
+    crate::formats::restart_damage::run(&two_stacks(), "s.vsi", 1 << 12, cases, 0x5eed_0f51);
 }
 
 /// Each open, listing and awaited read of the open failing in turn: an error or, for an

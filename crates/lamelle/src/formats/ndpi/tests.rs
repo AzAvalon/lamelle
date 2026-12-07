@@ -182,7 +182,8 @@ fn damaged_ndpi_fails_cleanly() {
         &[("slide.ndpi", bytes.clone())],
         "slide.ndpi",
         bytes.len(),
-        1500,
+        // under AddressSanitizer, a fifth: the cases are minutes there
+        if cfg!(lamelle_asan) { 300 } else { 1500 },
         0x1f83_d9ab,
     );
     let bytes = restart_ndpi(Offsets::Tags);
@@ -190,7 +191,7 @@ fn damaged_ndpi_fails_cleanly() {
         &[("slide.ndpi", bytes.clone())],
         "slide.ndpi",
         bytes.len(),
-        300,
+        if cfg!(lamelle_asan) { 60 } else { 300 },
         0x5eed_0dd1,
     );
 }
