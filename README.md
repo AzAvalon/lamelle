@@ -55,6 +55,8 @@ files and logs. The
 - [Python](lamelle-py/README.md): NumPy arrays, reads from many threads.
 - [WebAssembly](lamelle-wasm/README.md): slides read in the browser, with a tile source for
   OpenSeadragon.
+- [lamelle viewer](https://azavalon.github.io/lamelle-viewer/): try it in your browser, on your own
+  slides or on slides from a URL.
 
 ## Features
 
@@ -83,6 +85,8 @@ The default build reads local files. Each Cargo feature adds one thing:
   [specs/design-notes.md](specs/design-notes.md): why it is built this way.
 - [specs/](specs/README.md): one file per slide format.
 - [bench/](bench/README.md): the benchmark and the pixel tests against OpenSlide.
+- [Benchmark results](https://azavalon.github.io/lamelle/): lamelle against OpenSlide and
+  fastslide, on every merge to develop and on every release, with charts per format and scenario.
 - [ROADMAP.md](ROADMAP.md): what is planned after 0.1.0, and where lamelle is still slower.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and send changes.
 
