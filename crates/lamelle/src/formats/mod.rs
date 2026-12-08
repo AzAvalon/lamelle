@@ -1,5 +1,5 @@
 //! Format detection and the drivers: the TIFF container and its vendors, DICOM, MIRAX, CZI,
-//! VSI, VMS and iSyntax.
+//! VSI, VMS, iSyntax and KFB.
 //!
 //! A driver probes what the registry has read of a slide and, on a hit, turns the slide into
 //! [`SlideParts`]: pure data plus a few pure functions. [`open`] tries the drivers in the order
@@ -88,6 +88,7 @@ mod fields;
 mod generic_tiff;
 mod huron;
 mod isyntax;
+mod kfb;
 mod lazy;
 mod leica;
 mod mrxs;

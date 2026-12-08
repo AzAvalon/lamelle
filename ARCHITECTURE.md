@@ -9,7 +9,7 @@ choices are in `specs/design-notes.md`; each file format is described in `specs/
 lamelle reads whole-slide images: very large microscopy images stored as pyramids of tiles.
 
 - It opens a slide from a local path, a URL (S3, GCS, Azure, HTTP), or a source the caller
-  supplies, and finds out which of its 17 formats it is.
+  supplies, and finds out which of its 18 formats it is.
 - It reads any rectangle of any level as RGB8, RGBA8 or BGRA8 pixels (or in the image's own gray
   or 16-bit samples), and gives the metadata, the OpenSlide-style properties, the associated
   images and the ICC profile.
@@ -29,7 +29,7 @@ One library crate, with strict rules between its modules. Interfaces between mod
 | --- | --- |
 | `core` | The vocabulary (geometry, pixels, chunks, errors, limits, the `Cursor`), the I/O traits `Blob` and `Dir`, the planner, the executor, the chunk cache, the decode pool, the canvas, and `Core`, which owns them for one engine. |
 | `codecs` | The decoders: JPEG, JPEG 2000, JPEG XR, TIFF sample codecs, PNG, BMP, DICOM RLE, raw samples. `CodecSet` picks a back-end per codec once. |
-| `formats` | Detection and the drivers: the shared TIFF parser and its vendors (Aperio, NDPI, Trestle, Leica SCN, Huron, BIF, Philips, ARGOS, OME-TIFF, generic), DICOM, MIRAX, CZI, VSI, VMS, iSyntax. |
+| `formats` | Detection and the drivers: the shared TIFF parser and its vendors (Aperio, NDPI, Trestle, Leica SCN, Huron, BIF, Philips, ARGOS, OME-TIFF, generic), DICOM, MIRAX, CZI, VSI, VMS, iSyntax, KFB. |
 | `store` | The store logic, with no runtime and no HTTP client: flights, the limiter, the fetch policy, the block cache, readahead, open traces. |
 | `store::adapter` | Feature `object-store`: `object_store` clients, a private tokio runtime, the disk tier, hedging. |
 | `local` | Local files: one descriptor per file, positional reads, a read-only file map. |
@@ -107,7 +107,7 @@ its chunks use, what to do with missing chunks, and how its chunks are laid out:
 
 | Layout | Used by | Meaning |
 | --- | --- | --- |
-| `Layout::Grid` | TIFF tiles and strips, DICOM frames, VSI, NDPI blocks | A regular grid of chunks and a `ChunkIndex` that locates them. |
+| `Layout::Grid` | TIFF tiles and strips, DICOM frames, VSI, NDPI blocks, KFB tiles | A regular grid of chunks and a `ChunkIndex` that locates them. |
 | `Layout::Placed` | MIRAX, CZI, VMS, BIF, Leica SCN, Trestle | Positioned chunks that may overlap, in paint order (later is on top), with a spatial index. |
 | `Layout::Derived` | iSyntax | Pixels computed from other chunks by a `Synthesize`. |
 
@@ -132,7 +132,8 @@ index.
 
 ### Detection and open
 
-`formats::drivers()` lists the drivers in a fixed order, which is OpenSlide's precedence:
+`formats::drivers()` lists the drivers in a fixed order, which is OpenSlide's precedence (KFB,
+which OpenSlide does not read, comes before the TIFF formats):
 
 1. a directory: a DICOM series;
 2. MIRAX (path and companion directory);
@@ -141,7 +142,8 @@ index.
 5. VMS (key file);
 6. iSyntax;
 7. CZI;
-8. TIFF: NDPI, Trestle, Leica SCN, Aperio, Huron, BIF, Philips, ARGOS, OME-TIFF, generic TIFF.
+8. KFB;
+9. TIFF: NDPI, Trestle, Leica SCN, Aperio, Huron, BIF, Philips, ARGOS, OME-TIFF, generic TIFF.
 
 Each driver first probes (`Driver::probe`) what the registry already read: the path, the first
 64 KiB, and the TIFF directories, parsed once and shared by every TIFF driver. The first hit

@@ -5,6 +5,7 @@
 //! * [`slides`]: whole slides (tiled and stripped TIFF, 16-bit TIFF, CZI, NGR and VMU), the
 //!   pixel pattern they hold, temporary directories, and where the real slides are.
 //! * [`dicom`]: DICOM WSI instances, uncompressed or RLE Lossless.
+//! * [`kfb`]: KFBio KFB files.
 //! * [`damage`]: tiles damaged on purpose, and an exact check of a window's pixels.
 //! * [`restart`]: grey baseline JPEGs with restart markers (NDPI strips, VMS grids).
 //! * [`bundle`]: several files of a slide packed in one input, as the fuzz target reads them.
@@ -24,6 +25,7 @@ pub mod deepzoom17;
 pub mod dicom;
 pub mod faults;
 pub mod golden;
+pub mod kfb;
 pub mod manifest;
 pub mod probe;
 pub mod restart;

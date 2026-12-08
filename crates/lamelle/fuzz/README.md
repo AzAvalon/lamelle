@@ -7,7 +7,7 @@ bug.
 
 | Target | Input | Reaches |
 |---|---|---|
-| one per driver: `dicom-series`, `mrxs`, `vsi`, `dicom`, `vms`, `vmu`, `isyntax`, `czi`, `ndpi`, `trestle`, `leica`, `aperio`, `huron`, `bif`, `philips`, `argos`, `ome-tiff`, `generic-tiff` | the slide's files (layout below) | that driver's probe and open, then reads of every level, data regions, associated images, ICC profile, the first tile |
+| one per driver: `dicom-series`, `mrxs`, `vsi`, `dicom`, `vms`, `vmu`, `isyntax`, `czi`, `kfb`, `ndpi`, `trestle`, `leica`, `aperio`, `huron`, `bif`, `philips`, `argos`, `ome-tiff`, `generic-tiff` | the slide's files (layout below) | that driver's probe and open, then reads of every level, data regions, associated images, ICC profile, the first tile |
 | `jpeg`, `j2k`, `jpegxr`, `tiff_samples`, `dicom_rle` | mode bytes, then the stream | the decoders, with the arguments the formats give them |
 | `xml` | DTD flag, document | the XML parse of the formats' metadata and its nesting check |
 

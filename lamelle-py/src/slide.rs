@@ -50,7 +50,7 @@ impl Level {
 /// What the slide is: container, vendor, resolution.
 #[pyclass(frozen, get_all, module = "lamelle")]
 pub(crate) struct Info {
-    /// `"TIFF"`, `"DICOM"`, `"MIRAX"`, `"VSI"`, `"CZI"`, `"iSyntax"` or `"VMS"`.
+    /// `"TIFF"`, `"DICOM"`, `"MIRAX"`, `"VSI"`, `"CZI"`, `"iSyntax"`, `"VMS"` or `"KFB"`.
     container: String,
     /// `"aperio"`, `"hamamatsu"`, ... or `None`.
     vendor: Option<String>,
