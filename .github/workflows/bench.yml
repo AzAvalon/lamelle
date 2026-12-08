@@ -219,11 +219,20 @@ jobs:
           python3 -I bench/ci/pages.py --artifacts artifacts --site "$SITE/" --out site \
             --sha "$GITHUB_SHA" --ref "$REF" --event "$GITHUB_EVENT_NAME" --run-url "$RUN_URL" \
             --date "$(git show -s --format=%cI HEAD)" --message "$(git show -s --format=%s HEAD)"
+      # one name per attempt: a re-run would otherwise find the earlier attempt's artifact too
+      # ("Multiple artifacts named github-pages")
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
+          name: github-pages-${{ github.run_attempt }}
+      # the run's artifact list shows a new artifact some seconds after its upload: deploy-pages
+      # looked it up a second later and found none
+      - name: Wait for the artifact to be listed
+        run: sleep 20
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
   # pull-requests: write; checks out nothing and runs no code of the repository: posts the report
   # of `self` (an artifact, used as text)
