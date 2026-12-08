@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use lamelle_testkit::{
-    kfb::{KFB_MAGS, KFB_MISSING, KFB_TILE_RECORD, Kfb, KfbTile, kfb_grey, kfb_sample},
+    kfb::{KFB_MAGS, KFB_MISSING, KFB_SERIAL, KFB_TILE_RECORD, Kfb, KfbTile, kfb_grey, kfb_sample},
     restart::grey_jpeg,
     slides::TempDir,
 };
@@ -86,10 +86,12 @@ fn opens_the_sample() {
         ("openslide.mpp-y", "0.5"),
         ("openslide.objective-power", "20"),
         ("kfbio.version", "1.7"),
-        ("kfbio.tile-size", "16"),
-        ("kfbio.tile-count", &kfb_sample().tiles.len().to_string()),
-        ("kfbio.scan-time", "1700000000"),
-        ("kfbio.scan-seconds", "95"),
+        ("kfbio.codec", "JPEG"),
+        ("kfbio.tile_size", "16"),
+        ("kfbio.tile_count", &kfb_sample().tiles.len().to_string()),
+        ("kfbio.scan_unix_time", "1700000000"),
+        ("kfbio.scanner_serial", KFB_SERIAL),
+        ("kfbio.levels", "6"),
     ] {
         assert_eq!(p.get(k).map(String::as_str), Some(v), "{k}");
     }
@@ -106,7 +108,7 @@ fn reads_every_level() {
 #[test]
 fn reads_from_a_file_and_with_wrapped_offsets() {
     let dir = TempDir::new("kfb");
-    let p = dir.0.join("slide.kfbf");
+    let p = dir.0.join("slide.kfb");
     std::fs::write(&p, kfb_sample().bytes()).unwrap();
     check_pixels(&engine().open(p.as_path()).unwrap());
     let wrapped = Kfb {
@@ -220,16 +222,13 @@ fn sparse_levels() {
     assert_eq!(&img.as_bytes()[3 * 40..3 * 41], [255; 3]);
 }
 
-/// A level whose tiles stop short of its edge (its last column is background) keeps the size
-/// the header implies.
+/// A level below level 0 is the extent of its tiles, as petunia-kfbio sizes it.
 #[test]
-fn a_level_without_its_last_column() {
+fn a_level_is_the_extent_of_its_tiles() {
     let mut k = kfb_sample();
     k.tiles.retain(|t| !(t.mag == KFB_MAGS[1] && t.x == 16));
     let s = open(k.bytes()).unwrap();
-    assert_eq!((s.levels()[1].width, s.levels()[1].height), (20, 10));
-    let img = s.read(Region::level(1, 0, 0, 20, 10)).unwrap();
-    assert_eq!(&img.as_bytes()[3 * 19..3 * 20], [255; 3]);
+    assert_eq!((s.levels()[1].width, s.levels()[1].height), (16, 10));
 }
 
 /// `e` is a refusal naming `what`.
@@ -250,24 +249,25 @@ fn refused(e: &Error, what: &str) {
 #[case::index_past_the_end(|index, b: &mut Vec<u8>| b.truncate(index + 100), "past the end")]
 #[case::index_offset_past_the_end(
     |_, b: &mut Vec<u8>| b[0x44..0x48].copy_from_slice(&u32::MAX.to_le_bytes()),
-    "past the end"
+    "does not end before the thumbnail"
 )]
 #[case::unframed(
     |index, b: &mut Vec<u8>| b[index + 2 * KFB_TILE_RECORD + 60] = 0,
-    "tile record 2 is not framed"
+    "index entry 2 lacks its tags"
 )]
 #[case::tile_outside(
-    |index, b: &mut Vec<u8>| b[index + 36..index + 44].copy_from_slice(&(1i64 << 40).to_le_bytes()),
-    "outside the file"
+    |index, b: &mut Vec<u8>| b[index + 36..index + 40].copy_from_slice(&1000u32.to_le_bytes()),
+    "not before it"
 )]
 #[case::nan(
     |index, b: &mut Vec<u8>| b[index + 20..index + 24].copy_from_slice(&f32::NAN.to_le_bytes()),
     "magnification NaN"
 )]
-#[case::past_the_header_width(
-    |_, b: &mut Vec<u8>| b[0x18..0x1c].copy_from_slice(&30u32.to_le_bytes()),
-    "past the image's 30 x 20"
+#[case::fewer_tiles_than_the_index(
+    |_, b: &mut Vec<u8>| b[0x10] -= 1,
+    "but the thumbnail starts at"
 )]
+#[case::index_offset_past_4_gib(|_, b: &mut Vec<u8>| b[0x4a] = 1, "past 4 GiB")]
 fn refuses_damaged_bytes(#[case] damage: fn(usize, &mut Vec<u8>), #[case] what: &str) {
     let k = kfb_sample();
     let mut b = k.bytes();
@@ -288,14 +288,133 @@ fn refuses_damaged_bytes(#[case] damage: fn(usize, &mut Vec<u8>), #[case] what: 
         let t = k.tiles[k.tiles.len() - 1].clone();
         k.tiles.extend((0..50).map(|i| KfbTile { mag: 0.1 / (i as f32 + 1.0), ..t.clone() }));
     },
-    "magnifications in the index"
+    "more than 40 magnifications"
 )]
-#[case::off_grid(|k: &mut Kfb| k.tiles[1].x = 20, "tiles off a grid")]
-#[case::empty_tile(|k: &mut Kfb| k.tiles[1].w = 0, "of 0 x 16")]
+#[case::empty_tile(|k: &mut Kfb| k.tiles[1].w = 0, "0 x 16 pixels")]
 fn refuses_inconsistent_indices(#[case] change: fn(&mut Kfb), #[case] what: &str) {
     let mut k = kfb_sample();
     change(&mut k);
     refused(&open(k.bytes()).err().expect("refused"), what);
+}
+
+/// Level 0 must cover the head's size exactly: tiles past it, or short of it, fail the open.
+#[rstest]
+#[case::past((30, 12), "the head states 30 x 12, but the level-0 tiles cover 40 x 20")]
+#[case::short((48, 20), "the head states 48 x 20, but the level-0 tiles cover 40 x 20")]
+fn level_0_must_match_the_head(#[case] (w, h): (u32, u32), #[case] what: &str) {
+    let mut b = kfb_sample().bytes();
+    b[0x18..0x1c].copy_from_slice(&w.to_le_bytes());
+    b[0x14..0x18].copy_from_slice(&h.to_le_bytes());
+    refused(&open(b).err().expect("refused"), what);
+}
+
+/// One cell stated twice: the last entry is read.
+#[test]
+fn a_cell_stated_twice_keeps_the_last() {
+    let mut k = kfb_sample();
+    let mut again = k.tiles[0].clone();
+    again.jpeg = grey_jpeg(16, 16, |_, _| 7);
+    k.tiles.push(again);
+    let s = open(k.bytes()).unwrap();
+    let img = s.read(Region::level(0, 0, 0, 16, 16)).unwrap();
+    assert!(img.as_bytes().iter().all(|&b| b == 7));
+    assert_eq!(s.levels().len(), SIZES.len());
+}
+
+/// A tile off the grid of its level: the level places its tiles where they say.
+#[test]
+fn tiles_off_the_grid_are_placed() {
+    let mut k = kfb_sample();
+    let t = k
+        .tiles
+        .iter_mut()
+        .find(|t| t.mag == 20.0 && (t.x, t.y) == (32, 0))
+        .unwrap();
+    t.x = 20;
+    let s = open(k.bytes()).unwrap();
+    let img = s.read(Region::level(0, 0, 0, 40, 20)).unwrap();
+    let px = |x: usize, y: usize| img.as_bytes()[3 * (y * 40 + x)];
+    assert_eq!(px(20, 0), kfb_grey(0, 32, 0), "the moved tile");
+    assert_eq!(px(30, 3), 255, "where it was not");
+    assert_eq!(px(0, 0), kfb_grey(0, 0, 0));
+    assert_eq!(px(39, 19), kfb_grey(0, 39, 19));
+}
+
+/// A head tile side the tiles do not sit on: the grid takes the largest tile's side.
+#[test]
+fn grid_side_from_the_tiles() {
+    for side in [0, 24, 64] {
+        let k = Kfb {
+            tile_size: side,
+            ..kfb_sample()
+        };
+        let s = open(k.bytes()).unwrap();
+        assert_eq!(s.levels()[0].tile_width, 16, "head side {side}");
+        check_pixels(&s);
+    }
+}
+
+/// An edge tile whose JPEG is a whole cell, larger than its entry: read, cut at the edge.
+#[test]
+fn a_jpeg_larger_than_its_entry() {
+    let mut k = kfb_sample();
+    let t = k
+        .tiles
+        .iter_mut()
+        .find(|t| t.mag == 20.0 && t.x == 32 && t.y == 0)
+        .unwrap();
+    assert_eq!(t.w, 8);
+    t.jpeg = grey_jpeg(16, 16, |mx, my| kfb_grey(0, 32 + 8 * mx, 8 * my));
+    check_pixels(&open(k.bytes()).unwrap());
+}
+
+/// Offset fields with anything in their high half, or a mix of 32- and 64-bit entries, in a
+/// file below 4 GiB: the low half gives the offset.
+#[test]
+fn offset_high_halves_are_ignored_below_4_gib() {
+    let k = kfb_sample();
+    let mut b = k.bytes();
+    for n in 0..k.tiles.len() {
+        let at = k.index_offset() + n * KFB_TILE_RECORD + 40;
+        let high = match n % 3 {
+            0 => 0u32,
+            1 => 0xffff_ffff,
+            _ => 0x0bad_f00d ^ n as u32,
+        };
+        b[at..at + 4].copy_from_slice(&high.to_le_bytes());
+    }
+    check_pixels(&open(b).unwrap());
+}
+
+/// An open through an object store: one request for the head, one batch for the index and
+/// the image records, one per associated image for its JPEG header, at most.
+#[cfg(feature = "object-store")]
+#[test]
+fn an_open_from_a_store_makes_few_requests() {
+    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
+
+    // 8 MiB between the head and the tiles: the head and the index are far apart
+    let k = Kfb {
+        gap: 8 << 20,
+        ..kfb_sample()
+    };
+    let engine = engine();
+    let mem = Arc::new(InMemory::new());
+    let path = ObjPath::from("s/big.kfb");
+    crate::core::task::block_on(mem.put(&path, k.bytes().into())).unwrap();
+    let store: Arc<dyn ObjectStore> = mem;
+    engine
+        .remotes()
+        .with_client("mem://kfb-requests", store)
+        .unwrap();
+    let s = engine
+        .open(Location::Url("mem://kfb-requests/s/big.kfb".into()))
+        .unwrap();
+    let requests = engine.stats().store.unwrap().requests;
+    let most = 2 + s.associated().len() as u64;
+    eprintln!("open: {requests} requests");
+    assert!(requests <= most, "{requests} requests, {most} at most");
+    check_pixels(&s);
 }
 
 /// A file declaring billions of tiles fails on the table budget before anything is read.
@@ -343,9 +462,12 @@ fn truncated_and_flipped_files_never_panic() {
     let check = |b: Vec<u8>| {
         if let Ok(s) = open_in(&engine, b, None) {
             for (i, l) in s.levels().iter().enumerate() {
-                let (w, h) = (l.width as u32, l.height as u32);
-                let r = s.read(Region::level(i, -3, -3, w + 6, h + 6));
-                assert!(r.map_or_else(|e| e.kind() != ErrorKind::Internal, |_| true));
+                // a damaged entry may make a level huge: windows at its corners
+                let (w, h) = (l.width as i64, l.height as i64);
+                for (x, y) in [(-3, -3), (w - 50, h - 50)] {
+                    let r = s.read(Region::level(i, x, y, 64, 64));
+                    assert!(r.map_or_else(|e| e.kind() != ErrorKind::Internal, |_| true));
+                }
                 let _ = s.data_regions(i);
             }
             for a in s.associated() {
