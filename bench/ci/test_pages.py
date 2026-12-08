@@ -49,6 +49,26 @@ class Ratios(unittest.TestCase):
         self.assertIsNone(pages.overall({"a": {}}, "fastslide"))
 
 
+class Charts(unittest.TestCase):
+    def test_series_and_passes(self):
+        rows = [
+            dict(row("svs", "lamelle", 500), variant="plain"),
+            dict(row("svs", "lamelle", 300, storage="bucket"), variant="dc"),
+            dict(row("svs", "openslide", None, status="n/a", pass_=None)),
+            dict(row("svs", "fastslide", 0, status="not_comparable", pass_="cold")),
+        ]
+        pts = pages.chart_points(rows)
+        self.assertIn(["svs", "viewer", 1, "warm", 0, "ok", 500], pts)
+        self.assertIn(["svs", "viewer", 1, "warm", 2, "ok", 300], pts)
+        # not read: shown in both passes
+        self.assertIn(["svs", "viewer", 1, "warm", 3, "n/a", None], pts)
+        self.assertIn(["svs", "viewer", 1, "cold", 3, "n/a", None], pts)
+        svg = pages.bar_chart(pts, "warm")
+        self.assertIn("lamelle, S3 + disk cache: 300 tiles/s", svg)
+        self.assertIn("does not read it", svg)
+        self.assertIn("n/c: reads another image", pages.bar_chart(pts, "cold"))
+
+
 class History(unittest.TestCase):
     def test_a_rerun_replaces_its_entry(self):
         h = [{"id": "0.1.0", "x": 1}, {"id": "develop-a", "x": 2}]

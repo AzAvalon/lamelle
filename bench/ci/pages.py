@@ -115,6 +115,33 @@ def ratios(rows: list[dict]) -> dict[str, dict[str, float]]:
     }
 
 
+# the bars of a chart: (storage, lib, variant) of a row -> its series
+SERIES = (
+    (("fs", "lamelle", "plain"), "lamelle, local file", "#0969da"),
+    (("bucket", "lamelle", "plain"), "lamelle, S3", "#54aeff"),
+    (("bucket", "lamelle", "dc"), "lamelle, S3 + disk cache", "#8250df"),
+    (("fs", "openslide", "plain"), "OpenSlide, local file", "#bf8700"),
+    (("fs", "fastslide", "plain"), "fastslide, local file", "#1a7f37"),
+)
+SCENARIOS = ("viewer", "random", "scan224@0.5", "scan512@4")
+STATUS_LABEL = {"n/a": "does not read it", "not_comparable": "n/c: reads another image", "error": "error"}
+
+
+def chart_points(rows: list[dict]) -> list[list]:
+    """The bars of every chart: [slide, scenario, threads, pass, series index, status, tiles/s].
+    A library that does not read a slide has one row without a pass: it is shown in both."""
+    keys = {k: i for i, (k, _, _) in enumerate(SERIES)}
+    out = []
+    for r in rows:
+        i = keys.get((r["storage"], r["lib"], r["variant"]))
+        if i is None:
+            continue
+        passes = (r["pass"],) if r["pass"] else ("warm", "cold")
+        for p in passes:
+            out.append([r["slide"], r["scenario"], r["threads"], p, i, r["status"], r.get("tiles_per_s")])
+    return out
+
+
 def overall(entry_ratios: dict[str, dict[str, float]], lib: str) -> float | None:
     """The geometric mean of one library's ratios over every slide."""
     v = [math.log(r[lib]) for r in entry_ratios.values() if lib in r]
@@ -276,6 +303,87 @@ def sparkline(points: list[tuple[float, bool, str]], w: int = 220, h: int = 36) 
     )
 
 
+def bar_chart(points: list[list], pass_: str) -> str:
+    """One slide's tiles/s, one group of bars a scenario and thread count (each on its own
+    scale), one bar a series (SERIES); a library that does not read the slide, or reads another
+    image, gets its reason."""
+    groups: dict[tuple, dict[int, tuple]] = {}
+    for _slide, scenario, threads, p, i, status, tps in points:
+        if p == pass_:
+            groups.setdefault((scenario, threads), {})[i] = (status, tps)
+    order = sorted(
+        groups,
+        key=lambda g: (SCENARIOS.index(g[0]) if g[0] in SCENARIOS else len(SCENARIOS), g[0], g[1]),
+    )
+    if not order:
+        return '<p class="muted">no runs</p>'
+    label_w, bar_w, value_w, bar_h, gap = 150, 420, 210, 13, 10
+    width = label_w + bar_w + value_w
+    rows_svg = []
+    y = 4
+    for g in order:
+        bars = groups[g]
+        n = len(SERIES)
+        # one scale a group: scenarios read tiles of different sizes, their tiles/s do not compare
+        top = max((tps for st, tps in bars.values() if st == "ok" and tps), default=1.0)
+        rows_svg.append(
+            f'<text x="0" y="{y + n * bar_h / 2 + 4:.0f}" font-size="12" font-weight="600">'
+            f"{esc(g[0])}</text>"
+            f'<text x="0" y="{y + n * bar_h / 2 + 18:.0f}" font-size="11" fill="#656d76">'
+            f"{g[1]} thread{'s' if g[1] != 1 else ''}</text>"
+        )
+        for i, (_, name, color) in enumerate(SERIES):
+            by = y + i * bar_h
+            status, tps = bars.get(i, ("missing", None))
+            if status == "ok" and tps:
+                w = max(bar_w * tps / top, 1.0)
+                rows_svg.append(
+                    f'<rect x="{label_w}" y="{by}" width="{w:.1f}" height="{bar_h - 2}" fill="{color}">'
+                    f"<title>{esc(name)}: {tps:,.0f} tiles/s</title></rect>"
+                    f'<text x="{label_w + w + 4:.1f}" y="{by + bar_h - 3}" font-size="10">{tps:,.0f}</text>'
+                )
+            elif status != "missing":
+                rows_svg.append(
+                    f'<text x="{label_w + 2}" y="{by + bar_h - 3}" font-size="10" fill="#656d76">'
+                    f"{esc(name)}: {esc(STATUS_LABEL.get(status, status))}</text>"
+                )
+        y += n * bar_h + gap
+    legend = "".join(
+        f'<span style="display:inline-block;margin-right:14px"><span style="display:inline-block;'
+        f'width:10px;height:10px;background:{c};margin-right:4px"></span>{esc(n)}</span>'
+        for _, n, c in SERIES
+    )
+    return (
+        f'<div style="font-size:12px">{legend}</div>'
+        f'<svg width="{width}" height="{y}" viewBox="0 0 {width} {y}" role="img" '
+        f'font-family="system-ui,sans-serif">{"".join(rows_svg)}</svg>'
+    )
+
+
+def charts_section(run: dict) -> str:
+    """Per slide, tiles/s of every scenario: lamelle on local files, on S3 and on S3 with its
+    disk cache, OpenSlide and fastslide on local files. All bars of one run, one job a family."""
+    by_slide: dict[str, list[list]] = {}
+    for pt in run.get("points", []):
+        by_slide.setdefault(pt[0], []).append(pt)
+    if not by_slide:
+        return ""
+    parts = [
+        "<h2>tiles/s per format and scenario</h2>",
+        "<p>Higher is better. Warm: local files in the page cache, S3 + disk cache read from "
+        "a disk cache the cold pass filled; plain S3 fetches again in every pass. Cold: page "
+        "cache dropped, disk cache empty. Bars of one slide come from one job, so they compare; "
+        "bars of two slides of different families come from two runners.</p>",
+    ]
+    for slide, pts in sorted(by_slide.items()):
+        parts.append(
+            f'<h3 id="chart-{esc(slide)}">{esc(slide)}</h3>'
+            f"{bar_chart(pts, 'warm')}"
+            f"<details><summary>cold pass</summary>{bar_chart(pts, 'cold')}</details>"
+        )
+    return "\n".join(parts)
+
+
 def page(title: str, body: str, depth: int) -> str:
     home = "../" * depth or "./"
     return (
@@ -320,7 +428,8 @@ def report_page(run: dict, depth: int) -> str:
     )
     r = run["ratios"]
     rows = "".join(
-        f"<tr><td>{esc(s)}</td>{ratio_cell(v.get('openslide'))}{ratio_cell(v.get('fastslide'))}</tr>"
+        f'<tr><td><a href="#chart-{esc(s)}">{esc(s)}</a></td>'
+        f"{ratio_cell(v.get('openslide'))}{ratio_cell(v.get('fastslide'))}</tr>"
         for s, v in r.items()
     )
     parts.append(
@@ -329,6 +438,7 @@ def report_page(run: dict, depth: int) -> str:
         f"{rows}<tr><th>all slides</th>{ratio_cell(overall(r, 'openslide'))}"
         f"{ratio_cell(overall(r, 'fastslide'))}</tr></table>"
     )
+    parts.append(charts_section(run))
     parts.append("<h2>Full reports</h2>")
     for family, reports in sorted(run["reports"].items()):
         inner = ""
@@ -356,7 +466,7 @@ def index_page(history: list[dict], runs: dict[str, dict]) -> str:
             + "<table><tr><th>÷ OpenSlide</th><th>÷ fastslide</th><th></th></tr><tr>"
             + ratio_cell(overall(develop["ratios"], "openslide"))
             + ratio_cell(overall(develop["ratios"], "fastslide"))
-            + '<td><a href="develop/">full report</a></td></tr></table>'
+            + '<td><a href="develop/">charts and full report</a></td></tr></table>'
         )
     releases = [h for h in history if h.get("kind") == "release"]
     if releases:
@@ -449,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
         "run_url": a.run_url,
         "complete": not a.incomplete,
         "ratios": entry_ratios,
+        "points": chart_points(rows),
         "reports": reports,
     }
     history, runs = fetch_previous(a.site)
