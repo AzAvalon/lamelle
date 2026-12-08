@@ -977,6 +977,10 @@ fn the_spatial_indices_are_charged(#[case] slide: (PathBuf, TempDir), #[case] pl
 /// reach the end of the JPEG within the rounds left, are held one round and not kept; the read
 /// is as recorded, and the metadata cache holds the rows' offsets, not the JPEG.
 #[test]
+#[cfg_attr(
+    lamelle_asan,
+    ignore = "an 8192-pixel JPEG decoded cold: minutes under AddressSanitizer"
+)]
 fn a_large_jpeg_without_opt_reads_cold_anywhere() {
     let dir = TempDir::new("vms-large");
     // 1024 x 1024 MCUs, a segment a row
@@ -1128,6 +1132,10 @@ fn misses_that_do_not_fit_together_are_served_in_turn() {
 /// the bottom in one read, as recorded, and the
 /// next read too, from the rows kept.
 #[test]
+#[cfg_attr(
+    lamelle_asan,
+    ignore = "an 8192-pixel JPEG decoded cold: minutes under AddressSanitizer"
+)]
 fn a_scan_resumes_across_rounds_and_reads() {
     let (p, dir, gold) = large_jpegs("vms-resume", 1);
     let limits = crate::core::limits::Limits {
@@ -1237,7 +1245,13 @@ fn damaged_vms_fails_cleanly() {
     }
     files.sort();
     let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
-    crate::formats::restart_damage::run(&files, "g.vms", 1 << 12, 1200, 0x0bad_5eed);
+    crate::formats::restart_damage::run(
+        &files,
+        "g.vms",
+        1 << 12,
+        if cfg!(lamelle_asan) { 240 } else { 1200 },
+        0x0bad_5eed,
+    );
 }
 
 /// Each JPEG decodes with its own header. The 257th distinct header
@@ -1287,6 +1301,10 @@ fn each_jpeg_decodes_with_its_own_header() {
 /// one to eight rounds: the shortened pieces charge no round the read cannot pay, and the
 /// pixels are as recorded.
 #[test]
+#[cfg_attr(
+    lamelle_asan,
+    ignore = "an 8192-pixel JPEG decoded cold, 18 times: minutes under AddressSanitizer"
+)]
 fn a_scan_under_tight_tables_reads_as_recorded() {
     let (p, dir, gold) = large_jpegs("vms-rv-tight", 1);
     let want = gold
