@@ -416,6 +416,10 @@ fn scanned_ndpi(j: &[u8], w: u32, h: u32) -> Vec<u8> {
 /// read is as recorded, and the
 /// metadata cache holds the segment offsets, not the strip.
 #[test]
+#[cfg_attr(
+    lamelle_asan,
+    ignore = "a 16384 x 12800 JPEG strip decoded cold: minutes under AddressSanitizer"
+)]
 fn a_long_strip_without_mcu_starts_is_scanned_in_bounded_pieces() {
     // 2048 x 1600 MCUs, restart interval 64: 32 x 1600 segments
     let (j, _) = grey_jpeg(2048, 1600, 64, grey);
