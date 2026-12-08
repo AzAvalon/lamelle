@@ -1,6 +1,9 @@
 //! The loops, and on x86-64 the choice of their AVX2 build at run time. The one file of the
 //! module that names the CPU architecture (invariant I11); browser builds take the portable loop.
 
+#[cfg(feature = "turbojpeg")]
+use std::mem::MaybeUninit;
+
 /// Writes the pixels of `src`, three bytes each, blue first, into `dst` with red first: as many
 /// whole pixels as both hold.
 ///
@@ -41,6 +44,52 @@ fn bgr8_to_rgb8_any(src: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// Writes the samples of three planes, `r`, `g` and `b`, as pixels of three bytes to the start
+/// of `dst`: as many whole pixels as all four hold. Returns the bytes written, all initialised.
+///
+/// `dst` may be a vector's spare capacity: the pixels are written once, nothing zeroed first.
+/// A plain loop the compiler vectorises with byte shuffles; on x86-64 without AVX2 at build
+/// time, its AVX2 build is taken when the CPU has AVX2, as for [`bgr8_to_rgb8`]. For the
+/// libjpeg-turbo back-end's RGB-coded streams.
+#[cfg(feature = "turbojpeg")]
+pub fn planes_to_rgb8(r: &[u8], g: &[u8], b: &[u8], dst: &mut [MaybeUninit<u8>]) -> usize {
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU has AVX2, checked on the line above
+        #[allow(unsafe_code)]
+        return unsafe { planes_to_rgb8_avx2(r, g, b, dst) };
+    }
+    planes_to_rgb8_any(r, g, b, dst)
+}
+
+/// The loop compiled with AVX2.
+#[cfg(all(
+    feature = "turbojpeg",
+    target_arch = "x86_64",
+    not(target_feature = "avx2")
+))]
+#[target_feature(enable = "avx2")]
+fn planes_to_rgb8_avx2(r: &[u8], g: &[u8], b: &[u8], dst: &mut [MaybeUninit<u8>]) -> usize {
+    planes_to_rgb8_any(r, g, b, dst)
+}
+
+/// The loop, inlined into each build of it.
+#[cfg(feature = "turbojpeg")]
+#[inline(always)]
+fn planes_to_rgb8_any(r: &[u8], g: &[u8], b: &[u8], dst: &mut [MaybeUninit<u8>]) -> usize {
+    let n = r.len().min(g.len()).min(b.len()).min(dst.len() / 3);
+    let (r, g, b) = (&r[..n], &g[..n], &b[..n]);
+    let dst = &mut dst.as_chunks_mut::<3>().0[..n];
+    for i in 0..n {
+        dst[i] = [
+            MaybeUninit::new(r[i]),
+            MaybeUninit::new(g[i]),
+            MaybeUninit::new(b[i]),
+        ];
+    }
+    n * 3
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +114,39 @@ mod tests {
             assert_eq!(fast, want, "{n} pixels");
             assert_eq!(plain, want, "{n} pixels");
         }
+    }
+
+    /// A byte the test initialised itself.
+    #[cfg(feature = "turbojpeg")]
+    fn unsafe_free(v: MaybeUninit<u8>) -> u8 {
+        // SAFETY: every byte of the test buffers is initialised before the call
+        #[allow(unsafe_code)]
+        unsafe {
+            v.assume_init()
+        }
+    }
+
+    /// Every length up to a few vectors: the dispatched loop and the portable one interleave the
+    /// planes, and stop at the shortest of them.
+    #[cfg(feature = "turbojpeg")]
+    #[test]
+    fn planes_to_rgb_every_length() {
+        let p = |k: u32| -> Vec<u8> { (0..200u32).map(|i| (i * 7 + k) as u8).collect() };
+        let (r, g, b) = (p(1), p(50), p(99));
+        for n in 0..=150 {
+            let want: Vec<u8> = (0..n).flat_map(|i| [r[i], g[i], b[i]]).collect();
+            for f in [planes_to_rgb8, planes_to_rgb8_any] {
+                let mut dst = vec![MaybeUninit::new(7u8); n * 3 + 2];
+                assert_eq!(f(&r[..n], &g[..n], &b[..n], &mut dst), n * 3);
+                let got: Vec<u8> = dst.iter().map(|v| unsafe_free(*v)).collect();
+                assert_eq!(got[..n * 3], want[..], "{n} pixels");
+                assert_eq!(got[n * 3..], [7, 7], "{n} pixels: past the end untouched");
+            }
+        }
+        let mut dst = [MaybeUninit::new(9u8); 7];
+        assert_eq!(planes_to_rgb8(&[1, 4], &[2, 5, 8], &[3, 6], &mut dst), 6);
+        let got: Vec<u8> = dst.iter().map(|v| unsafe_free(*v)).collect();
+        assert_eq!(got, [1, 2, 3, 4, 5, 6, 9]);
     }
 
     /// `dst` shorter or longer than `src`: as many whole pixels as both hold, the rest of `dst`

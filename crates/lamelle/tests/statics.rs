@@ -14,6 +14,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("codecs/jpeg/turbo.rs", "SCALED"),
     ("codecs/jpeg/turbo.rs", "DEEP"),
     ("codecs/jpeg/turbo.rs", "INPUT"),
+    ("codecs/jpeg/turbo.rs", "PLANES"),
     ("formats/isyntax/hulsken.rs", "SCRATCH"),
     ("formats/isyntax/pyramid.rs", "SCRATCH"),
     ("formats/isyntax/pyramid.rs", "PLANES"),
