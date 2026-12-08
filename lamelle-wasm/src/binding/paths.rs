@@ -53,6 +53,7 @@ pub(crate) fn slide_path<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option
     }
     let single = [
         "svs", "tif", "tiff", "ndpi", "scn", "bif", "czi", "isyntax", "i2syntax", "svslide", "avs",
+        "kfb", "kfbf",
     ];
     if let Some(p) = with(&single) {
         return Some(p.into());

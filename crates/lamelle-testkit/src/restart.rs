@@ -101,3 +101,18 @@ pub fn jpeg(cols: u32, rows: u32, ri: u32, grey: impl Fn(u32, u32) -> u8) -> (Ve
     f.extend_from_slice(&[0xff, 0xd9]);
     (f, row_starts)
 }
+
+/// A grey baseline JPEG of `w` x `h` pixels, without restart markers: MCU (x, y) of grey
+/// `grey(x, y)`, the MCUs past the edge cut by the frame size.
+pub fn grey_jpeg(w: u32, h: u32, grey: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+    let (cols, rows) = (w.div_ceil(8), h.div_ceil(8));
+    assert!(
+        cols * rows <= 0xffff,
+        "{w} x {h}: one restart interval at most"
+    );
+    let (mut f, _) = jpeg(cols, rows, cols * rows, grey);
+    // the frame size: after SOI (2 bytes), the quantization table (69) and the SOF's first 5
+    f[76..78].copy_from_slice(&u16::try_from(h).unwrap().to_be_bytes());
+    f[78..80].copy_from_slice(&u16::try_from(w).unwrap().to_be_bytes());
+    f
+}

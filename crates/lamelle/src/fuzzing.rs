@@ -73,6 +73,7 @@ pub const DRIVER_TARGETS: &[(&str, &str, &[&str])] = &[
     ("vmu", "s.vmu", &["s.vmu", "i.ngr", "m.ngr", "macro.jpg"]),
     ("isyntax", "s.isyntax", &["s.isyntax"]),
     ("czi", "s.czi", &["s.czi"]),
+    ("kfb", "s.kfb", &["s.kfb"]),
     ("ndpi", "s.ndpi", &["s.ndpi"]),
     ("trestle", "s.tif", &["s.tif", "s.Full"]),
     ("leica", "s.scn", &["s.scn"]),

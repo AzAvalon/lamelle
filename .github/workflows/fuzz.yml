@@ -37,6 +37,7 @@ jobs:
           - vmu
           - isyntax
           - czi
+          - kfb
           - ndpi
           - trestle
           - leica

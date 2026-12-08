@@ -122,6 +122,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "kfb"
+path = "fuzz_targets/kfb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ndpi"
 path = "fuzz_targets/ndpi.rs"
 test = false

@@ -7,8 +7,8 @@ written in Rust. It reads local files, and files in object storage (S3, GCS, Azu
 without downloading them first.
 
 It reads Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche
-BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI and
-Philips iSyntax. It finds the format from the file's content; VSI and MIRAX slides are also
+BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI, Philips
+iSyntax and KFBio KFB. It finds the format from the file's content; VSI and MIRAX slides are also
 told by their extension.
 
 ## Example

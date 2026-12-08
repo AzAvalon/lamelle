@@ -30,7 +30,7 @@ use crate::core::{
 };
 
 use super::{
-    aperio, argos, bif, czi, dicom, generic_tiff, huron, isyntax,
+    aperio, argos, bif, czi, dicom, generic_tiff, huron, isyntax, kfb,
     lazy::{LazyBlob, lasting},
     leica, mrxs, ndpi, ome_tiff, philips_tiff,
     tiff::Tiff,
@@ -67,7 +67,8 @@ pub(crate) trait Driver: Send + Sync + 'static {
     fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>>;
 }
 
-/// The drivers, in detection order (OpenSlide's precedence):
+/// The drivers, in detection order (OpenSlide's precedence; KFB, which OpenSlide does not
+/// read, before TIFF):
 ///
 /// 1. a directory: DICOM series;
 /// 2. MRXS (path and companion directory);
@@ -76,7 +77,8 @@ pub(crate) trait Driver: Send + Sync + 'static {
 /// 5. VMS (key file);
 /// 6. iSyntax (head);
 /// 7. CZI (head);
-/// 8. TIFF: NDPI, Trestle, Leica SCN, Aperio, Huron, BIF, Philips, ARGOS, OME-TIFF, generic.
+/// 8. KFB (head; OpenSlide does not read it);
+/// 9. TIFF: NDPI, Trestle, Leica SCN, Aperio, Huron, BIF, Philips, ARGOS, OME-TIFF, generic.
 ///
 /// DICOM is two drivers: a directory first, a file by its magic after VSI.
 pub(crate) fn drivers() -> &'static [&'static dyn Driver] {
@@ -88,6 +90,7 @@ pub(crate) fn drivers() -> &'static [&'static dyn Driver] {
         &vms::Vms,
         &isyntax::Isyntax,
         &czi::Czi,
+        &kfb::Kfb,
         &ndpi::Ndpi,
         &trestle::Trestle,
         &leica::Leica,
@@ -114,6 +117,7 @@ pub(crate) fn fuzz_driver(target: &str) -> Option<&'static dyn Driver> {
         "vms" | "vmu" => &vms::Vms,
         "isyntax" => &isyntax::Isyntax,
         "czi" => &czi::Czi,
+        "kfb" => &kfb::Kfb,
         "ndpi" => &ndpi::Ndpi,
         "trestle" => &trestle::Trestle,
         "leica" => &leica::Leica,

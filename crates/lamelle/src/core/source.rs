@@ -42,6 +42,8 @@ pub enum Container {
     Isyntax,
     /// Hamamatsu VMS and VMU.
     Vms,
+    /// KFBio KFB.
+    Kfb,
 }
 
 impl fmt::Display for Container {
@@ -54,6 +56,7 @@ impl fmt::Display for Container {
             Container::Czi => "CZI",
             Container::Isyntax => "iSyntax",
             Container::Vms => "VMS",
+            Container::Kfb => "KFB",
         })
     }
 }
@@ -329,6 +332,7 @@ pub enum Vendor {
     Huron,
     Trestle,
     Argos,
+    Kfbio,
 }
 
 /// Typed metadata beside the OpenSlide property map.

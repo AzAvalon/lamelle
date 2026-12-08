@@ -8,8 +8,8 @@ This package is the Python binding of the Rust library
 [lamelle](https://github.com/AzAvalon/lamelle).
 
 It reads Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche
-BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI and
-Philips iSyntax.
+BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI, Philips
+iSyntax and KFBio KFB.
 
 ## Install
 

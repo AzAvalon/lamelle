@@ -2,8 +2,8 @@
 Fast, thread-safe whole-slide image reader, for local files and object storage.
 
 Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche BIF,
-Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI and Philips
-iSyntax, from a path or an ``s3://``, ``gs://``, ``az://``, ``abfs(s)://`` or ``http(s)://``
+Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI, Philips
+iSyntax and KFBio KFB, from a path or an ``s3://``, ``gs://``, ``az://``, ``abfs(s)://`` or ``http(s)://``
 URL.
 
 Quick start
@@ -149,7 +149,7 @@ class Info:
     """What the slide is."""
 
     container: str
-    """``"TIFF"``, ``"DICOM"``, ``"MIRAX"``, ``"VSI"``, ``"CZI"``, ``"iSyntax"`` or ``"VMS"``."""
+    """``"TIFF"``, ``"DICOM"``, ``"MIRAX"``, ``"VSI"``, ``"CZI"``, ``"iSyntax"``, ``"VMS"`` or ``"KFB"``."""
     vendor: str | None
     flavor: str
     """The reader's name, as OpenSlide's ``openslide.vendor``: ``"aperio"``, ``"generic-tiff"``..."""

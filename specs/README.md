@@ -30,4 +30,5 @@ choices common to all formats are in
 | [`isyntax.md`](isyntax.md) | Philips iSyntax | `crates/lamelle/src/formats/isyntax/` |
 | [`vsi.md`](vsi.md) | Olympus cellSens VSI | `crates/lamelle/src/formats/vsi/` |
 | [`czi.md`](czi.md) | Zeiss CZI | `crates/lamelle/src/formats/czi/` |
+| [`kfb.md`](kfb.md) | KFBio KFB | `crates/lamelle/src/formats/kfb/` |
 | [`design-notes.md`](design-notes.md) | not a format: design principles for a WSI reader (I/O, caching, concurrency, decoding, geometry, parity testing) | |
