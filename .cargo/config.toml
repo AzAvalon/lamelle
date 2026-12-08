@@ -1,11 +1,30 @@
 # x86-64-v3 (AVX2, BMI2, FMA; Haswell and later, every x86 cloud instance in use) by default.
 # Applies to builds of this repository only: crates depending on lamelle set their own target CPU.
+#
+# Branches padded so that none crosses or ends on a 32-byte boundary. Intel cores from Skylake to
+# Cascade Lake, with the microcode update for the "jump conditional code" erratum, run any such
+# loop from the slower legacy decoders, so the speed of a hot loop there depends on where the
+# linker happens to place it. Measured with lamelle-bench, four code layouts of each build, on
+# AWS: Xeon 8275CL (Cascade Lake) +7 % on deflate and +8 % on LZW TIFF strips (up to +13 % on
+# scans), the one layout of four that read a zstd CZI 13 % slower gone, other formats within 1 %;
+# Xeon 8124M (Skylake-SP) +3 % on iSyntax; AMD EPYC 7R13 unchanged (+0.1 %). The code grows by
+# about 2 %.
+# The pixels are the same (only padding is added). Rust code only: the C libraries (libjpeg-turbo,
+# OpenJPEG, zstd) keep their own CFLAGS.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "target-cpu=x86-64-v3"]
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "llvm-args=-x86-align-branch-boundary=32",
+    "-C", "llvm-args=-x86-align-branch=fused+jcc+jmp",
+]
 
 # the same on Windows, so that the golden corpus (recorded for x86-64-v3) checks its pixels too
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-cpu=x86-64-v3"]
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "llvm-args=-x86-align-branch-boundary=32",
+    "-C", "llvm-args=-x86-align-branch=fused+jcc+jmp",
+]
 
 [env]
 # C dependencies built by the cc crate (OpenJPEG); libjpeg-turbo picks SIMD at run time anyway.
