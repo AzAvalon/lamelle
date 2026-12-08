@@ -4,17 +4,23 @@ name: Benchmark
 # OpenSlide 4.0.1 and fastslide built in. Two modes, both `make` targets (Makefile, "The
 # benchmark"):
 #
-#   compare  every push to develop, and by hand: lamelle against OpenSlide and fastslide on every
+#   compare  every push to develop, every published release, and by hand: lamelle against OpenSlide and fastslide on every
 #            slide of bench/slides.toml, one runner per family of formats, local files with the
 #            blocking API. Each library's pixels are checked against lamelle's before it is
 #            timed; one that reads another image is recorded not comparable, with its reason.
 #            Then lamelle from the slide bucket with the async API, without and with its disk
-#            cache. Results: the job summaries and an artifact per family.
+#            cache. Results: the job summaries and an artifact per family; on develop and on a
+#            release, also the benchmark site (`pages`, below).
 #   self     a pull request carrying the label `bench` (added, or a push while it is there), and
 #            by hand: lamelle of the pull request against its base, both built in one job and
 #            run one after the other, alternating (A/B), on a few slides of each format; the
 #            report (PR ÷ base, flagged only past a noise bound: bench/ci/ab.py) in the job
 #            summary and in a comment on the pull request.
+#
+# The site (GitHub Pages, deployed from Actions: Settings > Pages > Source "GitHub Actions"; the
+# environment `github-pages` allows develop and the release tags): bench/ci/pages.py renders the
+# compare artifacts of a develop push (its full report, replacing the previous one) or of a
+# release (its full report, kept forever) with the history it fetches from the live site.
 #
 # Runs compare with each other only within one job: GitHub's runners are shared machines, so a
 # number of one run is never checked against another run's.
@@ -26,6 +32,9 @@ name: Benchmark
 on:
   push:
     branches: [develop]
+  # release.yml creates the release with the GitHub App's token, so publishing it starts this
+  release:
+    types: [published]
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
@@ -47,7 +56,7 @@ permissions:
 
 jobs:
   compare:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'compare')
+    if: github.event_name == 'push' || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'compare')
     concurrency:
       group: bench-compare-${{ github.ref }}-${{ matrix.family }}
       cancel-in-progress: false
@@ -162,6 +171,57 @@ jobs:
       env-secrets: |
         AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+  # the benchmark site: a develop push or a published release, even when some families failed (the
+  # page says so). pages: write and id-token: write (the deployment); runs only bench/ci/pages.py
+  # of this ref (develop or the release tag), on the compare artifacts (data, rendered escaped).
+  pages:
+    needs: compare
+    if: >-
+      ${{ !cancelled() && needs.compare.result != 'skipped' &&
+      (github.event_name == 'release' ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/develop')) }}
+    runs-on: ubuntu-26.04
+    # one deploy at a time: each one reads the history the previous one deployed
+    concurrency:
+      group: bench-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: bench/ci
+      # every attempt's artifacts: a re-run of the failed families leaves the others' of attempt 1
+      # (pages.py keeps the latest attempt of each family)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: extra-${{ github.run_id }}-*-bench-*
+          path: artifacts
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Render the site
+        env:
+          SITE: ${{ steps.pages.outputs.base_url }}
+          KIND: ${{ github.event_name == 'release' && 'release' || 'develop' }}
+          REF: ${{ github.event_name == 'release' && github.event.release.tag_name || 'develop' }}
+          INCOMPLETE: ${{ needs.compare.result != 'success' && '--incomplete' || '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 -I bench/ci/pages.py --artifacts artifacts --site "$SITE/" --out site \
+            --kind "$KIND" --ref "$REF" --sha "$GITHUB_SHA" --date "$(date -u +%F)" \
+            --run-url "$RUN_URL" $INCOMPLETE
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   # pull-requests: write; checks out nothing and runs no code of the repository: posts the report
   # of `self` (an artifact, used as text)
