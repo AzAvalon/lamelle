@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>lamelle benchmarks: one commit</title>
+  <link rel="stylesheet" href="bench.css">
+  <!-- Chart.js 4.4.6 as published on npm; the hash pins the file (Subresource Integrity) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.js"
+          integrity="sha384-MH1axGwz/uQzfIcjFdjEfsM0xlf5mmWfAwwggaOh5IPFvgKFGbJ2PZ4VBbgSYBQN"
+          crossorigin="anonymous"></script>
+  <!-- offline: the same file next to this page (not committed; see BENCH.md) -->
+  <script>window.Chart || document.write('<script src="chart.umd.js"><\/script>');</script>
+</head>
+<body class="viz-root">
+  <header>
+    <h1>lamelle against OpenSlide and fastslide, one commit</h1>
+    <a href="index.html">The last runs</a>
+  </header>
+  <p id="about" class="muted">Loading…</p>
+  <form id="filters">
+    <label>Commit <select name="sha"></select></label>
+    <label>Metric <select name="metric"></select></label>
+    <label>Pass <select name="pass"><option value="warm">warm</option><option value="cold">cold</option></select></label>
+    <label>Slide <select name="slide"></select></label>
+    <label>Threads <select name="threads"></select></label>
+  </form>
+
+  <div id="summary" class="summary"></div>
+
+  <p class="muted">One card per scenario and thread count, each on its own scale: the chosen
+    metric, the median of the repetitions. lamelle reads local files and S3; OpenSlide and
+    fastslide read local files only. A library that reads another image than lamelle (another
+    level, or other pixels) is <em>not comparable</em> (n/c): it is not timed and is left out of
+    every ratio. The numbers are under each slide.</p>
+  <div id="legend" class="legend"></div>
+  <div id="slides"></div>
+  <div id="apart"></div>
+
+  <script type="module">
+    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, advantage, short, el } from "./bench.js";
+    const form = document.getElementById("filters");
+    const about = document.getElementById("about");
+    const params = new URLSearchParams(location.search);
+    const css = (v) => getComputedStyle(document.body).getPropertyValue(v).trim();
+
+    const SCENARIOS = ["scan224@0.5", "scan512@4", "viewer", "random", "multi"];
+    const order = (s) => SCENARIOS.indexOf(s) + 1 || 99;
+    const geomean = (xs) => (xs.length ? Math.exp(xs.reduce((a, x) => a + Math.log(x), 0) / xs.length) : null);
+    const cls = (x) => (x === null ? "" : x >= 1.05 ? "better" : x <= 0.95 ? "worse" : "");
+    const charts = [];
+
+    Chart.defaults.font.family = "system-ui, sans-serif";
+    Chart.defaults.font.size = 12;
+    Chart.defaults.animation = false;
+
+    setOptions(form.elements.metric, Object.keys(METRICS), Object.fromEntries(Object.entries(METRICS).map(([k, [l]]) => [k, l])));
+    form.elements.metric.value = params.get("metric") in METRICS ? params.get("metric") : "tiles_per_s";
+    form.elements.pass.value = params.get("pass") ?? "warm";
+
+    // axes and grid recede: muted ink, thin grid, no frame
+    function axes(yTitle) {
+      const ink = css("--text-secondary"), grid = css("--grid");
+      return {
+        x: { grid: { display: false }, ticks: { display: false }, border: { color: grid } },
+        y: { beginAtZero: true, grid: { color: grid }, border: { display: false }, ticks: { color: ink, maxTicksLimit: 5 },
+             title: { display: true, text: yTitle, color: ink } },
+      };
+    }
+
+    async function render() {
+      for (const c of charts.splice(0)) c.destroy();
+      const entry = index.find((e) => e.sha === form.elements.sha.value);
+      const run = await loadRun(entry);
+      const meta = run.meta?.fs ?? run.meta?.bucket ?? {};
+      about.replaceChildren(
+        el("a", { href: run.commit.url }, short(run.commit.sha)), ` ${run.commit.message ?? ""} · `,
+        `${run.commit.ref} · ${run.commit.date?.slice(0, 10) ?? ""} · `,
+        el("a", { href: run.run.url }, run.run.label ?? "workflow run"),
+        ` · ${meta.cpu ?? ""}, ${meta.reps ?? "?"} repetitions`,
+      );
+      const metric = form.elements.metric.value, pass = form.elements.pass.value;
+      const [mlabel] = METRICS[metric];
+      let rows = run.rows.filter((r) => (r.status === "ok" || r.status === "not_comparable") && seriesOf(r));
+      for (const f of ["slide", "threads"]) {
+        const want = form.elements[f].dataset.want;
+        setOptions(form.elements[f], ["", ...distinct(rows, f)], { "": "all" });
+        if (want !== undefined) form.elements[f].value = want;
+        delete form.elements[f].dataset.want;
+        const v = form.elements[f].value;
+        if (v !== "") rows = rows.filter((r) => text(r, f) === v);
+      }
+      const query = new URLSearchParams(new FormData(form));
+      if (params.has("data")) query.set("data", params.get("data"));
+      history.replaceState(null, "", "?" + query);
+
+      // a row per series, slide, scenario, threads and pass; `ok` the measured ones only
+      const key = (s, slide, sc, th, ps) => [s.id, slide, sc, th, ps].join("|");
+      const at = new Map(rows.map((r) => [key(seriesOf(r), r.slide, r.scenario, r.threads, r.pass), r]));
+      const ok = (r) => (r?.status === "ok" ? r : undefined);
+      const series = (id) => SERIES.find((s) => s.id === id);
+
+      // summary tiles: tiles/s of lamelle on local files against each library, and S3 against
+      // local files; not-comparable cells are left out
+      const vs = { openslide: { cold: [], warm: [] }, fastslide: { cold: [], warm: [] } };
+      const s3 = { "lamelle-s3": [], "lamelle-s3dc": [] };
+      for (const r of rows.filter((r) => r.lib === "lamelle" && r.status === "ok")) {
+        const s = seriesOf(r);
+        if (s.id === "lamelle-fs") {
+          for (const other of ["openslide", "fastslide"]) {
+            const o = ok(at.get(key(series(other), r.slide, r.scenario, r.threads, r.pass)));
+            const x = advantage("tiles_per_s", r.tiles_per_s, o?.tiles_per_s);
+            if (x) vs[other][r.pass]?.push(x);
+          }
+        } else if (r.pass === pass) {
+          const local = ok(at.get(key(series("lamelle-fs"), r.slide, r.scenario, r.threads, r.pass)));
+          const x = local ? r.tiles_per_s / local.tiles_per_s : null;
+          if (x) s3[s.id].push(x);
+        }
+      }
+      // S3 against local files is a cost, not a contest: no better/worse colour
+      const tile = (title, x, note, judged = true) => el("div", { class: `tile ${judged ? cls(x) : ""}` },
+        el("div", { class: "big" }, x === null ? "–" : `${fmt(x)}×`), el("div", {}, title), el("div", { class: "muted" }, note));
+      const wins = (xs) => `ahead in ${xs.filter((x) => x >= 1).length} of ${xs.length} cells`;
+      const tiles = [];
+      for (const [other, label] of [["openslide", "OpenSlide"], ["fastslide", "fastslide"]])
+        for (const p of ["warm", "cold"])
+          if (vs[other][p].length) tiles.push(tile(`faster than ${label}, ${p}`, geomean(vs[other][p]), `tiles/s, geometric mean · ${wins(vs[other][p])}`));
+      for (const id of ["lamelle-s3", "lamelle-s3dc"])
+        if (s3[id].length) tiles.push(tile(`${series(id).label} ÷ local file, ${pass}`, geomean(s3[id]), "tiles/s, geometric mean", false));
+      document.getElementById("summary").replaceChildren(...tiles);
+
+      const slides = distinct(rows, "slide");
+      const present = SERIES.filter((s) => rows.some((r) => seriesOf(r) === s));
+      document.getElementById("legend").replaceChildren(...legend(present));
+
+      // per slide: a card per scenario and thread count, the series in legend order
+      const lazy = new IntersectionObserver((entries) => {
+        for (const e of entries) if (e.isIntersecting) { lazy.unobserve(e.target); e.target.draw(); }
+      }, { rootMargin: "400px" });
+      const sections = slides.map((slide) => {
+        const lines = [...new Set(rows.filter((r) => r.slide === slide && r.lib === "lamelle").map((r) => `${r.scenario}|${r.threads}`))]
+          .map((s) => s.split("|")).map(([sc, th]) => [sc, Number(th)])
+          .sort((a, b) => order(a[0]) - order(b[0]) || a[0].localeCompare(b[0]) || a[1] - b[1]);
+        const here = present.filter((s) => rows.some((r) => r.slide === slide && seriesOf(r) === s));
+        const cards = lines.map(([sc, th]) => {
+          const card = el("div", { class: "mini" }, el("h3", {}, `${sc} · ${th} thread${th > 1 ? "s" : ""}`));
+          const canvas = el("canvas");
+          card.append(el("div", { class: "plot" }, canvas));
+          card.draw = () => {
+            const got = here.map((s) => [s, at.get(key(s, slide, sc, th, pass))]);
+            charts.push(new Chart(canvas, {
+              type: "bar",
+              data: { labels: got.map(([s]) => s.label), datasets: [{ data: got.map(([, r]) => ok(r)?.[metric] ?? null),
+                backgroundColor: got.map(([s]) => colour(s)), borderRadius: 4, borderSkipped: "start",
+                barPercentage: 0.75, categoryPercentage: 0.9 }] },
+              options: { maintainAspectRatio: false, scales: axes(mlabel),
+                plugins: { legend: { display: false },
+                  tooltip: { callbacks: { label: (c) => {
+                    const r = got[c.dataIndex][1];
+                    return r?.status === "not_comparable" ? "not comparable" : `${mlabel}: ${fmt(c.raw)}`;
+                  } } } } },
+            }));
+          };
+          lazy.observe(card);
+          return card;
+        });
+        return el("section", { class: "slide", id: slide }, el("h2", {}, slide),
+          el("div", { class: "minis" }, ...cards), numbers(slide, lines, metric, at, key, series));
+      });
+      document.getElementById("slides").replaceChildren(...sections);
+
+      // the cells left out: why each is not comparable
+      const apart = rows.filter((r) => r.status === "not_comparable" && r.pass === pass);
+      document.getElementById("apart").replaceChildren(...(apart.length ? [
+        el("h2", {}, "Not comparable"),
+        el("p", { class: "muted" }, "The library reads another image than lamelle here: not timed, left out of every ratio."),
+        el("table", {}, el("tr", {}, ...["library", "slide", "scenario", "threads", "why"].map((c) => el("th", { class: "left" }, c))),
+          ...apart.map((r) => el("tr", {}, ...[seriesOf(r).label, r.slide, r.scenario, String(r.threads), r.reason ?? ""]
+            .map((v) => el("td", { class: "left" }, v))))),
+      ] : []));
+    }
+
+    // the numbers of a slide, every storage and pass side by side (folded under its charts)
+    function numbers(slide, lines, metric, at, key, series) {
+      const GROUPS = [["Local files · cold", "fs", "cold"], ["Local files · warm", "fs", "warm"],
+        ["S3 · cold", "bucket", "cold"], ["S3 · warm", "bucket", "warm"]];
+      const rowsOf = [...at.values()].filter((r) => r.slide === slide);
+      const groups = GROUPS.filter(([, storage]) => rowsOf.some((r) => r.storage === storage));
+      // the libraries lamelle is compared with on local files, when measured
+      const others = ["openslide", "fastslide"].map(series).filter((s) => rowsOf.some((r) => r.lib === s.lib));
+      const cell = (s, sc, th, ps) => {
+        const r = at.get(key(s, slide, sc, th, ps));
+        if (r?.status === "not_comparable") return [undefined, el("td", { class: "nc", title: r.reason ?? "" }, "n/c")];
+        const v = r?.[metric];
+        return [v, el("td", { class: v === undefined ? "muted" : "" }, v === undefined ? "–" : fmt(v))];
+      };
+      const head = el("tr", {}, el("th", { class: "left", rowspan: 2 }, "scenario"), el("th", { rowspan: 2 }, "threads"),
+        ...groups.map(([label, storage]) => el("th", { colspan: storage === "fs" ? 1 + 2 * others.length : 2, class: "group" }, label)));
+      const sub = el("tr", {}, ...groups.flatMap(([, storage]) =>
+        (storage === "fs" ? ["lamelle", ...others.flatMap((s) => [s.label, "×"])] : ["plain", "disk cache"]).map((t) => el("th", { class: "sub" }, t))));
+      const body = lines.map(([sc, th]) => el("tr", {}, el("td", { class: "left" }, sc), el("td", {}, String(th)),
+        ...groups.flatMap(([, storage, ps]) => {
+          if (storage !== "fs") return ["lamelle-s3", "lamelle-s3dc"].map((id) => cell(series(id), sc, th, ps)[1]);
+          const [ours, td] = cell(series("lamelle-fs"), sc, th, ps);
+          return [td, ...others.flatMap((s) => {
+            const [theirs, ttd] = cell(s, sc, th, ps);
+            const x = advantage(metric, ours, theirs);
+            return [ttd, el("td", { class: `ratio ${cls(x)}` }, x === null ? "–" : `${fmt(x)}×`)];
+          })];
+        })));
+      return el("details", {}, el("summary", {}, `Numbers: ${METRICS[metric][0]}`), el("table", {}, head, sub, ...body));
+    }
+
+    let index = [];
+    try {
+      index = (await loadIndex()).reverse();
+      setOptions(form.elements.sha, index.map((e) => e.sha),
+        Object.fromEntries(index.map((e) => [e.sha, `${short(e.sha)} ${e.ref} ${e.date?.slice(0, 10) ?? ""} ${e.message ?? ""}`])));
+      for (const f of ["slide", "threads"]) if (params.has(f)) form.elements[f].dataset.want = params.get(f);
+      if (params.has("sha")) form.elements.sha.value = params.get("sha");
+      form.addEventListener("change", () => render().catch(fail));
+      matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => render().catch(fail));
+      await render();
+    } catch (e) {
+      fail(e);
+    }
+    function fail(e) {
+      about.className = "error";
+      about.textContent = String(e);
+    }
+  </script>
+</body>
+</html>

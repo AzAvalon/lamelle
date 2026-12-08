@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>lamelle benchmarks: history</title>
+  <link rel="stylesheet" href="bench.css">
+  <!-- Chart.js 4.4.6 as published on npm; the hash pins the file (Subresource Integrity) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.js"
+          integrity="sha384-MH1axGwz/uQzfIcjFdjEfsM0xlf5mmWfAwwggaOh5IPFvgKFGbJ2PZ4VBbgSYBQN"
+          crossorigin="anonymous"></script>
+</head>
+<body class="viz-root">
+  <header>
+    <h1>lamelle benchmarks: the last runs</h1>
+    <a href="commit.html">One commit: lamelle against OpenSlide</a>
+  </header>
+  <p class="muted">One chart per slide: the chosen metric over the last runs of a branch, one line
+    per backend (lamelle on local files and S3; OpenSlide and fastslide on local files). Medians of
+    the repetitions; each run on a GitHub runner. Click a point to open its commit.</p>
+  <form id="filters">
+    <label>Branch <select name="ref"></select></label>
+    <label>Last runs <input name="n" type="number" min="2" max="500" value="30"></label>
+    <label>Metric <select name="metric"></select></label>
+    <label>Scenario <select name="scenario"></select></label>
+    <label>Threads <select name="threads"></select></label>
+    <label>Pass <select name="pass"></select></label>
+  </form>
+  <p id="status" class="muted">Loading…</p>
+  <div id="legend" class="legend"></div>
+  <div id="charts"></div>
+
+  <script type="module">
+    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, short, el } from "./bench.js";
+
+    const form = document.getElementById("filters");
+    const status = document.getElementById("status");
+    const chartsDiv = document.getElementById("charts");
+    const legendDiv = document.getElementById("legend");
+    const FILTERS = ["scenario", "threads", "pass"];
+    let index = [];
+    let charts = [];
+
+    // the filters in the address, to share a view
+    const params = new URLSearchParams(location.search);
+    for (const [k, v] of params) {
+      const input = form.elements[k];
+      if (input?.tagName === "INPUT") input.value = v;
+      else if (input) input.dataset.want = v;
+    }
+
+    function want(select, values) {
+      const w = select.dataset.want;
+      if (w !== undefined && values.map(String).includes(w)) select.value = w;
+      delete select.dataset.want;
+    }
+
+    async function render() {
+      const ref = form.elements.ref.value;
+      const n = Number(form.elements.n.value) || 30;
+      const entries = index.filter((e) => e.ref === ref).slice(-n);
+      status.textContent = `Loading ${entries.length} runs…`;
+      const loaded = await Promise.all(entries.map(loadRun));
+      const allRows = loaded.flatMap((r) => r.rows).filter((r) => r.status === "ok" && seriesOf(r));
+
+      // choices narrow from left to right: each filter offers what the previous ones leave
+      let rows = allRows;
+      const metrics = Object.keys(METRICS);
+      setOptions(form.elements.metric, metrics, Object.fromEntries(metrics.map((m) => [m, METRICS[m][0]])));
+      want(form.elements.metric, metrics);
+      for (const f of FILTERS) {
+        const values = distinct(rows, f);
+        setOptions(form.elements[f], values);
+        want(form.elements[f], values);
+        rows = rows.filter((r) => text(r, f) === form.elements[f].value);
+      }
+      const metric = form.elements.metric.value;
+      const query = new URLSearchParams(new FormData(form));
+      if (params.has("data")) query.set("data", params.get("data"));
+      history.replaceState(null, "", "?" + query);
+
+      charts.forEach((c) => c.destroy());
+      charts = [];
+      chartsDiv.replaceChildren();
+      const labels = entries.map((e) => short(e.sha));
+      const present = SERIES.filter((s) => rows.some((r) => seriesOf(r) === s));
+      legendDiv.replaceChildren(...legend(present));
+      for (const slide of distinct(rows, "slide")) {
+        const datasets = present.filter((s) => rows.some((r) => r.slide === slide && seriesOf(r) === s)).map((s) => ({
+          label: s.label,
+          borderColor: colour(s),
+          backgroundColor: colour(s),
+          spanGaps: true,
+          data: loaded.map((run) => {
+            const row = run.rows.find((r) =>
+              r.slide === slide && r.status === "ok" && seriesOf(r) === s &&
+              FILTERS.every((f) => text(r, f) === form.elements[f].value));
+            return row?.[metric] ?? null;
+          }),
+        }));
+        const canvas = el("canvas");
+        chartsDiv.append(el("div", { class: "chart" }, el("h3", {}, slide), canvas));
+        charts.push(new Chart(canvas, {
+          type: "line",
+          data: { labels, datasets },
+          options: {
+            animation: false,
+            scales: { y: { beginAtZero: true, title: { display: true, text: METRICS[metric][0] } } },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  title: (items) => {
+                    const e = entries[items[0].dataIndex];
+                    return [`${short(e.sha)} ${e.date?.slice(0, 10) ?? ""}`, e.message ?? ""];
+                  },
+                },
+              },
+            },
+            onClick: (_, items) => {
+              if (items.length) location.href = `commit.html?sha=${entries[items[0].index].sha}`;
+            },
+          },
+        }));
+      }
+      status.textContent = `${entries.length} runs of ${ref}, ${charts.length} slides`;
+    }
+
+    try {
+      index = await loadIndex();
+      const refs = distinct(index, "ref");
+      setOptions(form.elements.ref, refs);
+      form.elements.ref.value = refs.includes("develop") ? "develop" : refs[0];
+      want(form.elements.ref, refs);
+      form.addEventListener("change", () => render().catch(fail));
+      await render();
+    } catch (e) {
+      fail(e);
+    }
+
+    function fail(e) {
+      status.className = "error";
+      status.textContent = String(e);
+    }
+  </script>
+</body>
+</html>

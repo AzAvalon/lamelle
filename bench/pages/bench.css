@@ -1,0 +1,82 @@
+/* Colours. One fixed colour per backend, the same on every page, chart and table, in light and
+   dark (Okabe-Ito, a set chosen to stay apart under the common colour-vision deficiencies). This is
+   the only place they are set: bench.js names these variables (SERIES). */
+:root {
+  --lamelle-fs: #0072b2;    /* lamelle, local file: blue */
+  --lamelle-s3: #56b4e9;    /* lamelle, S3: sky blue */
+  --lamelle-s3dc: #009e73;  /* lamelle, S3 + disk cache: bluish green */
+  --openslide: #e69f00;     /* OpenSlide: orange */
+  --fastslide: #cc79a7;     /* fastslide: reddish purple */
+}
+.viz-root, :root {
+  color-scheme: light;
+  --surface-1: #fcfcfb;
+  --surface-2: #f6f8fa;
+  --text-primary: #1f2328;
+  --text-secondary: #59636e;
+  --border: #d1d9e0;
+  --grid: #e6e9ec;
+  --link: #0969da;
+  --better: #dafbe1;
+  --worse: #ffebe9;
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root, :root {
+    color-scheme: dark;
+    --surface-1: #1a1a19;
+    --surface-2: #232322;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --border: #3a3a38;
+    --grid: #2e2e2c;
+    --link: #6da7ec;
+    --better: #12361f;
+    --worse: #4a1d1a;
+  }
+}
+
+body { font: 14px/1.4 system-ui, sans-serif; margin: 0 1.5rem 2rem; color: var(--text-primary); background: var(--surface-1); }
+header { display: flex; align-items: baseline; gap: 1.5rem; flex-wrap: wrap; }
+h1 { font-size: 1.4rem; margin: 1rem 0 0.5rem; }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
+h3 { font-size: 0.9rem; margin: 0 0 0.25rem; font-weight: 600; }
+a { color: var(--link); }
+form { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; padding: 0.75rem; background: var(--surface-2); border-radius: 6px; position: sticky; top: 0; z-index: 1; }
+label { display: flex; flex-direction: column; font-size: 12px; color: var(--text-secondary); }
+select, input { font: inherit; padding: 2px 4px; }
+.muted { color: var(--text-secondary); }
+.error { color: #d1242f; }
+#charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 1rem; margin-top: 1rem; }
+.chart, .card { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; }
+.chart h3 { font-size: 0.95rem; margin: 0 0 0.25rem; }
+.card { margin: 1rem 0; }
+.card h2 { margin-top: 0.25rem; }
+table { border-collapse: collapse; margin: 0.5rem 0; font-variant-numeric: tabular-nums; }
+th, td { border: 1px solid var(--border); padding: 2px 6px; text-align: right; }
+th { background: var(--surface-2); }
+td.left, th.left { text-align: left; }
+th.group { border-bottom: 2px solid var(--text-secondary); }
+th.sub { font-weight: normal; font-size: 12px; }
+td.ratio { font-weight: 600; }
+.better { background: var(--better); }
+.worse { background: var(--worse); }
+fieldset { border: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0 0.75rem; font-size: 12px; }
+fieldset label { flex-direction: row; gap: 0.25rem; color: inherit; }
+
+/* summary tiles */
+.summary { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.75rem; margin: 1rem 0 0.5rem; }
+.tile { border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.8rem; }
+.tile .big { font-size: 1.8rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .muted { font-size: 12px; }
+
+/* per slide: a legend, then one card per scenario and thread count */
+.legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; position: sticky; top: 3.6rem; z-index: 1; background: var(--surface-1); padding: 0.4rem 0; }
+.key { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 13px; }
+.key i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.slide { border-top: 1px solid var(--border); margin-top: 1.5rem; }
+.minis { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.75rem; }
+.mini { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem; }
+.mini .plot { position: relative; height: 170px; }
+details { margin: 0.5rem 0; }
+summary { cursor: pointer; color: var(--text-secondary); }
+td.nc { color: var(--text-secondary); font-style: italic; }
