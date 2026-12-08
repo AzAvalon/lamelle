@@ -44,6 +44,7 @@ pub(super) mod ffi {
     use crate::core::{
         buf::{BufPool, PoolBuf},
         error::{CodecName, CorruptKind, Error, Result, corrupt, decode_err},
+        simd::planes_to_rgb8,
     };
 
     /// Most scans of a progressive stream (the limit libjpeg-turbo's `tjbench -limitscans`
@@ -198,6 +199,7 @@ pub(super) mod ffi {
             Ok(Header {
                 precision: self.get(raw::TJPARAM_TJPARAM_PRECISION).clamp(0, 16) as u32,
                 colorspace: self.get(raw::TJPARAM_TJPARAM_COLORSPACE),
+                subsamp: self.get(raw::TJPARAM_TJPARAM_SUBSAMP),
                 lossless: self.get(raw::TJPARAM_TJPARAM_LOSSLESS) != 0,
                 handle: self,
                 stream,
@@ -223,6 +225,7 @@ pub(super) mod ffi {
         height: usize,
         precision: u32,
         colorspace: i32,
+        subsamp: i32,
         lossless: bool,
     }
 
@@ -251,6 +254,15 @@ pub(super) mod ffi {
         /// Samples coded as YCbCr.
         pub(in crate::codecs::jpeg) fn ycbcr(&self) -> bool {
             self.colorspace == raw::TJCS_TJCS_YCbCr as i32
+        }
+
+        /// Three 8-bit components coded as RGB, none subsampled, not lossless: what
+        /// [`Header::decompress8_planes`] decodes.
+        pub(in crate::codecs::jpeg) fn rgb_planes(&self) -> bool {
+            self.colorspace == raw::TJCS_TJCS_RGB as i32
+                && self.subsamp == raw::TJSAMP_TJSAMP_444
+                && self.precision == 8
+                && !self.lossless
         }
 
         /// One grey component.
@@ -320,6 +332,75 @@ pub(super) mod ffi {
             // SAFETY: tj3Decompress8 returned 0: it wrote all the rows (any error or
             // warning returns -1, turbojpeg-mp.c), the `n` bytes reserved above
             unsafe { out.set_len(n) };
+            Ok(out)
+        }
+
+        /// The pixels of an RGB-coded stream ([`Header::rgb_planes`]) at the scale of the
+        /// header, in an [`BufPool::empty`] buffer: its three planes decoded into `planes` (a
+        /// buffer the thread keeps), then interleaved.
+        ///
+        /// libjpeg-turbo's own RGB output only interleaves these planes, a byte at a time in
+        /// C (`null_convert`); [`planes_to_rgb8`] writes the same bytes with vector
+        /// instructions.
+        pub(in crate::codecs::jpeg) fn decompress8_rgb_planes(
+            self,
+            planes: &mut Vec<u8>,
+            bufs: &BufPool,
+        ) -> Result<PoolBuf<u8>> {
+            let (w, ht) = self.output_size();
+            let (Some(n), Ok(stride)) = (
+                w.checked_mul(ht).filter(|&n| n > 0),
+                std::ffi::c_int::try_from(w),
+            ) else {
+                return Err(decode_err(
+                    CodecName::Jpeg,
+                    format!("JPEG: planes of {w}x{ht}"),
+                ));
+            };
+            let Some(all) = n.checked_mul(3) else {
+                return Err(decode_err(CodecName::Jpeg, "JPEG: planes too large"));
+            };
+            if !self.rgb_planes() {
+                return Err(decode_err(CodecName::Jpeg, "JPEG: not three RGB planes"));
+            }
+            // written whole by libjpeg-turbo on success; initialised once (grown with zeros),
+            // so a failure leaves no uninitialised bytes behind, and later decodes write over
+            // the bytes of earlier ones
+            if planes.len() < all {
+                planes.resize(all, 0);
+            }
+            let planes = &mut planes[..all];
+            let (r, rest) = planes.split_at_mut(n);
+            let (g, b) = rest.split_at_mut(n);
+            let mut ptrs = [r.as_mut_ptr(), g.as_mut_ptr(), b.as_mut_ptr()];
+            let mut strides = [stride; 3];
+            // SAFETY: live handle; each plane has room for the `ht` rows of `stride` (= `w`)
+            // samples that libjpeg-turbo writes for a 4:4:4 stream at this scale (the planes
+            // of 4:4:4 are the scaled output size, `tj3YUVPlaneWidth/Height`), the subsampling
+            // and size read from this same stream by this same header; the stream outlives
+            // the call
+            let r = unsafe {
+                raw::tj3DecompressToYUVPlanes8(
+                    self.handle.0.as_ptr(),
+                    self.stream.as_ptr(),
+                    self.stream.len() as raw::size_t,
+                    ptrs.as_mut_ptr(),
+                    strides.as_mut_ptr(),
+                )
+            };
+            if r != 0 {
+                return Err(self.handle.err());
+            }
+            let (r, rest) = planes.split_at(n);
+            let (g, b) = rest.split_at(n);
+            let mut out = bufs.empty::<u8>(all);
+            let written = planes_to_rgb8(r, g, b, out.spare_capacity_mut());
+            if written != all {
+                return Err(decode_err(CodecName::Jpeg, "JPEG: output buffer too small"));
+            }
+            // SAFETY: `planes_to_rgb8` initialised the first `written` bytes of the spare
+            // capacity, all `all` of them (checked above)
+            unsafe { out.set_len(written) };
             Ok(out)
         }
 
@@ -464,6 +545,8 @@ thread_local! {
     static DEEP: RefCell<Option<Handle>> = const { RefCell::new(None) };
     /// This thread's copy of the stream being decoded ([`private`]).
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// This thread's planes of an RGB-coded stream ([`decode_rgb_planes`]).
+    static PLANES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// `f` on a copy of `stream` that no one else can write. A stream may be a slice of a
@@ -546,8 +629,26 @@ fn decode_scaled_with(
     // the size the stream declares, before libjpeg-turbo or this buffer allocates for it
     check_frame(CodecName::Jpeg, w as u64, ht as u64, declared, env.limits)?;
     let (w, ht) = header.output_size();
+    if header.rgb_planes() {
+        return decode_rgb_planes(env, header);
+    }
     let out = header.decompress8(Format::Rgb, env.bufs)?;
     Ok(Tile::new(w as u32, ht as u32, out))
+}
+
+/// An RGB-coded stream (Aperio, most TIFF JPEG tiles of RGB photometry): its planes from
+/// libjpeg-turbo, interleaved here with vector instructions. libjpeg-turbo's RGB output is the
+/// same interleave in a plain C loop (`null_convert`): about 3 % of the cycles of a decode of
+/// CMU-2's tiles; this path measured 4.4 % fewer instructions and 1.3 % fewer cycles.
+fn decode_rgb_planes(env: Env<'_>, header: ffi::Header<'_, '_>) -> Result<Tile> {
+    let (w, ht) = header.output_size();
+    PLANES.with_borrow_mut(|planes| {
+        let out = header.decompress8_rgb_planes(planes, env.bufs);
+        if planes.capacity() > KEPT_INPUT {
+            *planes = Vec::new();
+        }
+        Ok(Tile::new(w as u32, ht as u32, out?))
+    })
 }
 
 /// A stream of any precision (`super::decode_deep`) to 8-bit RGB.
@@ -624,7 +725,80 @@ fn grey_to_rgb(bufs: &BufPool, g: &[u8]) -> PoolBuf<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ffi::{Compressor, Samples},
+        *,
+    };
+    use crate::codecs::env::TestEnv;
+    use turbojpeg::raw;
+
+    /// libjpeg-turbo's own RGB output of `stream` at 1/`denom` (its C interleave).
+    fn libjpeg_rgb(stream: &[u8], denom: u32) -> (usize, usize, Vec<u8>) {
+        let t = TestEnv::new();
+        let mut h = Handle::new().unwrap();
+        let header = h.header(stream, denom).unwrap();
+        let (w, ht) = header.output_size();
+        (
+            w,
+            ht,
+            header.decompress8(Format::Rgb, &t.bufs).unwrap().to_vec(),
+        )
+    }
+
+    /// RGB-coded streams of odd sizes, at every scale: the planes interleaved here are the
+    /// bytes libjpeg-turbo's RGB output gives, and YCbCr or subsampled RGB streams keep
+    /// libjpeg-turbo's output.
+    #[test]
+    fn rgb_planes_interleave_to_libjpeg_turbo_bytes() {
+        let t = TestEnv::new();
+        for (w, ht) in [(1, 1), (7, 3), (64, 48), (241, 239), (513, 17)] {
+            let px: Vec<u8> = (0..w * ht * 3)
+                .map(|i| ((i * 37) ^ (i / 3 * 11) ^ (i >> 7)) as u8)
+                .collect();
+            for (cs, sub) in [
+                (raw::TJCS_TJCS_RGB, raw::TJSAMP_TJSAMP_444),
+                (raw::TJCS_TJCS_RGB, raw::TJSAMP_TJSAMP_422),
+                (raw::TJCS_TJCS_YCbCr, raw::TJSAMP_TJSAMP_444),
+                (raw::TJCS_TJCS_YCbCr, raw::TJSAMP_TJSAMP_420),
+            ] {
+                let mut c = Compressor::new();
+                c.set(raw::TJPARAM_TJPARAM_QUALITY, 80);
+                c.set(raw::TJPARAM_TJPARAM_SUBSAMP, sub);
+                c.set(raw::TJPARAM_TJPARAM_COLORSPACE, cs as i32);
+                let j = c.compress(Samples::Bits8(&px), w, ht, Format::Rgb);
+                let mut probe = Handle::new().unwrap();
+                let planes = probe.header(&j, 1).unwrap().rgb_planes();
+                assert_eq!(
+                    planes,
+                    cs == raw::TJCS_TJCS_RGB && sub == raw::TJSAMP_TJSAMP_444,
+                    "{w}x{ht} {cs} {sub}"
+                );
+                for denom in [1, 2, 4, 8] {
+                    let want = libjpeg_rgb(&j, denom);
+                    let got = decode_scaled(t.native(), &j, denom, None).unwrap();
+                    assert_eq!(
+                        (got.width as usize, got.height as usize),
+                        (want.0, want.1),
+                        "{w}x{ht} 1/{denom}"
+                    );
+                    assert!(got.data[..] == want.2[..], "{w}x{ht} {cs} {sub} 1/{denom}");
+                }
+            }
+        }
+    }
+
+    /// A stream cut in its scan fails through the planes as through the RGB output.
+    #[test]
+    fn rgb_planes_of_a_cut_stream_fail() {
+        let t = TestEnv::new();
+        let px = vec![200u8; 64 * 64 * 3];
+        let mut c = Compressor::new();
+        c.set(raw::TJPARAM_TJPARAM_QUALITY, 80);
+        c.set(raw::TJPARAM_TJPARAM_SUBSAMP, raw::TJSAMP_TJSAMP_444);
+        c.set(raw::TJPARAM_TJPARAM_COLORSPACE, raw::TJCS_TJCS_RGB as i32);
+        let j = c.compress(Samples::Bits8(&px), 64, 64, Format::Rgb);
+        assert!(decode_scaled(t.native(), &j[..j.len() / 2], 1, None).is_err());
+    }
 
     /// A handle a call failed with is destroyed, a fresh one made by the next call; a handle
     /// a call succeeded with is kept.

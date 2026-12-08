@@ -5,3 +5,5 @@
 mod native;
 
 pub use native::bgr8_to_rgb8;
+#[cfg(feature = "turbojpeg")]
+pub use native::planes_to_rgb8;
