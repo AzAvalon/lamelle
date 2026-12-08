@@ -96,6 +96,9 @@ The default build reads local files. Each Cargo feature adds one thing:
 data that lamelle follows. [fastslide](https://github.com/NKI-AI/fastslide) was an inspiration
 and the pixel reference for iSyntax, VSI and CZI JPEG XR.
 [libisyntax](https://github.com/LUMCPathAI/libisyntax) showed how iSyntax files are laid out.
+The KFB layout and reading rules follow petunia-kfbio from petunia 0.1.2 by ymvk
+(https://github.com/ymvk/petunia, doi:10.5281/zenodo.24953864), used under MIT OR Apache-2.0
+with the author's permission.
 
 ## License
 

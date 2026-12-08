@@ -31,6 +31,8 @@ pub struct Kfb {
     pub thumbnail: Option<Vec<u8>>,
     /// Tile offsets stored as their low 32 bits only, not as 64-bit signed values.
     pub wrapped_offsets: bool,
+    /// Bytes of zeros between the head and the first tile.
+    pub gap: usize,
 }
 
 /// Bytes of the fixed header.
@@ -39,6 +41,12 @@ pub const KFB_HEADER: usize = 0x60;
 pub const KFB_TILE_RECORD: usize = 64;
 /// Bytes of an image record's header.
 pub const KFB_IMAGE_RECORD: usize = 52;
+
+/// The scanner's block after the head: one tag, the serial number (tag 29).
+const SCAN_TAGS: &[u8] = b"\x01\0\0\0\x1d\0\0\0\x0c\0\0\0KFB-TEST-01\0";
+
+/// The serial number the scanner's block states.
+pub const KFB_SERIAL: &str = "KFB-TEST-01";
 
 fn put(b: &mut [u8], at: usize, v: &[u8]) {
     b[at..at + v.len()].copy_from_slice(v);
@@ -52,6 +60,14 @@ fn u32le(v: usize) -> [u8; 4] {
 fn image_record(kind: u8, jpeg: &[u8]) -> Vec<u8> {
     let mut r = vec![0u8; KFB_IMAGE_RECORD];
     put(&mut r, 0, &[0xf1, kind, 0xee, 0xee]);
+    // the frame size, from the first SOF0 or SOF2 marker of the JPEG
+    let sof = jpeg
+        .windows(2)
+        .position(|m| m == [0xff, 0xc0] || m == [0xff, 0xc2])
+        .unwrap();
+    let side = |at: usize| u32::from(u16::from_be_bytes([jpeg[at], jpeg[at + 1]]));
+    put(&mut r, 8, &side(sof + 5).to_le_bytes());
+    put(&mut r, 12, &side(sof + 7).to_le_bytes());
     put(&mut r, 16, &3u32.to_le_bytes());
     put(&mut r, 20, &u32le(jpeg.len()));
     put(&mut r, 24, &u32le(KFB_IMAGE_RECORD));
@@ -68,12 +84,18 @@ impl Kfb {
             .filter_map(|j| j.as_ref())
             .map(|j| KFB_IMAGE_RECORD + j.len())
             .sum::<usize>();
-        KFB_HEADER + self.tiles.iter().map(|t| t.jpeg.len()).sum::<usize>() + images
+        KFB_HEADER
+            + SCAN_TAGS.len()
+            + self.gap
+            + self.tiles.iter().map(|t| t.jpeg.len()).sum::<usize>()
+            + images
     }
 
     /// The file.
     pub fn bytes(&self) -> Vec<u8> {
         let mut f = vec![0u8; KFB_HEADER];
+        f.extend_from_slice(SCAN_TAGS);
+        f.resize(f.len() + self.gap, 0);
         let mut offsets = Vec::new();
         for t in &self.tiles {
             offsets.push(f.len());
@@ -107,7 +129,9 @@ impl Kfb {
             put(&mut r, 60, &[0xff, 4, 0xee, 0xee]);
             f.extend_from_slice(&r);
         }
-        let thumbnail_at = record_at(&mut f, 2, &self.thumbnail);
+        // the thumbnail's offset is the end of the index, with or without a thumbnail
+        let thumbnail_at = f.len();
+        record_at(&mut f, 2, &self.thumbnail);
 
         let h = &mut f[..KFB_HEADER];
         put(h, 0, &[0xf1, 1, 0xee, 0xee]);
@@ -179,6 +203,7 @@ pub fn kfb_sample() -> Kfb {
         label: Some(grey_jpeg(12, 8, |_, _| 90)),
         thumbnail: Some(grey_jpeg(10, 5, |_, _| 160)),
         wrapped_offsets: false,
+        gap: 0,
     }
 }
 

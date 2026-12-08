@@ -19,3 +19,7 @@ licenses/rust-crates.txt, written at release by cargo-about (.github/about/).
 
 Property names and level geometry follow OpenSlide (https://openslide.org), which lamelle does
 not include or link.
+
+The KFB layout and reading rules follow petunia-kfbio from petunia 0.1.2 by ymvk
+(https://github.com/ymvk/petunia, doi:10.5281/zenodo.24953864), used under MIT OR Apache-2.0
+with the author's permission.
