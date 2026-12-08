@@ -38,9 +38,9 @@ permissions:
 jobs:
   # the wheels of every platform, each tested on the oldest and newest CPython, and the source
   # distribution, with the third-party licences of the Rust crates inside. The x86-64 wheels are
-  # built for x86-64-v3 (Haswell, Zen and later) and say so in lamelle/_cpu.py, which refuses an
-  # older CPU at import; the others for their baseline CPU (not the Graviton2 features of
-  # .cargo/config.toml)
+  # built for x86-64-v3 (Haswell, Zen and later), with the branch alignment of .cargo/config.toml,
+  # and say so in lamelle/_cpu.py, which refuses an older CPU at import; the others for their
+  # baseline CPU (not the Graviton2 features of .cargo/config.toml)
   wheels:
     uses: AzAvalon/workflows/.github/workflows/_publish_pypi.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
     permissions:
@@ -59,7 +59,8 @@ jobs:
       pre-build-cmd: |
         rm .cargo/config.toml
         if [ "$RUNNER_ARCH" = X64 ]; then
-          printf '%s\n' '[build]' 'rustflags = ["-C", "target-cpu=x86-64-v3"]' '[env]' \
+          printf '%s\n' '[build]' \
+            'rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "llvm-args=-x86-align-branch-boundary=32", "-C", "llvm-args=-x86-align-branch=fused+jcc+jmp"]' '[env]' \
             'CFLAGS_x86_64_unknown_linux_gnu = "-O3 -march=x86-64-v3 -ffp-contract=off -fno-math-errno"' \
             > .cargo/config.toml
           sed -i 's/^X86_64_V3 = False$/X86_64_V3 = True/' lamelle-py/python/lamelle/_cpu.py
