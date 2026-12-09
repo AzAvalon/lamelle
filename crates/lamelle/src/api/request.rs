@@ -63,8 +63,12 @@ impl Region {
     }
 
     /// A `w` x `h` window of `level` whose top-left is (`x0`, `y0`) in level-0 pixels, as
-    /// `openslide_read_region` takes it: the origin is divided by the level's downsample and
-    /// truncated toward zero; the size stays in the level's pixels.
+    /// `openslide_read_region` takes it; the size stays in the level's pixels. The origin is
+    /// divided by the level's downsample and truncated toward zero, so the window starts on a
+    /// whole pixel of the level and holds its stored pixels. OpenSlide (but for its Leica
+    /// reader) resamples at the fractional position instead: when `x0` or `y0` is not a
+    /// multiple of the downsample, its window is shifted by a fraction of a level pixel and
+    /// the pixels differ. Origins that are multiples of the downsample give the same pixels.
     #[must_use]
     pub fn level0(level: usize, x0: i64, y0: i64, w: u32, h: u32) -> ReadRequest {
         ReadRequest {

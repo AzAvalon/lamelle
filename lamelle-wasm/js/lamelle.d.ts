@@ -122,7 +122,9 @@ export interface ReadOptions {
   width: number;
   height: number;
   /** `"level"` (default): `x` and `y` in the level's pixels; `"level0"`: in level-0 pixels, as
-   *  OpenSlide's `read_region` (the size stays in the level's pixels). */
+   *  OpenSlide's `read_region` (the size stays in the level's pixels), truncated to a whole
+   *  level pixel: OpenSlide resamples at the fractional position, so pixels differ when the
+   *  origin is not a multiple of the downsample. */
   coords?: "level" | "level0";
   signal?: AbortSignal;
 }

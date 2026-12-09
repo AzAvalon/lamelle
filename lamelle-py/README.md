@@ -43,7 +43,10 @@ are small programs you can run.
 `size` is `(width, height)`, or one number for a square.
 
 - `x` and `y` are in pixels of the level read. With `coords="level0"` they are in level-0
-  pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels.
+  pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels. The origin
+  is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
+  resamples at the fractional position instead, so when it is not a multiple of the
+  downsample the window is shifted by a fraction of a pixel and the pixels differ.
 - `format` is `"rgb"` (the default), `"rgba"`, `"bgra"` or `"gray"`. Areas outside the slide
   are the background colour in RGB and transparent in RGBA.
 - `out=array` writes into an array of yours (C-contiguous, the same shape) and returns it.

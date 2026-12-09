@@ -19,7 +19,10 @@ Quick start
 Coordinates
 -----------
 ``x`` and ``y`` are in pixels of the level read. ``coords="level0"`` takes them in level-0
-pixels, as OpenSlide's ``read_region`` does; the size stays in the level's pixels. A window may
+pixels, as OpenSlide's ``read_region`` does; the size stays in the level's pixels. The origin
+is divided by the level's downsample and truncated to a whole level pixel. OpenSlide resamples
+at the fractional position instead, so when ``x`` or ``y`` is not a multiple of the downsample
+its window is shifted by a fraction of a pixel and the pixels differ. A window may
 extend past the level: the rest is the slide's background (``"rgb"``) or transparent
 (``"rgba"``).
 
