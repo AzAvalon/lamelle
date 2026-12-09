@@ -1007,21 +1007,30 @@ fn chunks_sharing_one_range_both_read() {
     spawn.join();
 }
 
-/// Dropping a `Pool` read ends its producer. Here a multi-band read dropped after
-/// its first band leaves the producer awaiting an ack forever, holding the slide and the core.
+/// Dropping a `Pool` read ends its producer. Here a multi-band read is dropped after its first
+/// bands, while its producer waits in the third band's fetch; once that fetch ends, the producer
+/// must stop instead of awaiting an ack forever, holding the slide and the core. The fetch is
+/// gated, so the read cannot finish before it is dropped, however fast the producer runs.
 #[test]
 fn a_dropped_multi_band_pool_read_frees_its_producer() {
-    let dec = Arc::new(Dec::default());
+    // one 4 x 4 tile per band (48 bytes of RGB); tile 2 is at byte 2
+    let blob = Bl::gated(2);
     let s = slide(
         vec![grid_level(Extent { w: 4, h: 16 }, 4, Idx::new(4))],
-        Bl::warm(),
+        Arc::clone(&blob) as Arc<dyn Blob>,
     );
     let spawn = CountSpawn::new();
     let tuning = Tuning {
         band_bytes: 48,
         ..Tuning::default()
     };
-    let c = core(dec, spawn, Limits::default(), tuning, 32 << 20);
+    let c = core(
+        Arc::new(Dec::default()),
+        spawn.clone(),
+        Limits::default(),
+        tuning,
+        32 << 20,
+    );
     let base = Arc::strong_count(&s);
     {
         let mut w = Window::new(PixelFormat::Rgb8, 4, 16);
@@ -1032,17 +1041,32 @@ fn a_dropped_multi_band_pool_read_frees_its_producer() {
             Mode::Pool
         ));
         let mut cx = Context::from_waker(Waker::noop());
-        for _ in 0..2 {
-            assert!(fut.as_mut().poll(&mut cx).is_pending());
-            thread::sleep(Duration::from_millis(100));
+        // poll (each poll takes the bands ready and acks them) until the producer waits in the
+        // gated fetch: the bands before it are then taken
+        let t = Instant::now();
+        while blob.entered.load(Ordering::SeqCst) == 0 {
+            assert!(
+                fut.as_mut().poll(&mut cx).is_pending(),
+                "the read ended before its gated band"
+            );
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "the producer never reached the gated band"
+            );
+            thread::sleep(Duration::from_millis(1));
         }
     }
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(
-        Arc::strong_count(&s),
-        base,
-        "the producer of a dropped read still holds the slide"
-    );
+    // the read is gone: its producer ends its fetch, then must stop
+    blob.release();
+    let t = Instant::now();
+    while Arc::strong_count(&s) != base {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the producer of a dropped read still holds the slide"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    spawn.join();
 }
 
 /// A blob of 4096 bytes that counts its fetches and never answers from memory.
