@@ -82,7 +82,9 @@ class OpenSlide:
         self, location: tuple[int, int], level: int, size: tuple[int, int]
     ) -> Image.Image:
         """``size`` pixels of ``level``, the top-left at ``location`` in level-0 pixels;
-        transparent where the slide has no data."""
+        transparent where the slide has no data. The origin is truncated to a whole pixel of
+        ``level``: OpenSlide resamples at the fractional position, so the pixels differ when
+        ``location`` is not a multiple of the level's downsample."""
         x, y = location
         rgba = self._slide.read(level, x, y, tuple(size), coords="level0", format="rgba")
         return Image.fromarray(rgba, "RGBA")

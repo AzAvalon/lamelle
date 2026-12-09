@@ -264,7 +264,8 @@ impl Slide {
     /// A window of `level`: `size` is `(width, height)`; the result is a `(height, width,
     /// channels)` `uint8` array. With `out`, the pixels go into that array (C-contiguous, the
     /// same shape), which is returned. `coords="level0"` takes `x` and `y` in level-0 pixels,
-    /// as OpenSlide does. `format`: `"rgb"`, `"rgba"`, `"bgra"` or `"gray"`.
+    /// as OpenSlide does, truncated to a whole level pixel (OpenSlide resamples at a
+    /// fractional position). `format`: `"rgb"`, `"rgba"`, `"bgra"` or `"gray"`.
     #[pyo3(signature = (level, x, y, size, *, out = None, coords = "level", format = "rgb"))]
     #[allow(clippy::too_many_arguments)]
     fn read<'py>(

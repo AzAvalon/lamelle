@@ -248,10 +248,12 @@ trimmed strings unchanged (see Compatibility).
 ## Compatibility
 
 OpenSlide's `aperio` vendor is the reference. Levels are identical to OpenSlide 4.0.1. Pixels are
-byte-identical at level 0 and at levels with an integer downsample; at fractional downsamples
-(e.g. 4.0001) OpenSlide maps level-0 coordinates back to the level and resamples, so pixels differ
-slightly (mean difference under 0.1 per byte). Rebuilt missing tiles differ (different resampling
-filter).
+byte-identical at level 0, and at other levels for windows whose level-0 origin is a multiple
+of an integer downsample. Otherwise OpenSlide maps the level-0 origin to a fractional position of
+the level and resamples there, while lamelle truncates it to a whole level pixel: the windows are
+a fraction of a pixel apart. On background the difference is under 0.1 per byte; on tissue it is
+larger (means of 1 to 20 per byte, single bytes up to about 190, on CMU-1 levels 1 and 2). Rebuilt
+missing tiles differ (different resampling filter).
 
 | Topic | OpenSlide | lamelle |
 |---|---|---|

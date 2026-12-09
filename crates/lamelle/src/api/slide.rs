@@ -381,7 +381,8 @@ impl Slide {
     }
 
     /// The window of `r` in the level's pixels: a level-0 origin divided by the level's
-    /// downsample, truncated toward zero (`openslide_read_region`).
+    /// downsample, truncated toward zero to a whole level pixel (OpenSlide resamples at the
+    /// fractional position instead, but for its Leica reader).
     fn rect_of(&self, r: &ReadRequest) -> Result<Rect> {
         if !r.level0 {
             return Ok(Rect::new(r.x, r.y, r.w, r.h));
@@ -399,7 +400,7 @@ impl Slide {
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_precision_loss,
-            reason = "OpenSlide's conversion: a double divided, truncated to an integer"
+            reason = "a double divided, truncated to a whole level pixel"
         )]
         let to_level = |v: i64| (v as f64 / ds) as i64;
         Ok(Rect::new(to_level(r.x), to_level(r.y), r.w, r.h))

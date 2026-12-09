@@ -37,7 +37,10 @@ engine.dispose();
 The calls are those of the Rust and Python APIs, in camelCase:
 
 - `x` and `y` are in pixels of the level read. With `coords: "level0"` they are in level-0
-  pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels.
+  pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels. The origin
+  is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
+  resamples at the fractional position instead, so when it is not a multiple of the
+  downsample the window is shifted by a fraction of a pixel and the pixels differ.
 - `as` is `"bitmap"` (an `ImageBitmap`, the default; close it once drawn) or one of lamelle's
   pixel formats, which give `{ width, height, data }`: `"rgba"`, `"rgb"`, `"bgra"`, `"gray"`
   (`data` a `Uint8ClampedArray`), or `"gray16"` and `"rgb16"` for slides stored in 16 bits
