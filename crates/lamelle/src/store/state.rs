@@ -58,7 +58,7 @@ impl Store {
                 flights: Flights::new(),
                 limiter: Limiter::new(opts.max_requests, opts.max_requests_per_backend, MERGE_GAP),
                 // the rows of the formats whose fetches change with the disk tier
-                policy: PolicyTable::new(opts.disk_cache.is_some()),
+                policy: PolicyTable::new(opts.disk_cache.is_some(), opts.max_block_bytes),
                 versions: Versions::new(),
                 limits,
                 readahead: opts.readahead,

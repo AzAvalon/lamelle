@@ -595,7 +595,7 @@ mod tests {
         },
         store::{
             Backend, StoreOptions,
-            mem::{Parked, Rig, pattern},
+            mem::{Inline, Parked, Rig, pattern},
             state::Store,
             trace::TraceFiles,
         },
@@ -801,6 +801,33 @@ mod tests {
         assert_eq!(rig.blob(&g).block(), 1 << 20);
     }
 
+    /// With `max_block_bytes`, the open fetches a first block of that size, and a tile read
+    /// of an SVS file fetches the small blocks holding the tile instead of a whole 1 MiB block.
+    #[test]
+    fn blocks_capped_by_the_settings() {
+        let data = pattern(saturating_usize(4 * MIB));
+        let opts = StoreOptions::default()
+            .max_block_bytes(64 * KIB)
+            .readahead(false);
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
+        rig.mem.put("f", data.clone());
+        let f = rig.open("f");
+        assert_eq!(
+            rig.store.stats().bytes_requested,
+            64 * KIB,
+            "the first block"
+        );
+        f.advise(Advice::Profile(ProfileId::APERIO));
+        let src = rig.blob(&f);
+        assert!(src.policy().block_reads);
+        assert_eq!(src.block(), 64 * KIB);
+        // a 100 KiB tile across blocks 32 to 33 (2 MiB + 10 KiB onwards)
+        let tile = 2 * MIB + 10 * KIB..2 * MIB + 110 * KIB;
+        let got = fetch(&f, std::slice::from_ref(&tile));
+        assert_eq!(&got[0][..], &cut(&data, &tile)[..]);
+        assert_eq!(rig.store.stats().bytes_requested, 64 * KIB + 128 * KIB);
+    }
+
     /// Files with block reads (VMS's profile) fetch the blocks holding their ranges: every
     /// range gets its bytes (inside one block, across blocks, at the end of the file), the
     /// blocks stay cached for the next reads, and large reads come from them too.
@@ -860,7 +887,7 @@ mod tests {
         // without readahead: the same read twice continues itself, and readahead keeps its
         // chunks (here of the block size) in the block cache
         let opts = StoreOptions::default().readahead(false);
-        let rig = Rig::with(opts, Limits::default(), Arc::new(crate::store::mem::Inline));
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
         f.advise(Advice::Profile(ProfileId::ISYNTAX));
@@ -975,7 +1002,7 @@ mod tests {
         let data = pattern(8 << 20);
         let gets = |readahead: bool| {
             let opts = StoreOptions::default().readahead(readahead);
-            let rig = Rig::with(opts, Limits::default(), Arc::new(crate::store::mem::Inline));
+            let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
             rig.mem.put("f", data.clone());
             let f = rig.open("f");
             f.advise(Advice::Profile(profile));
@@ -1105,11 +1132,7 @@ mod tests {
     #[test]
     fn a_missed_block_goes_out_with_its_readahead() {
         let data = pattern(16 << 20);
-        let rig = Rig::with(
-            StoreOptions::default(),
-            Limits::default(),
-            Arc::new(crate::store::mem::Inline),
-        );
+        let rig = Rig::with(StoreOptions::default(), Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
         f.advise(Advice::Profile(ProfileId::APERIO));
@@ -1133,11 +1156,7 @@ mod tests {
     #[test]
     fn a_miss_with_nothing_ahead_to_fetch_is_no_prefetch() {
         let data = pattern(32 << 20);
-        let rig = Rig::with(
-            StoreOptions::default(),
-            Limits::default(),
-            Arc::new(crate::store::mem::Inline),
-        );
+        let rig = Rig::with(StoreOptions::default(), Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
         f.advise(Advice::Profile(ProfileId::APERIO));
@@ -1161,11 +1180,7 @@ mod tests {
     #[test]
     fn a_long_miss_keeps_the_runs_of_a_read() {
         let data = pattern(32 << 20);
-        let rig = Rig::with(
-            StoreOptions::default(),
-            Limits::default(),
-            Arc::new(crate::store::mem::Inline),
-        );
+        let rig = Rig::with(StoreOptions::default(), Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
         f.advise(Advice::Profile(ProfileId::APERIO));
@@ -1456,7 +1471,7 @@ mod tests {
                 read_bytes: 1 << 30,
                 ..Limits::default()
             },
-            Arc::new(crate::store::mem::Inline),
+            Arc::new(Inline),
         );
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
@@ -1505,7 +1520,7 @@ mod tests {
     ) {
         let data = pattern(saturating_usize(4 * BLOCK));
         let opts = StoreOptions::default().readahead(false);
-        let rig = Rig::with(opts, Limits::default(), Arc::new(crate::store::mem::Inline));
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
         if profile != ProfileId::DEFAULT {
@@ -1737,7 +1752,7 @@ mod tests {
         // without readahead: the second read continues the first, and the prefetch it starts
         // would run at once on this thread (the inline spawner) behind the held replies
         let opts = StoreOptions::default().readahead(false);
-        let rig = Rig::with(opts, Limits::default(), Arc::new(crate::store::mem::Inline));
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
         let r = [2 * BLOCK + 5..2 * BLOCK + 50];
@@ -1942,11 +1957,7 @@ mod tests {
         block_on(f.get(&long, Access::Metadata)).unwrap();
         s.finish(true);
         drop((f, dir, s));
-        let store = Store::new(
-            StoreOptions::default(),
-            Limits::default(),
-            Arc::new(crate::store::mem::Inline),
-        );
+        let store = Store::new(StoreOptions::default(), Limits::default(), Arc::new(Inline));
         let two = Rig::on(Arc::clone(&one.mem), store.unwrap());
         two.store.set_trace_files(shelf);
         let before = saturating_usize(two.mem.gets());

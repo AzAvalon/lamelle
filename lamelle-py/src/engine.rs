@@ -121,6 +121,7 @@ impl Engine {
         retries = None,
         retry_timeout = None,
         block_cache = None,
+        max_block = None,
         hedge = None,
         readahead = None,
         disk_cache_dir = None,
@@ -146,6 +147,7 @@ impl Engine {
         retries: Option<usize>,
         retry_timeout: Option<f64>,
         block_cache: Option<Bound<'_, PyAny>>,
+        max_block: Option<Bound<'_, PyAny>>,
         hedge: Option<bool>,
         readahead: Option<bool>,
         disk_cache_dir: Option<PathBuf>,
@@ -240,6 +242,9 @@ impl Engine {
         }
         if let Some(v) = block_cache {
             store = store.block_cache_bytes(bytes(&v, "block_cache")?);
+        }
+        if let Some(v) = max_block {
+            store = store.max_block_bytes(bytes(&v, "max_block")?);
         }
         if let Some(on) = hedge {
             store = store.hedge(on);
@@ -372,6 +377,7 @@ impl Engine {
         d.set_item("retries", st.max_retries)?;
         d.set_item("retry_timeout", st.retry_timeout.as_secs_f64())?;
         d.set_item("block_cache", st.block_cache_bytes)?;
+        d.set_item("max_block", st.max_block_bytes)?;
         d.set_item("hedge", st.hedge)?;
         d.set_item("readahead", st.readahead)?;
         let dc = st.disk_cache.as_ref();

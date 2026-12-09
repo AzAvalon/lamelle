@@ -23,7 +23,7 @@ pub(super) struct Policy {
     /// Size of the blocks of the block cache for this file (default 1 MiB; a power of two from
     /// 4 KiB to 64 MiB, others are rounded up): the blocks of block reads and of the metadata
     /// reads of every file. Before a file's format is known, its blocks have the size of
-    /// [`Policy::default`].
+    /// [`PolicyTable::unknown`].
     pub block_bytes: u64,
     /// With the disk tier, ranges whose bytes are on disk but not in memory are read as the
     /// blocks holding them, kept in the block cache (default false: their exact ranges). For
@@ -86,8 +86,9 @@ const ROWS: usize = 12;
 impl PolicyTable {
     /// The table without the disk tier (`disk` false), or with it: Philips TIFF then reads
     /// blocks of 256 KiB and prefetches 4 MiB at least (8 MiB ahead), and MRXS and VMS read
-    /// exact ranges with chunk readahead.
-    pub(super) fn new(disk: bool) -> PolicyTable {
+    /// exact ranges with chunk readahead. Blocks are `max_block_bytes` at most (0: no cap),
+    /// rounded down to a power of two: blocks are powers of two, rounded up.
+    pub(super) fn new(disk: bool, max_block_bytes: u64) -> PolicyTable {
         let other = Policy::default();
         let blocks = |least, ahead| Policy::new(least, ahead).with_block_reads(true);
         let (kib, mib) = (1 << 10, 1 << 20);
@@ -125,7 +126,18 @@ impl PolicyTable {
             );
             set(ProfileId::VMS, Policy::new(2 * mib, 8 * mib));
         }
+        if max_block_bytes > 0 {
+            let cap = 1 << max_block_bytes.ilog2();
+            for p in &mut rows {
+                p.block_bytes = p.block_bytes.min(cap);
+            }
+        }
         PolicyTable { rows }
+    }
+
+    /// The policy of a file whose format is not known yet.
+    pub(super) fn unknown(&self) -> Policy {
+        self.get(ProfileId::DEFAULT)
     }
 
     /// The policy of profile `id`; the default one for a profile the table does not know.
@@ -159,7 +171,7 @@ mod tests {
     /// default policy.
     #[test]
     fn format_profiles() {
-        let table = PolicyTable::new(false);
+        let table = PolicyTable::new(false, 0);
         let (kib, mib) = (1 << 10, 1 << 20);
         let default = table.get(ProfileId::DEFAULT);
         assert_eq!(default, Policy::new(512 * kib, 2 * mib));
@@ -200,7 +212,7 @@ mod tests {
 
         // with the disk tier: Philips TIFF with small blocks and a deep least prefetch, MRXS and
         // VMS without block reads
-        let dc = PolicyTable::new(true);
+        let dc = PolicyTable::new(true, 0);
         let (philips, mrxs, vms) = (
             dc.get(ProfileId::PHILIPS_TIFF),
             dc.get(ProfileId::MRXS),
@@ -219,6 +231,31 @@ mod tests {
             }
         }
         assert_eq!(dc.get(ProfileId::DEFAULT), default);
+    }
+
+    /// A cap on the blocks lowers every larger block, the unknown format's too, and leaves the
+    /// smaller ones and the rest of each row as they are.
+    #[test]
+    fn blocks_are_capped() {
+        let (kib, table) = (1 << 10, PolicyTable::new(false, 0));
+        for disk in [false, true] {
+            let (plain, capped) = (PolicyTable::new(disk, 0), PolicyTable::new(disk, 512 * kib));
+            for (name, id) in std::iter::once(("default", ProfileId::DEFAULT)).chain(ALL) {
+                let p = plain.get(id);
+                let want = p.with_block_bytes(p.block_bytes.min(512 * kib));
+                assert_eq!(capped.get(id), want, "{name}, disk {disk}");
+            }
+        }
+        let capped = PolicyTable::new(false, 64 * kib);
+        assert_eq!(capped.unknown().block_bytes, 64 * kib);
+        assert_eq!(capped.get(ProfileId::APERIO).block_bytes, 64 * kib);
+        assert_eq!(capped.get(ProfileId::NDPI).block_bytes, 64 * kib);
+        assert_eq!(table.unknown(), table.get(ProfileId::DEFAULT));
+        // a cap that is not a power of two is rounded down: a 600 KiB cap is 512 KiB blocks,
+        // not 600 KiB ones rounded back up to 1 MiB
+        let odd = PolicyTable::new(false, 600 * kib);
+        assert_eq!(odd.get(ProfileId::APERIO).block_bytes, 512 * kib);
+        assert_eq!(odd.get(ProfileId::NDPI).block_bytes, 256 * kib);
     }
 
     /// The ids of the profiles are the rows of the table, each its own.

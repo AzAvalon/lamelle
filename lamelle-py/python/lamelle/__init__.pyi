@@ -103,6 +103,7 @@ class Engine:
         retries: int | None = None,
         retry_timeout: float | None = None,
         block_cache: Bytes | None = None,
+        max_block: Bytes | None = None,
         hedge: bool | None = None,
         readahead: bool | None = None,
         disk_cache_dir: os.PathLike[str] | str | None = None,
@@ -120,7 +121,10 @@ class Engine:
         for their next reads and opens. ``deepzoom_cache``:
         the composed Deep Zoom levels, apart from decoded tiles. ``max_requests_per_backend``:
         requests in flight to one bucket or host, 0 for no cap of its own (at most
-        ``max_requests``)."""
+        ``max_requests``). ``max_block``: the largest block a remote read fetches, 0 for each
+        format's own size (1 MiB for most), else 4 KiB to 64 MiB, rounded down to a power of
+        two; ``"64KiB"`` fetches much less on a slow link when
+        reads are random."""
 
     def open(self, location: Location, *, mmap: bool | None = None) -> Slide: ...
     def stats(self) -> dict[str, dict[str, int] | None]:

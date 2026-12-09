@@ -43,6 +43,7 @@ def test_defaults() -> None:
     assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (30.0, 3, 30.0)
     assert (cfg["io_threads"], cfg["max_requests"], cfg["max_requests_per_backend"]) == (4, 64, 0)
     assert (cfg["block_cache"], cfg["hedge"], cfg["readahead"]) == (1 << 30, True, True)
+    assert cfg["max_block"] == 0
     assert cfg["disk_cache_dir"] is None and cfg["open_traces_dir"] is None
 
 
@@ -62,6 +63,7 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
         disk_cache_dir=tmp_path,
         disk_cache_max="1GiB",
         disk_cache_keep=True,
+        max_block="64KiB",
     ).config()
     assert (cfg["tile_cache"], cfg["deepzoom_cache"], cfg["threads"]) == (8 << 20, 2 << 20, 2)
     assert (cfg["jpeg"], cfg["j2k"], cfg["mmap"]) == ("auto", "rust", False)
@@ -69,6 +71,7 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
     assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (5.0, 1, 2.0)
     assert cfg["disk_cache_dir"] == tmp_path
     assert (cfg["disk_cache_max"], cfg["disk_cache_keep"]) == (1 << 30, True)
+    assert cfg["max_block"] == 64 << 10
 
 
 def test_deepzoom_cache_is_the_deepzoom_budget() -> None:

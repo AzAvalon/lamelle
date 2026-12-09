@@ -43,7 +43,8 @@ export { LamelleError };
  * (`tileCacheMiB`, `metadataCacheMiB`, `blockCacheMiB`, `deepZoomCacheMiB`); requests:
  * `requestTimeoutMs` (default 30000), `maxRetries` (default 2, at most 10), `maxRequests`
  * (per worker, default 64), `hedge` (a twin for a slow request, default true); `maxRegionMiB`
- * (the largest read, default 1024); `logLevel` (lamelle's records on the console: "off", "error", "warn"
+ * (the largest read, default 1024); `maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
+ * default each format's own, 1 MiB for most); `logLevel` (lamelle's records on the console: "off", "error", "warn"
  * (default), "info", "debug").
  */
 export async function createEngine(options = {}) {

@@ -110,8 +110,10 @@ more cores than you have unless you set `threads`.
 
 Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
 `AWS_REGION`, `AWS_ENDPOINT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_STORAGE_*` and so on).
-The engine's `block_cache`, `readahead`, `hedge`, `request_timeout`, `retries` and
-`disk_cache_dir` settings tune how a slide in a store is read.
+The engine's `block_cache`, `max_block`, `readahead`, `hedge`, `request_timeout`, `retries`
+and `disk_cache_dir` settings tune how a slide in a store is read. Reads fetch whole blocks,
+1 MiB for most formats, which suits a store close by. On a slow link with random reads,
+`max_block="64KiB"` fetches much less.
 
 ## Coming from openslide-python
 
