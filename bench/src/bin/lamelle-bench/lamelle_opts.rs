@@ -46,6 +46,7 @@ impl LamelleSettings {
                 "max_clients" => s.store.max_clients = num()? as usize,
                 "max_listed" => s.store.max_listed = num()? as usize,
                 "block_cache_bytes" => s.store.block_cache_bytes = num()?,
+                "max_block_bytes" => s.store.max_block_bytes = num()?,
                 "hedge" => s.store.hedge = flag(kv, v)?,
                 "readahead" => s.store.readahead = flag(kv, v)?,
                 "open_traces" => s.store.open_traces = Some(v.into()),

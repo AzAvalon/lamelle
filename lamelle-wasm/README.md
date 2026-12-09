@@ -92,6 +92,7 @@ The build needs `clang`: Zstandard's C sources are compiled to WebAssembly too.
 | `maxRequests` | 64 | requests in flight at once, per worker |
 | `hedge` | true | a second request for a slow one |
 | `maxRegionMiB` | 1024 | the largest read |
+| `maxBlockKiB` | 0: each format's own (1024 for most) | the largest block a read fetches, 4 to 65536, rounded down to a power of two; smaller blocks fetch less on a slow link, in more requests |
 | `logLevel` | `"warn"` | lamelle's records on the console: `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"` |
 | `tileCacheMiB`, `metadataCacheMiB`, `blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
 

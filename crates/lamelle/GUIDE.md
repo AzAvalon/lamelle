@@ -171,6 +171,7 @@ use lamelle::{DiskCache, Engine, StoreOptions};
 fn main() -> lamelle::Result<()> {
     let store = StoreOptions::default()
         .block_cache_bytes(512 << 20) // fetched bytes kept in memory
+        .max_block_bytes(0) // each format's block size; 64 << 10 on a slow link
         .request_timeout(Duration::from_secs(10))
         .retries(3, Duration::from_secs(30))
         .disk_cache(Some(DiskCache::new("/var/cache/lamelle").max_bytes(50 << 30)));

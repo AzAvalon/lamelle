@@ -134,7 +134,7 @@ impl RemoteDir {
         let key = self.key(path)?;
         let (store, backend) = (&self.store, &self.backend);
         // the first block, of the size of a file whose format is not known yet
-        let block = block_size(&Policy::default());
+        let block = block_size(&store.policy.unknown());
         let known = store
             .versions
             .last(backend, &key)
@@ -379,9 +379,12 @@ impl Alive {
 const MAX_EARLY: usize = 4096;
 
 impl RemoteBlob {
-    /// The fetch policy of the file's format, the default one until it is known.
+    /// The fetch policy of the file's format, the table's unknown-format one until it is known.
     pub(super) fn policy(&self) -> Policy {
-        self.profile.get().copied().unwrap_or_default()
+        self.profile
+            .get()
+            .copied()
+            .unwrap_or_else(|| self.store.policy.unknown())
     }
 
     /// Sets the policy of the file's format (once, before reads; later calls are ignored).

@@ -47,6 +47,12 @@ pub struct StoreOptions {
     /// whole blocks (default 1 GiB, 128 MiB on 32-bit targets; 0 disables it; at most what
     /// the target addresses).
     pub block_cache_bytes: u64,
+    /// Largest block a read fetches (default 0: each format's own size, 1 MiB for most, 256 KiB
+    /// for some; else 4 KiB to 64 MiB, rounded down to a power of two). A format's blocks
+    /// serve the tiles around a read and the next reads of a scan, which pays on a store close
+    /// by (S3 in the same region). On a slow link, random reads of small tiles fetch much more
+    /// than they use: smaller blocks (64 KiB) fetch less, in more requests.
+    pub max_block_bytes: u64,
     /// Hedged requests (default on): a request still unanswered after the 95th percentile of
     /// the recent ones of its size (10 ms at least) sends a second, identical one, and the
     /// first answer wins. Only with a free request slot, at most one request in twenty.
@@ -89,6 +95,10 @@ pub struct DiskCache {
 /// The most objects a listing may read (a limit is never raised).
 pub(crate) const MAX_LISTED: usize = 10_000;
 
+/// The smallest and the largest blocks.
+const MIN_BLOCK: u64 = 4 << 10;
+const MAX_BLOCK: u64 = 64 << 20;
+
 /// The most threads of the request runtime: four times the default request slots.
 const MAX_IO_THREADS: usize = 256;
 
@@ -108,6 +118,7 @@ impl Default for StoreOptions {
             max_listed: MAX_LISTED,
             // a 32-bit target's whole address space is 4 GiB at most
             block_cache_bytes: if usize::BITS < 64 { 128 << 20 } else { 1 << 30 },
+            max_block_bytes: 0,
             hedge: true,
             readahead: true,
             disk_cache: None,
@@ -200,6 +211,13 @@ impl StoreOptions {
         self
     }
 
+    /// Largest block a read fetches (0: each format's own size).
+    #[must_use]
+    pub fn max_block_bytes(mut self, bytes: u64) -> StoreOptions {
+        self.max_block_bytes = bytes;
+        self
+    }
+
     /// Hedged requests on or off.
     #[must_use]
     pub fn hedge(mut self, on: bool) -> StoreOptions {
@@ -252,6 +270,9 @@ impl StoreOptions {
                 "the block cache holds what the target addresses at most (block_cache_bytes)",
             );
         }
+        if self.max_block_bytes != 0 && !(MIN_BLOCK..=MAX_BLOCK).contains(&self.max_block_bytes) {
+            return refuse("a block is 4 KiB to 64 MiB (max_block_bytes)");
+        }
         if self.io_threads == 0 || self.io_threads > MAX_IO_THREADS {
             return refuse("the request runtime runs 1 to 256 threads (io_threads)");
         }
@@ -302,7 +323,7 @@ mod tests {
         let o = StoreOptions::default();
         assert_eq!((o.max_requests, o.max_requests_per_backend), (64, 0));
         let cache = if usize::BITS < 64 { 128 << 20 } else { 1 << 30 };
-        assert_eq!(o.block_cache_bytes, cache);
+        assert_eq!((o.block_cache_bytes, o.max_block_bytes), (cache, 0));
         assert_eq!(o.io_threads, 4);
         assert_eq!(o.request_timeout, Duration::from_secs(30));
         assert_eq!(
@@ -329,6 +350,7 @@ mod tests {
             .max_clients(3)
             .max_listed(50)
             .block_cache_bytes(7)
+            .max_block_bytes(64 << 10)
             .hedge(false)
             .readahead(false)
             .disk_cache(Some(DiskCache::new("c").max_bytes(9).keep(true)))
@@ -346,6 +368,7 @@ mod tests {
             (o.max_clients, o.max_listed, o.block_cache_bytes),
             (3, 50, 7)
         );
+        assert_eq!(o.max_block_bytes, 64 << 10);
         assert!(!o.hedge && !o.readahead);
         let d = o.disk_cache.clone().unwrap();
         assert_eq!((d.dir, d.max_bytes, d.keep), ("c".into(), 9, true));
@@ -380,6 +403,10 @@ mod tests {
             StoreOptions::default().retries(3, Duration::from_secs(31)),
             StoreOptions::default().io_threads(257),
             StoreOptions::default().io_threads(100_000),
+            StoreOptions::default().max_block_bytes(1),
+            StoreOptions::default().max_block_bytes((4 << 10) - 1),
+            StoreOptions::default().max_block_bytes((64 << 20) + 1),
+            StoreOptions::default().max_block_bytes(u64::MAX),
         ];
         for o in bad {
             assert!(

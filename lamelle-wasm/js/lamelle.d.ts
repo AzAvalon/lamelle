@@ -31,6 +31,9 @@ export interface EngineOptions {
   logLevel?: "off" | "error" | "warn" | "info" | "debug";
   /** The largest read, MiB (default 1024). */
   maxRegionMiB?: number;
+  /** The largest block a read fetches, KiB, 4 to 65536, rounded down to a power of two (default
+   *  0: each format's own, 1 MiB for most). Smaller blocks fetch less on a slow link, in more requests. */
+  maxBlockKiB?: number;
   /** Overrides of the budget's share of one cache, per worker, MiB. */
   tileCacheMiB?: number;
   metadataCacheMiB?: number;

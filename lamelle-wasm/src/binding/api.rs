@@ -84,8 +84,10 @@ impl JsEngine {
     /// server error, default 2, at most 10: a larger value is 10), `maxRequests` (requests in
     /// flight at once, every slide's together, default 64), `logLevel` (lamelle's records on
     /// the console, default "warn"), `hedge` (false: no twin of a slow request),
-    /// `maxRegionMiB` (the largest read, default 1024); `shareBytes`: ranges of URLs are asked
-    /// of the page's other workers before they are fetched (a pool of several workers).
+    /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a
+    /// read fetches, 4 to 65536, rounded down to a power of two; absent or 0: each format's
+    /// own, 1 MiB for most); `shareBytes`: ranges of URLs are asked of the page's other workers
+    /// before they are fetched (a pool of several workers).
     #[wasm_bindgen(constructor)]
     pub fn new(options: JsValue) -> Result<JsEngine, JsValue> {
         let page = Arc::new(Page::default());
@@ -105,6 +107,9 @@ impl JsEngine {
         let mut store = lamelle::StoreOptions::default();
         if let Some(n) = mib(&options, "blockCacheMiB")? {
             store = store.block_cache_bytes(n);
+        }
+        if let Some(k) = num_field(&options, "maxBlockKiB")? {
+            store = store.max_block_bytes(k.saturating_mul(1 << 10));
         }
         if let Some(n) = num_field(&options, "maxRequests")? {
             store = store.max_requests(usize::try_from(n).unwrap_or(usize::MAX));
