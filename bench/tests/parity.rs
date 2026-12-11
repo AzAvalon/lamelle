@@ -11,8 +11,6 @@
 //! Needs the slides of `slides.toml` (`LAMELLE_TEST_DATA`) and the OpenSlide C library; a slide that is
 //! absent is skipped (and reported). `PARITY_REPORT=1` prints the statistics of every region.
 
-use std::sync::OnceLock;
-
 use lamelle_bench::{Backend, Library, Region, backend::lamelle_slide::LamelleSlide, open, slides};
 
 /// What a level must satisfy.
