@@ -101,6 +101,26 @@ impl Table {
         })
     }
 
+    /// The table recorded again with `build` ([`super::updating`]): the entries for which
+    /// `replaced` holds go, `entries` are set, the other header members stay.
+    pub fn updated(
+        mut self,
+        build: &Build,
+        replaced: impl Fn(&str) -> bool,
+        entries: impl IntoIterator<Item = (String, String)>,
+    ) -> Table {
+        let fresh = Table::new("", build);
+        if let (Some(b), Some(slot)) = (
+            fresh.get("build").cloned(),
+            self.header.iter_mut().find(|(k, _)| k == "build"),
+        ) {
+            slot.1 = b;
+        }
+        self.entries.retain(|k, _| !replaced(k));
+        self.entries.extend(entries);
+        self
+    }
+
     /// The header member `key`.
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.header.iter().find(|(k, _)| k == key).map(|(_, v)| v)
@@ -233,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_table_reads_back_and_tells_differences() {
-        let mut t = Table::new("test", &Build::this("zune", "rust"));
+        let mut t = Table::new("test", &Build::this("rust", "rust"));
         t.put("a/0", pixels(2, 1, &[1, 2, 3, 4, 5, 6]));
         t.put("b/1", error(Some("Corrupt")));
         t.put("c", error(None));
@@ -252,7 +272,7 @@ mod tests {
 
     #[test]
     fn a_table_of_another_build_is_told() {
-        let this = Build::this("zune", "rust");
+        let this = Build::this("rust", "rust");
         let t = Table::new("test", &this);
         assert_eq!(t.other_build(&this), None);
         let other = Build {

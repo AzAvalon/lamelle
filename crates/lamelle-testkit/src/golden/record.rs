@@ -68,9 +68,9 @@ pub trait DzSource {
 /// depend on both, so a file is compared only by a reader of the same build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Build {
-    /// `"zune"` or `"turbojpeg"`.
+    /// `"rust"` (lamelle-jpeg) or `"turbojpeg"`.
     pub jpeg: String,
-    /// `"rust"` or `"openjpeg"`.
+    /// `"rust"` (j2k) or `"openjpeg"`.
     pub j2k: String,
     pub target_cpu: String,
     pub arch: String,
@@ -90,7 +90,7 @@ impl Build {
     /// The directory of this back-end set in a corpus: `pure-rust` for the Rust decoders, else
     /// the two decoders' names (`turbojpeg-openjpeg`).
     pub fn set_name(&self) -> String {
-        if self.jpeg == "zune" && self.j2k == "rust" {
+        if self.jpeg == "rust" && self.j2k == "rust" {
             "pure-rust".into()
         } else {
             format!("{}-{}", self.jpeg, self.j2k)
@@ -840,7 +840,7 @@ pub(crate) mod tests {
         Header {
             slide: "synthetic/fake".into(),
             commit: "cf98f81".into(),
-            build: Build::this("zune", "rust"),
+            build: Build::this("rust", "rust"),
             seed: 1,
             centre: None,
         }

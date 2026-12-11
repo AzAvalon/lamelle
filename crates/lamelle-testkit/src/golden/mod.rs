@@ -18,6 +18,13 @@ pub use record::{
     Build, DzSource, Failure, Header, Mismatch, Outcome, Pixels, RECORDED_AT, Source, StreamHash,
     compare, hash, open_failed, read_file, record, replay, target_cpu, write_file,
 };
+/// Whether the golden checks write what this build gives in place of the recorded answers
+/// (`LAMELLE_GOLDEN_UPDATE=1`, `make golden-update`): after a change of decoder, the answers of
+/// its back-end set are recorded again, and the diff is reviewed.
+pub fn updating() -> bool {
+    std::env::var_os("LAMELLE_GOLDEN_UPDATE").is_some_and(|v| v == "1")
+}
+
 pub use requests::{
     DZ_SETS, DZ_TILES, DzSet, LevelGeom, RANDOM_READS, RANDOM_SIDE, Read, dz_tiles, reads,
 };

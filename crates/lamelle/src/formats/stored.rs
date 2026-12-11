@@ -27,11 +27,11 @@ use std::{
 };
 
 use lamelle_testkit::golden::{
-    hash,
+    Build, hash,
     table::{Table, pixels},
 };
 
-use super::recorded::{slide_id, stored_build, table, table_path, this_build};
+use super::recorded::{slide_id, stored_build, table, table_path, this_build, update};
 use crate::{
     CodecOptions, J2kChoice, JpegChoice,
     api::{Engine, Slide},
@@ -264,6 +264,8 @@ pub(crate) struct Ledger {
     check: bool,
     /// A ledger's lines of a kind of call.
     lines: BTreeMap<String, String>,
+    /// The answers recorded again ([`lamelle_testkit::golden::updating`]).
+    updates: BTreeMap<String, String>,
 }
 
 impl Ledger {
@@ -275,8 +277,10 @@ impl Ledger {
             Some(l) => (format!("{test}/{l}/{PREFIX}"), true),
             None => (format!("{test}/"), false),
         };
+        let updating = lamelle_testkit::golden::updating();
         let (stored, check) = match table(&stored_build(), format) {
             Some(t) => (Some(t), true),
+            None if updating => (Table::read(&table_path(&stored_build(), format)).ok(), true),
             None => (
                 Table::read(&table_path(&stored_build(), format))
                     .or_else(|_| Table::read(&table_path(&this_build(), format)))
@@ -291,6 +295,7 @@ impl Ledger {
             stored,
             check,
             lines: BTreeMap::new(),
+            updates: BTreeMap::new(),
         }))
     }
 
@@ -327,6 +332,10 @@ impl Ledger {
         let Some(stored) = self.stored(&format!("{}{full}", self.prefix)) else {
             return ("?".into(), None);
         };
+        if lamelle_testkit::golden::updating() {
+            let stored = stored.cloned();
+            return self.update(&full, got, stored);
+        }
         if !self.check {
             // another build: no check, the failure as stored
             let parts: Vec<&str> = stored.map_or_else(Vec::new, |s| s.splitn(5, ' ').collect());
@@ -372,6 +381,43 @@ impl Ledger {
         }
     }
 
+    /// [`Self::note`] recording `got` again ([`lamelle_testkit::golden::updating`]). A failure
+    /// keeps the recorded variant, and takes the variant of the C decoders' recording where the
+    /// call succeeded before (a stream the pure-Rust decoder now refuses as libjpeg-turbo does).
+    fn update(
+        &mut self,
+        full: &str,
+        got: &Answer,
+        stored: Option<String>,
+    ) -> (String, Option<String>) {
+        let key = format!("{}{full}", self.prefix);
+        if stored.as_deref().is_some_and(|s| s.starts_with('~')) {
+            return ("?".into(), None);
+        }
+        let (kind, message) = match got {
+            Answer::Ok(t) => {
+                self.updates.insert(key, t.clone());
+                return (String::new(), None);
+            }
+            Answer::Err { kind, message, .. } => (kind, message),
+        };
+        let c = Build::this("turbojpeg", "openjpeg");
+        let recorded = stored
+            .filter(|s| s.starts_with("error "))
+            .or_else(|| {
+                Table::read(&table_path(&c, self.format))
+                    .ok()
+                    .and_then(|t| t.entries.get(&key).cloned())
+                    .filter(|s| s.starts_with("error "))
+            })
+            .unwrap_or_else(|| panic!("{key}: now an error ({message}), recorded as none"));
+        let parts: Vec<&str> = recorded.splitn(5, ' ').collect();
+        let (v, same) = (parts[1].to_string(), parts[3]);
+        self.updates
+            .insert(key, format!("error {v} kind:{kind} {same} msg:{message}"));
+        (v, Some(message.clone()))
+    }
+
     /// Checks the digests of a ledger of many slides.
     fn finish(&mut self) {
         let mut digests = BTreeMap::new();
@@ -380,6 +426,20 @@ impl Ledger {
                 format!("{}{kind}", self.prefix),
                 format!("{} {}", text.lines().count(), hash(text.as_bytes())),
             );
+        }
+        if lamelle_testkit::golden::updating() {
+            let build = stored_build();
+            if self.many {
+                let prefix = self.prefix.clone();
+                update(&build, self.format, digests, |k| k.starts_with(&prefix));
+            } else {
+                let updates = std::mem::take(&mut self.updates);
+                let keys: Vec<String> = updates.keys().cloned().collect();
+                update(&build, self.format, updates, |k| {
+                    keys.iter().any(|x| x == k)
+                });
+            }
+            return;
         }
         if !self.many {
             return;
