@@ -373,7 +373,7 @@ pub(crate) fn test_name(item: &str) -> String {
 
 /// The build the summaries are recorded and replayed with: the pure-Rust back-ends.
 pub(crate) fn this_build() -> Build {
-    Build::this("zune", "rust")
+    Build::this("rust", "rust")
 }
 
 /// The build of the recorded answers to the tests' calls: the C decoders this build has
@@ -383,7 +383,7 @@ pub(crate) fn stored_build() -> Build {
         if cfg!(feature = "turbojpeg") {
             "turbojpeg"
         } else {
-            "zune"
+            "rust"
         },
         if cfg!(feature = "openjpeg") {
             "openjpeg"
@@ -415,6 +415,39 @@ pub(crate) fn table(build: &Build, format: &str) -> Option<Table> {
         }
         None => Some(t),
     }
+}
+
+/// Records `entries` again in the table of `format` of `build`, in place of those for which
+/// `replaced` holds ([`lamelle_testkit::golden::updating`]; the tests run one at a time then:
+/// every test rewrites its format's file). Entries skipped (`~`) stay.
+pub(crate) fn update(
+    build: &Build,
+    format: &str,
+    entries: impl IntoIterator<Item = (String, String)>,
+    replaced: impl Fn(&str) -> bool,
+) {
+    if !RECORDED_SETS.contains(&build.set_name().as_str()) {
+        return;
+    }
+    let path = table_path(build, format);
+    let t = Table::read(&path).unwrap();
+    let kept: Vec<String> = t
+        .entries
+        .iter()
+        .filter(|(k, v)| replaced(k) && v.starts_with('~'))
+        .map(|(k, _)| k.clone())
+        .collect();
+    let entries: Vec<(String, String)> = entries
+        .into_iter()
+        .filter(|(k, _)| !kept.contains(k))
+        .collect();
+    t.updated(
+        build,
+        |k| replaced(k) && !kept.iter().any(|x| x == k),
+        entries,
+    )
+    .write(&path)
+    .unwrap();
 }
 
 /// The check of `golden_summary!`: this crate's summary of the slide at `path` against the one
@@ -475,6 +508,18 @@ impl Many {
 
 /// `now` against the facts recorded under `prefix` in the table of `format`.
 fn compare(format: &str, prefix: &str, now: BTreeMap<String, String>) {
+    if lamelle_testkit::golden::updating() {
+        update(
+            &this_build(),
+            format,
+            now.into_iter().map(|(k, v)| (format!("{prefix}{k}"), v)),
+            |k| {
+                k.strip_prefix(prefix)
+                    .is_some_and(|fact| !fact.starts_with(super::stored::PREFIX))
+            },
+        );
+        return;
+    }
     let Some(t) = table(&this_build(), format) else {
         return;
     };

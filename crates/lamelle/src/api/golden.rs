@@ -201,7 +201,7 @@ impl DzSource for SlideDz {
 /// The back-end sets this build can check: the pure-Rust one, and the C one when both of its
 /// features are on.
 fn sets() -> Vec<(Build, CodecOptions)> {
-    let mut out = vec![(Build::this("zune", "rust"), CodecOptions::default())];
+    let mut out = vec![(Build::this("rust", "rust"), CodecOptions::default())];
     if cfg!(all(feature = "turbojpeg", feature = "openjpeg")) {
         out.push((
             Build::this("turbojpeg", "openjpeg"),
@@ -299,6 +299,13 @@ fn check_with(place: Place, format: &str, at_least: usize, store: &crate::store:
                     dir: shown.clone(),
                 };
                 let actual = replay(&src, &expected, &build).unwrap();
+                if lamelle_testkit::golden::updating() {
+                    if how == How::Blocking {
+                        lamelle_testkit::golden::write_file(&file, &actual).unwrap();
+                    }
+                    checked += 1;
+                    continue;
+                }
                 // the Deep Zoom entries are compared when the feature builds the module
                 let m: Vec<_> = compare(&expected, &actual)
                     .into_iter()
@@ -1034,7 +1041,7 @@ impl Source for Recorded {
 #[ignore = "the browser harness runs it after the page ran"]
 fn golden_from_a_browser() {
     let results = browser_dir().join("results").join("lamelle").join("golden");
-    let build = Build::this("zune", "rust");
+    let build = Build::this("rust", "rust");
     let mut bad = Vec::new();
     let mut checked = 0;
     for s in synthetic() {
@@ -1368,6 +1375,13 @@ fn real_check_at(name: &str, at: &dyn Fn(&Path) -> Location) {
                 dir: String::new(),
             };
             let actual = replay(&src, &expected, &build).unwrap();
+            if lamelle_testkit::golden::updating() {
+                if how == How::Blocking {
+                    lamelle_testkit::golden::write_file(&file, &actual).unwrap();
+                }
+                checked += 1;
+                continue;
+            }
             let m: Vec<_> = compare(&expected, &actual)
                 .into_iter()
                 .filter(|m| cfg!(feature = "deepzoom") || m.at != "deepzoom")
