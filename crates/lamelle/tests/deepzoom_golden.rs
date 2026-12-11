@@ -49,7 +49,7 @@ fn options(x: Set) -> dz::DeepZoomOptions {
 /// The back-end sets this build checks, with the engine of each.
 fn builds() -> Vec<(Build, Engine)> {
     let mut out = vec![(
-        Build::this("zune", "rust"),
+        Build::this("rust", "rust"),
         Engine::builder().build().unwrap(),
     )];
     if cfg!(all(feature = "turbojpeg", feature = "openjpeg")) {

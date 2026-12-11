@@ -1,4 +1,4 @@
-//! JPEG 2000: codestreams and JP2 files, by OpenJPEG or dicom-toolkit-jpeg2000.
+//! JPEG 2000: codestreams and JP2 files, by OpenJPEG or j2k.
 
 mod codestream;
 mod layout;

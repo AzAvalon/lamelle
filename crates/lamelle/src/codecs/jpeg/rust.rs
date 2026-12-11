@@ -1,0 +1,151 @@
+//! The pure-Rust JPEG back-end, lamelle-jpeg: libjpeg-turbo's pixels, byte for byte, at every
+//! scale and precision, strict about scan data that ends early or is corrupt (libjpeg-turbo's
+//! warnings, which the C back-end makes fatal). One decoder a thread, which keeps its memory from
+//! one tile to the next.
+
+use std::cell::RefCell;
+
+use lamelle_jpeg::{Coding, ColorCoding, DecodeOptions, Decoder, Header, Limits, PixelFormat};
+
+use crate::core::{
+    buf::PoolBuf,
+    error::{CodecName, Error, Result, decode_err},
+};
+
+use super::{
+    super::{
+        check::check_frame,
+        env::{Env, Tile},
+    },
+    decode::box_downscale,
+};
+
+thread_local! {
+    static DECODER: RefCell<Decoder> = RefCell::new(Decoder::new());
+}
+
+fn failed(e: lamelle_jpeg::Error) -> Error {
+    decode_err(CodecName::Jpeg, format!("JPEG: {e}"))
+}
+
+/// The header of `stream`, its frame checked against `declared` and the limits before anything
+/// is allocated for it.
+fn header(
+    env: Env<'_>,
+    d: &Decoder,
+    stream: &[u8],
+    declared: Option<(u32, u32)>,
+) -> Result<Header> {
+    let h = d.read_header(stream).map_err(failed)?;
+    check_frame(
+        CodecName::Jpeg,
+        u64::from(h.width),
+        u64::from(h.height),
+        declared,
+        env.limits,
+    )?;
+    Ok(h)
+}
+
+/// The options of a decode into `format`: the image's own limits (checked by [`header`] already).
+fn options(env: Env<'_>, format: PixelFormat) -> DecodeOptions {
+    DecodeOptions::new(format)
+        .with_limits(Limits::default().with_max_pixels(env.limits.decode_pixels))
+}
+
+/// A stream of 8 bits a sample at most, at 1/`denom` scale (1, 2, 4 or 8) to RGB; sizes round up
+/// like libjpeg's.
+pub(super) fn decode_scaled(
+    env: Env<'_>,
+    stream: &[u8],
+    denom: u32,
+    declared: Option<(u32, u32)>,
+) -> Result<Tile> {
+    DECODER.with_borrow_mut(|d| {
+        let h = header(env, d, stream, declared)?;
+        if h.coding == Coding::Lossless && denom > 1 {
+            // libjpeg does not scale it: decoded whole and box-averaged, as the C back-end's
+            let (w, ht) = (h.width, h.height);
+            let out = decode8(env, d, stream, &options(env, PixelFormat::Rgb), w, ht, 3)?;
+            return Ok(box_downscale(&Tile::new(w, ht, out), denom));
+        }
+        // 8 / denom eighths: 8, 4, 2, 1
+        let eighths = u8::try_from(8 / denom.clamp(1, 8)).unwrap_or(8);
+        let (w, ht) = h.scaled_size(eighths);
+        let opts = options(env, PixelFormat::Rgb).with_scale(eighths);
+        let out = decode8(env, d, stream, &opts, w, ht, 3)?;
+        Ok(Tile::new(w, ht, out))
+    })
+}
+
+/// `w` x `ht` pixels of `channels` bytes decoded into a buffer of the pool.
+fn decode8(
+    env: Env<'_>,
+    d: &mut Decoder,
+    stream: &[u8],
+    opts: &DecodeOptions,
+    w: u32,
+    ht: u32,
+    channels: usize,
+) -> Result<PoolBuf<u8>> {
+    let stride = w as usize * channels;
+    let n = stride * ht as usize;
+    let mut out = env.bufs.empty::<u8>(n);
+    out.resize(n, 0);
+    d.decode_into(stream, opts, &mut out, stride)
+        .map_err(failed)?;
+    Ok(out)
+}
+
+/// A stream of any precision (`super::decode_deep`) to 8-bit RGB: a sample `v` of more than 8
+/// bits becomes `v >> (bits - 8)` (at most 255), `bits` the smaller of `stored` and the stream's
+/// precision. Grey is decoded as grey, then each sample repeated.
+pub(super) fn decode_deep(
+    env: Env<'_>,
+    stream: &[u8],
+    stored: u32,
+    declared: Option<(u32, u32)>,
+) -> Result<Tile> {
+    DECODER.with_borrow_mut(|d| {
+        let h = header(env, d, stream, declared)?;
+        let (w, ht) = (h.width, h.height);
+        let grey = h.color == ColorCoding::Gray;
+        let (fmt, channels) = if grey {
+            (PixelFormat::Gray, 1)
+        } else {
+            (PixelFormat::Rgb, 3)
+        };
+        let opts = options(env, fmt);
+        let n = w as usize * ht as usize;
+        if !h.is_wide() {
+            let px = decode8(env, d, stream, &opts, w, ht, channels)?;
+            if !grey {
+                return Ok(Tile::new(w, ht, px));
+            }
+            let mut out = env.bufs.empty::<u8>(n * 3);
+            out.extend(px.iter().flat_map(|&v| [v; 3]));
+            return Ok(Tile::new(w, ht, out));
+        }
+        // the samples take twice the bytes of the output: the same byte bound as 8-bit streams
+        if (n as u64) > env.limits.decode_pixels / 2 {
+            return Err(decode_err(
+                CodecName::Jpeg,
+                format!("{w}x{ht} pixels of {} bits", h.precision),
+            ));
+        }
+        let stride = w as usize * channels;
+        let mut wide = env.bufs.empty::<u16>(stride * ht as usize);
+        wide.resize(stride * ht as usize, 0);
+        d.decode_into_u16(stream, &opts, &mut wide, stride)
+            .map_err(failed)?;
+        let shift = stored.clamp(8, u32::from(h.precision)) - 8;
+        let reduce = |v: u16| (v >> shift).min(255) as u8;
+        let mut out = env.bufs.empty::<u8>(n * 3);
+        if grey {
+            out.extend(wide.iter().flat_map(|&v| [reduce(v); 3]));
+        } else {
+            out.extend(wide.iter().map(|&v| reduce(v)));
+        }
+        Ok(Tile::new(w, ht, out))
+    })
+}

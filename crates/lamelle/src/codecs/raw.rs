@@ -15,6 +15,7 @@ use crate::core::{
 use super::{
     check::check_size,
     env::{Env, Tile},
+    zstandard,
 };
 
 /// Bits of a DICOM frame's samples, as the DICOM driver passes them.
@@ -156,7 +157,7 @@ pub(crate) fn decode_zstd(
     let bpp = if wide { 6 } else { 3 };
     let n = w as usize * h as usize * bpp;
     let raw = if !czi_header {
-        zstd(data, n)?
+        zstandard::exact(data, n)?
     } else {
         // header: its length (1 or 3), then chunk type 1 and the HiLo flag
         let (hilo, body) = match data {
@@ -165,24 +166,12 @@ pub(crate) fn decode_zstd(
             _ => return Err(decode_err(CodecName::Zstd, "CZI: bad zstd v1 header")),
         };
         if hilo {
-            unpack_hilo(&zstd(body, n)?)?
+            unpack_hilo(&zstandard::exact(body, n)?)?
         } else {
-            zstd(body, n)?
+            zstandard::exact(body, n)?
         }
     };
     Ok(Tile::new(w, h, to_rgb(env.bufs, &raw, wide)))
-}
-
-/// Decompresses exactly `n` bytes.
-fn zstd(data: &[u8], n: usize) -> Result<Vec<u8>> {
-    let out = zstd::bulk::decompress(data, n).map_err(|e| decode_err(CodecName::Zstd, e))?;
-    if out.len() != n {
-        return Err(decode_err(
-            CodecName::Zstd,
-            format!("{} bytes decompressed, {n} expected", out.len()),
-        ));
-    }
-    Ok(out)
 }
 
 /// HiLo packing: the low bytes of the 16-bit values first, then the high bytes.
@@ -331,13 +320,15 @@ mod tests {
         let z = zstd::bulk::compress(&bgr, 3).unwrap();
         let t = decode(&sb(PIXEL_BGR24, COMPRESSION_ZSTD0, 2, 1), &z).unwrap();
         assert_eq!(t.data, [3, 2, 1, 6, 5, 4]);
-        // too much data for the subblock: refused, not grown
-        assert_eq!(
-            decode(&sb(PIXEL_BGR24, COMPRESSION_ZSTD0, 1, 1), &z)
-                .err()
-                .unwrap()
-                .to_string(),
-            "Zstandard decode error: Destination buffer is too small: 6 bytes needed, 3 given"
+        // too much data for the subblock: refused, not grown (each decoder words it its way)
+        let e = decode(&sb(PIXEL_BGR24, COMPRESSION_ZSTD0, 1, 1), &z)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            e.to_lowercase()
+                .starts_with("zstandard decode error: destination buffer is too small"),
+            "{e}"
         );
         let mut v1 = vec![1u8];
         v1.extend_from_slice(&z);

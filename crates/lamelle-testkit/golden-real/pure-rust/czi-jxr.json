@@ -2,7 +2,7 @@
   "slide": "czi-jxr",
   "recorded_at": "initial",
   "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374",
-  "build": {"jpeg": "zune", "j2k": "rust", "target_cpu": "x86-64-v3", "arch": "x86_64"},
+  "build": {"jpeg": "rust", "j2k": "rust", "target_cpu": "x86-64-v3", "arch": "x86_64"},
   "seed": 1,
   "centre": [6000.0, 6000.0],
   "format": "zeiss",
@@ -18,7 +18,7 @@
   "associated": [
     {"name": "label", "size": [640, 515], "rgb": "blake3:678ec2b144e0f5a64de57e46b4638333"},
     {"name": "macro", "size": [1260, 615], "rgb": "blake3:366a35b1af557179a55b47c4e18bd0cd"},
-    {"name": "thumbnail", "size": [256, 58], "rgb": "blake3:88e1685a4873eaaed3f9e3a5b55c2e31"}
+    {"name": "thumbnail", "size": [256, 58], "rgb": "blake3:f625b0224b5385e80d04e443a10d8f56"}
   ],
   "icc": null,
   "data_regions": [

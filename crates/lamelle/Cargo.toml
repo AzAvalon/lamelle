@@ -45,6 +45,9 @@ tracing = ["dep:tracing"]
 turbojpeg = ["dep:turbojpeg"]
 # OpenJPEG (C, built from source): a JPEG 2000 back-end an engine may ask for by name.
 openjpeg = ["dep:openjpeg-sys"]
+# libzstd (C, built from source) decodes Zstandard in place of lamelle-zstd. Both give the same
+# bytes: the feature changes no pixel, only the decoder (the C build of the benchmark).
+libzstd = ["dep:zstd"]
 # `lamelle::fuzzing`: entry points of the fuzz targets, not part of the API.
 fuzzing = []
 # Exposes the core to the test kit and to the tests in `tests/`. Not part of the API, and
@@ -62,8 +65,8 @@ fast_image_resize = { version = "6", optional = true, default-features = false, 
 tracing = { version = "0.1", optional = true, default-features = false, features = ["std"] }
 # one range, or a handful, without a heap allocation on the warm path
 smallvec = { version = "1", default-features = false }
-# JPEG 2000, HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203) and SIMD inverse transforms
-dicom-toolkit-jpeg2000 = { version = "0.5", default-features = false, features = ["std", "simd", "openjph-htj2k"] }
+# JPEG 2000 and HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203), reduced resolutions by wavelet level
+j2k = { version = "0.15", default-features = false }
 # deflate TIFF samples
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # joins, shared futures (the flights of the store) and select; `std` for the shared future
@@ -72,18 +75,21 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 memchr = { version = "2", default-features = false, features = ["std"] }
 # threads: a large tile read alone decodes on several threads
 openjpeg-sys = { version = "1", optional = true, default-features = false, features = ["threads"] }
-# JPEG XR (Zeiss CZI): jxrlib's decoder ported to safe Rust, bit-exact with it
-openreadout-jpegxr = { version = "0.4", default-features = false }
 # MIRAX PNG images
 png = { version = "0.18", default-features = false }
 turbojpeg = { version = "1", optional = true, default-features = false, features = ["cmake", "require-simd"] }
 # LZW TIFF samples
 weezl = { version = "0.2", default-features = false, features = ["alloc"] }
-# std: run-time SIMD selection (AVX2 IDCT and colour conversion)
-zune-core = { version = "0.5", default-features = false, features = ["std"] }
-zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
-# Zstandard TIFF samples (compression 50000) and CZI subblocks
-zstd = { version = "0.14", default-features = false }
+# The decoders of lamelle-codecs (pure Rust; `simd`: vector kernels chosen at run time). Not on
+# crates.io yet: the commit of their repository's develop branch.
+# JPEG: byte-exact with libjpeg-turbo, DCT-scaled decodes, 12-bit and lossless streams
+lamelle-jpeg = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
+# JPEG XR (Zeiss CZI): jxrlib's pixels
+lamelle-jxr = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
+# Zstandard TIFF samples (compression 50000) and CZI subblocks: libzstd's bytes
+lamelle-zstd = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
+# libzstd, with the feature `libzstd`
+zstd = { version = "0.14", optional = true, default-features = false }
 # iSyntax: the XML header, and the base64 tables and images in it
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }
@@ -106,6 +112,8 @@ object_store = { version = "0.14", optional = true, default-features = false }
 tokio = { version = "1", optional = true, default-features = false, features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]
+# Zstandard frames of the tests (libzstd's encoder)
+zstd = { version = "0.14", default-features = false }
 # synthetic slides and the golden corpus
 lamelle-testkit = { path = "../lamelle-testkit" }
 # table-driven unit tests

@@ -85,7 +85,7 @@ fn main() -> lamelle::Result<()> {
         .tile_cache(1 << 30) // 1 GiB of decoded tiles
         .threads(8) // decode threads
         .limits(limits)
-        .codecs(CodecOptions::default().jpeg(JpegChoice::Zune))
+        .codecs(CodecOptions::default().jpeg(JpegChoice::Rust))
         .local(LocalOptions::default().map(true)) // map local files
         .build()?;
 

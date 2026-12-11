@@ -112,7 +112,7 @@ fn data() -> PathBuf {
 fn every_path_reads_as_the_probe_recorded() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference");
     let text = std::fs::read_to_string(dir.join("all_paths.txt")).unwrap();
-    let this = header(&Build::this("zune", "rust"));
+    let this = header(&Build::this("rust", "rust"));
     if !text.starts_with(&this) {
         let recorded = text.lines().next().unwrap_or_default();
         println!("skipped: the probe was recorded by another build ({recorded}), this is {this}");

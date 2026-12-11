@@ -93,7 +93,7 @@ class Engine:
         metadata_cache: Bytes | None = None,
         deepzoom_cache: Bytes | None = None,
         threads: int | None = None,
-        jpeg: Literal["auto", "zune", "turbo"] | None = None,
+        jpeg: Literal["auto", "rust", "turbo"] | None = None,
         j2k: Literal["auto", "rust", "openjpeg"] | None = None,
         mmap: bool | None = None,
         io_threads: int | None = None,

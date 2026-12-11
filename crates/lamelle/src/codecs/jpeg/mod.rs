@@ -1,12 +1,12 @@
 //! JPEG: tiles and frames, abbreviated streams with shared tables, streams of more than 8 bits,
-//! restart segments decoded as one frame; libjpeg-turbo or zune-jpeg.
+//! restart segments decoded as one frame; libjpeg-turbo or lamelle-jpeg.
 
 mod decode;
 mod header;
 mod restart;
+mod rust;
 #[cfg(feature = "turbojpeg")]
 mod turbo;
-mod zune;
 
 #[cfg(all(test, feature = "turbojpeg"))]
 pub(crate) use decode::testing;

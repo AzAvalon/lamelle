@@ -2,7 +2,7 @@
   "slide": "isyntax",
   "recorded_at": "initial",
   "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374",
-  "build": {"jpeg": "zune", "j2k": "rust", "target_cpu": "x86-64-v3", "arch": "x86_64"},
+  "build": {"jpeg": "rust", "j2k": "rust", "target_cpu": "x86-64-v3", "arch": "x86_64"},
   "seed": 1,
   "centre": null,
   "format": "philips",
@@ -20,8 +20,8 @@
   "properties": "blake3:686e711536bfb69ff31cedfa0d7518a5",
   "properties_keys": ["openslide.barcode", "openslide.bounds-height", "openslide.bounds-width", "openslide.bounds-x", "openslide.bounds-y", "openslide.mpp-x", "openslide.mpp-y", "openslide.vendor", "philips.DICOM_ACQUISITION_DATETIME", "philips.DICOM_DERIVATION_DESCRIPTION", "philips.DICOM_DEVICE_SERIAL_NUMBER", "philips.DICOM_MANUFACTURER", "philips.DICOM_MANUFACTURERS_MODEL_NAME", "philips.DICOM_SOFTWARE_VERSIONS", "philips.PIM_DP_UFS_INTERFACE_VERSION"],
   "associated": [
-    {"name": "label", "size": [682, 822], "rgb": "blake3:f9e85e0c868bdff76cef31c39e195594"},
-    {"name": "macro", "size": [1797, 822], "rgb": "blake3:271823a9c5ffb4a74eeab0ce7f64fdf5"}
+    {"name": "label", "size": [682, 822], "rgb": "blake3:ec6db0b1fca614e91d5341a2c24e1409"},
+    {"name": "macro", "size": [1797, 822], "rgb": "blake3:69f49954b56524bb57a286e48816a8bf"}
   ],
   "icc": null,
   "data_regions": [
