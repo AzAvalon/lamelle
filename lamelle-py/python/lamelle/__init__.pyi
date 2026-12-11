@@ -93,8 +93,6 @@ class Engine:
         metadata_cache: Bytes | None = None,
         deepzoom_cache: Bytes | None = None,
         threads: int | None = None,
-        jpeg: Literal["auto", "rust", "turbo"] | None = None,
-        j2k: Literal["auto", "rust", "openjpeg"] | None = None,
         mmap: bool | None = None,
         io_threads: int | None = None,
         max_requests: int | None = None,
@@ -112,10 +110,7 @@ class Engine:
         open_traces_dir: os.PathLike[str] | str | None = None,
         limits: dict[str, Bytes] | None = None,
     ) -> None:
-        """``jpeg`` and ``j2k`` default to the C decoders built into the wheel
-        (``"turbo"``, ``"openjpeg"``): byte for byte with OpenSlide where it copies stored
-        pixels. ``"auto"`` picks the pure-Rust decoders, whose JPEG bytes may differ by a few
-        levels. ``limits``: the library's ``Limits`` fields (``read_bytes``, ``tile_bytes``,
+        """``limits``: the library's ``Limits`` fields (``read_bytes``, ``tile_bytes``,
         ``image_bytes``, ``decode_pixels``, ``planned_tiles``...); the others keep their
         defaults. ``metadata_cache``: the parsed tile tables and headers of the slides kept
         for their next reads and opens. ``deepzoom_cache``:
