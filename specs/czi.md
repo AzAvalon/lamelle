@@ -176,15 +176,13 @@ None read (the metadata may describe one; no sample has it).
   subblock.
 - **Object stores**: one range per subblock, often megabytes (15 MB uncompressed camera fields):
   the VSI fetch profile (exact ranges, default readahead) rather than block reads.
-- **JPEG XR decoder**: openreadout-jpegxr 0.4 (BSD-2-Clause, as jxrlib), a port of jxrlib's
-  decoder to safe Rust (`forbid(unsafe_code)`, no dependencies), which keeps jxrlib's arithmetic.
-  Its headers are read first (`probe`): size, channel count and sample type must be the
-  subblock's, and the decode is given exactly the output size as its allocation limit. Rejected:
-  `jpegxr` (jxrlib in C, built with `cc`, but its bindings need bindgen and libclang at build
-  time, and jxrlib's C is not fuzz-safe; last release 2024), `jpegxr-pure-rs` (a machine
-  translation of jxrlib, hundreds of `unsafe` blocks, the buffer overruns openreadout-jpegxr was written
-  to replace). A 2056 x 2464 field decodes
-  in 107 ms (jxrlib through imagecodecs: 85-101 ms).
+- **JPEG XR decoder**: lamelle-jxr (MIT/Apache-2.0, from the jxr 0.5.3 crates), jxrlib's pixels
+  at full size; `unsafe` only in its SIMD kernels. Its headers are read first (`read_header`):
+  size, channel count and sample type must be the subblock's, and the decode's pixel limit is the
+  subblock's size. One decoder a thread keeps its working memory between tiles. Rejected: `jpegxr`
+  (jxrlib in C through bindgen; its `ImageDecode::copy` fails on CZI tiles, as it never sets
+  jxrlib's region of interest), `jpegxr-pure-rs` (a machine translation of jxrlib, hundreds of
+  `unsafe` blocks).
 - **Robustness**: subblock sizes are checked against the decode limit at open; zstd output is
   capped at the subblock's pixel bytes; JPEG XR as above; a damaged file is an error, never a
   panic (synthetic and sample-head mutation tests, and the JPEG XR slide preview damaged
