@@ -93,6 +93,13 @@ another image of the OME-TIFF, level 0 of Huron where lamelle reads a reduced le
 scan224@0.5), and Trestle levels of other sizes; it returns samples that are not 8-bit on the
 zstd CZI and cannot decode the uncompressed Huron tiles.
 
+## lamelle's decoders
+
+lamelle runs with the C decoders OpenSlide has too (libjpeg-turbo, OpenJPEG; and libzstd), the
+feature `c-codecs`, on by default. Built with `--no-default-features`, the benchmark runs lamelle's
+pure-Rust decoders (lamelle-jpeg, j2k, lamelle-jxr, lamelle-zstd) instead. Two such builds compare
+the decoders in one `matrix`: `--libs lamelle,lamelle --sides rust=lamelle-bench-rust,c=lamelle-bench`.
+
 ## Pixel parity
 
 ```sh
