@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    codecs::{CodecOptions, CodecSet},
+    codecs::CodecSet,
     core::{
         Core, CoreParts,
         cache::CacheStats,
@@ -77,7 +77,6 @@ pub struct EngineBuilder {
     deepzoom_cache: u64,
     threads: usize,
     limits: Limits,
-    codecs: CodecOptions,
     local: LocalOptions,
     store: StoreOptions,
     /// A binding's spawner; the engine's own lanes when `None`.
@@ -106,7 +105,6 @@ impl Default for EngineBuilder {
             // one per core
             threads: 0,
             limits: Limits::default(),
-            codecs: CodecOptions::default(),
             local: LocalOptions::default(),
             store: StoreOptions::default(),
             spawner: None,
@@ -124,7 +122,6 @@ impl std::fmt::Debug for EngineBuilder {
             .field("deepzoom_cache", &self.deepzoom_cache)
             .field("threads", &self.threads)
             .field("limits", &self.limits)
-            .field("codecs", &self.codecs)
             .field("local", &self.local)
             .field("store", &self.store)
             .field("spawner", &self.spawner.is_some())
@@ -169,13 +166,6 @@ impl EngineBuilder {
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> EngineBuilder {
         self.limits = limits;
-        self
-    }
-
-    /// The decoders' back-ends. `Auto` is the pure-Rust back-end on every build.
-    #[must_use]
-    pub fn codecs(mut self, codecs: CodecOptions) -> EngineBuilder {
-        self.codecs = codecs;
         self
     }
 
@@ -246,7 +236,7 @@ impl EngineBuilder {
                 metadata_cache: self.metadata_cache,
                 derived_cache: self.deepzoom_cache,
                 threads,
-                decoders: Arc::new(CodecSet::new(self.codecs)?),
+                decoders: Arc::new(CodecSet::new()),
                 spawner,
                 tuning: self.tuning,
             },

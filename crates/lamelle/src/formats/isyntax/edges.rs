@@ -12,7 +12,7 @@ use lamelle_testkit::slides::TempDir;
 use rstest::rstest;
 
 use super::{
-    tests::{Fetched, golden_codecs},
+    tests::Fetched,
     testutil::{X, enc, seektable, short_table, tiny},
 };
 use crate::{
@@ -160,11 +160,7 @@ fn write(name: &str, bytes: &[u8]) -> (PathBuf, TempDir) {
 /// `bytes` opened by an engine of its own (each test wants its reads cold).
 fn open(bytes: &[u8]) -> crate::core::error::Result<Slide> {
     let blob: Arc<dyn Blob> = Arc::new(MemBlob::new(bytes.to_vec()));
-    let engine = Engine::builder()
-        .threads(2)
-        .codecs(golden_codecs())
-        .build()
-        .unwrap();
+    let engine = Engine::builder().threads(2).build().unwrap();
     engine.open(Location::Blob(blob))
 }
 
@@ -771,11 +767,7 @@ fn a_header_past_256_mib(#[case] len: u64, #[case] what: &str) {
     // the rest zeros: no 0x04 byte
     f.set_len(len).unwrap();
     drop(f);
-    let engine = Engine::builder()
-        .threads(2)
-        .codecs(golden_codecs())
-        .build()
-        .unwrap();
+    let engine = Engine::builder().threads(2).build().unwrap();
     let e = engine
         .open(&path)
         .err()

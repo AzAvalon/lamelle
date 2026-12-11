@@ -1,4 +1,4 @@
-//! The verify reference (`bench/reference/verify-turbojpeg-openjpeg.json`): the
+//! The verify reference (`bench/reference/verify.json`): the
 //! stored reads of each slide of `slides.toml` and scenario, at their stored regions,
 //! read again by lamelle through `lamelle-bench verify --against` and compared by hash.
 //! Needs the slides (`LAMELLE_TEST_DATA`), the release build of the bench being the faster to
@@ -15,7 +15,7 @@ const SCENARIOS: [&str; 3] = ["viewer", "random", "scan"];
 fn lamelle_reads_the_verify_reference() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = root.join("slides.toml");
-    let reference = root.join("reference/verify-turbojpeg-openjpeg.json");
+    let reference = root.join("reference/verify.json");
     let text = std::fs::read_to_string(&manifest).unwrap();
     let slides: Vec<&str> = text
         .lines()

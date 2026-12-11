@@ -1,6 +1,6 @@
-//! The pure-Rust JPEG back-end, lamelle-jpeg: libjpeg-turbo's pixels, byte for byte, at every
-//! scale and precision, strict about scan data that ends early or is corrupt (libjpeg-turbo's
-//! warnings, which the C back-end makes fatal). One decoder a thread, which keeps its memory from
+//! The JPEG decoder, lamelle-jpeg (pure Rust): libjpeg-turbo's pixels, byte for byte, at every
+//! scale and precision, strict about scan data that ends early or is corrupt (where
+//! libjpeg-turbo only warns). One decoder a thread, which keeps its memory from
 //! one tile to the next.
 
 use std::cell::RefCell;

@@ -1,9 +1,7 @@
-//! Zstandard frames into a buffer of known size: lamelle-zstd (pure Rust), or libzstd with the
-//! feature `libzstd`. Both give the same bytes.
+//! Zstandard frames into a buffer of known size, by lamelle-zstd (pure Rust; libzstd's bytes).
 
 use crate::core::error::{CodecName, Result, decode_err};
 
-#[cfg(not(feature = "libzstd"))]
 thread_local! {
     /// One decoder a thread: it keeps its tables from one frame to the next.
     static DECODER: std::cell::RefCell<lamelle_zstd::Decoder> =
@@ -12,9 +10,6 @@ thread_local! {
 
 /// Exactly `n` bytes: more or fewer is an error.
 pub(crate) fn exact(data: &[u8], n: usize) -> Result<Vec<u8>> {
-    #[cfg(feature = "libzstd")]
-    let out = zstd::bulk::decompress(data, n).map_err(|e| decode_err(CodecName::Zstd, e))?;
-    #[cfg(not(feature = "libzstd"))]
     let out = DECODER
         .with_borrow_mut(|d| {
             d.set_options(lamelle_zstd::DecodeOptions::new());
@@ -43,22 +38,6 @@ fn window_log(cap: usize) -> u32 {
 /// longer than the tile is decoded up to the tile's bytes, its window at most twice the tile
 /// ([`window_log`]).
 pub(crate) fn prefix(data: &[u8], cap: usize) -> Result<Vec<u8>> {
-    #[cfg(feature = "libzstd")]
-    {
-        use std::io::Read;
-        if let Ok(out) = zstd::bulk::decompress(data, cap) {
-            return Ok(out);
-        }
-        let mut out = Vec::with_capacity(cap);
-        zstd::stream::read::Decoder::new(data)
-            .and_then(|mut d| {
-                d.window_log_max(window_log(cap))?;
-                d.take(cap as u64).read_to_end(&mut out)
-            })
-            .map_err(|e| decode_err(CodecName::Zstd, e))?;
-        Ok(out)
-    }
-    #[cfg(not(feature = "libzstd"))]
     DECODER.with_borrow_mut(|d| {
         let mut out = vec![0u8; cap];
         d.set_options(lamelle_zstd::DecodeOptions::new());

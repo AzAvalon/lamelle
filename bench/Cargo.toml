@@ -11,19 +11,14 @@ description = "Benchmark (lamelle-bench) and pixel-parity tests of lamelle again
 bench = false
 
 [features]
-# lamelle with the C decoders OpenSlide has too (libjpeg-turbo, OpenJPEG; libzstd): the default.
-# Without it, lamelle's pure-Rust decoders (lamelle-jpeg, j2k, lamelle-zstd): the A/B of the two
-# builds of lamelle (`--sides rust=...,c=...`).
-c-codecs = ["lamelle/libzstd"]
-default = ["c-codecs"]
 # fastslide as a reference backend (`--lib fastslide`) over its C API, `libfastslide_c.so` of
 # the fastslide-capi package: linked from FASTSLIDE_PREFIX/lib/fastslide (build.rs; default
 # prefix /usr), run with that directory on LD_LIBRARY_PATH
 fastslide = []
 
 [dependencies]
-# the library, with the C decoders OpenSlide has too
-lamelle = { path = "../crates/lamelle", default-features = false, features = ["turbojpeg", "openjpeg", "s3"] }
+# the library, with S3
+lamelle = { path = "../crates/lamelle", default-features = false, features = ["s3"] }
 # image: read_image_rgb (RGB over the background colour, as the other backends return)
 openslide-rs = { version = "3", default-features = false, features = ["openslide4", "image"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }

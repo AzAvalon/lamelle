@@ -73,14 +73,9 @@ impl Slide {
     }
 }
 
-/// An engine whose decoders are the recorded ones in this build.
+/// An engine of two decode threads.
 fn engine() -> Engine {
-    let codecs = crate::CodecOptions::default();
-    #[cfg(feature = "turbojpeg")]
-    let codecs = codecs.jpeg(crate::JpegChoice::Turbo);
-    #[cfg(feature = "openjpeg")]
-    let codecs = codecs.j2k(crate::J2kChoice::OpenJpeg);
-    Engine::builder().threads(2).codecs(codecs).build().unwrap()
+    Engine::builder().threads(2).build().unwrap()
 }
 
 // --- edge cases ---

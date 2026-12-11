@@ -483,8 +483,7 @@ fn tiff_properties_of_level_0() {
 }
 
 /// OpenSlide test data Leica-1.scn (`fmt/scn0.scn`): levels, properties, regions and the macro
-/// as recorded; windows of each level over the main images (pixels compared on a build
-/// without libjpeg-turbo, whose recorded default is zune-jpeg too).
+/// as recorded; windows of each level over the main images.
 #[test]
 #[ignore = "real slides: LAMELLE_TEST_DATA"]
 fn scn0_reads_as_recorded() {
@@ -526,9 +525,7 @@ fn scn0_reads_as_recorded() {
             ] {
                 let got = s.read(Region::level(i, x, y, 500, 300)).unwrap();
                 let want = gold.read_region(i, x, y, 500, 300).unwrap();
-                if !cfg!(feature = "turbojpeg") {
-                    assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
-                }
+                assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
             }
         }
     }
@@ -536,8 +533,6 @@ fn scn0_reads_as_recorded() {
         let m = s.read_associated(n).unwrap();
         let om = gold.read_associated_image(n).unwrap();
         assert_eq!((m.width(), m.height()), (om.width, om.height));
-        if !cfg!(feature = "turbojpeg") {
-            assert_eq!(m.as_bytes(), &om.data[..]);
-        }
+        assert_eq!(m.as_bytes(), &om.data[..]);
     }
 }

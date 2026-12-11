@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use crate::deepzoom::{DeepZoom, DeepZoomOptions, LevelSelection};
 use crate::{
     api::{Engine, Image, Location, Slide},
-    codecs::{CodecOptions, J2kChoice, JpegChoice},
     core::{error::Error, geom::Region, pixel::PixelFormat, task::block_on},
 };
 use lamelle_testkit::{
@@ -198,21 +197,6 @@ impl DzSource for SlideDz {
     }
 }
 
-/// The back-end sets this build can check: the pure-Rust one, and the C one when both of its
-/// features are on.
-fn sets() -> Vec<(Build, CodecOptions)> {
-    let mut out = vec![(Build::this("rust", "rust"), CodecOptions::default())];
-    if cfg!(all(feature = "turbojpeg", feature = "openjpeg")) {
-        out.push((
-            Build::this("turbojpeg", "openjpeg"),
-            CodecOptions::default()
-                .jpeg(JpegChoice::Turbo)
-                .j2k(J2kChoice::OpenJpeg),
-        ));
-    }
-    out
-}
-
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir()
         .join(format!("lamelle-golden-{}", std::process::id()))
@@ -244,7 +228,7 @@ enum Place {
 }
 
 /// Every slide of the corpus of `format` (the golden format name), read from `place` both
-/// ways with each back-end set of this build; at least `at_least` reads.
+/// ways; at least `at_least` reads.
 fn check(place: Place, format: &str, at_least: usize) {
     check_with(
         place,
@@ -258,70 +242,63 @@ fn check(place: Place, format: &str, at_least: usize) {
 fn check_with(place: Place, format: &str, at_least: usize, store: &crate::store::StoreOptions) {
     let mut checked = 0;
     let mut bad = Vec::new();
-    for (build, codecs) in sets() {
-        let engine = Engine::builder()
-            .codecs(codecs)
-            .store(store.clone())
-            .build()
-            .unwrap();
-        for s in synthetic() {
-            let file = corpus()
-                .join(build.set_name())
-                .join(format!("{}.json", s.name));
-            let expected = read_file(&file).unwrap();
-            if expected.get("format").and_then(|f| f.as_str()) != Some(format) {
-                continue;
+    let build = Build::this();
+    let engine = Engine::builder().store(store.clone()).build().unwrap();
+    for s in synthetic() {
+        let file = corpus().join("pure-rust").join(format!("{}.json", s.name));
+        let expected = read_file(&file).unwrap();
+        if expected.get("format").and_then(|f| f.as_str()) != Some(format) {
+            continue;
+        }
+        let (loc, shown) = match place {
+            Place::Local => {
+                let dir = scratch(s.name);
+                let path = s.write_to(&dir).unwrap();
+                (Location::Path(path), dir.display().to_string())
             }
-            let (loc, shown) = match place {
-                Place::Local => {
-                    let dir = scratch(s.name);
-                    let path = s.write_to(&dir).unwrap();
-                    (Location::Path(path), dir.display().to_string())
-                }
-                Place::Store => (store::put(&engine, &s), String::from("mem://golden")),
-                Place::S3 => (s3::put(&s), String::from("s3://golden")),
+            Place::Store => (store::put(&engine, &s), String::from("mem://golden")),
+            Place::S3 => (s3::put(&s), String::from("s3://golden")),
+        };
+        for how in [How::Blocking, How::Async] {
+            let opened = match how {
+                How::Blocking => engine.open(loc.clone()),
+                How::Async => block_on(engine.open_async(loc.clone())),
             };
-            for how in [How::Blocking, How::Async] {
-                let opened = match how {
-                    How::Blocking => engine.open(loc.clone()),
-                    How::Async => block_on(engine.open_async(loc.clone())),
-                };
-                let slide = match opened {
-                    Ok(s) => s,
-                    Err(e) => {
-                        bad.push(format!("{} {how:?}: open: {e}", s.name));
-                        continue;
-                    }
-                };
-                let src = New {
-                    slide,
-                    how,
-                    dir: shown.clone(),
-                };
-                let actual = replay(&src, &expected, &build).unwrap();
-                if lamelle_testkit::golden::updating() {
-                    if how == How::Blocking {
-                        lamelle_testkit::golden::write_file(&file, &actual).unwrap();
-                    }
-                    checked += 1;
+            let slide = match opened {
+                Ok(s) => s,
+                Err(e) => {
+                    bad.push(format!("{} {how:?}: open: {e}", s.name));
                     continue;
                 }
-                // the Deep Zoom entries are compared when the feature builds the module
-                let m: Vec<_> = compare(&expected, &actual)
-                    .into_iter()
-                    .filter(|m| cfg!(feature = "deepzoom") || m.at != "deepzoom")
-                    .collect();
-                if !m.is_empty() {
-                    let first: Vec<String> = m.iter().take(3).map(ToString::to_string).collect();
-                    bad.push(format!(
-                        "{} {place:?} {how:?} {}: {} mismatches, first {first:#?}",
-                        s.name,
-                        build.set_name(),
-                        m.len()
-                    ));
+            };
+            let src = New {
+                slide,
+                how,
+                dir: shown.clone(),
+            };
+            let actual = replay(&src, &expected, &build).unwrap();
+            if lamelle_testkit::golden::updating() {
+                if how == How::Blocking {
+                    lamelle_testkit::golden::write_file(&file, &actual).unwrap();
                 }
                 checked += 1;
+                continue;
             }
+            // the Deep Zoom entries are compared when the feature builds the module
+            let m: Vec<_> = compare(&expected, &actual)
+                .into_iter()
+                .filter(|m| cfg!(feature = "deepzoom") || m.at != "deepzoom")
+                .collect();
+            if !m.is_empty() {
+                let first: Vec<String> = m.iter().take(3).map(ToString::to_string).collect();
+                bad.push(format!(
+                    "{} {place:?} {how:?} {}: {} mismatches, first {first:#?}",
+                    s.name,
+                    "pure-rust",
+                    m.len()
+                ));
+            }
+            checked += 1;
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -1041,7 +1018,7 @@ impl Source for Recorded {
 #[ignore = "the browser harness runs it after the page ran"]
 fn golden_from_a_browser() {
     let results = browser_dir().join("results").join("lamelle").join("golden");
-    let build = Build::this("rust", "rust");
+    let build = Build::this();
     let mut bad = Vec::new();
     let mut checked = 0;
     for s in synthetic() {
@@ -1331,8 +1308,8 @@ fn real_slides_dir() -> PathBuf {
         .expect("no real slides: LAMELLE_TEST_DATA (or tests/data) with `make pull-slides`")
 }
 
-/// The slide `name` of `bench/slides.toml` read through the facade, blocking and async, with
-/// each back-end set of this build, against its real-slide golden file: levels, properties,
+/// The slide `name` of `bench/slides.toml` read through the facade, blocking and async, against
+/// its real-slide golden file: levels, properties,
 /// associated images, ICC profile, data regions, every recorded read in RGB and RGBA, and the
 /// Deep Zoom entries when the feature `deepzoom` is on.
 fn real_check(name: &str) {
@@ -1351,51 +1328,48 @@ fn real_check_at(name: &str, at: &dyn Fn(&Path) -> Location) {
     assert!(path.exists(), "{} is missing", path.display());
     let mut bad = Vec::new();
     let mut checked = 0;
-    for (build, codecs) in sets() {
-        let file = golden_real()
-            .join(build.set_name())
-            .join(format!("{name}.json"));
-        let expected = read_file(&file).unwrap();
-        let engine = Engine::builder().codecs(codecs).build().unwrap();
-        for how in [How::Blocking, How::Async] {
-            let opened = match how {
-                How::Blocking => engine.open(at(&path)),
-                How::Async => block_on(engine.open_async(at(&path))),
-            };
-            let slide = match opened {
-                Ok(s) => s,
-                Err(e) => {
-                    bad.push(format!("{name} {how:?}: open: {e}"));
-                    continue;
-                }
-            };
-            let src = New {
-                slide,
-                how,
-                dir: String::new(),
-            };
-            let actual = replay(&src, &expected, &build).unwrap();
-            if lamelle_testkit::golden::updating() {
-                if how == How::Blocking {
-                    lamelle_testkit::golden::write_file(&file, &actual).unwrap();
-                }
-                checked += 1;
+    let build = Build::this();
+    let file = golden_real().join("pure-rust").join(format!("{name}.json"));
+    let expected = read_file(&file).unwrap();
+    let engine = Engine::builder().build().unwrap();
+    for how in [How::Blocking, How::Async] {
+        let opened = match how {
+            How::Blocking => engine.open(at(&path)),
+            How::Async => block_on(engine.open_async(at(&path))),
+        };
+        let slide = match opened {
+            Ok(s) => s,
+            Err(e) => {
+                bad.push(format!("{name} {how:?}: open: {e}"));
                 continue;
             }
-            let m: Vec<_> = compare(&expected, &actual)
-                .into_iter()
-                .filter(|m| cfg!(feature = "deepzoom") || m.at != "deepzoom")
-                .collect();
-            if !m.is_empty() {
-                let first: Vec<String> = m.iter().take(5).map(ToString::to_string).collect();
-                bad.push(format!(
-                    "{name} {how:?} {}: {} mismatches, first {first:#?}",
-                    build.set_name(),
-                    m.len()
-                ));
+        };
+        let src = New {
+            slide,
+            how,
+            dir: String::new(),
+        };
+        let actual = replay(&src, &expected, &build).unwrap();
+        if lamelle_testkit::golden::updating() {
+            if how == How::Blocking {
+                lamelle_testkit::golden::write_file(&file, &actual).unwrap();
             }
             checked += 1;
+            continue;
         }
+        let m: Vec<_> = compare(&expected, &actual)
+            .into_iter()
+            .filter(|m| cfg!(feature = "deepzoom") || m.at != "deepzoom")
+            .collect();
+        if !m.is_empty() {
+            let first: Vec<String> = m.iter().take(5).map(ToString::to_string).collect();
+            bad.push(format!(
+                "{name} {how:?} {}: {} mismatches, first {first:#?}",
+                "pure-rust",
+                m.len()
+            ));
+        }
+        checked += 1;
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     assert!(checked >= 2, "{checked}");
@@ -1438,22 +1412,20 @@ fn real_slide_golden(#[case] name: &str) {
     real_check(name);
 }
 
-/// Every slide of `bench/slides.toml` has a golden file of each back-end set (whether or not
-/// this build checks it),
-/// and a case of [`real_slide_golden`] (counted from its source).
+/// Every slide of `bench/slides.toml` has a golden file and a case of [`real_slide_golden`]
+/// (counted from its source).
 #[test]
 fn every_manifest_slide_has_a_golden_file() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/slides.toml");
     let entries = lamelle_testkit::manifest::read(&manifest).unwrap();
     let src = include_str!("golden.rs");
     for e in &entries {
-        // every back-end set, also those this build does not check
-        for set in ["pure-rust", "turbojpeg-openjpeg"] {
-            let f = golden_real().join(set).join(format!("{}.json", e.name));
-            let v = read_file(&f).unwrap();
-            assert_eq!(v.get("slide").and_then(|s| s.as_str()), Some(&*e.name));
-            assert!(v.get("open_error").is_none(), "{}", f.display());
-        }
+        let f = golden_real()
+            .join("pure-rust")
+            .join(format!("{}.json", e.name));
+        let v = read_file(&f).unwrap();
+        assert_eq!(v.get("slide").and_then(|s| s.as_str()), Some(&*e.name));
+        assert!(v.get("open_error").is_none(), "{}", f.display());
         assert!(
             src.contains(&format!("(\"{}\")]", e.name)),
             "{}: no case of real_slide_golden",

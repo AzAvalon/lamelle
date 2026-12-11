@@ -237,14 +237,11 @@ fn philips_xml_label_image() {
         (l.width(), l.height(), l.as_bytes().len()),
         (24, 16, 24 * 16 * 3)
     );
-    // the same image decodes to the recorded pixels (the JPEG back-end: zune-jpeg, or
-    // libjpeg-turbo when this build has it)
+    // the same image decodes to the recorded pixels
     golden_summary!("philips_tiff", dir.0.join("philips.tiff"));
     let gold = golden!("philips_tiff", dir.0.join("philips.tiff")).unwrap();
     let want = gold.read_associated_image("label").unwrap();
-    if !cfg!(feature = "turbojpeg") {
-        assert_eq!(l.as_bytes(), &want.data[..]);
-    }
+    assert_eq!(l.as_bytes(), &want.data[..]);
     // the label read twice: the XML read again each time
     assert_eq!(s.read_associated("label").unwrap().as_bytes(), l.as_bytes());
 

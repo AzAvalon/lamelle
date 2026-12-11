@@ -20,7 +20,7 @@ use crate::{
 ///
 /// `--against FILE`: `--lib`'s reads of the regions stored in FILE for the same key, against
 /// their hashes: every read identical, or the run fails. FILE holds stored reads
-/// (`bench/reference/verify-*.json`), with their regions.
+/// (`bench/reference/verify.json`), with their regions.
 pub fn cmd_verify(a: &Args) {
     let library =
         Library::from_name(a.get("lib").unwrap_or("lamelle")).unwrap_or_else(|| fail("--lib"));
@@ -142,10 +142,9 @@ pub fn cmd_verify(a: &Args) {
 /// Largest reference file read, in bytes.
 const MAX_REFERENCE_BYTES: u64 = 64 << 20;
 
-/// The build of a verify reference: the bench's decoders (libjpeg-turbo, OpenJPEG), its CPU
-/// level and architecture.
+/// The build of a verify reference: lamelle's decoders, its CPU level and architecture.
 fn this_build() -> Value {
-    let b = Build::this("turbojpeg", "openjpeg");
+    let b = Build::this();
     json!({"jpeg": b.jpeg, "j2k": b.j2k, "target_cpu": b.target_cpu, "arch": b.arch})
 }
 

@@ -667,8 +667,7 @@ fn damaged_bif_fails_cleanly() {
 
 /// OpenSlide test data OS-2.bif (`fmt/bif0.bif`, iScan, RIGHT joints) and
 /// Ventana-1.bif (`fmt/bif-dp200.bif`, DP 200, LEFT joints): levels, properties, regions and
-/// the associated images as recorded; windows across seams of each level (pixels compared on a
-/// build without libjpeg-turbo, whose recorded default is zune-jpeg too).
+/// the associated images as recorded; windows across seams of each level.
 #[rstest]
 #[case::iscan("fmt/bif0.bif", &[(115055, 76369), (57528, 38185), (28764, 19093)], (70000, 40000))]
 #[case::dp200(
@@ -723,21 +722,17 @@ fn samples_read_as_recorded(
         ] {
             let got = s.read(Region::level(i, x, y, w, h)).unwrap();
             let want = gold.read_region(i, x, y, w, h).unwrap();
-            if !cfg!(feature = "turbojpeg") {
-                assert!(
-                    got.as_bytes() == &want.data[..],
-                    "{rel} level {i} at {x},{y}"
-                );
-            }
+            assert!(
+                got.as_bytes() == &want.data[..],
+                "{rel} level {i} at {x},{y}"
+            );
         }
     }
     for n in gold.associated_images() {
         let m = s.read_associated(n).unwrap();
         let om = gold.read_associated_image(n).unwrap();
         assert_eq!((m.width(), m.height()), (om.width, om.height));
-        if !cfg!(feature = "turbojpeg") {
-            assert!(m.as_bytes() == &om.data[..], "{n}");
-        }
+        assert!(m.as_bytes() == &om.data[..], "{n}");
     }
 }
 

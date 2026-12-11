@@ -1,14 +1,11 @@
-//! JPEG 2000 frames and tiles (raw codestreams or JP2). Two decoders: OpenJPEG (C, feature
-//! `openjpeg`) and j2k (pure Rust); the codec set picks one. The checks of the main header run
-//! before either allocates.
+//! JPEG 2000 frames and tiles (raw codestreams or JP2), decoded by j2k (pure Rust). The checks
+//! of the main header run before it allocates.
 
 use crate::core::{
     error::{CodecName, Result, decode_err},
     limits::Limits,
 };
 
-#[cfg(feature = "openjpeg")]
-use super::openjpeg;
 use super::{
     super::{
         check::check_frame,
@@ -33,7 +30,7 @@ pub(crate) fn decode(
     backend(env, data, ycbcr, 0, declared)
 }
 
-/// The back-end of `env` at 1/2^`reduce` of the resolution (`reduce` wavelet levels skipped).
+/// j2k at 1/2^`reduce` of the resolution (`reduce` wavelet levels skipped).
 fn backend(
     env: Env<'_>,
     data: &[u8],
@@ -41,10 +38,6 @@ fn backend(
     reduce: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
-    #[cfg(feature = "openjpeg")]
-    if env.openjpeg {
-        return openjpeg::decode(env, data, ycbcr, reduce, declared);
-    }
     rust::decode(env, data, ycbcr, reduce, declared)
 }
 
@@ -307,16 +300,9 @@ fn tiles(data: &[u8]) -> Option<u64> {
     Some(across.saturating_mul(down))
 }
 
-/// Image width x height from the SIZ marker.
-#[cfg(feature = "openjpeg")]
-pub(super) fn pixels(data: &[u8]) -> Option<u64> {
-    size(data).map(|(w, h)| w.saturating_mul(h))
-}
-
 /// OpenSlide's YCbCr conversion (same tables as its JPEG 2000 path).
-#[cfg(any(feature = "openjpeg", test))]
-#[inline]
-pub(super) fn ycbcr_to_rgb([y, cb, cr]: [i32; 3]) -> [i32; 3] {
+#[cfg(test)]
+fn ycbcr_to_rgb([y, cb, cr]: [i32; 3]) -> [i32; 3] {
     let (cb, cr) = (f64::from(cb - 128), f64::from(cr - 128));
     let g = ((65536.0 * (0.5 - 0.34414 * cb)).round() as i64
         + (65536.0 * (-0.71414 * cr)).round() as i64)
@@ -338,11 +324,10 @@ mod tests {
         core::error::Error,
     };
 
-    /// The decoders with the codec tests' arguments, on the C back-end that is built (the
-    /// default when it is), buffers and limits of their own.
+    /// The decoders with the codec tests' arguments, buffers and limits of their own.
     fn decode(data: &[u8], ycbcr: bool, declared: Option<(u32, u32)>) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode(t.native(), data, ycbcr, declared).map(TestTile::from)
+        super::decode(t.env(), data, ycbcr, declared).map(TestTile::from)
     }
 
     fn decode_reduced(
@@ -352,7 +337,7 @@ mod tests {
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode_reduced(t.native(), data, ycbcr, shift, declared).map(TestTile::from)
+        super::decode_reduced(t.env(), data, ycbcr, shift, declared).map(TestTile::from)
     }
 
     fn check(data: &[u8], declared: Option<(u32, u32)>) -> Result<()> {
@@ -371,37 +356,6 @@ mod tests {
             let t = TestEnv::new();
             rust::decode(t.env(), data, ycbcr, 0, declared).map(TestTile::from)
         }
-    }
-
-    #[cfg(feature = "openjpeg")]
-    mod openjpeg {
-        use super::{
-            super::super::openjpeg::{self as opj, Comp},
-            *,
-        };
-
-        pub(super) fn decode(
-            data: &[u8],
-            ycbcr: bool,
-            reduce: u32,
-            declared: Option<(u32, u32)>,
-        ) -> Result<TestTile> {
-            let t = TestEnv::new();
-            opj::decode(t.native(), data, ycbcr, reduce, declared).map(TestTile::from)
-        }
-
-        pub(super) fn fast_interleave(w: u32, h: u32, c: &[Comp], ycbcr: bool) -> Option<TestTile> {
-            let t = TestEnv::new();
-            opj::fast_interleave(t.native(), w, h, c, ycbcr).map(TestTile::from)
-        }
-    }
-
-    #[cfg(feature = "openjpeg")]
-    use super::super::openjpeg::Comp;
-
-    #[cfg(feature = "openjpeg")]
-    fn interleave(w: u32, h: u32, c: &[Comp], ycbcr: bool) -> TestTile {
-        super::super::openjpeg::interleave(w, h, c, ycbcr).into()
     }
 
     /// Three components each within the pixel cap, whose planes would take 1.6 GB of decoder
@@ -478,13 +432,6 @@ mod tests {
             ),
             ("pure", Box::new(|d| pure::decode(cs, false, d))),
             ("pure reduced", Box::new(|d| pure_reduced(cs, d))),
-            #[cfg(feature = "openjpeg")]
-            ("openjpeg", Box::new(|d| openjpeg::decode(cs, false, 0, d))),
-            #[cfg(feature = "openjpeg")]
-            (
-                "openjpeg reduced",
-                Box::new(|d| openjpeg::decode(cs, false, 1, d)),
-            ),
         ];
         for (name, f) in &decoders {
             for (dw, dh) in [(31, 24), (32, 23), (24, 16)] {
@@ -593,7 +540,6 @@ mod tests {
     }
 
     /// The wavelet levels a reduced decode may skip: COD's, or a COC's when fewer.
-    #[cfg(feature = "openjpeg")]
     #[test]
     fn decompositions_of_the_main_header() {
         let header = |markers: &[&[u8]]| {
@@ -628,63 +574,6 @@ mod tests {
                         .map(|v| v.clamp(0, 255) as u8);
                     assert_eq!(t.rgb(y, cb, cr), want, "{y} {cb} {cr}");
                 }
-            }
-        }
-    }
-
-    #[cfg(feature = "openjpeg")]
-    #[test]
-    fn pixels_from_the_siz_marker() {
-        // SOC, SIZ: Lsiz, Rsiz, Xsiz 600, Ysiz 400, XOsiz 88, YOsiz 0, ...
-        let mut cs = vec![0xff, 0x4f, 0xff, 0x51, 0, 47, 0, 0];
-        for v in [600u32, 400, 88, 0] {
-            cs.extend_from_slice(&v.to_be_bytes());
-        }
-        assert_eq!(pixels(&cs), Some(512 * 400));
-        assert_eq!(pixels(&cs[..20]), None);
-        cs[3] = 0x52;
-        assert_eq!(pixels(&cs), None);
-    }
-
-    /// The row loops against the per-pixel conversion: subsampled chroma, odd widths, values
-    /// out of range.
-    #[cfg(feature = "openjpeg")]
-    #[test]
-    fn fast_interleave_matches_interleave() {
-        let ramp = |n: usize, k: i32| {
-            (0..n as i32)
-                .map(|i| (i * k) % 300 - 20)
-                .collect::<Vec<_>>()
-        };
-        for (w, h, dx, dy) in [
-            (5u32, 3u32, 2u32, 1u32),
-            (6, 4, 2, 2),
-            (7, 2, 1, 1),
-            (1, 1, 2, 2),
-            // whole chunks of 16 pixels, and a rest
-            (64, 3, 2, 1),
-            (37, 2, 2, 2),
-            (33, 2, 1, 1),
-        ] {
-            let (cw, ch) = (w.div_ceil(dx), h.div_ceil(dy));
-            let (y, cb, cr) = (
-                ramp((w * h) as usize, 37),
-                ramp((cw * ch) as usize, 53),
-                ramp((cw * ch) as usize, 71),
-            );
-            let comp = |data, w, h, dx, dy| Comp { data, w, h, dx, dy };
-            let comps = [
-                comp(&y[..], w, h, 1, 1),
-                comp(&cb[..], cw, ch, dx, dy),
-                comp(&cr[..], cw, ch, dx, dy),
-            ];
-            for ycbcr in [false, true] {
-                let fast = openjpeg::fast_interleave(w, h, &comps, ycbcr).unwrap();
-                assert_eq!(
-                    fast.data,
-                    interleave(w, h, &comps, ycbcr).data,
-                    "{w}x{h} {dx} {dy}"
-                );
             }
         }
     }
@@ -858,7 +747,6 @@ mod tests {
     }
 
     /// Past 256 components, Ccoc takes two bytes: the COC's levels are read after them.
-    #[cfg(feature = "openjpeg")]
     #[rstest::rstest]
     #[case::one_byte_ccoc(3, &[0xff, 0x53, 0, 9, 1, 0, 2, 4, 4, 0, 1], Some(2))]
     #[case::at_256(256, &[0xff, 0x53, 0, 9, 1, 0, 2, 4, 4, 0, 1], Some(2))]

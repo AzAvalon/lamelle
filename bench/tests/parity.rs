@@ -5,10 +5,8 @@
 //! where its joints put it, OpenSlide on their mean advance (its issue #132), so level sizes and
 //! tile positions differ by design (`crates/lamelle/src/formats/bif/tests.rs` checks the seams instead).
 //!
-//! Two builds are checked, each named in a failure's message: lamelle asking for libjpeg-turbo
-//! and OpenJPEG; and lamelle as an application gets it, the pure-Rust decoders of its default
-//! build. lamelle-jpeg gives libjpeg-turbo's bytes, so both builds are held to the same
-//! expectations (OpenSlide reads none of the JPEG 2000 slides j2k decodes one level apart).
+//! lamelle-jpeg gives libjpeg-turbo's bytes, OpenSlide's JPEG decoder; OpenSlide reads none of
+//! the JPEG 2000 slides j2k decodes one level apart from OpenJPEG.
 //!
 //! Needs the slides of `slides.toml` (`LAMELLE_TEST_DATA`) and the OpenSlide C library; a slide that is
 //! absent is skipped (and reported). `PARITY_REPORT=1` prints the statistics of every region.
@@ -16,54 +14,6 @@
 use std::sync::OnceLock;
 
 use lamelle_bench::{Backend, Library, Region, backend::lamelle_slide::LamelleSlide, open, slides};
-
-/// What is compared with OpenSlide.
-#[derive(Clone, Copy, Debug)]
-enum Build {
-    /// lamelle asking for libjpeg-turbo and OpenJPEG.
-    LamelleC,
-    /// lamelle with the pure-Rust decoders of its default build.
-    LamelleDefault,
-}
-
-impl Build {
-    fn name(self) -> &'static str {
-        match self {
-            Build::LamelleC => "lamelle (C decoders)",
-            Build::LamelleDefault => "lamelle (default build)",
-        }
-    }
-
-    fn open(self, slide: &lamelle_bench::Slide) -> Option<Box<dyn Backend>> {
-        match self {
-            // the bench's engine of lamelle: this test never sets it up, so it has the
-            // default decoders
-            Build::LamelleDefault => open(Library::Lamelle, slide),
-            Build::LamelleC => {
-                static ENGINE: OnceLock<lamelle::Engine> = OnceLock::new();
-                let engine = ENGINE.get_or_init(|| {
-                    let codecs = lamelle::CodecOptions::default()
-                        .jpeg(lamelle::JpegChoice::Turbo)
-                        .j2k(lamelle::J2kChoice::OpenJpeg);
-                    lamelle::Engine::builder()
-                        .codecs(codecs)
-                        .build()
-                        .expect("lamelle engine")
-                });
-                let path = slide.local()?;
-                match engine.open(path.as_path()) {
-                    Ok(s) => Some(Box::new(LamelleSlide(s))),
-                    Err(e) => panic!("lamelle (C decoders) {}: {e}", slide.path),
-                }
-            }
-        }
-    }
-
-    /// What this build must satisfy where the C decoders must satisfy `e`: the same.
-    fn expect(self, e: Expect) -> Expect {
-        e
-    }
-}
 
 /// What a level must satisfy.
 #[derive(Clone, Copy, Debug)]
@@ -154,31 +104,29 @@ fn check_regions(
     let Some(slide) = slides().into_iter().find(|s| s.format == format) else {
         panic!("{format}: not in slides.toml")
     };
-    for build in [Build::LamelleC, Build::LamelleDefault] {
-        check_build(build, &slide, format, extra, &expect);
-    }
+    check_slide(&slide, format, extra, &expect);
 }
 
-/// [`check_regions`] for one build.
-fn check_build(
-    build: Build,
+/// [`check_regions`] on `slide`.
+fn check_slide(
     slide: &lamelle_bench::Slide,
     format: &str,
     extra: &[(u32, i64, i64, u32, u32)],
     expect: &impl Fn(usize, f64, &Region) -> Expect,
 ) {
-    // an absent slide is skipped; a slide present that a build of lamelle cannot open fails
+    // an absent slide is skipped; a slide present that lamelle cannot open fails
     if slide.local().is_none() {
         eprintln!("skip {format}: {} not found", slide.path);
         return;
     }
-    let Some(ours) = build.open(slide) else {
-        panic!("{} {format}: {} does not open", build.name(), slide.path);
+    // the bench's engine of lamelle: this test never sets it up, so it has the defaults
+    let Some(ours) = open(Library::Lamelle, slide) else {
+        panic!("lamelle {format}: {} does not open", slide.path);
     };
     let Some(theirs) = open(Library::OpenSlide, slide) else {
         panic!("OpenSlide {format}: {} does not open", slide.path);
     };
-    let lib = build.name();
+    let lib = "lamelle";
     let (lw, lo) = (ours.levels(), theirs.levels());
     assert_eq!(lw.len(), lo.len(), "{lib} {format}: level count");
     for (i, (a, b)) in lw.iter().zip(&lo).enumerate() {
@@ -213,7 +161,7 @@ fn check_build(
                 }),
         );
         for r in todo {
-            let e = build.expect(expect(level, ds, &r));
+            let e = expect(level, ds, &r);
             let d = diff(&ours.read_rgb(&r), &theirs.read_rgb(&r));
             if report {
                 println!(
@@ -295,8 +243,7 @@ fn trestle() {
             if ds.fract() == 0.0 {
                 Expect::Exact
             } else {
-                // a region of trestle-cmu3's level 3: 68 % of its bytes equal with the C
-                // decoders, 61 % (mean 0.49) with the default build's
+                // a region of trestle-cmu3's level 3: 61 % of its bytes equal (mean 0.49)
                 Expect::Close {
                     mean: 0.6,
                     same: 0.6,
@@ -392,11 +339,7 @@ fn hamamatsu_vms() {
             centre: slide.centre,
             openslide: true,
         };
-        for build in [Build::LamelleC, Build::LamelleDefault] {
-            check_build(build, &without, "vms (no .opt)", &[], &|_, _, _| {
-                Expect::Exact
-            });
-        }
+        check_slide(&without, "vms (no .opt)", &[], &|_, _, _| Expect::Exact);
     }
     let _ = std::fs::remove_dir_all(&dir);
 

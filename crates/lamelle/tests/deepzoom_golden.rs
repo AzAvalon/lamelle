@@ -1,7 +1,7 @@
 //! Deep Zoom tiles and thumbnails against the recorded answers: the 17 option sets of
-//! `lamelle_testkit::deepzoom17`, stored in `golden/deepzoom17/<set>/` (synthetic corpus and
-//! rebuilt Aperio slides) and `golden-real/deepzoom17/<set>/` (real slides, ignored:
-//! `LAMELLE_TEST_DATA`) of the test kit. Each table holds `DeepZoom::new`'s outcome, the grid,
+//! `lamelle_testkit::deepzoom17`, stored in `golden/deepzoom17/pure-rust/` (synthetic corpus and
+//! rebuilt Aperio slides) and `golden-real/deepzoom17/pure-rust/` (real slides, ignored:
+//! `LAMELLE_TEST_DATA`) of the test kit. `LAMELLE_GOLDEN_UPDATE=1` records them again. Each table holds `DeepZoom::new`'s outcome, the grid,
 //! the tiles picked at recording (their coordinates are the keys) and three thumbnails.
 
 use std::{
@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lamelle::{CodecOptions, Engine, J2kChoice, JpegChoice, deepzoom as dz};
+use lamelle::{Engine, deepzoom as dz};
 use lamelle_testkit::{
     corpus::synthetic,
     deepzoom17::{REAL, Set, THUMBNAILS, rebuilt_aperio, set, sets},
@@ -44,24 +44,6 @@ fn options(x: Set) -> dz::DeepZoomOptions {
         o = o.with_pixel_format(lamelle::PixelFormat::Rgba8);
     }
     o
-}
-
-/// The back-end sets this build checks, with the engine of each.
-fn builds() -> Vec<(Build, Engine)> {
-    let mut out = vec![(
-        Build::this("rust", "rust"),
-        Engine::builder().build().unwrap(),
-    )];
-    if cfg!(all(feature = "turbojpeg", feature = "openjpeg")) {
-        let codecs = CodecOptions::default()
-            .jpeg(JpegChoice::Turbo)
-            .j2k(J2kChoice::OpenJpeg);
-        out.push((
-            Build::this("turbojpeg", "openjpeg"),
-            Engine::builder().codecs(codecs).build().unwrap(),
-        ));
-    }
-    out
 }
 
 fn kit() -> PathBuf {
@@ -119,24 +101,25 @@ fn replay(engine: &Engine, path: &Path, expected: &Table) -> BTreeMap<String, St
     got
 }
 
-/// Checks the slide at `path` against its table `file` under `golden/deepzoom17/<set>/` (or
-/// `golden-real`), for every back-end set of this build.
+/// Checks the slide at `path` against its table `file` under `golden/deepzoom17/pure-rust/` (or
+/// `golden-real`); records it again when updating ([`lamelle_testkit::golden::updating`]).
 fn check(dir: &str, file: &str, path: &Path) {
-    for (build, engine) in builds() {
-        let p = kit()
-            .join(dir)
-            .join("deepzoom17")
-            .join(build.set_name())
-            .join(file);
-        let t = Table::read(&p).unwrap();
-        if let Some(why) = t.other_build(&build) {
-            println!("{} skipped: {why}", p.display());
-            continue;
-        }
-        assert!(!t.entries.is_empty(), "{}", p.display());
+    let build = Build::this();
+    let p = kit().join(dir).join("deepzoom17/pure-rust").join(file);
+    let t = Table::read(&p).unwrap();
+    let engine = Engine::builder().build().unwrap();
+    if lamelle_testkit::golden::updating() {
         let got = replay(&engine, path, &t);
-        t.assert_matches(&got, &format!("{} {}", file, build.set_name()));
+        t.updated(&build, |_| true, got).write(&p).unwrap();
+        return;
     }
+    if let Some(why) = t.other_build(&build) {
+        println!("{} skipped: {why}", p.display());
+        return;
+    }
+    assert!(!t.entries.is_empty(), "{}", p.display());
+    let got = replay(&engine, path, &t);
+    t.assert_matches(&got, file);
 }
 
 /// The synthetic slides the recorder skipped, as the live differential does: one of the two
@@ -148,7 +131,7 @@ const NOT_RECORDED: &[&str] = &[
     "tiff-planar",
 ];
 
-/// Every synthetic slide the differential compared, every set: each has its table, and only
+/// Every synthetic slide the differential compared: each has its table, and only
 /// the slides of [`NOT_RECORDED`] have none.
 #[test]
 fn synthetic_slides_match_the_recording() {
@@ -157,16 +140,13 @@ fn synthetic_slides_match_the_recording() {
     for s in synthetic() {
         let file = format!("{}.json", s.name);
         let recorded = !NOT_RECORDED.contains(&s.name);
-        // every back-end set, also those this build does not check
-        for set in ["pure-rust", "turbojpeg-openjpeg"] {
-            let f = kit().join("golden/deepzoom17").join(set).join(&file);
-            assert_eq!(
-                f.is_file(),
-                recorded,
-                "{}: a table where none was recorded, or none where one was",
-                f.display()
-            );
-        }
+        let f = kit().join("golden/deepzoom17/pure-rust").join(&file);
+        assert_eq!(
+            f.is_file(),
+            recorded,
+            "{}: a table where none was recorded, or none where one was",
+            f.display()
+        );
         if !recorded {
             continue;
         }
@@ -239,19 +219,15 @@ fn slide_path(rel: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{rel} not found under LAMELLE_TEST_DATA or tests/data"))
 }
 
-/// Every real slide of the differential has its table of each back-end set (the slides need
-/// not be here).
+/// Every real slide of the differential has its table (the slides need not be here).
 #[test]
-fn every_real_slide_has_its_tables() {
+fn every_real_slide_has_its_table() {
     for (name, _) in REAL {
-        for set in ["pure-rust", "turbojpeg-openjpeg"] {
-            let p = kit()
-                .join("golden-real/deepzoom17")
-                .join(set)
-                .join(format!("{name}.json"));
-            let t = Table::read(&p).unwrap();
-            assert!(!t.entries.is_empty(), "{}", p.display());
-        }
+        let p = kit()
+            .join("golden-real/deepzoom17/pure-rust")
+            .join(format!("{name}.json"));
+        let t = Table::read(&p).unwrap();
+        assert!(!t.entries.is_empty(), "{}", p.display());
     }
 }
 

@@ -1,4 +1,4 @@
-//! The codec set: the back-end of each codec, picked once, and the decode of every chunk.
+//! The codec set: the decoder of each codec and the decode of every chunk.
 
 use std::borrow::Cow;
 
@@ -46,94 +46,24 @@ pub(crate) const HEAVY_PIXELS_SLOW: u64 = 16 * 1024;
 /// of them; one job each ran 1.4 to 1.8 times faster than one thread.
 pub(crate) const HEAVY_PIXELS_NGR: u64 = 8 * 1024;
 
-/// The JPEG back-end an engine asks for. Both give the same pixels.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum JpegChoice {
-    /// lamelle-jpeg, on every build.
-    #[default]
-    Auto,
-    /// lamelle-jpeg (pure Rust).
-    Rust,
-    /// libjpeg-turbo: needs the feature `turbojpeg`.
-    Turbo,
-}
-
-/// The JPEG 2000 back-end an engine asks for.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum J2kChoice {
-    /// j2k, on every build.
-    #[default]
-    Auto,
-    /// j2k (pure Rust).
-    Rust,
-    /// OpenJPEG: needs the feature `openjpeg`.
-    OpenJpeg,
-}
-
-/// The back-ends of a codec set. `Auto` is the pure-Rust back-end on every build: a C back-end
-/// decodes only when asked for by name, so a Cargo feature enabled anywhere in a dependency
-/// graph never changes pixels.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct CodecOptions {
-    pub jpeg: JpegChoice,
-    pub j2k: J2kChoice,
-}
-
-impl CodecOptions {
-    #[must_use]
-    pub fn jpeg(mut self, jpeg: JpegChoice) -> CodecOptions {
-        self.jpeg = jpeg;
-        self
-    }
-
-    #[must_use]
-    pub fn j2k(mut self, j2k: J2kChoice) -> CodecOptions {
-        self.j2k = j2k;
-        self
-    }
-}
-
-/// Decodes chunks: the back-end of each codec, picked once, and the YCbCr tables every decode
-/// shares. The core holds it as `Arc<dyn Decoders>`.
+/// Decodes chunks: one decoder a codec, and the YCbCr tables every decode shares. The core
+/// holds it as `Arc<dyn Decoders>`.
 pub(crate) struct CodecSet {
-    turbo: bool,
-    openjpeg: bool,
     tables: Box<Tables>,
 }
 
 impl CodecSet {
-    /// The set of `opts`; [`Error::FeatureDisabled`] for a C back-end this build lacks.
-    pub(crate) fn new(opts: CodecOptions) -> Result<CodecSet> {
-        let turbo = match opts.jpeg {
-            JpegChoice::Auto | JpegChoice::Rust => false,
-            JpegChoice::Turbo if cfg!(feature = "turbojpeg") => true,
-            JpegChoice::Turbo => return Err(Error::FeatureDisabled("turbojpeg")),
-        };
-        let openjpeg = match opts.j2k {
-            J2kChoice::Auto | J2kChoice::Rust => false,
-            J2kChoice::OpenJpeg if cfg!(feature = "openjpeg") => true,
-            J2kChoice::OpenJpeg => return Err(Error::FeatureDisabled("openjpeg")),
-        };
-        Ok(CodecSet {
-            turbo,
-            openjpeg,
+    pub(crate) fn new() -> CodecSet {
+        CodecSet {
             tables: Box::new(Tables::new()),
-        })
+        }
     }
 
     fn env<'a>(&'a self, cx: &DecodeCx<'a>) -> Env<'a> {
         Env {
-            turbo: self.turbo,
-            openjpeg: self.openjpeg,
             tables: &self.tables,
             bufs: cx.bufs,
             limits: cx.limits,
-            // the executor does not tell yet whether a read is alone (DecodeCx has no field
-            // for it): OpenJPEG decodes on the calling thread only
-            cores: 1,
         }
     }
 
@@ -610,7 +540,7 @@ mod tests {
     }
 
     fn decode(codec: &Codec, parts: &[Bytes], req: &DecodeReq) -> Result<Chunk> {
-        let set = CodecSet::new(CodecOptions::default()).unwrap();
+        let set = CodecSet::new();
         let (bufs, limits) = (BufPool::new(0), Limits::DEFAULT);
         set.decode(
             codec,
@@ -630,28 +560,6 @@ mod tests {
 
     /// `Auto` is the pure-Rust back-end on every build; a C back-end is used only when asked
     /// for, and refused by a build without it.
-    #[test]
-    fn options_pick_the_back_ends() {
-        let set = CodecSet::new(CodecOptions::default()).unwrap();
-        assert!(!set.turbo && !set.openjpeg);
-        let turbo = CodecSet::new(CodecOptions {
-            jpeg: JpegChoice::Turbo,
-            ..CodecOptions::default()
-        });
-        assert_eq!(turbo.is_ok(), cfg!(feature = "turbojpeg"));
-        if let Err(e) = turbo {
-            assert!(matches!(e, Error::FeatureDisabled("turbojpeg")), "{e}");
-        }
-        let openjpeg = CodecSet::new(CodecOptions {
-            j2k: J2kChoice::OpenJpeg,
-            ..CodecOptions::default()
-        });
-        assert_eq!(openjpeg.is_ok(), cfg!(feature = "openjpeg"));
-        if let Err(e) = openjpeg {
-            assert!(matches!(e, Error::FeatureDisabled("openjpeg")), "{e}");
-        }
-    }
-
     /// The tolerance of each format: exactly the expected frame (DICOM, MIRAX), a frame up
     /// to the nominal tile decoding to at least the expected size (TIFF), any non-empty frame
     /// up to the expected one (VSI). A frame past the bound is refused before decoding.
@@ -690,7 +598,7 @@ mod tests {
     /// error. Past 1/8 nothing reduces.
     #[test]
     fn only_jpeg_and_jpeg_2000_reduce() {
-        let set = CodecSet::new(CodecOptions::default()).unwrap();
+        let set = CodecSet::new();
         let raw = Codec::Raw(RawLayout::Bgr { wide: false });
         let j2k = Codec::J2k {
             color: J2kColor::Rgb,
@@ -782,7 +690,7 @@ mod tests {
             panic!("RGB8 chunk");
         };
         assert_eq!(got[..], want[..]);
-        let set = CodecSet::new(CodecOptions::default()).unwrap();
+        let set = CodecSet::new();
         assert_eq!(
             set.probe(&items, std::slice::from_ref(&wrapped))
                 .unwrap()
@@ -870,7 +778,7 @@ mod tests {
         };
         let want: Vec<u8> = one.chunks(3).flat_map(|p| [p[0]; 3]).collect();
         assert_eq!(three[..], want[..]);
-        let set = CodecSet::new(CodecOptions::default()).unwrap();
+        let set = CodecSet::new();
         let info = set.probe(&planes, &[j.clone(), j.clone(), j]).unwrap();
         assert_eq!((info.size.w, info.size.h), (64, 64));
         assert_eq!(set.name(&planes), CodecName::Jpeg);
@@ -894,7 +802,7 @@ mod tests {
     /// have none.
     #[test]
     fn probes_read_headers() {
-        let set = CodecSet::new(CodecOptions::default()).unwrap();
+        let set = CodecSet::new();
         let info = set.probe(&jpeg(FrameRule::Exact), &[jpeg444()]).unwrap();
         assert_eq!(
             (info.size.w, info.size.h, info.layout),
@@ -924,7 +832,7 @@ mod tests {
     /// Names for errors and metrics: the TIFF sample codecs by their compression.
     #[test]
     fn names() {
-        let set = CodecSet::new(CodecOptions::default()).unwrap();
+        let set = CodecSet::new();
         let samples = |compression| {
             Codec::Samples(Arc::new(SampleSpec {
                 compression,
@@ -1097,61 +1005,5 @@ mod tests {
         }
         let e = block(4).err().unwrap();
         assert_eq!(e.kind(), ErrorKind::BadInput, "{e}");
-    }
-
-    /// Restart segments of one image decode as the blocks they make: the segments of a block
-    /// joined behind the header, decoded as one frame, equal to the same pixels of the whole
-    /// image (4:4:4, so no chroma is shared across a segment edge).
-    #[cfg(feature = "turbojpeg")]
-    #[test]
-    fn restart_blocks_decode_as_the_whole_image() {
-        use crate::codecs::jpeg::{markers, parse_header};
-        use crate::core::source::RestartJpeg;
-
-        use super::super::jpeg::testing::restart_stream;
-        let (w, h) = (64u32, 32u32);
-        // one restart interval an MCU row: segments of 64 x 8
-        let j = restart_stream(w as usize, h as usize);
-        let hd = parse_header(&j).unwrap().unwrap();
-        let header = Bytes::copy_from_slice(&j[..hd.len]);
-        let ends: Vec<usize> = markers(&j[hd.len..], false)
-            .map(|i| hd.len + i + 1)
-            .collect();
-        assert_eq!(ends.len(), 4);
-        let rj = Arc::new(RestartJpeg {
-            header,
-            sof: hd.sof,
-            segment: Size { w, h: 8 },
-            ends_marked: true,
-            shift: 0,
-        });
-        let whole = decode(
-            &jpeg(FrameRule::Exact),
-            &[Bytes::from(j.clone())],
-            &req(w, h, 0),
-        )
-        .unwrap();
-        let Chunk::U8 { data: whole, .. } = whole else {
-            panic!()
-        };
-        // rows 1 and 2 of segments, as two parts and as one
-        let segs = [j[ends[0]..ends[1]].to_vec(), j[ends[1]..ends[2]].to_vec()];
-        let one: Vec<u8> = segs.concat();
-        for parts in [
-            vec![Bytes::from(segs[0].clone()), Bytes::from(segs[1].clone())],
-            vec![Bytes::from(one)],
-        ] {
-            let c = decode(&Codec::RestartJpeg(rj.clone()), &parts, &req(w, 16, 0)).unwrap();
-            let Chunk::U8 { data, .. } = c else { panic!() };
-            let row = w as usize * 3;
-            assert_eq!(data[..], whole[8 * row..24 * row]);
-        }
-        // a block that does not hold the segments it should
-        let e = decode(
-            &Codec::RestartJpeg(rj),
-            &[Bytes::from(segs[0].clone())],
-            &req(w, 16, 0),
-        );
-        assert!(e.is_err());
     }
 }

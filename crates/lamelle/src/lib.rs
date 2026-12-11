@@ -32,7 +32,6 @@ pub use crate::{
         AssociatedInfo, Engine, EngineBuilder, Image, ImageInfo, Level, Location, OpenOptions,
         ReadRequest, Slide, Stats, TileGrid,
     },
-    codecs::{CodecOptions, J2kChoice, JpegChoice},
     core::{
         cache::CacheStats,
         error::{

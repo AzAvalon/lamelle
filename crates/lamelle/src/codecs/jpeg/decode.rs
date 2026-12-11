@@ -1,6 +1,5 @@
 //! JPEG tiles: abbreviated streams (TIFF JPEGTables), streams coded in RGB, decode into the tile
-//! buffer that the cache keeps. The back-end is the codec set's: libjpeg-turbo when it asked
-//! for it, lamelle-jpeg otherwise. Both give the same pixels.
+//! buffer that the cache keeps. lamelle-jpeg decodes them.
 
 use std::cell::RefCell;
 
@@ -10,8 +9,6 @@ use crate::core::{
     source::JpegColor as Coding,
 };
 
-#[cfg(feature = "turbojpeg")]
-use super::turbo;
 use super::{
     super::env::{Env, Tile},
     header::parse_header,
@@ -132,10 +129,6 @@ fn decode_deep_stream(
     if matches!(marker, 0xc0..=0xc2) && precision == 8 {
         return decode_stream(env, s, declared);
     }
-    #[cfg(feature = "turbojpeg")]
-    if env.turbo {
-        return turbo::decode_deep(env, s, stored, declared);
-    }
     rust::decode_deep(env, s, stored, declared)
 }
 
@@ -156,10 +149,6 @@ pub(crate) fn decode_scaled(
     denom: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
-    #[cfg(feature = "turbojpeg")]
-    if env.turbo {
-        return turbo::decode_scaled(env, stream, denom, declared);
-    }
     rust::decode_scaled(env, stream, denom, declared)
 }
 
@@ -290,17 +279,11 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "turbojpeg"))]
+/// Decodes of real streams: the JPEG tiles of the test kit (`data/codec/`) and its macro image.
+#[cfg(test)]
 mod decode_tests {
     use super::{super::header::parse_header, *};
     use crate::codecs::env::{TestEnv, TestTile};
-
-    /// The decoders with the codec tests' arguments, on the C back-ends that are built (the
-    /// default when they are), buffers and limits of their own.
-    fn native(f: impl FnOnce(Env<'_>) -> Result<Tile>) -> Result<TestTile> {
-        let t = TestEnv::new();
-        f(t.native()).map(TestTile::from)
-    }
 
     fn decode(
         data: &[u8],
@@ -308,7 +291,8 @@ mod decode_tests {
         coding: Coding,
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
-        native(|e| super::decode(e, data, tables, coding, declared))
+        let t = TestEnv::new();
+        super::decode(t.env(), data, tables, coding, declared).map(TestTile::from)
     }
 
     fn decode_reduced(
@@ -318,7 +302,8 @@ mod decode_tests {
         shift: u32,
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
-        native(|e| super::decode_reduced(e, data, tables, coding, shift, declared))
+        let t = TestEnv::new();
+        super::decode_reduced(t.env(), data, tables, coding, shift, declared).map(TestTile::from)
     }
 
     fn decode_deep(
@@ -327,29 +312,17 @@ mod decode_tests {
         stored: u32,
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
-        native(|e| super::decode_deep(e, data, coding, stored, declared))
+        let t = TestEnv::new();
+        super::decode_deep(t.env(), data, coding, stored, declared).map(TestTile::from)
     }
 
     fn decode_stream(stream: &[u8], declared: Option<(u32, u32)>) -> Result<TestTile> {
-        native(|e| super::decode_stream(e, stream, declared))
+        decode_scaled(stream, 1, declared)
     }
 
     fn decode_scaled(stream: &[u8], denom: u32, declared: Option<(u32, u32)>) -> Result<TestTile> {
-        native(|e| super::decode_scaled(e, stream, denom, declared))
-    }
-
-    /// The pure-Rust back-end (lamelle-jpeg) at 1/`denom`.
-    fn decode_scaled_rust(
-        stream: &[u8],
-        denom: u32,
-        declared: Option<(u32, u32)>,
-    ) -> Result<TestTile> {
         let t = TestEnv::new();
         super::decode_scaled(t.env(), stream, denom, declared).map(TestTile::from)
-    }
-
-    fn decode_stream_rust(stream: &[u8], declared: Option<(u32, u32)>) -> Result<TestTile> {
-        decode_scaled_rust(stream, 1, declared)
     }
 
     fn box_downscale(t: &TestTile, d: u32) -> TestTile {
@@ -357,31 +330,44 @@ mod decode_tests {
         super::box_downscale(&t, d).into()
     }
 
-    /// A smooth RGB gradient, JPEG-encoded by libjpeg-turbo.
-    fn jpeg(w: usize, h: usize) -> (Vec<u8>, Vec<u8>) {
-        let px: Vec<u8> = (0..w * h)
-            .flat_map(|i| [(i % w * 255 / w) as u8, (i / w * 255 / h) as u8, 128])
+    /// The first record of a test kit tile file: a 4-byte little-endian length, then the tile.
+    fn first_tile(records: &[u8]) -> Vec<u8> {
+        let len = u32::from_le_bytes(records[..4].try_into().unwrap()) as usize;
+        records[4..4 + len].to_vec()
+    }
+
+    /// The first 64 x 64 tile of the test kit's JPEG tiles of 4:4:4 (quality 90), and the
+    /// pixels it was coded from: (x * 255 / 160, y * 255 / 100, a checkerboard of 8 x 8
+    /// squares, 64 or 192).
+    fn jpeg444() -> (Vec<u8>, Vec<u8>) {
+        let px: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| {
+                let (x, y) = (i % 64, i / 64);
+                [
+                    (x * 255 / 160) as u8,
+                    (y * 255 / 100) as u8,
+                    (64 + 128 * ((x / 8 + y / 8) % 2)) as u8,
+                ]
+            })
             .collect();
-        let img = turbojpeg::Image {
-            pixels: &px[..],
-            width: w,
-            pitch: w * 3,
-            height: h,
-            format: turbojpeg::PixelFormat::RGB,
-        };
-        (
-            turbojpeg::compress(img, 95, turbojpeg::Subsamp::None)
-                .unwrap()
-                .to_vec(),
-            px,
-        )
+        let j = first_tile(include_bytes!(
+            "../../../../lamelle-testkit/data/codec/jpeg444.bin"
+        ));
+        (j, px)
+    }
+
+    /// The same tiles in YCbCr 4:2:0.
+    fn jpeg420() -> Vec<u8> {
+        first_tile(include_bytes!(
+            "../../../../lamelle-testkit/data/codec/jpeg420.bin"
+        ))
     }
 
     /// A stream declaring 60000 x 60000 pixels in its frame header is refused before anything
-    /// is allocated for it, by both decoders.
+    /// is allocated for it.
     #[test]
     fn huge_frames_are_refused_before_decoding() {
-        let (mut j, _) = jpeg(64, 48);
+        let (mut j, _) = jpeg444();
         let sof = (0..j.len() - 1)
             .find(|&i| j[i] == 0xff && j[i + 1] == 0xc0)
             .unwrap();
@@ -389,24 +375,21 @@ mod decode_tests {
         j[sof + 5..sof + 9].copy_from_slice(&[0xea, 0x60, 0xea, 0x60]);
         let e = decode_stream(&j, None).err().unwrap().to_string();
         assert!(e.contains("60000x60000"), "{e}");
-        let e = decode_stream_rust(&j, None).err().unwrap().to_string();
-        assert!(e.contains("60000x60000"), "{e}");
     }
 
     /// A frame larger, on either side, than the size its container declares is refused before
-    /// decoding by both decoders, at any scale and through every entry point, the error naming
-    /// both sizes; the declared size or no declared size decodes as before.
+    /// decoding, at any scale and through every entry point, the error naming both sizes; the
+    /// declared size or no declared size decodes as before.
     #[test]
     fn frames_larger_than_declared_are_refused() {
-        let (j, _) = jpeg(64, 48);
-        let want = "corrupt file: JPEG frame 64x48 larger than the";
-        for declared in [(63, 48), (64, 47), (24, 16)] {
+        let (j, _) = jpeg444();
+        let want = "corrupt file: JPEG frame 64x64 larger than the";
+        for declared in [(63, 64), (64, 63), (24, 16)] {
             let (dw, dh) = declared;
             let both = format!("{want} {dw}x{dh} declared");
             let d = Some(declared);
             let errs = [
                 decode_stream(&j, d).err(),
-                decode_stream_rust(&j, d).err(),
                 decode(&j, None, Coding::YCbCr, d).err(),
                 decode_reduced(&j, None, Coding::Auto, 2, d).err(),
                 decode_scaled(&j, 8, d).err(),
@@ -419,24 +402,20 @@ mod decode_tests {
             }
         }
         let full = decode_stream(&j, None).unwrap();
-        for declared in [(64, 48), (65, 48), (512, 512)] {
+        for declared in [(64, 64), (65, 64), (512, 512)] {
             let d = Some(declared);
             assert_eq!(decode_stream(&j, d).unwrap().data, full.data);
-            assert_eq!(
-                decode_stream_rust(&j, d).unwrap().data,
-                decode_stream_rust(&j, None).unwrap().data
-            );
             assert_eq!(decode(&j, None, Coding::Auto, d).unwrap().data, full.data);
             let t = decode_reduced(&j, None, Coding::Auto, 1, d).unwrap();
-            assert_eq!((t.width, t.height), (32, 24));
+            assert_eq!((t.width, t.height), (32, 32));
         }
     }
 
     #[test]
     fn decodes_full_and_scaled() {
-        let (j, px) = jpeg(64, 48);
+        let (j, px) = jpeg444();
         let t = decode_stream(&j, None).unwrap();
-        assert_eq!((t.width, t.height), (64, 48));
+        assert_eq!((t.width, t.height), (64, 64));
         let err: u64 = t
             .data
             .iter()
@@ -448,7 +427,7 @@ mod decode_tests {
             "mean error {} too large",
             err as f64 / px.len() as f64
         );
-        for (d, size) in [(2, (32, 24)), (4, (16, 12)), (8, (8, 6))] {
+        for (d, size) in [(2, (32, 32)), (4, (16, 16)), (8, (8, 8))] {
             let t = decode_scaled(&j, d, None).unwrap();
             assert_eq!((t.width, t.height), size, "1/{d}");
         }
@@ -456,7 +435,7 @@ mod decode_tests {
 
     #[test]
     fn reduced_decodes_average_the_full_one() {
-        let (j, _) = jpeg(64, 48);
+        let (j, _) = jpeg444();
         let full = decode_stream(&j, None).unwrap();
         for coding in [Coding::Auto, Coding::YCbCr] {
             for shift in 1..=3 {
@@ -479,19 +458,19 @@ mod decode_tests {
         }
         // a shift past 1/8 is 1/8
         let t = decode_reduced(&j, None, Coding::Auto, 7, None).unwrap();
-        assert_eq!((t.width, t.height), (8, 6));
+        assert_eq!((t.width, t.height), (8, 8));
         // a stream that does not decode fails at any scale
         assert!(decode_reduced(&j[..j.len() / 3], None, Coding::Auto, 2, None).is_err());
     }
 
     #[test]
     fn header_of_a_real_stream() {
-        let (j, _) = jpeg(32, 16);
+        let (j, _) = jpeg444();
         let h = parse_header(&j).unwrap().expect("complete header");
-        // 4:4:4 (Subsamp::None): one 8x8 block an MCU
+        // 4:4:4: one 8x8 block an MCU
         assert_eq!(
             (h.width, h.height, h.restart_interval, h.mcu_w, h.mcu_h),
-            (32, 16, 0, 8, 8)
+            (64, 64, 0, 8, 8)
         );
         // the header ends with the SOS segment, entropy-coded data after it
         let sos = (0..j.len() - 1)
@@ -505,41 +484,32 @@ mod decode_tests {
         );
     }
 
-    /// A stream whose EOI is cut or followed by padding: both decoders give the intact stream's
-    /// pixels (libjpeg-turbo warns, "premature end"; a warning is not damage the pixels show).
-    /// A slide must not read on one codec setting and fail on the other.
+    /// A stream whose EOI is cut or followed by padding gives the intact stream's pixels.
     #[rstest::rstest]
     #[case::no_eoi(2, &[])]
     #[case::zero_padding_after_eoi(0, &[0; 16])]
     #[case::ff_padding_after_eoi(0, &[0xff; 3])]
     fn stream_ends_decode_like_the_intact_stream(#[case] cut: usize, #[case] pad: &[u8]) {
-        let (j, _) = jpeg(64, 48);
+        let (j, _) = jpeg444();
         assert_eq!(&j[j.len() - 2..], [0xff, 0xd9]);
         let intact = decode_stream(&j, None).unwrap();
         let mut k = j[..j.len() - cut].to_vec();
         k.extend_from_slice(pad);
-        // libjpeg-turbo warns on a stream without EOI (tj3Decompress8 fails on warnings): the
-        // Native path ends the stream itself, so both codecs read it
-        let turbo = decode_stream(&k, None).unwrap();
-        let rust = decode_stream_rust(&k, None).unwrap();
+        let got = decode_stream(&k, None).unwrap();
         assert!(
-            turbo.data == intact.data,
-            "libjpeg-turbo: pixels differ from the intact stream"
-        );
-        assert!(
-            rust.data == intact.data,
-            "lamelle-jpeg: pixels differ from the intact stream"
+            got.data == intact.data,
+            "pixels differ from the intact stream"
         );
     }
 
-    /// A frame header of height 0 (DNL, which neither decoder reads) or width 0 is a clean
-    /// decode error from both decoders, at any scale.
+    /// A frame header of height 0 (DNL, which the decoder does not read) or width 0 is a clean
+    /// decode error, at any scale.
     #[rstest::rstest]
     #[case::height_0(0, 64)]
     #[case::width_0(48, 0)]
     #[case::both_0(0, 0)]
     fn empty_frames_are_errors(#[case] h: u16, #[case] w: u16) {
-        let (mut j, _) = jpeg(64, 48);
+        let (mut j, _) = jpeg444();
         let sof = (0..j.len() - 1)
             .find(|&i| j[i] == 0xff && j[i + 1] == 0xc0)
             .unwrap();
@@ -550,25 +520,15 @@ mod decode_tests {
                     codec: CodecName::Jpeg,
                     ..
                 }) => {}
-                other => panic!("turbo 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
-            }
-        }
-        for d in [1, 2, 8] {
-            match decode_scaled_rust(&j, d, None) {
-                Err(Error::Decode {
-                    codec: CodecName::Jpeg,
-                    ..
-                }) => {}
-                other => panic!("rust 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
+                other => panic!("1/{d}: {:?}", other.map(|t| (t.width, t.height))),
             }
         }
     }
 
-    /// A stream cut inside its scan is an error from both decoders: lamelle-jpeg in strict mode
-    /// refuses what libjpeg-turbo warns about.
+    /// A stream cut inside its scan is an error: lamelle-jpeg in strict mode refuses it.
     #[test]
     fn streams_cut_mid_scan_are_errors() {
-        let (j, _) = jpeg(64, 48);
+        let (j, _) = jpeg444();
         let scan = parse_header(&j).unwrap().unwrap().len;
         let k = &j[..scan + (j.len() - 2 - scan) / 2];
         for d in [1, 2, 8] {
@@ -577,87 +537,27 @@ mod decode_tests {
                     codec: CodecName::Jpeg,
                     ..
                 }) => {}
-                other => panic!("turbo 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
-            }
-        }
-        for d in [1, 2, 8] {
-            match decode_scaled_rust(k, d, None) {
-                Err(Error::Decode {
-                    codec: CodecName::Jpeg,
-                    ..
-                }) => {}
-                other => panic!("rust 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
-            }
-        }
-    }
-
-    /// The two back-ends give the same pixels, byte for byte, at every scale: streams of every
-    /// subsampling, YCbCr and RGB-coded, grey, progressive, with restart markers, of odd sizes.
-    #[rstest::rstest]
-    #[case::ycc_444(turbojpeg::Subsamp::None, false)]
-    #[case::ycc_422(turbojpeg::Subsamp::Sub2x1, false)]
-    #[case::ycc_420(turbojpeg::Subsamp::Sub2x2, false)]
-    #[case::ycc_440(turbojpeg::Subsamp::Sub1x2, false)]
-    #[case::grey(turbojpeg::Subsamp::Gray, false)]
-    #[case::progressive_420(turbojpeg::Subsamp::Sub2x2, true)]
-    fn the_back_ends_give_the_same_pixels(
-        #[case] sub: turbojpeg::Subsamp,
-        #[case] progressive: bool,
-    ) {
-        for (w, h) in [(1, 1), (17, 9), (64, 48), (241, 239)] {
-            let px: Vec<u8> = (0..w * h * 3)
-                .map(|i| ((i * 37) ^ (i / 3 * 11) ^ (i >> 7)) as u8)
-                .collect();
-            let img = turbojpeg::Image {
-                pixels: &px[..],
-                width: w,
-                pitch: w * 3,
-                height: h,
-                format: turbojpeg::PixelFormat::RGB,
-            };
-            let mut c = turbojpeg::Compressor::new().unwrap();
-            c.set_quality(85).unwrap();
-            c.set_subsamp(sub).unwrap();
-            c.set_optimize(progressive).unwrap();
-            if progressive {
-                c.set_progressive(true).unwrap();
-            }
-            let j = c.compress_to_vec(img).unwrap();
-            for coding in [Coding::Auto, Coding::Rgb] {
-                for shift in 0..=3 {
-                    let want = decode_reduced(&j, None, coding, shift, None).unwrap();
-                    let t = TestEnv::new();
-                    let got = super::decode_reduced(t.env(), &j, None, coding, shift, None)
-                        .map(TestTile::from)
-                        .unwrap();
-                    assert_eq!((got.width, got.height), (want.width, want.height));
-                    assert!(
-                        got.data == want.data,
-                        "{w}x{h} {sub:?} {coding:?} 1/{}",
-                        1 << shift
-                    );
-                }
+                other => panic!("1/{d}: {:?}", other.map(|t| (t.width, t.height))),
             }
         }
     }
 
     /// Fuzz input (target `jpeg`, pure codecs): 2 KiB declaring a 40417 x 2064 frame whose scan
     /// ends early. Lenient zune-jpeg filled what the stream lacked, decoding the whole frame
-    /// (15 s under AddressSanitizer), and returned Ok; libjpeg-turbo refuses it. Both back-ends
-    /// refuse it.
+    /// (15 s under AddressSanitizer), and returned Ok; it is refused.
     #[test]
     fn short_stream_of_a_large_frame_is_refused() {
         // the first byte is the target's mode: 1, Coding::Rgb, whole stream
         let j = &include_bytes!("../../../fuzz/regressions/jpeg/zune-short-wide-frame")[1..];
-        assert!(decode_stream_rust(j, None).is_err());
+        assert!(decode_stream(j, None).is_err());
         assert!(decode(j, None, Coding::Rgb, None).is_err());
     }
 
     /// Fuzz inputs (target `jpeg`, pure codecs): SOF0 frames of 47 to 101 million pixels whose
     /// scan holds a few hundred bytes, then an EOI. zune-jpeg, strict or not, ended the scan at
-    /// the EOI and decoded the rest of the frame as zeros (seconds); both back-ends refuse them
-    /// where the data ends. What time it takes is lamelle-jpeg's output buffer, zeroed before it
-    /// decodes (up to 270 MB here; a second in a debug build).
+    /// the EOI and decoded the rest of the frame as zeros (seconds); they are refused where the
+    /// data ends. What time it takes is lamelle-jpeg's output buffer, zeroed before it decodes
+    /// (up to 270 MB here; a second in a debug build).
     #[rstest::rstest]
     #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-4151x11316")[..])]
     #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-24600x4112")[..])]
@@ -666,46 +566,27 @@ mod decode_tests {
         // the first byte is the target's mode
         let j = &input[1..];
         let t = std::time::Instant::now();
-        let e = decode_stream_rust(j, None).err().unwrap();
+        let e = decode_stream(j, None).err().unwrap();
         assert!(
             t.elapsed() < std::time::Duration::from_secs(5),
             "refused at once"
         );
         assert!(e.to_string().contains("scan data ends early"), "{e}");
-        assert!(
-            decode_stream(j, None).is_err(),
-            "libjpeg-turbo refuses it too"
-        );
     }
 
     /// A scan cut to a few bytes then ended by an EOI: zune-jpeg decoded the frame from them
-    /// (zeros after the cut); refused, for every subsampling. The intact streams pass.
-    #[rstest::rstest]
-    #[case::ycc_444(turbojpeg::Subsamp::None)]
-    #[case::ycc_420(turbojpeg::Subsamp::Sub2x2)]
-    #[case::ycc_422(turbojpeg::Subsamp::Sub2x1)]
-    #[case::grey(turbojpeg::Subsamp::Gray)]
-    fn scans_cut_before_an_eoi_are_refused(#[case] sub: turbojpeg::Subsamp) {
-        let px: Vec<u8> = (0..256 * 128 * 3).map(|i| (i * 7 % 251) as u8).collect();
-        let img = turbojpeg::Image {
-            pixels: &px[..],
-            width: 256,
-            pitch: 256 * 3,
-            height: 128,
-            format: turbojpeg::PixelFormat::RGB,
-        };
-        let j = turbojpeg::compress(img, 90, sub).unwrap().to_vec();
-        assert!(decode_stream_rust(&j, None).is_ok());
-        let scan = parse_header(&j).unwrap().unwrap().len;
-        let cut = [&j[..scan + 16], &[0xff, 0xd9][..]].concat();
-        match decode_stream_rust(&cut, None) {
-            Err(e) => assert!(e.to_string().contains("scan data ends early"), "{e}"),
-            Ok(t) => panic!("{}x{}", t.width, t.height),
+    /// (zeros after the cut); refused, in 4:4:4 and 4:2:0. The intact streams pass.
+    #[test]
+    fn scans_cut_before_an_eoi_are_refused() {
+        for j in [jpeg444().0, jpeg420()] {
+            assert!(decode_stream(&j, None).is_ok());
+            let scan = parse_header(&j).unwrap().unwrap().len;
+            let cut = [&j[..scan + 16], &[0xff, 0xd9][..]].concat();
+            match decode_stream(&cut, None) {
+                Err(e) => assert!(e.to_string().contains("scan data ends early"), "{e}"),
+                Ok(t) => panic!("{}x{}", t.width, t.height),
+            }
         }
-        assert!(
-            decode_stream(&cut, None).is_err(),
-            "libjpeg-turbo refuses it too"
-        );
     }
 
     #[test]
@@ -722,20 +603,18 @@ mod decode_tests {
         [&j[..sos], &[0xff, 0xd9][..]].concat()
     }
 
-    /// Fuzz crash (target `bundle`, a DICOM series): on one thread, a stream libjpeg-turbo
-    /// failed on (a frame header, no scan) left the thread's handle mid-stream, the next
-    /// stream's header then "succeeded" with the sizes of the failed or an earlier stream, the
-    /// buffer was sized from those and the larger stream written past it (heap overflow; a
-    /// write at address 1 for a 0 x 0 size). Now, on one thread: a small stream, streams
-    /// failing before and inside libjpeg-turbo's header, then a larger stream: the failures
-    /// are errors, the larger stream decodes whole, to the pixels a fresh thread gives.
+    /// On one thread: a small stream, streams failing before and inside the decoder's header
+    /// (a frame header and no scan; a frame header of 0 components), then a larger stream: the
+    /// failures are errors, the larger stream decodes whole, to the pixels a fresh thread
+    /// gives. A decoder that kept state across streams once sized a buffer from a failed
+    /// stream and wrote the next one past it (fuzz target `bundle`, a DICOM series).
     #[test]
     fn a_failed_stream_does_not_size_the_next_one() {
-        let (small, _) = jpeg(8, 8);
-        let (large, _) = jpeg(512, 512);
+        // 24 x 16, then 64 x 64
+        let small = lamelle_testkit::slides::MACRO_JPEG.to_vec();
+        let (large, _) = jpeg444();
         let no_scan = without_scan(&small);
-        // a frame header of 0 components in a segment of 3: libjpeg-turbo's header fails,
-        // after this crate's frame header check passed
+        // a frame header of 0 components in a segment of 3
         let mut bad_sof = small.clone();
         let sof = (0..bad_sof.len() - 1)
             .find(|&i| bad_sof[i] == 0xff && bad_sof[i + 1] == 0xc0)
@@ -747,17 +626,17 @@ mod decode_tests {
         })
         .join()
         .unwrap();
-        assert_eq!(want.len(), 512 * 512 * 3);
+        assert_eq!(want.len(), 64 * 64 * 3);
         std::thread::spawn(move || {
             for bad in [&no_scan, &bad_sof] {
                 for d in [1, 2] {
                     let t = decode_scaled(&small, d, None).unwrap();
-                    assert_eq!((t.width, t.height), (8 / d, 8 / d));
+                    assert_eq!((t.width, t.height), (24 / d, 16 / d));
                     assert!(decode_scaled(bad, d, None).is_err(), "1/{d}");
                     assert!(decode_deep(bad, Coding::Auto, 8, None).is_err());
                     let t = decode_scaled(&large, d, None).unwrap();
-                    assert_eq!((t.width, t.height), (512 / d, 512 / d), "1/{d}");
-                    assert_eq!(t.data.len(), (512 / d * 512 / d * 3) as usize);
+                    assert_eq!((t.width, t.height), (64 / d, 64 / d), "1/{d}");
+                    assert_eq!(t.data.len(), (64 / d * 64 / d * 3) as usize);
                     if d == 1 {
                         assert!(t.data[..] == want[..], "pixels of a fresh thread");
                     }
@@ -768,317 +647,17 @@ mod decode_tests {
         .unwrap();
     }
 
-    /// The frame size libjpeg-turbo reads must be the frame header's: the stream and the
-    /// copy it decodes are the same bytes, a difference is a parser disagreement, refused.
+    /// A frame header without a scan, or a header cut short, is refused.
     #[test]
-    fn frames_without_a_scan_or_empty_are_refused_before_libjpeg_turbo() {
-        let (j, _) = jpeg(16, 16);
-        let e = decode_stream(&without_scan(&j), None).err().unwrap();
-        assert_eq!(
-            e.to_string(),
-            "JPEG decode error: JPEG: EOI before the scan"
-        );
+    fn frames_without_a_scan_are_refused() {
+        let (j, _) = jpeg444();
+        match decode_stream(&without_scan(&j), None) {
+            Err(Error::Decode {
+                codec: CodecName::Jpeg,
+                ..
+            }) => {}
+            other => panic!("{:?}", other.map(|t| (t.width, t.height))),
+        }
         assert!(decode_stream(&j[..20], None).is_err());
-    }
-}
-
-/// 12-bit and lossless streams written by libjpeg-turbo's TurboJPEG 3 encoder.
-#[cfg(all(test, feature = "turbojpeg"))]
-mod deep_tests {
-    use super::{
-        testing::{encode, gradient},
-        *,
-    };
-    use crate::codecs::env::{TestEnv, TestTile};
-
-    /// The decoders with the codec tests' arguments, on the C back-ends that are built (the
-    /// default when they are), buffers and limits of their own.
-    fn native(f: impl FnOnce(Env<'_>) -> Result<Tile>) -> Result<TestTile> {
-        let t = TestEnv::new();
-        f(t.native()).map(TestTile::from)
-    }
-
-    fn decode(
-        data: &[u8],
-        tables: Option<&[u8]>,
-        coding: Coding,
-        declared: Option<(u32, u32)>,
-    ) -> Result<TestTile> {
-        native(|e| super::decode(e, data, tables, coding, declared))
-    }
-
-    fn decode_reduced(
-        data: &[u8],
-        tables: Option<&[u8]>,
-        coding: Coding,
-        shift: u32,
-        declared: Option<(u32, u32)>,
-    ) -> Result<TestTile> {
-        native(|e| super::decode_reduced(e, data, tables, coding, shift, declared))
-    }
-
-    fn decode_deep(
-        data: &[u8],
-        coding: Coding,
-        stored: u32,
-        declared: Option<(u32, u32)>,
-    ) -> Result<TestTile> {
-        native(|e| super::decode_deep(e, data, coding, stored, declared))
-    }
-
-    fn decode_stream(stream: &[u8], declared: Option<(u32, u32)>) -> Result<TestTile> {
-        native(|e| super::decode_stream(e, stream, declared))
-    }
-
-    fn decode_scaled(stream: &[u8], denom: u32, declared: Option<(u32, u32)>) -> Result<TestTile> {
-        native(|e| super::decode_scaled(e, stream, denom, declared))
-    }
-
-    fn decode_deep_stream(
-        s: &[u8],
-        stored: u32,
-        turbo: bool,
-        declared: Option<(u32, u32)>,
-    ) -> Result<TestTile> {
-        let t = TestEnv::new();
-        let env = Env {
-            turbo,
-            ..t.native()
-        };
-        super::decode_deep_stream(env, s, stored, declared).map(TestTile::from)
-    }
-
-    /// The expected RGB of `px` reduced by `shift` bits.
-    fn reduced(px: &[u16], comps: usize, shift: u32) -> Vec<u8> {
-        px.chunks_exact(comps)
-            .flat_map(|p| {
-                let c = |i: usize| (p[i.min(comps - 1)] >> shift).min(255) as u8;
-                [c(0), c(1), c(2)]
-            })
-            .collect()
-    }
-
-    #[test]
-    fn lossless_streams_reduce_exactly() {
-        let (w, h) = (40, 24);
-        // (components, precision, BitsStored, shift)
-        for (comps, precision, stored, shift) in [
-            (3, 16, 16, 8),
-            (1, 16, 16, 8),
-            (3, 12, 12, 4),
-            (1, 10, 10, 2),
-            (3, 8, 8, 0),
-            (1, 8, 8, 0),
-        ] {
-            let px = gradient(w, h, comps, precision as u32);
-            let j = encode(&px, w, comps, precision, true);
-            let t = decode_deep(&j, Coding::Rgb, stored, None).unwrap();
-            assert_eq!((t.width, t.height), (w as u32, h as u32));
-            assert_eq!(
-                t.data,
-                reduced(&px, comps, shift),
-                "{comps} x {precision} bits"
-            );
-        }
-    }
-
-    /// 16-bit stream holding 12-bit values (BitsStored 12): scaled by BitsStored, not by the
-    /// stream precision; a BitsStored above the precision is the precision.
-    #[test]
-    fn bits_stored_picks_the_shift() {
-        let (w, h) = (16, 8);
-        let px = gradient(w, h, 3, 12);
-        let j = encode(&px, w, 3, 16, true);
-        assert_eq!(
-            decode_deep(&j, Coding::Rgb, 12, None).unwrap().data,
-            reduced(&px, 3, 4)
-        );
-        let j = encode(&px, w, 3, 12, true);
-        assert_eq!(
-            decode_deep(&j, Coding::Rgb, 16, None).unwrap().data,
-            reduced(&px, 3, 4)
-        );
-        // values above BitsStored saturate
-        let j = encode(&gradient(w, h, 3, 16), w, 3, 16, true);
-        let t = decode_deep(&j, Coding::Rgb, 12, None).unwrap();
-        assert_eq!(&t.data[(w * h - 1) * 3..], [255, 255, 255]);
-    }
-
-    #[test]
-    fn twelve_bit_dct_streams() {
-        let (w, h) = (64, 48);
-        for (comps, coding) in [(3, Coding::YCbCr), (1, Coding::YCbCr)] {
-            let px = gradient(w, h, comps, 12);
-            let j = encode(&px, w, comps, 12, false);
-            assert_eq!(
-                j[(0..j.len() - 1)
-                    .find(|&i| j[i..i + 2] == [0xff, 0xc1])
-                    .unwrap()
-                    + 4],
-                12
-            );
-            let t = decode_deep(&j, coding, 12, None).unwrap();
-            let want = reduced(&px, comps, 4);
-            let err = t
-                .data
-                .iter()
-                .zip(&want)
-                .map(|(a, b)| u64::from(a.abs_diff(*b)))
-                .max();
-            assert!(err.unwrap() <= 3, "{comps} components: max error {err:?}");
-        }
-        // an 8-bit DCT stream takes the usual path
-        let px = gradient(w, h, 3, 8);
-        let j = encode(&px, w, 3, 8, false);
-        assert_eq!(
-            decode_deep(&j, Coding::YCbCr, 16, None).unwrap().data,
-            decode(&j, None, Coding::YCbCr, None).unwrap().data
-        );
-    }
-
-    /// The pure-Rust back-end gives libjpeg-turbo's samples: lossless of 2 to 16 bits, 12-bit
-    /// DCT, grey and RGB.
-    #[test]
-    fn the_back_ends_give_the_same_samples() {
-        let (w, h) = (37, 21);
-        for (comps, precision, lossless) in [
-            (3, 16, true),
-            (1, 16, true),
-            (3, 12, true),
-            (1, 10, true),
-            (3, 8, true),
-            (1, 2, true),
-            (3, 12, false),
-            (1, 12, false),
-        ] {
-            let j = encode(
-                &gradient(w, h, comps, precision as u32),
-                w,
-                comps,
-                precision,
-                lossless,
-            );
-            for stored in [8, 12, 16] {
-                let c = decode_deep_stream(&j, stored, true, None).unwrap();
-                let r = decode_deep_stream(&j, stored, false, None).unwrap();
-                assert!(
-                    (r.width, r.height, &r.data) == (c.width, c.height, &c.data),
-                    "{comps} x {precision} bits, lossless {lossless}, stored {stored}"
-                );
-            }
-        }
-    }
-
-    /// Lossless decoding does no colour conversion: YCbCr samples are refused, not shown as RGB.
-    #[test]
-    fn lossless_ycbcr_is_refused() {
-        let mut j = encode(&gradient(8, 8, 3, 16), 8, 3, 16, true);
-        // the encoder's own Adobe segment (RGB) out: the stream's colours follow the caller's
-        let app14 = (0..j.len() - 1)
-            .find(|&i| j[i..i + 2] == [0xff, 0xee])
-            .unwrap();
-        let len = u16::from_be_bytes([j[app14 + 2], j[app14 + 3]]) as usize;
-        j.drain(app14..app14 + 2 + len);
-        assert!(decode_deep(&j, Coding::Rgb, 16, None).is_ok());
-        assert!(matches!(
-            decode_deep(&j, Coding::YCbCr, 16, None),
-            Err(e @ Error::Decode { .. }) if e.to_string().contains("unsupported")
-        ));
-    }
-
-    /// Frame sizes are bounded before decoding: the 16-bit samples take twice the bytes.
-    #[test]
-    fn huge_or_broken_streams_fail_cleanly() {
-        let mut j = encode(&gradient(16, 16, 3, 16), 16, 3, 16, true);
-        let sof = (0..j.len() - 1)
-            .find(|&i| j[i..i + 2] == [0xff, 0xc3])
-            .unwrap();
-        for (side, msg) in [(60000u16, "60000x60000"), (10000, "10000x10000")] {
-            let mut k = j.clone();
-            k[sof + 5..sof + 9].copy_from_slice(&[side.to_be_bytes(), side.to_be_bytes()].concat());
-            let e = decode_deep(&k, Coding::Rgb, 16, None)
-                .err()
-                .unwrap()
-                .to_string();
-            assert!(e.contains(msg), "{e}");
-        }
-        // cut short, garbage after the header
-        assert!(decode_deep(&j[..j.len() / 2], Coding::Rgb, 16, None).is_err());
-        let n = j.len();
-        j[n / 2..n - 2].fill(0xff);
-        let _ = decode_deep(&j, Coding::Rgb, 16, None);
-        assert!(decode_deep(&[0xff, 0xd8, 0xff], Coding::Rgb, 16, None).is_err());
-    }
-}
-
-/// Streams of any precision for tests, written by libjpeg-turbo.
-#[cfg(all(test, feature = "turbojpeg"))]
-pub(crate) mod testing {
-    use turbojpeg::raw;
-
-    use super::super::turbo::ffi::{Compressor, Format, Samples};
-
-    /// `px` (`comps` samples a pixel: 1 grey, 3 RGB) compressed at `precision` bits, lossless
-    /// (predictor 1) or at quality 95.
-    pub(crate) fn encode(
-        px: &[u16],
-        w: usize,
-        comps: usize,
-        precision: i32,
-        lossless: bool,
-    ) -> Vec<u8> {
-        let h = px.len() / w / comps;
-        let (fmt, subsamp) = if comps == 1 {
-            (Format::Gray, raw::TJSAMP_TJSAMP_GRAY)
-        } else {
-            (Format::Rgb, raw::TJSAMP_TJSAMP_444)
-        };
-        let mut c = Compressor::new();
-        c.set(raw::TJPARAM_TJPARAM_PRECISION, precision);
-        c.set(raw::TJPARAM_TJPARAM_SUBSAMP, subsamp);
-        if lossless {
-            c.set(raw::TJPARAM_TJPARAM_LOSSLESS, 1);
-            c.set(raw::TJPARAM_TJPARAM_LOSSLESSPSV, 1);
-        } else {
-            c.set(raw::TJPARAM_TJPARAM_QUALITY, 95);
-        }
-        if precision <= 8 {
-            let b: Vec<u8> = px.iter().map(|&v| v as u8).collect();
-            c.compress(Samples::Bits8(&b), w, h, fmt)
-        } else if precision <= 12 {
-            let b: Vec<i16> = px.iter().map(|&v| v as i16).collect();
-            c.compress(Samples::Bits12(&b), w, h, fmt)
-        } else {
-            c.compress(Samples::Bits16(px), w, h, fmt)
-        }
-    }
-
-    /// An 8-bit RGB gradient of `w` x `h`, 4:4:4 at quality 90, with a restart marker after
-    /// every MCU row (segments of `w` x 8).
-    pub(crate) fn restart_stream(w: usize, h: usize) -> Vec<u8> {
-        let px: Vec<u8> = gradient(w, h, 3, 8).iter().map(|&v| v as u8).collect();
-        let mut c = Compressor::new();
-        c.set(raw::TJPARAM_TJPARAM_SUBSAMP, raw::TJSAMP_TJSAMP_444);
-        c.set(raw::TJPARAM_TJPARAM_QUALITY, 90);
-        c.set(raw::TJPARAM_TJPARAM_RESTARTROWS, 1);
-        c.compress(Samples::Bits8(&px), w, h, Format::Rgb)
-    }
-
-    /// A gradient over the whole range of `bits`-bit samples.
-    pub(crate) fn gradient(w: usize, h: usize, comps: usize, bits: u32) -> Vec<u16> {
-        let max = (1u32 << bits) - 1;
-        (0..w * h)
-            .flat_map(|i| {
-                let (x, y) = ((i % w) as u32, (i / w) as u32);
-                [
-                    x * max / (w as u32 - 1),
-                    y * max / (h as u32 - 1),
-                    (x + y) * max / (w + h - 2) as u32,
-                ]
-                .into_iter()
-                .take(comps)
-                .map(|v| v as u16)
-            })
-            .collect()
     }
 }

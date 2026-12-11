@@ -15,9 +15,7 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
-# the C codecs too; the input picks the back-end
-# of a codec target.
-lamelle = { path = "..", default-features = false, features = ["fuzzing", "turbojpeg", "openjpeg"] }
+lamelle = { path = "..", default-features = false, features = ["fuzzing"] }
 libfuzzer-sys = "0.4"
 
 [profile.release]

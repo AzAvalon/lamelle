@@ -163,7 +163,7 @@ fn missing_tiles_not_rebuilt() {
 #[case::one_byte(&[0x11], false)]
 fn overwritten_jpeg_tiles_decode_as_absent(#[case] head: &[u8], #[case] absent: bool) {
     use crate::{
-        codecs::{CodecOptions, CodecSet},
+        codecs::CodecSet,
         core::{
             buf::BufPool,
             error::ChunkAt,
@@ -171,7 +171,7 @@ fn overwritten_jpeg_tiles_decode_as_absent(#[case] head: &[u8], #[case] absent: 
             source::{Codec, DecodeCx, DecodeReq, Decoders, FrameRule, JpegColor},
         },
     };
-    let set = CodecSet::new(CodecOptions::default()).unwrap();
+    let set = CodecSet::new();
     let (bufs, limits) = (BufPool::new(0), Limits::DEFAULT);
     let cx = DecodeCx {
         bufs: &bufs,
@@ -873,13 +873,9 @@ fn jpeg_levels(overwrite: (usize, usize), head: [u8; 2]) -> Vec<u8> {
     w.finish()
 }
 
-/// An engine whose JPEG back-end is the recorded one in this build: libjpeg-turbo when the
-/// feature `turbojpeg` builds it, else zune-jpeg.
+/// An engine of two decode threads.
 fn golden_engine() -> Engine {
-    let codecs = crate::CodecOptions::default();
-    #[cfg(feature = "turbojpeg")]
-    let codecs = codecs.jpeg(crate::JpegChoice::Turbo);
-    Engine::builder().threads(2).codecs(codecs).build().unwrap()
+    Engine::builder().threads(2).build().unwrap()
 }
 
 /// A JPEG tile whose marker the scanner overwrote is drawn from

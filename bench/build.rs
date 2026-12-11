@@ -3,12 +3,11 @@
 //! unpacked, its `root/usr`).
 //!
 //! On Linux every binary and test of this crate is linked with `--exclude-libs,ALL`: the C
-//! libraries lamelle builds in statically (libjpeg-turbo, OpenJPEG, zstd) stay private to the
-//! executable. Without it, GNU ld exports each of their symbols that a shared library on the link
-//! line references (OpenSlide's libjpeg calls), and the dynamic linker then sends every library's
-//! calls to lamelle's copy: OpenSlide decoded with lamelle's libjpeg-turbo instead of its own,
-//! and fastslide, built against another libjpeg API version, failed in `jpeg_CreateDecompress`,
-//! exited and hung in its thread pool's destructor.
+//! libraries linked in statically stay private to the executable. Without it, GNU ld exports
+//! each of their symbols that a shared library on the link line references, and the dynamic
+//! linker then sends that library's calls to the executable's copy (when lamelle still built
+//! libjpeg-turbo, OpenSlide decoded with it instead of its own libjpeg, and fastslide failed in
+//! `jpeg_CreateDecompress`).
 
 fn main() {
     println!("cargo::rerun-if-env-changed=FASTSLIDE_PREFIX");
