@@ -60,10 +60,8 @@ of the native library on local files.
 
 ### JPEG decoding without SIMD
 
-zune-jpeg has AVX2 and NEON code but none for WebAssembly, so in the browser its inverse DCT,
-colour conversion and upsampling run without SIMD: JPEG decoding is about 60 % of a worker's
-time and runs 2 to 4 times slower than native. Idea: WebAssembly SIMD versions of these steps,
-upstream in zune-jpeg or in a browser-only file of lamelle.
+lamelle-jpeg has WebAssembly SIMD kernels (simd128, relaxed-simd optional), about 0.4 of its
+native AVX2 speed in Node. To measure again in the browser after the switch from zune-jpeg.
 
 ### One new buffer per read
 

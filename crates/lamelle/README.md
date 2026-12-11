@@ -61,9 +61,9 @@ The C decoders are never chosen unless an engine asks for them.
 
 lamelle uses OpenSlide's level geometry and property names. With the C decoders (libjpeg-turbo,
 OpenJPEG), where OpenSlide copies the stored pixels, lamelle returns the same bytes as OpenSlide
-4.0.1. The default build decodes JPEG with zune-jpeg, which rounds a little differently: on the
-test slides its bytes are at most 5 apart from OpenSlide's, and at most 0.36 apart on average.
-Both differ from OpenSlide where OpenSlide resamples (levels whose downsample is not a whole
+4.0.1. The default build's JPEG decoder, lamelle-jpeg, gives libjpeg-turbo's bytes; its JPEG 2000
+decoder, j2k, is within one level of OpenJPEG where the 9/7 wavelet rounds with fused
+multiply-adds. Both builds differ from OpenSlide where OpenSlide resamples (levels whose downsample is not a whole
 number, tiles at fractional positions in MIRAX and CZI), for Ventana BIF tile positions, and for
 overlapping CZI fields. `make parity` checks all of this on the test slides
 ([bench/tests/parity.rs](https://github.com/AzAvalon/lamelle/blob/main/bench/tests/parity.rs)).

@@ -368,7 +368,7 @@ raw:
 
 | Tile | Recognised by | Decoding |
 |---|---|---|
-| JPEG 2000 | `FF 4F FF 51` (codestream) or `00 00 00 0C 'jP  '` (JP2) | dicom-toolkit-jpeg2000 by default, OpenJPEG when asked for; components taken as RGB with no conversion afterwards (the codestream's own multiple-component transform is undone by the codec) |
+| JPEG 2000 | `FF 4F FF 51` (codestream) or `00 00 00 0C 'jP  '` (JP2) | j2k by default, OpenJPEG when asked for; components taken as RGB with no conversion afterwards (the codestream's own multiple-component transform is undone by the codec) |
 | JPEG | `FF D8 FF` | baseline JPEG to RGB; YCbCr or RGB as the stream's markers say (JFIF, Adobe, component IDs): no ETS field overrides it |
 | raw | declared compression 0 and neither of the above | lamelle reads only 8-bit RGB: the first `tile_w × tile_h × 3` bytes, interleaved; a shorter payload is corrupt |
 
@@ -479,9 +479,9 @@ Read ([`reader.rs`](../crates/lamelle/src/formats/vsi/reader.rs)):
   a lone read of one JPEG 2000 tile decodes it on up to 4 OpenJPEG threads
   ([ARCHITECTURE, The decode pool](../ARCHITECTURE.md#the-decode-pool),
   [Formats are data](../ARCHITECTURE.md#formats-are-data)).
-- A tile's codec is told by its first bytes (`Codec::Sniff`). JPEG tiles decode with zune-jpeg
+- A tile's codec is told by its first bytes (`Codec::Sniff`). JPEG tiles decode with lamelle-jpeg
   by default, or libjpeg-turbo when asked for (`JpegChoice::Turbo`, feature `turbojpeg`);
-  JPEG 2000 tiles with dicom-toolkit-jpeg2000 by default, or OpenJPEG (`J2kChoice::OpenJpeg`,
+  JPEG 2000 tiles with j2k by default, or OpenJPEG (`J2kChoice::OpenJpeg`,
   feature `openjpeg`), 8-bit components only.
 - On object stores ETS files use the `vsi` fetch profile (exact ranges, no block reads; default
   512 KiB chunks, 2 MiB ahead;
@@ -510,11 +510,10 @@ of file) and the first payload's head, which usually falls in the header block.
   keeps those pixels: any change to them fails it. At the right and bottom edges lamelle returns
   the requested size with the background beyond the level; a reader that clamps the region
   returns a smaller image there.
-- The default pure-Rust JPEG 2000 back-end (dicom-toolkit-jpeg2000) is not byte-identical to
-  OpenJPEG on the 9/7 wavelet. On those 1,212 tiles, 64.3 % of the bytes are equal, 91.3 % at
-  most 1 apart, 0.63 % more than 5 apart, and 0.09 % more than 10 apart, at most 51 (mean
-  difference 0.39 to 0.59 per level). Its own golden pixels (`golden-real/pure-rust/vsi.json`)
-  keep it from changing.
+- The default pure-Rust JPEG 2000 back-end (j2k) is not byte-identical to OpenJPEG on the 9/7
+  wavelet: samples are at most 1 apart, where j2k rounds with fused multiply-adds (OpenJPEG is
+  built without FMA contraction). Its own golden pixels (`golden-real/pure-rust/vsi.json`) keep it
+  from changing.
 
 ## Open items
 

@@ -336,9 +336,8 @@ BitsStored below their precision). JPEG precision 2-8 decodes with `tj3Decompres
 `tj3Decompress12`, 13-16 (lossless only) with `tj3Decompress16` (libjpeg-turbo 3.1, TurboJPEG 3
 API through the raw bindings of the `turbojpeg` crate, `turbojpeg::raw`: its safe API wraps
 8-bit decoding only).
-zune-jpeg, the default back-end, reads 8-bit DCT streams only, so unless the engine asks for
-libjpeg-turbo (`JpegChoice::Turbo`, feature `turbojpeg`) these frames fail when read, with a
-decode error. OpenSlide 4.0.1 has no rule to
+lamelle-jpeg, the default back-end, decodes them too (`decode_into_u16`), to libjpeg-turbo's
+samples. OpenSlide 4.0.1 has no rule to
 follow: it refuses BitsAllocated / BitsStored other than 8 and these transfer syntaxes.
 
 **JPEG 2000**: YBR_ICT / YBR_RCT state that the codestream applies the multiple-component
@@ -550,7 +549,7 @@ API exposes only the slide profile.
 Observable behaviour of OpenSlide 4.0.x on the same files, and where lamelle differs:
 
 - **Pixels**: levels, geometry and pixels identical to OpenSlide on the DICOM slide of the
-  benchmark set, byte for byte with libjpeg-turbo and OpenJPEG, within zune-jpeg's rounding with
+  benchmark set, byte for byte with libjpeg-turbo and OpenJPEG, and with lamelle-jpeg (JPEG) with
   the default decoders ([bench, Pixel parity](../bench/README.md#pixel-parity)).
 - **Detection**: OpenSlide gives `.tif`/`.tiff` files that are also valid TIFF to its TIFF
   readers; lamelle reads any file with the DICM prefix as DICOM. Neither checks the extension

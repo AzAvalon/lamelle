@@ -7,9 +7,8 @@
 //!
 //! Two builds are checked, each named in a failure's message: lamelle asking for libjpeg-turbo
 //! and OpenJPEG; and lamelle as an application gets it, the pure-Rust decoders of its default
-//! build. zune-jpeg rounds its inverse DCT and colour
-//! conversion differently from libjpeg-turbo, so the default build is within
-//! [`PURE_RUST_JPEG`] where the others are exact.
+//! build. lamelle-jpeg gives libjpeg-turbo's bytes, so both builds are held to the same
+//! expectations (OpenSlide reads none of the JPEG 2000 slides j2k decodes one level apart).
 //!
 //! Needs the slides of `slides.toml` (`LAMELLE_TEST_DATA`) and the OpenSlide C library; a slide that is
 //! absent is skipped (and reported). `PARITY_REPORT=1` prints the statistics of every region.
@@ -60,31 +59,11 @@ impl Build {
         }
     }
 
-    /// What this build must satisfy where the C decoders must satisfy `e`.
+    /// What this build must satisfy where the C decoders must satisfy `e`: the same.
     fn expect(self, e: Expect) -> Expect {
-        let Build::LamelleDefault = self else {
-            return e;
-        };
-        // the looser of the C decoders' expectation and zune-jpeg's rounding
-        let Expect::Close { mean, same } = PURE_RUST_JPEG else {
-            unreachable!()
-        };
-        match e {
-            Expect::Exact => PURE_RUST_JPEG,
-            Expect::Close { mean: m, same: s } => Expect::Close {
-                mean: m.max(mean),
-                same: s.min(same),
-            },
-        }
+        e
     }
 }
-
-/// zune-jpeg against libjpeg-turbo, measured on the test slides: bytes 1 to 5 apart, mean
-/// differences 0.36 at most, at least 74 % of the bytes equal.
-const PURE_RUST_JPEG: Expect = Expect::Close {
-    mean: 0.5,
-    same: 0.7,
-};
 
 /// What a level must satisfy.
 #[derive(Clone, Copy, Debug)]
