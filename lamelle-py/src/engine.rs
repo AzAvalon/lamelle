@@ -182,14 +182,14 @@ impl Engine {
                     jpeg_name = "auto";
                     JpegChoice::Auto
                 }
-                "zune" => {
-                    jpeg_name = "zune";
-                    JpegChoice::Zune
+                "rust" => {
+                    jpeg_name = "rust";
+                    JpegChoice::Rust
                 }
                 "turbo" => JpegChoice::Turbo,
                 _ => {
                     return Err(PyValueError::new_err(format!(
-                        "jpeg must be \"auto\", \"zune\" or \"turbo\", not {j:?}"
+                        "jpeg must be \"auto\", \"rust\" or \"turbo\", not {j:?}"
                     )));
                 }
             });

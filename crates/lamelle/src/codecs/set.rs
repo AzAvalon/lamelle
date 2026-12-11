@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 
 use bytes::Bytes;
-use openreadout_jpegxr as jxr;
 
 use crate::core::{
     chunk::Chunk,
@@ -47,15 +46,15 @@ pub(crate) const HEAVY_PIXELS_SLOW: u64 = 16 * 1024;
 /// of them; one job each ran 1.4 to 1.8 times faster than one thread.
 pub(crate) const HEAVY_PIXELS_NGR: u64 = 8 * 1024;
 
-/// The JPEG back-end an engine asks for.
+/// The JPEG back-end an engine asks for. Both give the same pixels.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum JpegChoice {
-    /// zune-jpeg, on every build.
+    /// lamelle-jpeg, on every build.
     #[default]
     Auto,
-    /// zune-jpeg (pure Rust).
-    Zune,
+    /// lamelle-jpeg (pure Rust).
+    Rust,
     /// libjpeg-turbo: needs the feature `turbojpeg`.
     Turbo,
 }
@@ -64,10 +63,10 @@ pub enum JpegChoice {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum J2kChoice {
-    /// dicom-toolkit-jpeg2000, on every build.
+    /// j2k, on every build.
     #[default]
     Auto,
-    /// dicom-toolkit-jpeg2000 (pure Rust).
+    /// j2k (pure Rust).
     Rust,
     /// OpenJPEG: needs the feature `openjpeg`.
     OpenJpeg,
@@ -109,7 +108,7 @@ impl CodecSet {
     /// The set of `opts`; [`Error::FeatureDisabled`] for a C back-end this build lacks.
     pub(crate) fn new(opts: CodecOptions) -> Result<CodecSet> {
         let turbo = match opts.jpeg {
-            JpegChoice::Auto | JpegChoice::Zune => false,
+            JpegChoice::Auto | JpegChoice::Rust => false,
             JpegChoice::Turbo if cfg!(feature = "turbojpeg") => true,
             JpegChoice::Turbo => return Err(Error::FeatureDisabled("turbojpeg")),
         };
@@ -444,7 +443,8 @@ impl Decoders for CodecSet {
             Codec::Sniff { .. } if sniff::is_j2k(data) => j2k(data),
             Codec::Sniff { .. } if data.starts_with(&[0xff, 0xd8, 0xff]) => jpeg(data),
             Codec::JpegXr { .. } => {
-                let i = jxr::probe(data).map_err(|e| decode_err(CodecName::JpegXr, e))?;
+                let i =
+                    lamelle_jxr::read_header(data).map_err(|e| decode_err(CodecName::JpegXr, e))?;
                 info(u64::from(i.width), u64::from(i.height), CodecName::JpegXr)
             }
             Codec::Png => {
@@ -1054,7 +1054,7 @@ mod tests {
     /// old NDPI and VMS readers decoded their 1/2, 1/4 and 1/8 levels; past 1/8 refused.
     #[test]
     fn restart_blocks_decode_at_the_level_scale() {
-        use crate::codecs::jpeg::{box_downscale, parse_header};
+        use crate::codecs::{env::TestEnv, jpeg::parse_header};
         use crate::core::source::RestartJpeg;
 
         let j = jpeg444();
@@ -1077,16 +1077,23 @@ mod tests {
         let Chunk::U8 { data: full, .. } = block(0).unwrap() else {
             panic!("RGB8 chunk");
         };
-        let full = Tile::vec(64, 64, full.to_vec());
+        let t = TestEnv::new();
+        assert_eq!(
+            full[..],
+            jpeg::decode_scaled(t.env(), &j, 1, None).unwrap().data[..]
+        );
         for shift in 1..=3u8 {
             let c = block(shift).unwrap();
             let d = 1u32 << shift;
             assert_eq!(size(&c), (64 / d, 64 / d));
-            // the pure-Rust back-end decodes whole and box-averages
+            // the block of segments is the whole image here: its DCT-scaled decode
             let Chunk::U8 { data, .. } = c else {
                 panic!("RGB8 chunk");
             };
-            assert_eq!(data[..], box_downscale(&full, d).data[..]);
+            assert_eq!(
+                data[..],
+                jpeg::decode_scaled(t.env(), &j, d, None).unwrap().data[..]
+            );
         }
         let e = block(4).err().unwrap();
         assert_eq!(e.kind(), ErrorKind::BadInput, "{e}");

@@ -672,6 +672,16 @@ pub(super) fn table_value(o: &Outcome, case: &Case) -> String {
 fn check_recorded(set: &CodecSet, build: &Build) {
     let name = build.set_name();
     let mut t = Table::read(&table_path(&name)).unwrap();
+    if lamelle_testkit::golden::updating() {
+        let got = all_cases()
+            .iter()
+            .map(|c| (c.name.clone(), table_value(&new_side(set, c), c)))
+            .collect::<Vec<_>>();
+        t.updated(build, |_| true, got)
+            .write(&table_path(&name))
+            .unwrap();
+        return;
+    }
     if let Some(why) = t.other_build(build) {
         println!("golden/codecs/{name}.json skipped: {why}");
         return;
@@ -701,7 +711,7 @@ pub(super) fn c_build() -> Build {
         if cfg!(feature = "turbojpeg") {
             "turbojpeg"
         } else {
-            "zune"
+            "rust"
         },
         if cfg!(feature = "openjpeg") {
             "openjpeg"
@@ -713,7 +723,7 @@ pub(super) fn c_build() -> Build {
 
 #[test]
 fn the_rust_back_ends_decode_as_recorded() {
-    check_recorded(&codec_set(false), &Build::this("zune", "rust"));
+    check_recorded(&codec_set(false), &Build::this("rust", "rust"));
 }
 
 /// Every back-end set has its table, whether or not this build checks it.
@@ -723,7 +733,7 @@ fn every_back_end_set_has_its_table() {
         "pure-rust",
         "turbojpeg-openjpeg",
         "turbojpeg-rust",
-        "zune-openjpeg",
+        "rust-openjpeg",
     ] {
         let t = Table::read(&table_path(set)).unwrap();
         // the streams libjpeg-turbo encodes are in the tables of the builds with it
@@ -762,49 +772,27 @@ fn spread(a: &CodecSet, b: &CodecSet, cases: &[Case]) -> (u8, usize, usize, usiz
     (max, differ, samples, streams)
 }
 
-/// zune-jpeg against libjpeg-turbo on the JPEG streams of [`jpeg_cases`]: the two IDCTs and
-/// upsamplers differ by a few levels. The bound is the largest difference measured (recorded
-/// in `src/codecs/README.md`); a change past it is a change of
-/// a decoder.
-///
-/// Apart: JFIF streams (YCbCr) read as RGB, the Adobe marker of `JpegColor::Rgb` in front of their
-/// JFIF marker. libjpeg-turbo and zune-jpeg disagree on which marker wins, so one converts the
-/// colours and the other does not; the recorded decodes of the two back-ends differ the same way.
+/// lamelle-jpeg against libjpeg-turbo on the JPEG streams of [`jpeg_cases`]: the same pixels,
+/// byte for byte, JFIF streams read as RGB (the Adobe marker of `JpegColor::Rgb` in front of
+/// their JFIF marker) included.
 #[cfg(feature = "turbojpeg")]
 #[test]
-fn zune_and_libjpeg_turbo_differ_by_a_few_levels() {
+fn lamelle_jpeg_and_libjpeg_turbo_give_the_same_pixels() {
     let rust = CodecSet::new(CodecOptions::default()).unwrap();
     let turbo = CodecSet::new(CodecOptions {
         jpeg: JpegChoice::Turbo,
         ..CodecOptions::default()
     })
     .unwrap();
-    let (contradictory, agreed): (Vec<Case>, Vec<Case>) = jpeg_cases().into_iter().partition(|c| {
-        matches!(
-            c.codec,
-            Codec::Jpeg {
-                color: JpegColor::Rgb,
-                ..
-            }
-        ) && c.data.windows(5).any(|w| w == b"JFIF\0")
-    });
-    let (max, differ, samples, streams) = spread(&rust, &turbo, &agreed);
+    let (max, differ, samples, streams) = spread(&rust, &turbo, &jpeg_cases());
     eprintln!("JPEG: {streams} streams, {differ} of {samples} samples differ, by at most {max}");
     assert!(streams > 100);
-    assert!(max <= JPEG_SPREAD, "{max}");
-    let (max, differ, samples, streams) = spread(&rust, &turbo, &contradictory);
-    eprintln!(
-        "JFIF streams read as RGB: {streams} streams, {differ} of {samples} samples differ, by at \
-         most {max}"
-    );
+    assert_eq!(differ, 0, "by at most {max}");
 }
 
-/// The largest difference of one sample between zune-jpeg and libjpeg-turbo, measured.
-#[cfg(feature = "turbojpeg")]
-const JPEG_SPREAD: u8 = 4;
-
-/// dicom-toolkit-jpeg2000 against OpenJPEG on the JPEG 2000 streams of [`j2k_cases`]. The bound
-/// is the largest difference measured, as for JPEG.
+/// j2k against OpenJPEG on the JPEG 2000 streams of [`j2k_cases`]: one level apart at most,
+/// where the 9/7 wavelet rounds with fused multiply-adds (OpenJPEG is built without FMA
+/// contraction, `.cargo/config.toml`).
 #[cfg(feature = "openjpeg")]
 #[test]
 fn the_rust_and_openjpeg_decoders_differ_by_a_few_levels() {
@@ -824,4 +812,4 @@ fn the_rust_and_openjpeg_decoders_differ_by_a_few_levels() {
 
 /// The largest difference of one sample between the two JPEG 2000 decoders, measured.
 #[cfg(feature = "openjpeg")]
-const J2K_SPREAD: u8 = 26;
+const J2K_SPREAD: u8 = 1;

@@ -1,6 +1,6 @@
 //! JPEG 2000 frames and tiles (raw codestreams or JP2). Two decoders: OpenJPEG (C, feature
-//! `openjpeg`) and dicom-toolkit-jpeg2000 (pure Rust); the codec set picks one. The checks of
-//! the main header run before either allocates.
+//! `openjpeg`) and j2k (pure Rust); the codec set picks one. The checks of the main header run
+//! before either allocates.
 
 use crate::core::{
     error::{CodecName, Result, decode_err},
@@ -30,17 +30,28 @@ pub(crate) fn decode(
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
     check(env.limits, data, declared)?;
-    #[cfg(feature = "openjpeg")]
-    if env.openjpeg {
-        return openjpeg::decode(env, data, ycbcr, 0, declared);
-    }
-    rust::decode(env, data, ycbcr, declared)
+    backend(env, data, ycbcr, 0, declared)
 }
 
-/// [`decode`] at 1/2^`shift` of the resolution (`shift` 0 to 3; sizes round up): OpenJPEG
-/// skips the finest wavelet levels, as many as the codestream has. The rest of the reduction,
-/// and the pure-Rust decoder's, is a box average of the decoded pixels. `declared` is the
-/// full-resolution size, as for [`decode`].
+/// The back-end of `env` at 1/2^`reduce` of the resolution (`reduce` wavelet levels skipped).
+fn backend(
+    env: Env<'_>,
+    data: &[u8],
+    ycbcr: bool,
+    reduce: u32,
+    declared: Option<(u32, u32)>,
+) -> Result<Tile> {
+    #[cfg(feature = "openjpeg")]
+    if env.openjpeg {
+        return openjpeg::decode(env, data, ycbcr, reduce, declared);
+    }
+    rust::decode(env, data, ycbcr, reduce, declared)
+}
+
+/// [`decode`] at 1/2^`shift` of the resolution (`shift` 0 to 3; sizes round up): the decoder
+/// skips the finest wavelet levels, as many as the codestream has. The rest of the reduction is
+/// a box average of the decoded pixels. `declared` is the full-resolution size, as for
+/// [`decode`].
 pub(crate) fn decode_reduced(
     env: Env<'_>,
     data: &[u8],
@@ -53,22 +64,15 @@ pub(crate) fn decode_reduced(
         return decode(env, data, ycbcr, declared);
     }
     check(env.limits, data, declared)?;
-    #[cfg(feature = "openjpeg")]
-    if env.openjpeg {
-        // the main header's wavelet levels: a tile-part header may still have fewer, which
-        // OpenJPEG refuses (decoded whole then)
-        let r = decompositions(data).unwrap_or(0).min(shift);
-        if r > 0
-            && let Ok(t) = openjpeg::decode(env, data, ycbcr, r, declared)
-        {
-            return Ok(reduce(t, shift - r));
-        }
-        return Ok(reduce(
-            openjpeg::decode(env, data, ycbcr, 0, declared)?,
-            shift,
-        ));
+    // the main header's wavelet levels: a tile-part header may still have fewer, which the
+    // decoders refuse (decoded whole then)
+    let r = decompositions(data).unwrap_or(0).min(shift);
+    if r > 0
+        && let Ok(t) = backend(env, data, ycbcr, r, declared)
+    {
+        return Ok(reduce(t, shift - r));
     }
-    Ok(reduce(rust::decode(env, data, ycbcr, declared)?, shift))
+    Ok(reduce(backend(env, data, ycbcr, 0, declared)?, shift))
 }
 
 /// `t` box-averaged by 2^`shift`.
@@ -141,7 +145,6 @@ fn check(limits: &Limits, data: &[u8], declared: Option<(u32, u32)>) -> Result<(
     Ok(())
 }
 
-#[cfg(feature = "openjpeg")]
 /// Wavelet decomposition levels of the main header: the COD marker's, or fewer in a COC marker
 /// (one component's); `None` when the main header cannot be parsed.
 fn decompositions(data: &[u8]) -> Option<u32> {
@@ -366,7 +369,7 @@ mod tests {
             declared: Option<(u32, u32)>,
         ) -> Result<TestTile> {
             let t = TestEnv::new();
-            rust::decode(t.env(), data, ycbcr, declared).map(TestTile::from)
+            rust::decode(t.env(), data, ycbcr, 0, declared).map(TestTile::from)
         }
     }
 
@@ -507,9 +510,8 @@ mod tests {
 
     /// The pure-Rust decoder at 1/4, as [`decode_reduced`] runs it.
     fn pure_reduced(cs: &[u8], d: Option<(u32, u32)>) -> Result<TestTile> {
-        check(cs, d)?;
         let t = TestEnv::new();
-        Ok(reduce(rust::decode(t.env(), cs, false, d)?, 2).into())
+        super::decode_reduced(t.env(), cs, false, 2, d).map(TestTile::from)
     }
 
     /// A 512 x 512 codestream of 1 x 1 tiles (262,144) is refused before a decoder sees it.
@@ -942,31 +944,21 @@ mod tests {
     }
 
     /// Fuzz inputs (target `j2k`, pure decoder): 1 x 11877 pixels whose sub-bands' code-block
-    /// grids are 1 x 1485 (or empty): the pure-Rust decoder builds 2^22 tag tree nodes for each
-    /// (1.4 s, 5 s under AddressSanitizer). Refused before decoding, with the counts; the same
-    /// image in 1 x 64 pixels decodes. Not refused for OpenJPEG, whose trees are linear.
+    /// grids are 1 x 1485 (or empty). dicom-toolkit-jpeg2000 built 2^22 tag tree nodes for each
+    /// (1.4 s); j2k's trees are linear, as OpenJPEG's: decoded or refused at once, the same image
+    /// in 1 x 64 pixels decodes.
     #[test]
-    fn thin_images_are_refused_before_the_pure_decoder() {
+    fn thin_images_take_no_time_in_the_pure_decoder() {
         let thin = &include_bytes!("../../../fuzz/regressions/j2k/pure-tag-trees-thin-image")[1..];
         assert!(check(thin, None).is_ok());
         for cs in [thin.to_vec(), coded(1, 32768, 1, &coding(1, 6, 2), &[])] {
             let t = std::time::Instant::now();
-            let e = pure::decode(&cs, false, None).err().unwrap().to_string();
-            assert!(e.contains("tag tree nodes"), "{e}");
+            let _ = pure::decode(&cs, false, None);
             assert!(
                 t.elapsed() < std::time::Duration::from_secs(1),
-                "refused at once"
+                "decoded or refused at once"
             );
         }
-        let e = pure::decode(&coded(1, 32768, 1, &coding(1, 6, 2), &[]), false, None)
-            .err()
-            .unwrap()
-            .to_string();
-        assert_eq!(
-            e,
-            "JPEG 2000 decode error: JPEG 2000: code-block grids of 178956968 tag tree nodes for \
-             32768 samples (at most 4194304)"
-        );
         let small = coded(1, 64, 1, &coding(1, 6, 2), &[]);
         assert!(pure::decode(&small, false, None).is_ok());
         // OpenJPEG decodes 1 x 32768 pixels in milliseconds: not refused for it
@@ -1006,31 +998,12 @@ mod tests {
         assert!(check(&coded(64, 64, 1, &coding(1, xcb, ycb), &[]), None).is_ok());
     }
 
-    /// Tag tree nodes of real layouts: 512 x 512 tiles, 3 components, 5 levels, 64 x 64
-    /// code-blocks (Aperio 33003 tiles: 528 nodes each, the most of the slides in tests/data
-    /// 2720); a tile-part's COD replaces every component's style, a COC one component's.
-    #[rstest::rstest]
-    #[case::aperio_tile(coded(512, 512, 3, &coding(5, 6, 6), &[]), (528, 786_432))]
-    #[case::one_level(coded(512, 512, 1, &coding(1, 6, 6), &[]), (4 * 2 * 21, 262_144))]
-    #[case::tile_part_cod(coded(512, 512, 3, &coding(5, 6, 6), &seg(0x52, &[&[0, 0, 0, 1, 0], &coding(0, 6, 6)[..]].concat())), (3 * 2 * 85, 786_432))]
-    #[case::tile_part_coc(coded(512, 512, 3, &coding(5, 6, 6), &seg(0x53, &[&[2, 0], &coding(0, 6, 6)[..]].concat())), (2 * 176 + 2 * 85, 786_432))]
-    #[case::thin(coded(1, 11877, 1, &coding(1, 6, 2), &[]), (4 * 2 * 5_592_405, 11877))]
-    fn tag_tree_nodes_of_layouts(#[case] cs: Vec<u8>, #[case] want: (u64, u64)) {
-        let l = layout::read(&cs).expect("readable headers");
-        assert_eq!(l.tag_tree_nodes(), want);
-        assert!(l.styles().all(layout::Style::in_spec));
-    }
-
-    /// Past [`MAX_TILES`] tiles the layout counts no tag tree node: the pure-Rust decoder,
-    /// called without [`check`] (which refuses the grid first), refuses it on its own. At the
-    /// cap the nodes are counted. 1 x 1 tiles of a `w` x 1 image (XTsiz and YTsiz set to 1).
+    /// A 1 x 1 tile grid past [`MAX_TILES`] tiles is refused by [`check`]; at the cap it passes.
+    /// 1 x 1 tiles of a `w` x 1 image (XTsiz and YTsiz set to 1).
     #[rstest::rstest]
     #[case::at_the_cap(4096, None)]
     #[case::one_past(4097, Some("JPEG 2000: 4097 tiles"))]
-    fn tile_grids_past_the_cap_are_refused_by_the_pure_decoder(
-        #[case] w: u32,
-        #[case] want: Option<&str>,
-    ) {
+    fn tile_grids_past_the_cap_are_refused(#[case] w: u32, #[case] want: Option<&str>) {
         let mut cs = coded(w, 1, 1, &coding(0, 6, 6), &[]);
         // SOC, SIZ marker and length, Rsiz, Xsiz, Ysiz, XOsiz, YOsiz: XTsiz and YTsiz
         cs[24..32].copy_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1]);
@@ -1038,20 +1011,6 @@ mod tests {
         assert_eq!(
             check(&cs, None).err().map(|e| e.to_string()),
             want.map(|w| format!("JPEG 2000 decode error: {w}"))
-        );
-        let (nodes, samples) = layout::read(&cs)
-            .expect("readable headers")
-            .tag_tree_nodes();
-        if want.is_none() {
-            assert_eq!(samples, u64::from(w));
-            assert!(nodes < u64::MAX);
-            return;
-        }
-        assert_eq!((nodes, samples), (u64::MAX, 0));
-        assert_eq!(
-            pure::decode(&cs, false, None).err().unwrap().to_string(),
-            "JPEG 2000 decode error: JPEG 2000: code-block grids of 18446744073709551615 tag tree \
-             nodes for 0 samples (at most 4194304)"
         );
     }
 
@@ -1070,11 +1029,7 @@ mod tests {
         cs[offset_at + 8..offset_at + 12].copy_from_slice(&(2 * edge).to_be_bytes());
         assert_eq!((size(&cs), tiles(&cs)), (Some(want), Some(1)));
         assert!(check(&cs, Some((64, 4))).is_ok());
-        let e = pure::decode(&cs, false, Some((64, 4))).err().unwrap();
-        assert_eq!(
-            e.to_string(),
-            "JPEG 2000 decode error: JPEG 2000: unreadable headers"
-        );
+        assert!(pure::decode(&cs, false, Some((64, 4))).is_err());
         for r in [
             decode(&cs, false, Some((64, 4))),
             decode_reduced(&cs, false, 1, Some((64, 4))),

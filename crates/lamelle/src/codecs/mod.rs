@@ -24,6 +24,7 @@ mod sniff;
 #[cfg(test)]
 mod streams;
 mod ycbcr;
+mod zstandard;
 
 pub(crate) use jpeg::parse_header as jpeg_header;
 // DICOM's tests write lossless and 12-bit JPEG frames with libjpeg-turbo

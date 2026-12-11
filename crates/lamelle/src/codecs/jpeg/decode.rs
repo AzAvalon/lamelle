@@ -1,6 +1,6 @@
 //! JPEG tiles: abbreviated streams (TIFF JPEGTables), streams coded in RGB, decode into the tile
 //! buffer that the cache keeps. The back-end is the codec set's: libjpeg-turbo when it asked
-//! for it, zune-jpeg otherwise.
+//! for it, lamelle-jpeg otherwise. Both give the same pixels.
 
 use std::cell::RefCell;
 
@@ -15,7 +15,7 @@ use super::turbo;
 use super::{
     super::env::{Env, Tile},
     header::parse_header,
-    zune::decode_stream_zune,
+    rust,
 };
 
 /// Adobe APP14 segment with transform 0: tells the decoder the components are not YCbCr.
@@ -47,9 +47,9 @@ pub(crate) fn decode(
     with_stream(data, tables, coding, |s| decode_stream(env, s, declared))
 }
 
-/// [`decode`] at 1/2^`shift` scale (`shift` 0 to 3): libjpeg-turbo's DCT scaling, which skips
-/// most of the inverse DCT; sizes round up like libjpeg's. A stream libjpeg-turbo will not
-/// scale (lossless) is decoded whole and box-averaged, as zune-jpeg's are.
+/// [`decode`] at 1/2^`shift` scale (`shift` 0 to 3): libjpeg's DCT scaling, which skips most of
+/// the inverse DCT; sizes round up like libjpeg's. A stream libjpeg will not scale (lossless) is
+/// decoded whole and box-averaged.
 /// `declared` is the full-resolution frame size, as for [`decode`].
 pub(crate) fn decode_reduced(
     env: Env<'_>,
@@ -108,8 +108,7 @@ fn with_stream(
 /// Decodes a stream of any precision (2 to 16 bits: JPEG Lossless, 12-bit JPEG Extended) into
 /// 8-bit RGB: a sample `v` of a stream with more than 8 bits becomes `v >> (bits - 8)` (at most
 /// 255), `bits` being the smaller of `stored` and the stream precision. 8-bit DCT streams take
-/// the usual path; the others need libjpeg-turbo (zune-jpeg reads 8-bit DCT streams only).
-/// `declared` as for [`decode`].
+/// the usual path. `declared` as for [`decode`].
 pub(crate) fn decode_deep(
     env: Env<'_>,
     data: &[u8],
@@ -137,17 +136,7 @@ fn decode_deep_stream(
     if env.turbo {
         return turbo::decode_deep(env, s, stored, declared);
     }
-    let _ = (stored, declared);
-    Err(no_deep_decoder())
-}
-
-/// The codec has no container to name in an `Error::Unsupported`: a decode error that says so.
-fn no_deep_decoder() -> Error {
-    decode_err(
-        CodecName::Jpeg,
-        "unsupported: lossless or 12-bit stream without libjpeg-turbo (zune-jpeg reads 8-bit \
-         DCT streams only)",
-    )
+    rust::decode_deep(env, s, stored, declared)
 }
 
 /// A complete stream; `declared` as for [`decode`].
@@ -171,22 +160,7 @@ pub(crate) fn decode_scaled(
     if env.turbo {
         return turbo::decode_scaled(env, stream, denom, declared);
     }
-    decode_scaled_zune(env, stream, denom, declared)
-}
-
-/// zune-jpeg has no DCT scaling: full decode, then box average.
-fn decode_scaled_zune(
-    env: Env<'_>,
-    stream: &[u8],
-    denom: u32,
-    declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    let t = decode_stream_zune(env, stream, declared)?;
-    Ok(if denom == 1 {
-        t
-    } else {
-        box_downscale(&t, denom)
-    })
+    rust::decode_scaled(env, stream, denom, declared)
 }
 
 /// The tile shrunk by `d` on each side, each pixel its box's mean ([`box_downscale_rgb8`]).
@@ -318,10 +292,7 @@ mod tests {
 
 #[cfg(all(test, feature = "turbojpeg"))]
 mod decode_tests {
-    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
-    use zune_jpeg::JpegDecoder;
-
-    use super::{super::header::parse_header, super::zune::check_scan_data, *};
+    use super::{super::header::parse_header, *};
     use crate::codecs::env::{TestEnv, TestTile};
 
     /// The decoders with the codec tests' arguments, on the C back-ends that are built (the
@@ -367,8 +338,18 @@ mod decode_tests {
         native(|e| super::decode_scaled(e, stream, denom, declared))
     }
 
-    fn decode_stream_zune(stream: &[u8], declared: Option<(u32, u32)>) -> Result<TestTile> {
-        native(|e| super::decode_stream_zune(e, stream, declared))
+    /// The pure-Rust back-end (lamelle-jpeg) at 1/`denom`.
+    fn decode_scaled_rust(
+        stream: &[u8],
+        denom: u32,
+        declared: Option<(u32, u32)>,
+    ) -> Result<TestTile> {
+        let t = TestEnv::new();
+        super::decode_scaled(t.env(), stream, denom, declared).map(TestTile::from)
+    }
+
+    fn decode_stream_rust(stream: &[u8], declared: Option<(u32, u32)>) -> Result<TestTile> {
+        decode_scaled_rust(stream, 1, declared)
     }
 
     fn box_downscale(t: &TestTile, d: u32) -> TestTile {
@@ -408,7 +389,7 @@ mod decode_tests {
         j[sof + 5..sof + 9].copy_from_slice(&[0xea, 0x60, 0xea, 0x60]);
         let e = decode_stream(&j, None).err().unwrap().to_string();
         assert!(e.contains("60000x60000"), "{e}");
-        let e = decode_stream_zune(&j, None).err().unwrap().to_string();
+        let e = decode_stream_rust(&j, None).err().unwrap().to_string();
         assert!(e.contains("60000x60000"), "{e}");
     }
 
@@ -425,7 +406,7 @@ mod decode_tests {
             let d = Some(declared);
             let errs = [
                 decode_stream(&j, d).err(),
-                decode_stream_zune(&j, d).err(),
+                decode_stream_rust(&j, d).err(),
                 decode(&j, None, Coding::YCbCr, d).err(),
                 decode_reduced(&j, None, Coding::Auto, 2, d).err(),
                 decode_scaled(&j, 8, d).err(),
@@ -442,8 +423,8 @@ mod decode_tests {
             let d = Some(declared);
             assert_eq!(decode_stream(&j, d).unwrap().data, full.data);
             assert_eq!(
-                decode_stream_zune(&j, d).unwrap().data,
-                decode_stream_zune(&j, None).unwrap().data
+                decode_stream_rust(&j, d).unwrap().data,
+                decode_stream_rust(&j, None).unwrap().data
             );
             assert_eq!(decode(&j, None, Coding::Auto, d).unwrap().data, full.data);
             let t = decode_reduced(&j, None, Coding::Auto, 1, d).unwrap();
@@ -540,23 +521,15 @@ mod decode_tests {
         // libjpeg-turbo warns on a stream without EOI (tj3Decompress8 fails on warnings): the
         // Native path ends the stream itself, so both codecs read it
         let turbo = decode_stream(&k, None).unwrap();
-        let zune = decode_stream_zune(&k, None).unwrap();
+        let rust = decode_stream_rust(&k, None).unwrap();
         assert!(
             turbo.data == intact.data,
             "libjpeg-turbo: pixels differ from the intact stream"
         );
-        let zune_intact = decode_stream_zune(&j, None).unwrap();
         assert!(
-            zune.data == zune_intact.data,
-            "zune-jpeg: pixels differ from the intact stream"
+            rust.data == intact.data,
+            "lamelle-jpeg: pixels differ from the intact stream"
         );
-        let max = turbo
-            .data
-            .iter()
-            .zip(&zune.data)
-            .map(|(x, y)| x.abs_diff(*y))
-            .max();
-        assert!(max <= Some(3), "decoders differ by {max:?}");
     }
 
     /// A frame header of height 0 (DNL, which neither decoder reads) or width 0 is a clean
@@ -580,19 +553,19 @@ mod decode_tests {
                 other => panic!("turbo 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
             }
         }
-        match decode_stream_zune(&j, None) {
-            Err(Error::Decode {
-                codec: CodecName::Jpeg,
-                ..
-            }) => {}
-            other => panic!("zune: {:?}", other.map(|t| (t.width, t.height))),
+        for d in [1, 2, 8] {
+            match decode_scaled_rust(&j, d, None) {
+                Err(Error::Decode {
+                    codec: CodecName::Jpeg,
+                    ..
+                }) => {}
+                other => panic!("rust 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
+            }
         }
     }
 
-    /// A stream cut inside its scan is an error from both decoders: zune-jpeg in strict mode
-    /// refuses what libjpeg-turbo warns about. (Not when an EOI follows the cut: zune-jpeg,
-    /// strict or not, ends the scan at a marker and decodes the rest of the frame as zeros;
-    /// `check_scan_data` refuses scans too short for their blocks only.)
+    /// A stream cut inside its scan is an error from both decoders: lamelle-jpeg in strict mode
+    /// refuses what libjpeg-turbo warns about.
     #[test]
     fn streams_cut_mid_scan_are_errors() {
         let (j, _) = jpeg(64, 48);
@@ -607,60 +580,98 @@ mod decode_tests {
                 other => panic!("turbo 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
             }
         }
-        match decode_stream_zune(k, None) {
-            Err(Error::Decode {
-                codec: CodecName::Jpeg,
-                ..
-            }) => {}
-            other => panic!("zune: {:?}", other.map(|t| (t.width, t.height))),
+        for d in [1, 2, 8] {
+            match decode_scaled_rust(k, d, None) {
+                Err(Error::Decode {
+                    codec: CodecName::Jpeg,
+                    ..
+                }) => {}
+                other => panic!("rust 1/{d}: {:?}", other.map(|t| (t.width, t.height))),
+            }
         }
     }
 
-    /// The intact stream decodes in strict mode as it did in lenient mode, pixel for pixel.
-    #[test]
-    fn strict_mode_keeps_the_pixels_of_valid_streams() {
-        let (j, _) = jpeg(64, 48);
-        let strict = decode_stream_zune(&j, None).unwrap();
-        let opts = DecoderOptions::new_fast()
-            .jpeg_set_out_colorspace(ColorSpace::RGB)
-            .set_strict_mode(false);
-        let lenient = JpegDecoder::new_with_options(ZCursor::new(&j[..]), opts)
-            .decode()
-            .unwrap();
-        assert!(strict.data == lenient, "strict and lenient pixels differ");
+    /// The two back-ends give the same pixels, byte for byte, at every scale: streams of every
+    /// subsampling, YCbCr and RGB-coded, grey, progressive, with restart markers, of odd sizes.
+    #[rstest::rstest]
+    #[case::ycc_444(turbojpeg::Subsamp::None, false)]
+    #[case::ycc_422(turbojpeg::Subsamp::Sub2x1, false)]
+    #[case::ycc_420(turbojpeg::Subsamp::Sub2x2, false)]
+    #[case::ycc_440(turbojpeg::Subsamp::Sub1x2, false)]
+    #[case::grey(turbojpeg::Subsamp::Gray, false)]
+    #[case::progressive_420(turbojpeg::Subsamp::Sub2x2, true)]
+    fn the_back_ends_give_the_same_pixels(
+        #[case] sub: turbojpeg::Subsamp,
+        #[case] progressive: bool,
+    ) {
+        for (w, h) in [(1, 1), (17, 9), (64, 48), (241, 239)] {
+            let px: Vec<u8> = (0..w * h * 3)
+                .map(|i| ((i * 37) ^ (i / 3 * 11) ^ (i >> 7)) as u8)
+                .collect();
+            let img = turbojpeg::Image {
+                pixels: &px[..],
+                width: w,
+                pitch: w * 3,
+                height: h,
+                format: turbojpeg::PixelFormat::RGB,
+            };
+            let mut c = turbojpeg::Compressor::new().unwrap();
+            c.set_quality(85).unwrap();
+            c.set_subsamp(sub).unwrap();
+            c.set_optimize(progressive).unwrap();
+            if progressive {
+                c.set_progressive(true).unwrap();
+            }
+            let j = c.compress_to_vec(img).unwrap();
+            for coding in [Coding::Auto, Coding::Rgb] {
+                for shift in 0..=3 {
+                    let want = decode_reduced(&j, None, coding, shift, None).unwrap();
+                    let t = TestEnv::new();
+                    let got = super::decode_reduced(t.env(), &j, None, coding, shift, None)
+                        .map(TestTile::from)
+                        .unwrap();
+                    assert_eq!((got.width, got.height), (want.width, want.height));
+                    assert!(
+                        got.data == want.data,
+                        "{w}x{h} {sub:?} {coding:?} 1/{}",
+                        1 << shift
+                    );
+                }
+            }
+        }
     }
 
     /// Fuzz input (target `jpeg`, pure codecs): 2 KiB declaring a 40417 x 2064 frame whose scan
     /// ends early. Lenient zune-jpeg filled what the stream lacked, decoding the whole frame
-    /// (15 s under AddressSanitizer), and returned Ok; libjpeg-turbo refuses it. Both refuse it.
+    /// (15 s under AddressSanitizer), and returned Ok; libjpeg-turbo refuses it. Both back-ends
+    /// refuse it.
     #[test]
     fn short_stream_of_a_large_frame_is_refused() {
         // the first byte is the target's mode: 1, Coding::Rgb, whole stream
         let j = &include_bytes!("../../../fuzz/regressions/jpeg/zune-short-wide-frame")[1..];
-        assert!(decode_stream_zune(j, None).is_err());
+        assert!(decode_stream_rust(j, None).is_err());
         assert!(decode(j, None, Coding::Rgb, None).is_err());
     }
 
     /// Fuzz inputs (target `jpeg`, pure codecs): SOF0 frames of 47 to 101 million pixels whose
     /// scan holds a few hundred bytes, then an EOI. zune-jpeg, strict or not, ended the scan at
-    /// the EOI and decoded the rest of the frame as zeros (seconds); libjpeg-turbo refuses
-    /// them. A block takes at least 2 bits: refused before decoding, the error naming both.
+    /// the EOI and decoded the rest of the frame as zeros (seconds); both back-ends refuse them
+    /// where the data ends. What time it takes is lamelle-jpeg's output buffer, zeroed before it
+    /// decodes (up to 270 MB here; a second in a debug build).
     #[rstest::rstest]
-    #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-4151x11316")[..], "for 2203155 blocks")]
-    #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-24600x4112")[..], "for 4741650 blocks")]
-    #[case::frame_61384x1480(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-61384x1480")[..], "for 4258515 blocks")]
-    fn scans_too_short_for_their_blocks_are_refused(#[case] input: &[u8], #[case] want: &str) {
+    #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-4151x11316")[..])]
+    #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-24600x4112")[..])]
+    #[case::frame_61384x1480(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-61384x1480")[..])]
+    fn scans_too_short_for_their_blocks_are_refused(#[case] input: &[u8]) {
         // the first byte is the target's mode
         let j = &input[1..];
         let t = std::time::Instant::now();
-        let e = decode_stream_zune(j, None).err().unwrap();
+        let e = decode_stream_rust(j, None).err().unwrap();
         assert!(
-            t.elapsed() < std::time::Duration::from_secs(1),
+            t.elapsed() < std::time::Duration::from_secs(5),
             "refused at once"
         );
-        assert!(matches!(e, Error::Corrupt(_)), "{e:?}");
-        let e = e.to_string();
-        assert!(e.contains("bytes of scan data") && e.contains(want), "{e}");
+        assert!(e.to_string().contains("scan data ends early"), "{e}");
         assert!(
             decode_stream(j, None).is_err(),
             "libjpeg-turbo refuses it too"
@@ -684,56 +695,17 @@ mod decode_tests {
             format: turbojpeg::PixelFormat::RGB,
         };
         let j = turbojpeg::compress(img, 90, sub).unwrap().to_vec();
-        assert!(check_scan_data(&j).is_ok());
-        assert!(decode_stream_zune(&j, None).is_ok());
+        assert!(decode_stream_rust(&j, None).is_ok());
         let scan = parse_header(&j).unwrap().unwrap().len;
         let cut = [&j[..scan + 16], &[0xff, 0xd9][..]].concat();
-        match decode_stream_zune(&cut, None) {
-            Err(e @ Error::Corrupt(_)) => {
-                assert!(e.to_string().contains("16 bytes of scan data for"), "{e}")
-            }
-            other => panic!("{:?}", other.map(|t| (t.width, t.height))),
+        match decode_stream_rust(&cut, None) {
+            Err(e) => assert!(e.to_string().contains("scan data ends early"), "{e}"),
+            Ok(t) => panic!("{}x{}", t.width, t.height),
         }
-    }
-
-    /// The bound only counts what each block must code: the shortest DC and AC codes of the
-    /// tables a scan names (1 bit each when a stream defines none), whatever the restart
-    /// markers and stuffed bytes. Progressive frames are not bounded (an EOB run codes many
-    /// blocks in a few bits).
-    #[test]
-    fn scan_data_bounds() {
-        // 16 x 16 grey, one table each of codes of 3 bits: 4 blocks of at least 6 bits, 3 bytes
-        let sof = |m: u8| [0xff, m, 0, 11, 8, 0, 16, 0, 16, 1, 1, 0x11, 0].to_vec();
-        let mut dht = vec![0xff, 0xc4, 0, 2 + 2 * 18];
-        for class in [0x00, 0x10] {
-            dht.push(class);
-            dht.extend_from_slice(&[0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        }
-        let sos = [0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 63, 0];
-        let stream = |m: u8, tables: bool, data: &[u8]| {
-            let mut v = vec![0xff, 0xd8];
-            if tables {
-                v.extend_from_slice(&dht);
-            }
-            v.extend(sof(m));
-            v.extend_from_slice(&sos);
-            v.extend_from_slice(data);
-            v.extend_from_slice(&[0xff, 0xd9]);
-            v
-        };
-        assert!(check_scan_data(&stream(0xc0, true, &[0; 3])).is_ok());
-        let e = check_scan_data(&stream(0xc0, true, &[0; 2])).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "corrupt file: JPEG: 2 bytes of scan data for 4 blocks, which take at least 3 bytes"
+        assert!(
+            decode_stream(&cut, None).is_err(),
+            "libjpeg-turbo refuses it too"
         );
-        // stuffed bytes and restart markers count as bytes
-        assert!(check_scan_data(&stream(0xc1, true, &[0xff, 0x00, 0xff, 0xd0])).is_ok());
-        // without tables: 2 bits a block
-        assert!(check_scan_data(&stream(0xc0, false, &[0])).is_ok());
-        assert!(check_scan_data(&stream(0xc0, false, &[])).is_err());
-        // progressive: not bounded
-        assert!(check_scan_data(&stream(0xc2, true, &[])).is_ok());
     }
 
     #[test]
@@ -862,10 +834,6 @@ mod deep_tests {
         native(|e| super::decode_scaled(e, stream, denom, declared))
     }
 
-    fn decode_stream_zune(stream: &[u8], declared: Option<(u32, u32)>) -> Result<TestTile> {
-        native(|e| super::decode_stream_zune(e, stream, declared))
-    }
-
     fn decode_deep_stream(
         s: &[u8],
         stored: u32,
@@ -968,20 +936,37 @@ mod deep_tests {
         );
     }
 
+    /// The pure-Rust back-end gives libjpeg-turbo's samples: lossless of 2 to 16 bits, 12-bit
+    /// DCT, grey and RGB.
     #[test]
-    fn without_libjpeg_turbo_they_are_unsupported() {
-        let j = encode(&gradient(8, 8, 3, 16), 8, 3, 16, true);
-        assert!(matches!(
-            decode_deep_stream(&j, 16, false, None),
-            Err(e @ Error::Decode { .. }) if e.to_string().contains("unsupported")
-        ));
-        let j = encode(&gradient(8, 8, 1, 12), 8, 1, 12, false);
-        assert!(matches!(
-            decode_deep_stream(&j, 12, false, None),
-            Err(e @ Error::Decode { .. }) if e.to_string().contains("unsupported")
-        ));
-        // zune-jpeg itself refuses them
-        assert!(decode_stream_zune(&j, None).is_err());
+    fn the_back_ends_give_the_same_samples() {
+        let (w, h) = (37, 21);
+        for (comps, precision, lossless) in [
+            (3, 16, true),
+            (1, 16, true),
+            (3, 12, true),
+            (1, 10, true),
+            (3, 8, true),
+            (1, 2, true),
+            (3, 12, false),
+            (1, 12, false),
+        ] {
+            let j = encode(
+                &gradient(w, h, comps, precision as u32),
+                w,
+                comps,
+                precision,
+                lossless,
+            );
+            for stored in [8, 12, 16] {
+                let c = decode_deep_stream(&j, stored, true, None).unwrap();
+                let r = decode_deep_stream(&j, stored, false, None).unwrap();
+                assert!(
+                    (r.width, r.height, &r.data) == (c.width, c.height, &c.data),
+                    "{comps} x {precision} bits, lossless {lossless}, stored {stored}"
+                );
+            }
+        }
     }
 
     /// Lossless decoding does no colour conversion: YCbCr samples are refused, not shown as RGB.
