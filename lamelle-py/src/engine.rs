@@ -2,10 +2,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use lamelle::{
-    CodecOptions, DiskCache, J2kChoice, JpegChoice, Limits, LocalOptions, Location, OpenOptions,
-    StoreOptions,
-};
+use lamelle::{DiskCache, Limits, LocalOptions, Location, OpenOptions, StoreOptions};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
@@ -30,8 +27,6 @@ pub(crate) struct Engine {
 
 /// What `config()` reads back that the engine does not report itself.
 struct Settings {
-    jpeg: &'static str,
-    j2k: &'static str,
     local: LocalOptions,
     store: StoreOptions,
 }
@@ -102,8 +97,7 @@ pub(crate) fn location(v: &Bound<'_, PyAny>) -> PyResult<(Location, Option<Strin
 #[pymethods]
 impl Engine {
     /// An engine. Each setting left out keeps its default; sizes are bytes or strings such as
-    /// `"1GiB"`. JPEG and JPEG 2000 are decoded by libjpeg-turbo and OpenJPEG unless `jpeg`
-    /// or `j2k` says otherwise.
+    /// `"1GiB"`.
     #[new]
     #[pyo3(signature = (
         *,
@@ -111,8 +105,6 @@ impl Engine {
         metadata_cache = None,
         deepzoom_cache = None,
         threads = None,
-        jpeg = None,
-        j2k = None,
         mmap = None,
         io_threads = None,
         max_requests = None,
@@ -137,8 +129,6 @@ impl Engine {
         metadata_cache: Option<Bound<'_, PyAny>>,
         deepzoom_cache: Option<Bound<'_, PyAny>>,
         threads: Option<usize>,
-        jpeg: Option<&str>,
-        j2k: Option<&str>,
         mmap: Option<bool>,
         io_threads: Option<usize>,
         max_requests: Option<usize>,
@@ -170,49 +160,6 @@ impl Engine {
         if let Some(n) = threads {
             b = b.threads(n);
         }
-        // the C decoders the wheel is built with by default: faster, and byte for
-        // byte with OpenSlide; "auto" asks for the pure-Rust ones of the Rust default
-        let mut codecs = CodecOptions::default()
-            .jpeg(JpegChoice::Turbo)
-            .j2k(J2kChoice::OpenJpeg);
-        let (mut jpeg_name, mut j2k_name) = ("turbo", "openjpeg");
-        if let Some(j) = jpeg {
-            codecs = codecs.jpeg(match j {
-                "auto" => {
-                    jpeg_name = "auto";
-                    JpegChoice::Auto
-                }
-                "rust" => {
-                    jpeg_name = "rust";
-                    JpegChoice::Rust
-                }
-                "turbo" => JpegChoice::Turbo,
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "jpeg must be \"auto\", \"rust\" or \"turbo\", not {j:?}"
-                    )));
-                }
-            });
-        }
-        if let Some(j) = j2k {
-            codecs = codecs.j2k(match j {
-                "auto" => {
-                    j2k_name = "auto";
-                    J2kChoice::Auto
-                }
-                "rust" => {
-                    j2k_name = "rust";
-                    J2kChoice::Rust
-                }
-                "openjpeg" => J2kChoice::OpenJpeg,
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "j2k must be \"auto\", \"rust\" or \"openjpeg\", not {j:?}"
-                    )));
-                }
-            });
-        }
-        b = b.codecs(codecs);
         let mut local = LocalOptions::default();
         if let Some(on) = mmap {
             local = local.map(on);
@@ -283,12 +230,7 @@ impl Engine {
         Ok(Engine {
             inner,
             born: Born::here(),
-            settings: Settings {
-                jpeg: jpeg_name,
-                j2k: j2k_name,
-                local,
-                store,
-            },
+            settings: Settings { local, store },
         })
     }
 
@@ -367,8 +309,6 @@ impl Engine {
         d.set_item("metadata_cache", s.metadata.budget)?;
         d.set_item("deepzoom_cache", s.deepzoom.budget)?;
         d.set_item("threads", s.pool.threads)?;
-        d.set_item("jpeg", self.settings.jpeg)?;
-        d.set_item("j2k", self.settings.j2k)?;
         d.set_item("mmap", self.settings.local.map)?;
         d.set_item("io_threads", st.io_threads)?;
         d.set_item("max_requests", st.max_requests)?;

@@ -35,19 +35,10 @@ pub fn setup_full(
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         CACHE.store(cache_bytes, Ordering::Relaxed);
-        // the C decoders, as OpenSlide's (feature `c-codecs`), else the pure-Rust ones
-        let codecs = if cfg!(feature = "c-codecs") {
-            lamelle::CodecOptions::default()
-                .jpeg(lamelle::JpegChoice::Turbo)
-                .j2k(lamelle::J2kChoice::OpenJpeg)
-        } else {
-            lamelle::CodecOptions::default()
-        };
         let _ = ENGINE_BUILDER.set(change(
             lamelle::Engine::builder()
                 .tile_cache(cache_bytes as u64)
-                .threads(pool_threads)
-                .codecs(codecs),
+                .threads(pool_threads),
         ));
     });
 }

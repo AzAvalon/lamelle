@@ -1,4 +1,4 @@
-//! The pure-Rust JPEG 2000 back-end, the `j2k` crate: OpenJPEG's pixels within one level (its
+//! The JPEG 2000 decoder, the `j2k` crate (pure Rust): OpenJPEG's pixels within one level (its
 //! 9/7 wavelet rounds with fused multiply-adds), reduced resolutions by wavelet level as
 //! OpenJPEG decodes them. It decodes on the calling thread: the executor decodes chunks in
 //! parallel.

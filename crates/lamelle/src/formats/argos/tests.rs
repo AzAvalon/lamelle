@@ -337,10 +337,8 @@ fn openslide_samples(#[case] rel: &str, #[case] planes: (&str, &str)) {
         img.as_bytes().iter().filter(|&&v| v < 230).count() > 5000,
         "{rel}"
     );
-    if !cfg!(feature = "turbojpeg") {
-        let want = gold.read_region(0, 65123, 28619, 301, 203).unwrap();
-        assert_eq!(img.as_bytes(), &want.data[..], "{rel}");
-    }
+    let want = gold.read_region(0, 65123, 28619, 301, 203).unwrap();
+    assert_eq!(img.as_bytes(), &want.data[..], "{rel}");
     let img = s.read(Region::level(0, 0, 0, 301, 203)).unwrap();
     assert!(img.as_bytes().iter().all(|&v| v == 255), "{rel}");
     assert!(!s.data_regions(0).unwrap().is_empty());

@@ -39,11 +39,10 @@ const SIDE: u32 = 512;
 /// Reads of a level also summarised in RGBA.
 const RGBA_READS: usize = 3;
 
-/// The table of `format` of the back-end set of `build`.
-pub(crate) fn table_path(build: &Build, format: &str) -> PathBuf {
+/// The table of `format`.
+pub(crate) fn table_path(format: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../lamelle-testkit/golden/units")
-        .join(build.set_name())
+        .join("../lamelle-testkit/golden/units/pure-rust")
         .join(format!("{format}.json"))
 }
 
@@ -354,8 +353,7 @@ impl Answers for Slide {
     }
 }
 
-/// This crate's summary of the slide at `path`, opened by a default engine (the pure-Rust
-/// back-ends).
+/// This crate's summary of the slide at `path`, opened by a default engine.
 fn now(path: &Path, light: bool) -> BTreeMap<String, String> {
     match Engine::builder().build().unwrap().open(path) {
         Ok(s) => summary(&s, light),
@@ -371,65 +369,28 @@ pub(crate) fn test_name(item: &str) -> String {
     s.to_string()
 }
 
-/// The build the summaries are recorded and replayed with: the pure-Rust back-ends.
-pub(crate) fn this_build() -> Build {
-    Build::this("rust", "rust")
-}
-
-/// The build of the recorded answers to the tests' calls: the C decoders this build has
-/// (taken when built in, as the tests ask for them), the Rust ones otherwise.
-pub(crate) fn stored_build() -> Build {
-    Build::this(
-        if cfg!(feature = "turbojpeg") {
-            "turbojpeg"
-        } else {
-            "rust"
-        },
-        if cfg!(feature = "openjpeg") {
-            "openjpeg"
-        } else {
-            "rust"
-        },
-    )
-}
-
-/// The back-end sets the unit tables are recorded for: every format has a table in each.
-/// A build with one C decoder has none.
-const RECORDED_SETS: [&str; 2] = ["pure-rust", "turbojpeg-openjpeg"];
-
-/// The table of `format` of `build` when it applies to this build; `None`, with a message,
-/// when it was recorded by another build or the build's back-end set is never recorded. A
-/// missing table of a recorded set fails.
-pub(crate) fn table(build: &Build, format: &str) -> Option<Table> {
-    let path = table_path(build, format);
-    let name = format!("golden/units/{}/{format}.json", build.set_name());
-    if !RECORDED_SETS.contains(&build.set_name().as_str()) {
-        println!("{name} skipped: not recorded for these decoders");
-        return None;
-    }
-    let t = Table::read(&path).unwrap();
-    match t.other_build(build) {
+/// The table of `format` when it applies to this build; `None`, with a message, when it was
+/// recorded by another build. A missing table fails.
+pub(crate) fn table(format: &str) -> Option<Table> {
+    let t = Table::read(&table_path(format)).unwrap();
+    match t.other_build(&Build::this()) {
         Some(why) => {
-            println!("{name} skipped: {why}");
+            println!("golden/units/pure-rust/{format}.json skipped: {why}");
             None
         }
         None => Some(t),
     }
 }
 
-/// Records `entries` again in the table of `format` of `build`, in place of those for which
+/// Records `entries` again in the table of `format`, in place of those for which
 /// `replaced` holds ([`lamelle_testkit::golden::updating`]; the tests run one at a time then:
 /// every test rewrites its format's file). Entries skipped (`~`) stay.
 pub(crate) fn update(
-    build: &Build,
     format: &str,
     entries: impl IntoIterator<Item = (String, String)>,
     replaced: impl Fn(&str) -> bool,
 ) {
-    if !RECORDED_SETS.contains(&build.set_name().as_str()) {
-        return;
-    }
-    let path = table_path(build, format);
+    let path = table_path(format);
     let t = Table::read(&path).unwrap();
     let kept: Vec<String> = t
         .entries
@@ -442,7 +403,7 @@ pub(crate) fn update(
         .filter(|(k, _)| !kept.contains(k))
         .collect();
     t.updated(
-        build,
+        &Build::this(),
         |k| replaced(k) && !kept.iter().any(|x| x == k),
         entries,
     )
@@ -510,7 +471,6 @@ impl Many {
 fn compare(format: &str, prefix: &str, now: BTreeMap<String, String>) {
     if lamelle_testkit::golden::updating() {
         update(
-            &this_build(),
             format,
             now.into_iter().map(|(k, v)| (format!("{prefix}{k}"), v)),
             |k| {
@@ -520,7 +480,7 @@ fn compare(format: &str, prefix: &str, now: BTreeMap<String, String>) {
         );
         return;
     }
-    let Some(t) = table(&this_build(), format) else {
+    let Some(t) = table(format) else {
         return;
     };
     let mut want = Table::default();
@@ -550,30 +510,19 @@ fn compare(format: &str, prefix: &str, now: BTreeMap<String, String>) {
     want.assert_matches(&got, &format!("{format} {prefix}"));
 }
 
-/// Every format with a unit table has one in each recorded back-end set, whether or not this
-/// build replays it.
+/// Every format with a unit test table has one, with entries.
 #[test]
-fn every_format_has_its_tables_in_every_set() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lamelle-testkit/golden/units");
-    let names = |set: &str| -> std::collections::BTreeSet<String> {
-        std::fs::read_dir(dir.join(set))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
-            .filter(|n| n.ends_with(".json"))
-            .collect()
-    };
-    let all = names(RECORDED_SETS[0]);
-    assert!(all.len() >= 15, "{all:?}");
-    for set in RECORDED_SETS {
-        assert_eq!(
-            names(set),
-            all,
-            "units/{set}: the formats differ from {}",
-            RECORDED_SETS[0]
-        );
-        for n in &all {
-            let t = Table::read(&dir.join(set).join(n)).unwrap();
-            assert!(!t.entries.is_empty(), "units/{set}/{n}");
-        }
+fn every_format_has_its_table() {
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../lamelle-testkit/golden/units/pure-rust");
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".json"))
+        .collect();
+    assert!(names.len() >= 15, "{names:?}");
+    for n in &names {
+        let t = Table::read(&dir.join(n)).unwrap();
+        assert!(!t.entries.is_empty(), "units/pure-rust/{n}");
     }
 }

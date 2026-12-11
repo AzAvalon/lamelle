@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_table_reads_back_and_tells_differences() {
-        let mut t = Table::new("test", &Build::this("rust", "rust"));
+        let mut t = Table::new("test", &Build::this());
         t.put("a/0", pixels(2, 1, &[1, 2, 3, 4, 5, 6]));
         t.put("b/1", error(Some("Corrupt")));
         t.put("c", error(None));
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn a_table_of_another_build_is_told() {
-        let this = Build::this("rust", "rust");
+        let this = Build::this();
         let t = Table::new("test", &this);
         assert_eq!(t.other_build(&this), None);
         let other = Build {
@@ -281,7 +281,11 @@ mod tests {
         };
         let why = t.other_build(&other).unwrap();
         assert!(why.contains("other-cpu"), "{why}");
-        assert!(t.other_build(&Build::this("turbojpeg", "rust")).is_some());
+        let zune = Build {
+            jpeg: "zune".into(),
+            ..this.clone()
+        };
+        assert!(t.other_build(&zune).is_some());
         assert!(Table::default().other_build(&this).is_some());
     }
 

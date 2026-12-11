@@ -385,8 +385,7 @@ pub(super) async fn parse_file(
         "1.2.840.10008.1.2.4.50" | "1.2.840.10008.1.2.4.51" if allocated == 8 => {
             Codec::Jpeg(coding)
         }
-        // lossless and 12-bit streams decode with libjpeg-turbo only: without it they fail
-        // when read (the open does not see the engine's decoders)
+        // lossless and 12-bit streams: decoded at their precision, then narrowed to 8 bits
         "1.2.840.10008.1.2.4.50"
         | "1.2.840.10008.1.2.4.51"
         | "1.2.840.10008.1.2.4.57"

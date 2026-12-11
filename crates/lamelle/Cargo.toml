@@ -22,8 +22,7 @@ include = [
     "/NOTICE",
 ]
 
-# docs.rs: the API with every optional part. Not `fuzzing` or `testing` (not part of the API);
-# the C codecs change no signature.
+# docs.rs: the API with every optional part. Not `fuzzing` or `testing` (not part of the API).
 [package.metadata.docs.rs]
 features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "tracing"]
 
@@ -40,14 +39,6 @@ deepzoom = ["dep:fast_image_resize"]
 # Events through the `tracing` crate: opens, engine settings, threads and caches started,
 # files skipped, one trace event per store request.
 tracing = ["dep:tracing"]
-# libjpeg-turbo (C, built from source, needs nasm and cmake): a JPEG back-end an engine may ask
-# for by name. Building it changes no default: the pure-Rust back-ends stay the default.
-turbojpeg = ["dep:turbojpeg"]
-# OpenJPEG (C, built from source): a JPEG 2000 back-end an engine may ask for by name.
-openjpeg = ["dep:openjpeg-sys"]
-# libzstd (C, built from source) decodes Zstandard in place of lamelle-zstd. Both give the same
-# bytes: the feature changes no pixel, only the decoder (the C build of the benchmark).
-libzstd = ["dep:zstd"]
 # `lamelle::fuzzing`: entry points of the fuzz targets, not part of the API.
 fuzzing = []
 # Exposes the core to the test kit and to the tests in `tests/`. Not part of the API, and
@@ -73,11 +64,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # std: run-time SIMD selection (JPEG markers in entropy-coded data)
 memchr = { version = "2", default-features = false, features = ["std"] }
-# threads: a large tile read alone decodes on several threads
-openjpeg-sys = { version = "1", optional = true, default-features = false, features = ["threads"] }
 # MIRAX PNG images
 png = { version = "0.18", default-features = false }
-turbojpeg = { version = "1", optional = true, default-features = false, features = ["cmake", "require-simd"] }
 # LZW TIFF samples
 weezl = { version = "0.2", default-features = false, features = ["alloc"] }
 # The decoders of lamelle-codecs (pure Rust; `simd`: vector kernels chosen at run time). Not on
@@ -88,8 +76,6 @@ lamelle-jpeg = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f871
 lamelle-jxr = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
 # Zstandard TIFF samples (compression 50000) and CZI subblocks: libzstd's bytes
 lamelle-zstd = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
-# libzstd, with the feature `libzstd`
-zstd = { version = "0.14", optional = true, default-features = false }
 # iSyntax: the XML header, and the base64 tables and images in it
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }

@@ -10,12 +10,9 @@
 //!
 //! Each answer was recorded beside this crate's default open of the same slide (a value on
 //! which the two differed is stored with a leading `~`, a difference the test accepts, and not
-//! checked). A [`Stored`] is this crate opened with the decoders of the recording in a build
-//! with the same features (libjpeg-turbo and OpenJPEG when built in, as the format tests ask
-//! for them), against the table of that back-end set: every answer is checked against the
-//! stored one before it is given, so the test's comparisons of other opens with it are
-//! comparisons with the recorded answers. A build with one C decoder has no table and checks
-//! nothing here.
+//! checked). A [`Stored`] is this crate opened by a default engine: every answer is checked
+//! against the stored one before it is given, so the test's comparisons of other opens with it
+//! are comparisons with the recorded answers.
 //!
 //! A test that opens many slides in a loop (a file cut at every length) keeps them in one
 //! [`Ledger`] (`golden_many!`): its answers are then stored as one digest a kind of call.
@@ -27,13 +24,12 @@ use std::{
 };
 
 use lamelle_testkit::golden::{
-    Build, hash,
+    hash,
     table::{Table, pixels},
 };
 
-use super::recorded::{slide_id, stored_build, table, table_path, this_build, update};
+use super::recorded::{slide_id, table, table_path, update};
 use crate::{
-    CodecOptions, J2kChoice, JpegChoice,
     api::{Engine, Slide},
     core::{error::Error, geom::Region, pixel::PixelFormat},
 };
@@ -259,8 +255,8 @@ pub(crate) struct Ledger {
     /// The stored entries (a replay).
     stored: Option<Table>,
     /// Whether the stored entries are checked: the table of this build's decoders, CPU level
-    /// and architecture. Otherwise (another build, or a back-end set never recorded: the
-    /// pure-Rust table then) they only give the recorded error variants and messages.
+    /// and architecture. Otherwise (another build) they only give the recorded error variants
+    /// and messages.
     check: bool,
     /// A ledger's lines of a kind of call.
     lines: BTreeMap<String, String>,
@@ -278,15 +274,9 @@ impl Ledger {
             None => (format!("{test}/"), false),
         };
         let updating = lamelle_testkit::golden::updating();
-        let (stored, check) = match table(&stored_build(), format) {
+        let (stored, check) = match table(format) {
             Some(t) => (Some(t), true),
-            None if updating => (Table::read(&table_path(&stored_build(), format)).ok(), true),
-            None => (
-                Table::read(&table_path(&stored_build(), format))
-                    .or_else(|_| Table::read(&table_path(&this_build(), format)))
-                    .ok(),
-                false,
-            ),
+            None => (Table::read(&table_path(format)).ok(), updating),
         };
         Arc::new(Mutex::new(Ledger {
             format,
@@ -382,8 +372,7 @@ impl Ledger {
     }
 
     /// [`Self::note`] recording `got` again ([`lamelle_testkit::golden::updating`]). A failure
-    /// keeps the recorded variant, and takes the variant of the C decoders' recording where the
-    /// call succeeded before (a stream the pure-Rust decoder now refuses as libjpeg-turbo does).
+    /// keeps the recorded variant.
     fn update(
         &mut self,
         full: &str,
@@ -401,15 +390,8 @@ impl Ledger {
             }
             Answer::Err { kind, message, .. } => (kind, message),
         };
-        let c = Build::this("turbojpeg", "openjpeg");
         let recorded = stored
             .filter(|s| s.starts_with("error "))
-            .or_else(|| {
-                Table::read(&table_path(&c, self.format))
-                    .ok()
-                    .and_then(|t| t.entries.get(&key).cloned())
-                    .filter(|s| s.starts_with("error "))
-            })
             .unwrap_or_else(|| panic!("{key}: now an error ({message}), recorded as none"));
         let parts: Vec<&str> = recorded.splitn(5, ' ').collect();
         let (v, same) = (parts[1].to_string(), parts[3]);
@@ -428,16 +410,13 @@ impl Ledger {
             );
         }
         if lamelle_testkit::golden::updating() {
-            let build = stored_build();
             if self.many {
                 let prefix = self.prefix.clone();
-                update(&build, self.format, digests, |k| k.starts_with(&prefix));
+                update(self.format, digests, |k| k.starts_with(&prefix));
             } else {
                 let updates = std::mem::take(&mut self.updates);
                 let keys: Vec<String> = updates.keys().cloned().collect();
-                update(&build, self.format, updates, |k| {
-                    keys.iter().any(|x| x == k)
-                });
+                update(self.format, updates, |k| keys.iter().any(|x| x == k));
             }
             return;
         }
@@ -527,17 +506,7 @@ impl Stored {
         }
         .to_string_lossy()
         .to_string();
-        // the decoders of the recording in a build with these features, as the format tests
-        // ask for them
-        let mut codecs = CodecOptions::default();
-        if cfg!(feature = "turbojpeg") {
-            codecs = codecs.jpeg(JpegChoice::Turbo);
-        }
-        if cfg!(feature = "openjpeg") {
-            codecs = codecs.j2k(J2kChoice::OpenJpeg);
-        }
         let side = Engine::builder()
-            .codecs(codecs)
             .build()
             .unwrap()
             .open(path)

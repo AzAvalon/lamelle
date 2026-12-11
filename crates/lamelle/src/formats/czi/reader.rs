@@ -135,7 +135,7 @@ mod tests {
 
     use super::CziDecoder;
     use crate::{
-        codecs::{CodecOptions, CodecSet},
+        codecs::CodecSet,
         core::{
             error::CodecName,
             source::{Codec, Decoders, RawLayout},
@@ -146,7 +146,7 @@ mod tests {
     /// errors, not as the iSyntax decoder.
     #[test]
     fn a_subblock_codec_names_its_data_codec() {
-        let set = Arc::new(CodecSet::new(CodecOptions::default()).unwrap());
+        let set = Arc::new(CodecSet::new());
         let layout = RawLayout::Bgr { wide: false };
         for (inner, want) in [
             (Codec::JpegXr { wide: false }, CodecName::JpegXr),
