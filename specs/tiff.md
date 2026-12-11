@@ -494,13 +494,11 @@ when asked.
 - **Plans**: a region's tiles with their byte ranges become a plan
   ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)); absent tiles are left out. A tile of 256K pixels or
   more (64K for JPEG 2000, 16K for LZW and Deflate) is handed to the decode pool.
-- **JPEG**: tables and tile spliced in a thread-local buffer, decoded in one call (lamelle-jpeg by
-  default, libjpeg-turbo when asked for: `JpegChoice::Turbo`, feature `turbojpeg`). For Photometric 2 an Adobe APP14 segment with transform 0 is
+- **JPEG**: tables and tile spliced in a thread-local buffer, decoded in one call by lamelle-jpeg. For Photometric 2 an Adobe APP14 segment with transform 0 is
   inserted after SOI so the decoder does not apply YCbCr -> RGB; other photometrics follow the
   stream. See [ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)
   and [Codecs](../ARCHITECTURE.md#codecs).
-- **JPEG 2000**: j2k by default, OpenJPEG when asked for
-  (`J2kChoice::OpenJpeg`, feature `openjpeg`); JP2 vs J2K by signature; 33003 converted with
+- **JPEG 2000**: j2k; JP2 vs J2K by signature; 33003 converted with
   the table form of the formula above.
 - **Associated images** of the vendor readers decode the whole directory onto a white RGB canvas;
   absent tiles or strips stay white.
@@ -516,7 +514,7 @@ Differences in behaviour:
 |---|---|---|
 | Detection order (TIFF vendors lamelle reads) | NDPI, Aperio, Leica, Philips, Ventana/BIF, then generic (first match wins) | NDPI, Trestle, Leica, Aperio, Huron, BIF, Philips, ARGOS, OME-TIFF, generic |
 | Output pixels | premultiplied ARGB, transparent outside data | RGB on a background colour, or straight RGBA |
-| JPEG decoding | accurate integer IDCT, fancy (triangle) chroma upsampling | the same as OpenSlide, with lamelle-jpeg (default) or libjpeg-turbo (`JpegChoice::Turbo`) |
+| JPEG decoding | accurate integer IDCT, fancy (triangle) chroma upsampling | the same as OpenSlide (lamelle-jpeg gives libjpeg-turbo's bytes) |
 | Level selection | directory 0 plus tiled directories with NewSubfileType bit 0 set | every tiled directory |
 | TIFF without tiled directories | refused ("TIFF is not tiled") | largest stripped image and its same-shape reduced copies |
 | Unsupported compression in a level | open fails | first tiled directory: open fails; later directories skipped |
@@ -524,7 +522,7 @@ Differences in behaviour:
 | Bit depth other than 8 (or 16 with the sample codecs) | open succeeds, reads fail | open fails (`Unsupported`) |
 | Non-monotonic downsamples after sort | open fails | accepted |
 | Photometric 6 with an RGB-marked JPEG stream | forced YCbCr -> RGB | follows the stream (no transform) |
-| JPEG decode warnings (extraneous bytes, premature end) | fatal for the tile | fatal for the tile (lamelle-jpeg in strict mode; libjpeg-turbo warnings), except a stream that only lacks its EOI, which decodes |
+| JPEG decode warnings (extraneous bytes, premature end) | fatal for the tile | fatal for the tile (lamelle-jpeg in strict mode), except a stream that only lacks its EOI, which decodes |
 | JPEG frame larger than the tile | error | refused before decoding; a bottom strip or edge tile stored at the full tile size is accepted and clipped |
 | Errors | sticky: the handle fails every later call | per call; the handle stays usable |
 | ASCII with embedded NUL | cut at the first NUL | trailing NULs removed only |

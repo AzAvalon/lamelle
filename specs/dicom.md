@@ -106,8 +106,8 @@ syntax:
 | `1.2.840.10008.1.2` | Implicit VR Little Endian | native | read |
 | `1.2.840.10008.1.2.1` | Explicit VR Little Endian | native | read |
 | `1.2.840.10008.1.2.4.50` | JPEG Baseline (Process 1) | encapsulated | read |
-| `1.2.840.10008.1.2.4.51` | JPEG Extended (Process 2 & 4) | encapsulated | read (8-bit; 12-bit with libjpeg-turbo, reduced to 8) |
-| `1.2.840.10008.1.2.4.57` | JPEG Lossless (Process 14) | encapsulated | read with libjpeg-turbo (2 to 16 bits, reduced to 8) |
+| `1.2.840.10008.1.2.4.51` | JPEG Extended (Process 2 & 4) | encapsulated | read (8-bit; 12-bit, reduced to 8) |
+| `1.2.840.10008.1.2.4.57` | JPEG Lossless (Process 14) | encapsulated | read (2 to 16 bits, reduced to 8) |
 | `1.2.840.10008.1.2.4.70` | JPEG Lossless (Process 14, SV1) | encapsulated | same |
 | `1.2.840.10008.1.2.4.90` | JPEG 2000 Lossless Only | encapsulated | read |
 | `1.2.840.10008.1.2.4.91` | JPEG 2000 | encapsulated | read |
@@ -332,12 +332,8 @@ samples are reduced to 8 bits by a shift, `v >> (bits - 8)`, which maps the full
 BitsStored and the bits above it are masked off first (PS3.5 8.1.1 lets them hold other data).
 JPEG frames: `bits` is the smaller of BitsStored and the stream's precision (a 16-bit stream may
 hold 12-bit values), the result is capped at 255 (lossy 12-bit streams can overshoot a
-BitsStored below their precision). JPEG precision 2-8 decodes with `tj3Decompress8`, 9-12 with
-`tj3Decompress12`, 13-16 (lossless only) with `tj3Decompress16` (libjpeg-turbo 3.1, TurboJPEG 3
-API through the raw bindings of the `turbojpeg` crate, `turbojpeg::raw`: its safe API wraps
-8-bit decoding only).
-lamelle-jpeg, the default back-end, decodes them too (`decode_into_u16`), to libjpeg-turbo's
-samples. OpenSlide 4.0.1 has no rule to
+BitsStored below their precision). lamelle-jpeg decodes every precision from 2 to 16 bits
+(`decode_into_u16`), to the samples libjpeg-turbo gives. OpenSlide 4.0.1 has no rule to
 follow: it refuses BitsAllocated / BitsStored other than 8 and these transfer syntaxes.
 
 **JPEG 2000**: YBR_ICT / YBR_RCT state that the codestream applies the multiple-component
@@ -535,9 +531,8 @@ API exposes only the slide profile.
   1, interleaved; 8-bit RGB copied). JPEG: an Adobe APP14 segment is inserted after SOI with
   transform 0 for photometric `RGB` and 1 for anything else, so the decoder's colour handling
   follows PhotometricInterpretation. Deep JPEG (lossless, 12-bit): the SOF of the frame picks the
-  path; an 8-bit DCT stream takes the 8-bit one, the others libjpeg-turbo's 12/16-bit decoders
-  (only with the libjpeg-turbo back-end, `JpegChoice::Turbo`; otherwise their reads fail),
-  sizes bounded before decoding (`Limits::decode_pixels`, and half that pixel count above 8
+  path; an 8-bit DCT stream takes the 8-bit one, the others lamelle-jpeg's 16-bit samples,
+  narrowed to 8 bits, sizes bounded before decoding (`Limits::decode_pixels`, and half that pixel count above 8
   bits: the 16-bit samples take twice the bytes). JPEG 2000: raw codestream or JP2 (sniffed), 8-bit components
   only; when photometric starts with `YBR` and the COD marker has MCT off, a YCbCr to RGB
   conversion is applied after decoding (if COD cannot be found in the main header, none is). A
@@ -549,8 +544,8 @@ API exposes only the slide profile.
 Observable behaviour of OpenSlide 4.0.x on the same files, and where lamelle differs:
 
 - **Pixels**: levels, geometry and pixels identical to OpenSlide on the DICOM slide of the
-  benchmark set, byte for byte with libjpeg-turbo and OpenJPEG, and with lamelle-jpeg (JPEG) with
-  the default decoders ([bench, Pixel parity](../bench/README.md#pixel-parity)).
+  benchmark set, byte for byte: lamelle-jpeg gives libjpeg-turbo's bytes
+  ([bench, Pixel parity](../bench/README.md#pixel-parity)).
 - **Detection**: OpenSlide gives `.tif`/`.tiff` files that are also valid TIFF to its TIFF
   readers; lamelle reads any file with the DICM prefix as DICOM. Neither checks the extension
   otherwise.

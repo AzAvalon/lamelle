@@ -299,16 +299,15 @@ an out-of-bounds copy.
 **Per-thread decoder contexts and scratch buffers.** A decompressor and its buffers per thread,
 reused, avoid setup and allocations per tile.
 
-**Pure Rust codecs by default, native ones by name.** libjpeg-turbo was ×1.3 a pure Rust JPEG
-decoder, OpenJPEG ×1.25 a pure Rust JPEG 2000 decoder. They are still opt-in: an engine decodes
-with them only when it asks for them (`JpegChoice::Turbo`, `J2kChoice::OpenJpeg`, with their
-Cargo features), so a feature turned on anywhere in a dependency graph never changes pixels
-([ARCHITECTURE, Codecs](../ARCHITECTURE.md#codecs)).
+**Rust codecs only.** One decoder per format, all Rust (lamelle-jpeg, j2k, lamelle-jxr,
+lamelle-zstd). On the sandbox benchmark (x86-64 and arm64, every slide) they read as fast as
+libjpeg-turbo, OpenJPEG and libzstd or faster (JPEG ×1.3 to ×1.7, JPEG 2000 ×1.04 to ×1.5,
+Zstandard CZI ×1.17), so the C decoders were removed: no build tool for C codecs, and no
+setting that changes pixels ([ARCHITECTURE, Codecs](../ARCHITECTURE.md#codecs)).
 
 **Compiler flags change pixels.** With FMA contraction allowed, the 9/7 wavelet inverse and the
 colour transform of JPEG 2000 round differently from a baseline build: about 3 bytes in 100,000
-off by 1. Build the C codecs without floating-point contraction. `-fno-math-errno` turns a libm
-rounding call into one instruction (5-10 % of a J2K decode) without changing pixels.
+off by 1. The golden corpus is therefore recorded per CPU level.
 
 **Colour conversions by table.** YCbCr to RGB through 256-entry tables, chroma terms once per
 pixel pair, nearly doubled 4:2:2 JPEG 2000 throughput against a per-pixel floating-point loop.

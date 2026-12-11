@@ -84,8 +84,7 @@ fn check(limits: &Limits, data: &[u8], declared: Option<(u32, u32)>) -> Result<(
     check_frame(CodecName::J2k, w, h, declared, limits)?;
     // and thousands of components, each a plane of that size
     match components(data) {
-        // the decoders hold every component as 4-byte samples (OpenJPEG's i32 planes): a few
-        // hundred bytes may declare 3 planes of 2^27 samples, 1.6 GB before a pixel is read
+        // the decoder holds every component as 4-byte samples: a few hundred bytes may declare 3 planes of 2^27 samples, 1.6 GB before a pixel is read
         Some(n @ 1..=MAX_COMPONENTS)
             if w.saturating_mul(h).saturating_mul(n * 4) > limits.j2k_decoder_bytes =>
         {
@@ -108,8 +107,8 @@ fn check(limits: &Limits, data: &[u8], declared: Option<(u32, u32)>) -> Result<(
     if has_palette(data) {
         return Err(decode_err(CodecName::J2k, "JPEG 2000: palette (pclr box)"));
     }
-    // code-blocks the standard does not allow (OpenJPEG refuses them too; the pure-Rust
-    // decoder took 2^11-wide ones)
+    // code-blocks the standard does not allow (OpenJPEG refuses them too; j2k took 2^11-wide
+    // ones)
     if let Some(s) = layout::read(data)
         .as_ref()
         .and_then(|l| l.styles().find(|s| !s.in_spec()).cloned())
@@ -232,7 +231,7 @@ pub(super) fn codestream(data: &[u8]) -> Option<&[u8]> {
     (cs.len() >= 4 && cs[..2] == [0xff, 0x4f]).then_some(cs)
 }
 
-/// Whether a JP2 file has a palette (`pclr` box, in the JP2 header box): OpenJPEG expands it to
+/// Whether a JP2 file has a palette (`pclr` box, in the JP2 header box): a decoder expands it to
 /// one plane per palette column, up to 255 of the image's size, past the components counted
 /// against the decoder budget. Slides store RGB or YCbCr components, never a palette.
 fn has_palette(data: &[u8]) -> bool {

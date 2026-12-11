@@ -43,27 +43,22 @@ you can run.
 
 ## Features
 
-The default build reads local files. Its decoders are Rust, except Zstandard, whose C library
-is built in (`zstd`). Each Cargo feature adds one thing:
+The default build reads local files. Its decoders are all Rust. Each Cargo feature adds one
+thing:
 
 | Feature | Adds |
 |---|---|
 | `s3`, `gcs`, `azure`, `http` | opening `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://` URLs (TLS by AWS-LC, C) |
 | `object-store` | `Slide::open_store`, with an `object_store` client of your own |
-| `turbojpeg` | libjpeg-turbo, a JPEG decoder an engine can ask for (C; needs `cmake` and `nasm`) |
-| `openjpeg` | OpenJPEG, a JPEG 2000 decoder an engine can ask for (C) |
 | `deepzoom` | Deep Zoom pyramids (`lamelle::deepzoom`) and `Slide::thumbnail` |
 | `tracing` (default) | the library's events sent to the `tracing` crate |
 
-The C decoders are never chosen unless an engine asks for them.
-
 ## Pixels and OpenSlide
 
-lamelle uses OpenSlide's level geometry and property names. With the C decoders (libjpeg-turbo,
-OpenJPEG), where OpenSlide copies the stored pixels, lamelle returns the same bytes as OpenSlide
-4.0.1. The default build's JPEG decoder, lamelle-jpeg, gives libjpeg-turbo's bytes; its JPEG 2000
-decoder, j2k, is within one level of OpenJPEG where the 9/7 wavelet rounds with fused
-multiply-adds. Both builds differ from OpenSlide where OpenSlide resamples (levels whose downsample is not a whole
+lamelle uses OpenSlide's level geometry and property names. Where OpenSlide copies the stored
+JPEG pixels, lamelle returns the same bytes as OpenSlide 4.0.1: its JPEG decoder, lamelle-jpeg,
+gives libjpeg-turbo's bytes. Its JPEG 2000 decoder, j2k, is within one level of OpenJPEG where
+the 9/7 wavelet rounds with fused multiply-adds. lamelle differs from OpenSlide where OpenSlide resamples (levels whose downsample is not a whole
 number, tiles at fractional positions in MIRAX and CZI), for Ventana BIF tile positions, and for
 overlapping CZI fields. `make parity` checks all of this on the test slides
 ([bench/tests/parity.rs](https://github.com/AzAvalon/lamelle/blob/main/bench/tests/parity.rs)).
