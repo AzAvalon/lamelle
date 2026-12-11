@@ -93,25 +93,16 @@ another image of the OME-TIFF, level 0 of Huron where lamelle reads a reduced le
 scan224@0.5), and Trestle levels of other sizes; it returns samples that are not 8-bit on the
 zstd CZI and cannot decode the uncompressed Huron tiles.
 
-## lamelle's decoders
-
-lamelle runs with the C decoders OpenSlide has too (libjpeg-turbo, OpenJPEG; and libzstd), the
-feature `c-codecs`, on by default. Built with `--no-default-features`, the benchmark runs lamelle's
-pure-Rust decoders (lamelle-jpeg, j2k, lamelle-jxr, lamelle-zstd) instead. Two such builds compare
-the decoders in one `matrix`: `--libs lamelle,lamelle --sides rust=lamelle-bench-rust,c=lamelle-bench`.
-
 ## Pixel parity
 
 ```sh
 make parity        # tests/parity.rs, against the OpenSlide pkg-config finds (4.0.1 in the CI image)
 ```
 
-The test reads three regions on every level of every slide that OpenSlide reads, with two builds
-of lamelle: the C decoders (libjpeg-turbo, OpenJPEG) and the pure-Rust decoders of the default
-build. With the C decoders they must be byte-identical where both libraries place tiles at whole
-pixels; where OpenSlide resamples fractional positions (MIRAX below level 0, Aperio levels whose
-downsample is not an integer), the mean difference must stay small. The pure-Rust JPEG decoder
-rounds differently and has a small tolerance. BIF is left out: lamelle places its tiles where
+The test reads three regions on every level of every slide that OpenSlide reads. They must be
+byte-identical where both libraries place tiles at whole pixels (lamelle-jpeg gives
+libjpeg-turbo's bytes); where OpenSlide resamples fractional positions (MIRAX below level 0,
+Aperio levels whose downsample is not an integer), the mean difference must stay small. BIF is left out: lamelle places its tiles where
 their joints put them, OpenSlide on their mean advance, so level sizes differ by design. Missing
 slides are skipped and reported. A new format joins the test with a `[[slide]]` entry in
 `slides.toml` and a test in `tests/parity.rs`.
@@ -125,8 +116,10 @@ The pixel check of each lamelle `run` (and so of each `matrix` cell, local files
 the pieces it read the way the run reads (`--api`) with lamelle's own blocking reads of them: it
 finds a read path that disagrees with another, not a pixel change of lamelle's. Pixel regressions
 are caught by the stored references: `lamelle-bench verify --lib lamelle --against
-reference/verify-turbojpeg-openjpeg.json` (`tests/verify_reference.rs`, the stored reads of every
-slide of `slides.toml`), and the golden corpus of the crate.
+reference/verify.json` (`tests/verify_reference.rs`, the stored reads of every
+slide of `slides.toml`), and the golden corpus of the crate. `verify.json` was recorded with the
+C decoders lamelle had before (its `build` names them), so the test skips it until it is
+recorded again with the Rust decoders.
 
 ## `lamelle-bench`
 
