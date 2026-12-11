@@ -17,7 +17,8 @@ docker run --rm -it -v "$PWD:/w" -w /w ghcr.io/azavalon/base:0.5.1-lamelle-debia
 On your own machine:
 
 - Rust: `rust-toolchain.toml` pins the version (rustup installs it on the first build).
-- `cmake`, `nasm` and `clang`: they build libjpeg-turbo, OpenJPEG and Zstandard, the C codecs.
+- A C compiler: AWS-LC (the TLS library of the object stores) and the Zstandard encoder of the
+  tests are built from source; `clang` for `make asan`.
 - [cargo-nextest](https://nexte.st) for the tests: `cargo install cargo-nextest --locked`.
 - [uv](https://docs.astral.sh/uv/) for the Python bindings, the browser check and the commit hooks.
 - For `make parity` and the benchmark: OpenSlide 4.0.1, found by pkg-config; for the benchmark's

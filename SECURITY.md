@@ -21,7 +21,8 @@ lamelle reads slides that may be untrusted. In scope:
 - a crafted slide, or a slide directory, making `Slide::open`, a region read, an associated
   image or Deep Zoom tile crash the process, allocate or compute far beyond what its size
   justifies, or read files outside the slide's directory;
-- memory unsafety in the library or at its FFI boundary (Zstandard, libjpeg-turbo, OpenJPEG).
+- memory unsafety in the library or in the decoders it uses (lamelle-jpeg, j2k, lamelle-jxr,
+  lamelle-zstd).
 
 Out of scope: the caller passing untrusted URLs or locations to `Slide::open` (it fetches what
 it is given), and limits the caller sets (`Limits`, cache budgets; see "Slides you do not trust"
