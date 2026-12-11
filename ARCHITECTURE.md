@@ -28,7 +28,7 @@ One library crate, with strict rules between its modules. Interfaces between mod
 | Module | Holds |
 | --- | --- |
 | `core` | The vocabulary (geometry, pixels, chunks, errors, limits, the `Cursor`), the I/O traits `Blob` and `Dir`, the planner, the executor, the chunk cache, the decode pool, the canvas, and `Core`, which owns them for one engine. |
-| `codecs` | The decoders: JPEG, JPEG 2000, JPEG XR, TIFF sample codecs, PNG, BMP, DICOM RLE, raw samples. `CodecSet` picks a back-end per codec once. |
+| `codecs` | The decoders: JPEG, JPEG 2000, JPEG XR, TIFF sample codecs, PNG, BMP, DICOM RLE, raw samples. `CodecSet` decodes every codec. |
 | `formats` | Detection and the drivers: the shared TIFF parser and its vendors (Aperio, NDPI, Trestle, Leica SCN, Huron, BIF, Philips, ARGOS, OME-TIFF, generic), DICOM, MIRAX, CZI, VSI, VMS, iSyntax, KFB. |
 | `store` | The store logic, with no runtime and no HTTP client: flights, the limiter, the fetch policy, the block cache, readahead, open traces. |
 | `store::adapter` | Feature `object-store`: `object_store` clients, a private tokio runtime, the disk tier, hedging. |
@@ -165,12 +165,10 @@ each located chunk picks one.
 
 `codecs::CodecSet` implements the core's `Decoders` trait for every variant. It checks every
 size in a stream header before it allocates, and checks the decoded size against what the plan
-expects. Each codec has a Rust back-end, except Zstandard, whose C library is always built in,
-and JPEG of more than 8 bits or lossless, which only libjpeg-turbo decodes; JPEG and JPEG 2000
-also have a C back-end (libjpeg-turbo, OpenJPEG, behind the features `turbojpeg` and
-`openjpeg`). `Auto` always picks the Rust one; a C back-end is used only when the engine asks
-for it by name (`CodecOptions`). So turning a Cargo feature on somewhere in a dependency graph
-never changes the pixels. `src/codecs/README.md` lists the files.
+expects. Each codec has one decoder, written in Rust: lamelle-jpeg (JPEG of every precision,
+lossless included), j2k (JPEG 2000), lamelle-jxr (JPEG XR), lamelle-zstd (Zstandard), and the
+crate's own code or small crates for the others. No Cargo feature changes the pixels.
+`src/codecs/README.md` lists the files.
 
 ## The executor
 
@@ -401,7 +399,7 @@ runs one engine per Web Worker and routes each read to the worker that holds its
 | Unit | A `mod tests` at the end of the file under test, table-driven with `rstest`. |
 | Executor | `core/exec/{checks,claims,contracts,liveness,more,rest,rules}.rs`, on fake layouts whose pixels name the chunk they came from, with `MemBlob` and fault-injecting blobs. |
 | Driver | `formats/<format>/tests.rs`, on synthetic slides from `lamelle-testkit`, compared with stored golden answers (the per-format tables in `crates/lamelle-testkit/golden/units/`). |
-| Golden corpus | `api/golden.rs` replays the stored requests and their expected answers (`crates/lamelle-testkit/golden/`, one set per decoder back-end and one for the browser build), from local files and from a store, blocking and async. Approved differences go in `EXCEPTIONS.toml`. |
+| Golden corpus | `api/golden.rs` replays the stored requests and their expected answers (`crates/lamelle-testkit/golden/`: `pure-rust/` for native builds, `wasm32/` for the browser build), from local files and from a store, blocking and async. Approved differences go in `EXCEPTIONS.toml`. |
 | Real slides | Ignored by default (`make test-slides`, `make non-regression-pixels`): every real slide read and compared with its stored answers in `crates/lamelle-testkit/golden-real/`. |
 | Hostile input | In each driver's tests: truncated files, offsets and counts at their maximum, self-referencing structures, sizes just over each limit. |
 | Fuzz | `crates/lamelle/fuzz/`, through `lamelle::fuzzing` (feature `fuzzing`): one target per driver (`open_and_read` opens files in memory on an engine with low limits, then reads), and one per codec and for XML. A panic, a hang, a large allocation or an `Internal` error is a bug. |

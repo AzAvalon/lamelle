@@ -61,7 +61,7 @@ of the native library on local files.
 ### JPEG decoding without SIMD
 
 lamelle-jpeg has WebAssembly SIMD kernels (simd128, relaxed-simd optional), about 0.4 of its
-native AVX2 speed in Node. To measure again in the browser after the switch from zune-jpeg.
+native AVX2 speed in Node. To measure in the browser.
 
 ### One new buffer per read
 
@@ -89,6 +89,6 @@ an aarch64 golden set.
 
 The npm package runs in browsers only: it needs Web Workers, `ImageBitmap` and the browser's
 private file storage, which Node.js does not have. A server in Node.js has no binding today.
-Idea: a native Node.js addon (napi-rs) over the Rust crate, with real threads, local files and
-the C decoders, as the Python binding does. A Node.js build of the WebAssembly module would be
+Idea: a native Node.js addon (napi-rs) over the Rust crate, with real threads and local files, as
+the Python binding does. A Node.js build of the WebAssembly module would be
 less work but keeps its speed, about a fifth of the native crate's.
