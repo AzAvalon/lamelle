@@ -124,7 +124,7 @@ jobs:
       R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       CI_APP_PRIVATE_KEY: ${{ secrets.CI_APP_PRIVATE_KEY }}
 
-  # the commit hooks run on the runner, which lacks NASM (libjpeg-turbo, clippy's build)
+  # the commit hooks run on the runner
   pre-commit:
     uses: AzAvalon/workflows/.github/workflows/_pre_commit.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
     permissions:
@@ -133,7 +133,6 @@ jobs:
       # the toolchain of rust-toolchain.toml installed first: the fmt and clippy hooks run at the
       # same time, and each would have rustup install it, racing on the same download
       setup-pre-commit-cmd: >-
-        sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm &&
         rustup toolchain install
       github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
     secrets:

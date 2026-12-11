@@ -4,7 +4,7 @@
 - I1: no `claim(`, `submit(` or `Sink` in the production code of `src/formats/`.
 - I6: `static` only as `crates/lamelle/tests/statics.rs` allows (its `ALLOWED` table is
   the allow-list; that test checks the same with a word scan, this check runs without a build).
-- I7: `set_len` on a buffer only in the FFI modules and the disk tier's `pread`.
+- I7: `set_len` on a buffer only in the disk tier's `pread`.
 - I11: `target_arch`, `target_family` or `wasm` only in files named `browser.rs` or `native.rs`; a `#[cfg]` on a module
   declaration (the module is built or not, no logic branches on it) and test code are allowed.
 - I12: `unsafe` only in the allow-listed modules, each block or function with a `SAFETY`
@@ -24,19 +24,15 @@ import sys
 import tomllib
 from pathlib import Path
 
-# I12: the modules that may hold `unsafe` (under crates/lamelle/src): FFI, the file map and
-# the call of a loop's AVX2 build once the CPU is checked
+# I12: the modules that may hold `unsafe` (under crates/lamelle/src): the file map, the disk
+# tier's reads and the call of a loop's AVX2 build once the CPU is checked
 UNSAFE_ALLOWED = {
-    "codecs/j2k/openjpeg.rs",
-    "codecs/jpeg/turbo.rs",
     "core/simd/native.rs",
     "local/native.rs",
     "store/adapter/disk/pread.rs",
 }
-# I7: `set_len` on a buffer, after an FFI call wrote it
+# I7: `set_len` on a buffer, after a read wrote it
 SET_LEN_ALLOWED = {
-    "codecs/j2k/openjpeg.rs",
-    "codecs/jpeg/turbo.rs",
     "store/adapter/disk/pread.rs",
 }
 # I12: the crates whose root must deny `unsafe_code`

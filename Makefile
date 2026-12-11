@@ -98,17 +98,15 @@ test:
 	cargo test -p lamelle --doc --all-features
 
 ## x86-64 without the repository's x86-64-v3 default (.cargo/config.toml): the build a baseline
-## CPU runs. RUSTFLAGS and CFLAGS replace the configured ones; the golden corpus is left out.
+## CPU runs. RUSTFLAGS replaces the configured flags; the golden corpus is left out.
 test-baseline-cpu:
 	RUSTFLAGS="-C target-cpu=x86-64" \
-	CFLAGS_x86_64_unknown_linux_gnu="-O3 -ffp-contract=off -fno-math-errno" \
 		cargo nextest run -p lamelle --all-features --no-fail-fast -E 'not test(/^api::golden::/)'
 
 ## The tests on i686 Linux, a 32-bit target: sizes and offsets past 4 GiB fail with
-## Error::LimitExceeded (Limit::AddressSpace) instead of truncating. Every feature but `turbojpeg` (its i386 assembly does
-## not link as position-independent code); the golden corpus is left out. Needs gcc-multilib and
-## g++-multilib (in the amd64 CI image).
-LAMELLE_32BIT_FEATURES := tracing,openjpeg,s3,gcs,azure,http,deepzoom
+## Error::LimitExceeded (Limit::AddressSpace) instead of truncating. Every feature of the API; the
+## golden corpus is left out. Needs gcc-multilib and g++-multilib (in the amd64 CI image).
+LAMELLE_32BIT_FEATURES := tracing,s3,gcs,azure,http,deepzoom
 test-32bit:
 	cargo nextest run -p lamelle --target i686-unknown-linux-gnu --no-fail-fast \
 		--no-default-features --features $(LAMELLE_32BIT_FEATURES) -E 'not test(/^api::golden::/)'
@@ -133,7 +131,7 @@ fuzz-build:
 FUZZ_SECONDS ?= 60
 fuzz:
 	mkdir -p crates/lamelle/fuzz/corpus/$(FUZZ_TARGET)
-	cd crates/lamelle && ASAN_OPTIONS=detect_odr_violation=0 cargo +$(NIGHTLY) fuzz run -a --target $(HOST) $(FUZZ_TARGET) \
+	cd crates/lamelle && cargo +$(NIGHTLY) fuzz run -a --target $(HOST) $(FUZZ_TARGET) \
 		fuzz/corpus/$(FUZZ_TARGET) fuzz/seeds/$(FUZZ_TARGET) -- \
 		-max_total_time=$(FUZZ_SECONDS) -rss_limit_mb=2048 -max_len=65536 -timeout=30
 
@@ -284,23 +282,22 @@ coverage:
 	CARGO_PROFILE_DEV_DEBUG=0 cargo llvm-cov nextest -p lamelle --all-features --lcov --output-path lcov.info
 
 ## Miri (nightly) on the unit tests of the pure-Rust paths, for undefined behaviour: a selection of
-## modules, Miri being ~100x slower (lamelle's own unsafe code is FFI and the memory map, which
-## Miri cannot run: `make asan` covers those).
+## modules, Miri being ~100x slower (lamelle's own unsafe code is the memory map and the disk
+## tier's reads, which Miri cannot run: `make asan` covers those).
 MIRI_TESTS ?= test(/^(core::(buf|cursor|geom|limits|pixel|error)|codecs::(ycbcr|samples|rle|jpeg|j2k))::/)
 miri:
 	MIRIFLAGS=-Zmiri-disable-isolation cargo +$(NIGHTLY) miri nextest run -p lamelle --lib \
 		--no-default-features --no-fail-fast --profile miri -E '$(MIRI_TESTS)'
 
 ## The tests under AddressSanitizer (nightly): the Rust code, its standard library and the C
-## codecs instrumented. The C codecs are built by clang with the same sanitizer (one ASan
-## runtime); --target keeps build scripts and proc macros uninstrumented; -Zbuild-std
-## instruments the standard library. OpenJPEG defines a static `dec` twice: ASan would report it
-## as an ODR violation. Line tables only: reports keep their file:line stacks. RUSTFLAGS replaces
+## libraries instrumented (AWS-LC of the object stores, the Zstandard encoder of the tests),
+## built by clang with the same sanitizer (one ASan runtime); --target keeps build scripts and
+## proc macros uninstrumented; -Zbuild-std instruments the standard library. Line tables only: reports keep their file:line stacks. RUSTFLAGS replaces
 ## the repository's x86-64-v3 default: the golden corpus (recorded for it) is left out.
 asan:
 	RUSTFLAGS="-Zsanitizer=address --cfg lamelle_asan" CARGO_PROFILE_DEV_DEBUG=line-tables-only CC=clang CXX=clang++ \
-	CFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer -ffp-contract=off" \
+	CFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer" \
 	CXXFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer" \
-	ASAN_OPTIONS=detect_odr_violation=0:detect_leaks=1 \
+	ASAN_OPTIONS=detect_leaks=1 \
 		cargo +$(NIGHTLY) nextest run -p lamelle -p lamelle-testkit --all-features --no-fail-fast \
 		--profile asan -Zbuild-std --target x86_64-unknown-linux-gnu -E 'not test(/^api::golden::/)'

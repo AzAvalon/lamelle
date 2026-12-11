@@ -3,12 +3,13 @@ name: Sanitizers
 # Memory errors and undefined behaviour the tests alone would not show.
 #
 #   asan  AddressSanitizer: the test suite (synthetic slides, every feature) with the Rust code,
-#         its standard library and the C codecs (libjpeg-turbo, OpenJPEG) instrumented: out of
-#         bounds and use-after-free in lamelle's FFI calls and inside the C libraries.
-#   miri  Miri: the unit tests of the pure-Rust paths (the default build: zune-jpeg, the
-#         pure-Rust JPEG 2000 decoder, JPEG XR, buffers, caches, canvas) for undefined behaviour,
-#         in lamelle and in the unsafe code of those dependencies. lamelle's own unsafe code is FFI
-#         and the memory map of local files, which Miri cannot run: asan covers those.
+#         its standard library and the C libraries (AWS-LC, the tests' Zstandard encoder)
+#         instrumented: out of bounds and use-after-free in lamelle, its decoders and those
+#         libraries.
+#   miri  Miri: the unit tests of the decode paths (lamelle-jpeg, j2k, JPEG XR, buffers,
+#         caches, canvas) for undefined behaviour, in lamelle and in the unsafe code of those
+#         dependencies. lamelle's own unsafe code is the memory map of local files and the disk
+#         tier's reads, which Miri cannot run: asan covers those.
 
 on:
   schedule:
