@@ -78,10 +78,8 @@ s = engine.open("slide.svs")
 engine.stats()      # cache bytes, hits and misses, store requests
 ```
 
-JPEG and JPEG 2000 are decoded by libjpeg-turbo and OpenJPEG, built into the wheel: the
-pixels are byte for byte OpenSlide's where OpenSlide copies the stored pixels.
-`Engine(jpeg="auto", j2k="auto")` uses the pure-Rust decoders instead, whose JPEG bytes may
-differ from OpenSlide's by a few levels.
+JPEG is decoded byte for byte as libjpeg-turbo (and so OpenSlide) decodes it, by a decoder
+written in Rust, as are the other codecs: the wheel holds no C decoder.
 
 Two engines share nothing. Each has its own threads, so several engines in one process may use
 more cores than you have unless you set `threads`.

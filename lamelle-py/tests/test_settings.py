@@ -39,7 +39,6 @@ def test_defaults() -> None:
         64 << 20,
     )
     assert cfg["threads"] >= 1
-    assert (cfg["jpeg"], cfg["j2k"]) == ("turbo", "openjpeg")
     assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (30.0, 3, 30.0)
     assert (cfg["io_threads"], cfg["max_requests"], cfg["max_requests_per_backend"]) == (4, 64, 0)
     assert (cfg["block_cache"], cfg["hedge"], cfg["readahead"]) == (1 << 30, True, True)
@@ -52,8 +51,6 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
         tile_cache="8MiB",
         deepzoom_cache="2MiB",
         threads=2,
-        jpeg="auto",
-        j2k="rust",
         mmap=False,
         max_requests=8,
         max_requests_per_backend=2,
@@ -66,7 +63,7 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
         max_block="64KiB",
     ).config()
     assert (cfg["tile_cache"], cfg["deepzoom_cache"], cfg["threads"]) == (8 << 20, 2 << 20, 2)
-    assert (cfg["jpeg"], cfg["j2k"], cfg["mmap"]) == ("auto", "rust", False)
+    assert cfg["mmap"] is False
     assert (cfg["max_requests"], cfg["max_requests_per_backend"]) == (8, 2)
     assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (5.0, 1, 2.0)
     assert cfg["disk_cache_dir"] == tmp_path
