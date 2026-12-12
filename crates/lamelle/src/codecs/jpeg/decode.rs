@@ -542,9 +542,9 @@ mod decode_tests {
         }
     }
 
-    /// Fuzz input (target `jpeg`, pure codecs): 2 KiB declaring a 40417 x 2064 frame whose scan
-    /// ends early. Lenient zune-jpeg filled what the stream lacked, decoding the whole frame
-    /// (15 s under AddressSanitizer), and returned Ok; it is refused.
+    /// Fuzz input (target `jpeg`): 2 KiB declaring a 40417 x 2064 frame whose scan ends early.
+    /// A lenient decoder fills what the stream lacks and decodes the whole frame (seconds); it
+    /// is refused.
     #[test]
     fn short_stream_of_a_large_frame_is_refused() {
         // the first byte is the target's mode: 1, Coding::Rgb, whole stream
@@ -553,11 +553,10 @@ mod decode_tests {
         assert!(decode(j, None, Coding::Rgb, None).is_err());
     }
 
-    /// Fuzz inputs (target `jpeg`, pure codecs): SOF0 frames of 47 to 101 million pixels whose
-    /// scan holds a few hundred bytes, then an EOI. zune-jpeg, strict or not, ended the scan at
-    /// the EOI and decoded the rest of the frame as zeros (seconds); they are refused where the
-    /// data ends. What time it takes is lamelle-jpeg's output buffer, zeroed before it decodes
-    /// (up to 270 MB here; a second in a debug build).
+    /// Fuzz inputs (target `jpeg`): SOF0 frames of 47 to 101 million pixels whose scan holds a
+    /// few hundred bytes, then an EOI. They are refused where the data ends, not decoded as
+    /// zeros. What time it takes is lamelle-jpeg's output buffer, zeroed before it decodes (up
+    /// to 270 MB here; a second in a debug build).
     #[rstest::rstest]
     #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-4151x11316")[..])]
     #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-24600x4112")[..])]
@@ -574,8 +573,8 @@ mod decode_tests {
         assert!(e.to_string().contains("scan data ends early"), "{e}");
     }
 
-    /// A scan cut to a few bytes then ended by an EOI: zune-jpeg decoded the frame from them
-    /// (zeros after the cut); refused, in 4:4:4 and 4:2:0. The intact streams pass.
+    /// A scan cut to a few bytes then ended by an EOI: refused, not decoded with zeros after the
+    /// cut, in 4:4:4 and 4:2:0. The intact streams pass.
     #[test]
     fn scans_cut_before_an_eoi_are_refused() {
         for j in [jpeg444().0, jpeg420()] {

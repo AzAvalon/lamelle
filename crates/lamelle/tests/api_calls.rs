@@ -34,7 +34,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// An engine with the pure-Rust decoders (the C features are not enabled here).
+/// An engine of two threads.
 fn engine() -> Engine {
     Engine::builder().threads(2).build().unwrap()
 }

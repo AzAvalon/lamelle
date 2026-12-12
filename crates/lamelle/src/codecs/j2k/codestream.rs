@@ -107,8 +107,7 @@ fn check(limits: &Limits, data: &[u8], declared: Option<(u32, u32)>) -> Result<(
     if has_palette(data) {
         return Err(decode_err(CodecName::J2k, "JPEG 2000: palette (pclr box)"));
     }
-    // code-blocks the standard does not allow (OpenJPEG refuses them too; j2k took 2^11-wide
-    // ones)
+    // code-blocks the standard does not allow (j2k takes 2^11-wide ones)
     if let Some(s) = layout::read(data)
         .as_ref()
         .and_then(|l| l.styles().find(|s| !s.in_spec()).cloned())
@@ -323,7 +322,7 @@ mod tests {
         core::error::Error,
     };
 
-    /// The decoders with the codec tests' arguments, buffers and limits of their own.
+    /// The decoder with the codec tests' arguments, buffers and limits of its own.
     fn decode(data: &[u8], ycbcr: bool, declared: Option<(u32, u32)>) -> Result<TestTile> {
         let t = TestEnv::new();
         super::decode(t.env(), data, ycbcr, declared).map(TestTile::from)
@@ -343,7 +342,7 @@ mod tests {
         super::check(&Limits::DEFAULT, data, declared)
     }
 
-    /// Each back-end on its own, with the codec tests' arguments.
+    /// j2k alone, without the checks of `decode`, with the codec tests' arguments.
     mod pure {
         use super::*;
 
@@ -358,7 +357,7 @@ mod tests {
     }
 
     /// Three components each within the pixel cap, whose planes would take 1.6 GB of decoder
-    /// memory (the fuzzer's 347 bytes: 2 GB and 11 s in OpenJPEG): refused before decoding.
+    /// memory (the fuzzer's 347 bytes): refused before decoding.
     #[test]
     fn planes_over_the_decoder_budget_are_refused() {
         // the fuzz input's first byte is the target's YCbCr flag: 11033 x 12161, 3 components
@@ -454,7 +453,7 @@ mod tests {
         assert!(check(cs, Some((32, 24))).is_ok());
     }
 
-    /// The pure-Rust decoder at 1/4, as [`decode_reduced`] runs it.
+    /// j2k alone at 1/4, as [`decode_reduced`] runs it.
     fn pure_reduced(cs: &[u8], d: Option<(u32, u32)>) -> Result<TestTile> {
         let t = TestEnv::new();
         super::decode_reduced(t.env(), cs, false, 2, d).map(TestTile::from)
@@ -830,10 +829,9 @@ mod tests {
         .concat()
     }
 
-    /// Fuzz inputs (target `j2k`, pure decoder): 1 x 11877 pixels whose sub-bands' code-block
-    /// grids are 1 x 1485 (or empty). dicom-toolkit-jpeg2000 built 2^22 tag tree nodes for each
-    /// (1.4 s); j2k's trees are linear, as OpenJPEG's: decoded or refused at once, the same image
-    /// in 1 x 64 pixels decodes.
+    /// Fuzz inputs (target `j2k`): 1 x 11877 pixels whose sub-bands' code-block
+    /// grids are 1 x 1485 (or empty). j2k's tag trees grow linearly with the grid: the image is
+    /// decoded or refused at once. The same image in 1 x 64 pixels decodes.
     #[test]
     fn thin_images_take_no_time_in_the_pure_decoder() {
         let thin = &include_bytes!("../../../fuzz/regressions/j2k/pure-tag-trees-thin-image")[1..];
@@ -848,13 +846,13 @@ mod tests {
         }
         let small = coded(1, 64, 1, &coding(1, 6, 2), &[]);
         assert!(pure::decode(&small, false, None).is_ok());
-        // OpenJPEG decodes 1 x 32768 pixels in milliseconds: not refused for it
+        // 1 x 32768 pixels decode in milliseconds: not refused for it
         assert!(check(&coded(1, 32768, 1, &coding(1, 6, 2), &[]), None).is_ok());
     }
 
-    /// Fuzz input (target `j2k`): code-blocks 2^11 samples wide, which OpenJPEG refuses and the
-    /// pure-Rust decoder took. Out of the standard (at most 2^10 a side, 2^12 samples), in the
-    /// main or a tile-part header, COD or COC: refused before decoding, for both decoders.
+    /// Fuzz input (target `j2k`): code-blocks 2^11 samples wide, which j2k takes. Out of the
+    /// standard (at most 2^10 a side, 2^12 samples), in the main or a tile-part header, COD or
+    /// COC: refused before decoding.
     #[rstest::rstest]
     #[case::cod_width(coded(64, 64, 1, &coding(1, 11, 2), &[]), (11, 2))]
     #[case::cod_height(coded(64, 64, 1, &coding(1, 2, 11), &[]), (2, 11))]

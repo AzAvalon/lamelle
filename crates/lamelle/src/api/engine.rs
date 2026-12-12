@@ -214,8 +214,8 @@ impl EngineBuilder {
     ///
     /// # Errors
     ///
-    /// The limits are 0 or past their ceilings, a C back-end asked for is not built, the store
-    /// settings cannot run, or the engine's threads cannot start.
+    /// The limits are 0 or past their ceilings, the store settings cannot run, or the engine's
+    /// threads cannot start.
     pub fn build(self) -> Result<Engine> {
         log::debug!("engine settings: {self:?}");
         self.store.check()?;

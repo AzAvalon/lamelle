@@ -5,8 +5,8 @@
 //! where its joints put it, OpenSlide on their mean advance (its issue #132), so level sizes and
 //! tile positions differ by design (`crates/lamelle/src/formats/bif/tests.rs` checks the seams instead).
 //!
-//! lamelle-jpeg gives libjpeg-turbo's bytes, OpenSlide's JPEG decoder; OpenSlide reads none of
-//! the JPEG 2000 slides j2k decodes one level apart from OpenJPEG.
+//! lamelle-jpeg gives the bytes of libjpeg-turbo, OpenSlide's JPEG decoder. j2k can be one level
+//! apart from OpenJPEG, but OpenSlide reads none of the JPEG 2000 slides of `slides.toml`.
 //!
 //! Needs the slides of `slides.toml` (`LAMELLE_TEST_DATA`) and the OpenSlide C library; a slide that is
 //! absent is skipped (and reported). `PARITY_REPORT=1` prints the statistics of every region.

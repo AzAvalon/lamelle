@@ -127,8 +127,8 @@ impl BufPool {
 
     /// An empty buffer with room for `n` values, recycled when one of its size is free (its
     /// pages already mapped). Nothing is written to it: Rust producers append their values
-    /// (`extend_from_slice`, [`append_with`]); C decoders write its spare capacity and set its
-    /// length once they have written all of it. `n` is bounded by a limit before this call.
+    /// (`extend_from_slice`, [`append_with`]); a producer that writes its spare capacity sets
+    /// its length once it has written all of it. `n` is bounded by a limit before this call.
     pub fn empty<T: Pooled>(&self, n: usize) -> PoolBuf<T> {
         let mut v = self.take(n).unwrap_or_else(|| {
             let cap = capacity(bytes_of::<T>(n)) / size_of::<T>();

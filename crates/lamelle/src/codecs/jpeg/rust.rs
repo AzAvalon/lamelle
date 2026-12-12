@@ -64,7 +64,7 @@ pub(super) fn decode_scaled(
     DECODER.with_borrow_mut(|d| {
         let h = header(env, d, stream, declared)?;
         if h.coding == Coding::Lossless && denom > 1 {
-            // libjpeg does not scale it: decoded whole and box-averaged, as the C back-end's
+            // libjpeg does not scale it: decoded whole, then box-averaged
             let (w, ht) = (h.width, h.height);
             let out = decode8(env, d, stream, &options(env, PixelFormat::Rgb), w, ht, 3)?;
             return Ok(box_downscale(&Tile::new(w, ht, out), denom));
