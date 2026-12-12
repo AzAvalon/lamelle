@@ -283,7 +283,9 @@ mod tests {
 
     fn old_bgr48(samples: &[u8]) -> Vec<u8> {
         samples
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .flat_map(|p| [p[5], p[3], p[1]])
             .collect()
     }
