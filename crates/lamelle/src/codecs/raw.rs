@@ -15,6 +15,7 @@ use crate::core::{
 use super::{
     check::check_size,
     env::{Env, Tile},
+    expand::gray_to_rgb,
     zstandard,
 };
 
@@ -183,9 +184,9 @@ fn unpack_hilo(packed: &[u8]) -> Result<Vec<u8>> {
         ));
     }
     let (lo, hi) = packed.split_at(packed.len() / 2);
-    let mut out = Vec::with_capacity(packed.len());
-    for (l, h) in lo.iter().zip(hi) {
-        out.extend_from_slice(&[*l, *h]);
+    let mut out = vec![0u8; packed.len()];
+    for ((o, &l), &h) in out.as_chunks_mut::<2>().0.iter_mut().zip(lo).zip(hi) {
+        *o = [l, h];
     }
     Ok(out)
 }
@@ -200,7 +201,7 @@ fn to_rgb(bufs: &BufPool, samples: &[u8], wide: bool) -> PoolBuf<u8> {
             bgr8_to_rgb8(&samples[at..], o);
             return;
         }
-        let px = samples[at / 3 * step..].chunks_exact(step);
+        let px = samples[at / 3 * step..].as_chunks::<6>().0;
         for (o, p) in o.as_chunks_mut::<3>().0.iter_mut().zip(px) {
             *o = [p[5], p[3], p[1]];
         }
@@ -227,7 +228,11 @@ fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples, planar: bool) -> Po
         data
     };
     match (s.components, planar) {
-        (1, _) => PoolBuf::detached(data.iter().flat_map(|&v| [v, v, v]).collect()),
+        (1, _) => {
+            let mut out = vec![0u8; data.len() * 3];
+            gray_to_rgb(data, 0, &mut out);
+            PoolBuf::detached(out)
+        }
         (_, true) => {
             PoolBuf::detached(interleave(&data[..n], &data[n..2 * n], &data[2 * n..3 * n]))
         }
@@ -237,9 +242,10 @@ fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples, planar: bool) -> Po
 
 /// Three planes of a component each into RGB.
 pub(super) fn interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(r.len() * 3);
-    for ((&r, &g), &b) in r.iter().zip(g).zip(b) {
-        out.extend_from_slice(&[r, g, b]);
+    let n = r.len().min(g.len()).min(b.len());
+    let mut out = vec![0u8; n * 3];
+    for (((o, &r), &g), &b) in out.as_chunks_mut::<3>().0.iter_mut().zip(r).zip(g).zip(b) {
+        *o = [r, g, b];
     }
     out
 }
@@ -247,7 +253,105 @@ pub(super) fn interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codecs::env::{TestEnv, TestTile};
+    use std::hint::black_box;
+
+    use crate::codecs::{
+        env::{TestEnv, TestTile},
+        expand::best_us,
+    };
+
+    fn bytes(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i as u32 * 131 + 17) as u8).collect()
+    }
+
+    fn old_hilo(packed: &[u8]) -> Vec<u8> {
+        let (lo, hi) = packed.split_at(packed.len() / 2);
+        let mut out = Vec::with_capacity(packed.len());
+        for (l, h) in lo.iter().zip(hi) {
+            out.extend_from_slice(&[*l, *h]);
+        }
+        out
+    }
+
+    fn old_interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(r.len() * 3);
+        for ((&r, &g), &b) in r.iter().zip(g).zip(b) {
+            out.extend_from_slice(&[r, g, b]);
+        }
+        out
+    }
+
+    fn old_bgr48(samples: &[u8]) -> Vec<u8> {
+        samples
+            .chunks_exact(6)
+            .flat_map(|p| [p[5], p[3], p[1]])
+            .collect()
+    }
+
+    /// Every length up to 64, odd ones too, and unequal planes: the loops against the ones they
+    /// replace.
+    #[test]
+    fn loops_match_the_former_ones() {
+        let src = bytes(700);
+        let pool = BufPool::new(1 << 20);
+        for n in (0..=64).chain([127, 255, 301, 513]) {
+            let s = &src[..n];
+            if n % 2 == 0 {
+                assert_eq!(unpack_hilo(s).unwrap(), old_hilo(s), "hilo {n}");
+            } else {
+                assert!(unpack_hilo(s).is_err());
+            }
+            let (a, b, c) = (&s[..n / 3], &s[..n / 3 + n % 2], &src[10..10 + n / 3]);
+            assert_eq!(interleave(a, b, c), old_interleave(a, b, c), "planes {n}");
+            let want = old_bgr48(s);
+            assert_eq!(&to_rgb(&pool, s, true)[..], &want[..], "bgr48 {n}");
+        }
+    }
+
+    /// The old loops against the new on a 512 x 512 tile. Run, not asserted.
+    #[test]
+    #[ignore = "timing"]
+    fn timing() {
+        let n = 512 * 512;
+        let s = bytes(n * 6);
+        let pool = BufPool::new(64 << 20);
+        let t = best_us(|| {
+            black_box(old_hilo(black_box(&s)));
+        });
+        let u = best_us(|| {
+            black_box(unpack_hilo(black_box(&s)).unwrap());
+        });
+        println!("hilo old {t:.1} new {u:.1} us");
+        let t = best_us(|| {
+            black_box(old_bgr48(black_box(&s)));
+        });
+        let u = best_us(|| {
+            black_box(to_rgb(&pool, black_box(&s), true));
+        });
+        println!("bgr48 old {t:.1} new(to_rgb) {u:.1} us");
+        let (a, b, c) = (&s[..n], &s[n..2 * n], &s[2 * n..3 * n]);
+        let t = best_us(|| {
+            black_box(old_interleave(black_box(a), b, c));
+        });
+        let u = best_us(|| {
+            black_box(interleave(black_box(a), b, c));
+        });
+        println!("interleave old {t:.1} new {u:.1} us");
+        let t = best_us(|| {
+            black_box(
+                black_box(&s[..n])
+                    .iter()
+                    .flat_map(|&v| [v, v, v])
+                    .collect::<Vec<u8>>(),
+            );
+        });
+        let u = best_us(|| {
+            let mut o = vec![0u8; n * 3];
+            gray_to_rgb(black_box(&s[..n]), 0, &mut o);
+            black_box(o);
+        });
+        println!("gray old {t:.1} new {u:.1} us");
+    }
 
     /// NGR samples keep their bits 4 to 11; a tile of another length is refused.
     #[test]
