@@ -281,11 +281,11 @@ mod tests {
         };
         let why = t.other_build(&other).unwrap();
         assert!(why.contains("other-cpu"), "{why}");
-        let zune = Build {
-            jpeg: "zune".into(),
+        let other_jpeg = Build {
+            jpeg: "other".into(),
             ..this.clone()
         };
-        assert!(t.other_build(&zune).is_some());
+        assert!(t.other_build(&other_jpeg).is_some());
         assert!(Table::default().other_build(&this).is_some());
     }
 
