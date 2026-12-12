@@ -54,7 +54,7 @@
     {"k": "philips_tiff::tests::a_label_jpeg_frame_of_size_0_is_a_header_failure/b87ae2d474b2/regions/L00", "v": "[(0, 0, 64, 48)]"},
     {"k": "philips_tiff::tests::a_label_jpeg_frame_of_size_0_is_a_header_failure/b87ae2d474b2/regions/L01", "v": "[(0, 0, 32, 24)]"},
     {"k": "philips_tiff::tests::philips_2/real:philips-tiff:Philips-2.tiff/calls/associated", "v": "macro"},
-    {"k": "philips_tiff::tests::philips_2/real:philips-tiff:Philips-2.tiff/calls/associated macro Rgb8", "v": "3629x1577 blake3:20eda3c040806730549b55268c3be761"},
+    {"k": "philips_tiff::tests::philips_2/real:philips-tiff:Philips-2.tiff/calls/associated macro Rgb8", "v": "3629x1577 blake3:001303cdd808c0f60125e8abcc0e9ba5"},
     {"k": "philips_tiff::tests::philips_2/real:philips-tiff:Philips-2.tiff/calls/format", "v": "philips"},
     {"k": "philips_tiff::tests::philips_2/real:philips-tiff:Philips-2.tiff/calls/levels", "v": "97280x217600 1.0 512x512; 48640x108800 2.0 512x512; 24320x54400 4.0 512x512; 12160x27200 8.0 512x512; 6080x13600 16.0 512x512; 3040x6800 32.0 512x512; 1520x3400 64.0 512x512; 760x1700 128.0 512x512; 380x850 256.0 512x512; 190x425 512.0 512x512"},
     {"k": "philips_tiff::tests::philips_2/real:philips-tiff:Philips-2.tiff/calls/open", "v": "ok"},
