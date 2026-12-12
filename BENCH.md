@@ -1367,9 +1367,10 @@ I/O threads. The numbers are in each job's summary and in an artifact per
 family.
 
 **Is a pull request faster or slower?** `make bench-self`, when a maintainer adds the `bench`
-label to a pull request (and on every push while it stays), or by hand. The runner builds both
-versions of `lamelle-bench` and runs them one after the other, swapping the order at each
-repetition (A/B), so that both meet the same machine at the same time. lamelle only, on nine
+label to a pull request (and on every push while it stays), or by hand. One runner a family (nine, as
+`compare`) builds both versions of `lamelle-bench` and runs them one after the other, swapping the
+order at each repetition (A/B), so that both meet the same machine at the same time; a ratio never
+crosses two runners. A last job merges the cells of every family into one report. lamelle only, on nine
 slides (one each of svs, philips, dicom, isyntax, czi-jxr, huron, trestle, vmu and tiff-strips),
 scenarios `scan512@4`, `viewer` and `random`, local files (blocking API) and the bucket (async
 API, without and with the disk cache), the scan at 1 and 4 threads and `viewer` and `random` at

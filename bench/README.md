@@ -46,7 +46,7 @@ is built this way):
 | Mode | When | What |
 |---|---|---|
 | `make bench-compare` | every push to `develop`, by hand | lamelle, OpenSlide and fastslide on local files with the blocking API, one runner per family of formats; then lamelle from the slide bucket with the async API, without and with its disk cache |
-| `make bench-self` | label `bench` on a pull request, by hand | lamelle of the PR against its base (`BASE`), both built in one job and run alternately (A/B), on nine slides (one per family), local files (blocking API) and the bucket (async API, without and with the disk cache); `ci/ab.py` flags changes past the noise bound in a comment |
+| `make bench-self` | label `bench` on a pull request, by hand | lamelle of the PR against its base (`BASE`), both built and run alternately (A/B) in one job a family (nine jobs, one slide each, merged into one report), local files (blocking API) and the bucket (async API, without and with the disk cache); `ci/ab.py` flags changes past the noise bound in a comment |
 
 Both read the slides `make pull-slides` downloads, and the bucket in place (`SLIDES_BUCKET` and
 the AWS_* variables). `make` variables:
