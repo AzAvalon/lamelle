@@ -135,7 +135,7 @@ caches.
 - An open takes one round trip per chain of dependent reads, so a slide whose open reads many
   tables one after another (iSyntax, a long DICOM series) opens more slowly over a slow link
   than natively.
-- Reads take about three times the CPU of the native library, and each result is copied out of
-  the module's memory. Four workers read about twice as fast as one.
+- On one thread, reads run at about a third of the native library's speed. Each result is
+  copied out of the module's memory. Four workers read about twice as fast as one.
 - JPEG 2000 with the irreversible colour transform can decode one level apart from the native
   x86-64 build (WebAssembly rounds floats differently).

@@ -54,9 +54,9 @@ Idea: trace the fetches of one warm pass and find the ranges that miss the disk 
 
 ## Performance (browser)
 
-Measured on the machine of the reference run (4 workers, Firefox, slides on a local HTTP
-server): the WebAssembly module reads at 0.28 of the native library over the same server, 0.17
-of the native library on local files.
+Measured on a laptop with Firefox, 1 and 4 workers, and slides on a local HTTP server. Over that
+server, the WebAssembly module reads at 0.31 of the native library's speed. On local files, it
+reads at 0.19.
 
 ### JPEG decoding in the browser
 
