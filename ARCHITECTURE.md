@@ -327,7 +327,7 @@ cached chunks and two different files never do. A local file is named by its dev
 ### Settings
 
 `EngineBuilder` has `tile_cache`, `metadata_cache`, `deepzoom_cache`, `threads`, `limits`,
-`codecs`, `local` and `store`. `StoreOptions` and `DiskCache` hold the store settings. A setting
+`local` and `store`. `StoreOptions` and `DiskCache` hold the store settings. A setting
 that bounds what a server or a file can make the library do (listing size, clients kept,
 deadlines, retries) can be lowered, never raised: `build` refuses it. `Engine::stats` returns
 one `Stats` for every cache, the pool and the store; `Engine::clear` empties every cache.
@@ -385,12 +385,12 @@ runs one engine per Web Worker and routes each read to the worker that holds its
 | I4 | The decode pool accepts only `DecodeJob` values. | `pool_runs_only_jobs` and a `compile_fail` doc test |
 | I5 | Every claim resolves: published, failed, or abandoned on drop. | `abandoned_claim_is_taken_over`, `shared_error_reaches_every_waiter`, `core/exec/claims.rs` |
 | I6 | No static holds state except the default engine. | `tests/statics.rs` and `tools/ci/invariants.py` (one allow-list), `two_caches_share_nothing` |
-| I7 | No buffer is handed out uninitialised. | `tools/ci/invariants.py`: `set_len` on a buffer only after an FFI call |
+| I7 | No buffer is handed out uninitialised. | `tools/ci/invariants.py`: `set_len` on a buffer only in the disk tier's `pread`, after the read wrote it |
 | I8 | Every allocation sized by a file is preceded by a `Limits` check. | hostile-input tests of each driver |
 | I9 | A warm local read creates no task and no hand-off. | `local_warm_read_spawns_nothing` |
 | I10 | A cache never exceeds its budget by more than one entry. | `cache_budget_holds` |
 | I11 | `target_arch` appears only in `browser.rs` / `native.rs` pairs. | `tools/ci/invariants.py` (a gate on a module declaration aside) |
-| I12 | `unsafe` only in FFI modules, the file map and the run-time choice of AVX2 loops, each block with a `SAFETY` comment. | `#![deny(unsafe_code)]` in the library, the test kit and the bindings; `tools/ci/invariants.py` allows `unsafe` in five files: the JPEG and JPEG 2000 FFI, the file map, the disk tier's `pread` and `core/simd/native.rs` |
+| I12 | `unsafe` only in the file map, the disk tier's reads and the run-time choice of AVX2 loops, each block with a `SAFETY` comment. | `#![deny(unsafe_code)]` in the library, the test kit and the bindings; `tools/ci/invariants.py` allows `unsafe` in three files: the file map, the disk tier's `pread` and `core/simd/native.rs` |
 
 ## Tests
 
