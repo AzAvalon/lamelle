@@ -14,9 +14,10 @@ use crate::{
 use lamelle_testkit::{
     corpus::synthetic,
     golden::{
-        Build, DzSet, DzSource, Failure, LevelGeom, Outcome, Pixels, Read, Source, compare, hash,
+        Build, DzSet, DzSource, Failure, Header, LevelGeom, Outcome, Pixels, Read, Source, compare,
+        hash,
         json::{self, Value},
-        read_file, replay,
+        open_failed, read_file, replay,
         table::{self, Table},
     },
 };
@@ -426,32 +427,50 @@ fn dicom_from_a_store() {
     check(Place::Store, "dicom", 14);
 }
 
-/// The VSI bundle seed of the corpus records a refusal (its key file names no stack that
-/// reads): refused the same way, from files and from a store.
+/// The slides of the corpus that record a refusal (the MIRAX, VMS and VSI bundle seeds, and a
+/// TIFF of separate planes) are refused as recorded, from files and from a store: the same
+/// error kind and message, by this build. `LAMELLE_GOLDEN_UPDATE=1` records them again.
 #[test]
-fn the_vsi_seed_is_refused_as_recorded() {
-    let s = synthetic()
-        .into_iter()
-        .find(|s| s.name == "seed-bundle-vsi")
-        .unwrap();
-    let expected = read_file(&corpus().join("pure-rust").join(format!("{}.json", s.name))).unwrap();
-    let message = expected
-        .get("open_error")
-        .and_then(|e| e.get("message"))
-        .and_then(|m| m.as_str())
-        .unwrap()
-        .to_string();
+fn refused_slides_are_refused_as_recorded() {
+    let build = Build::this();
     let engine = Engine::builder().build().unwrap();
-    let dir = scratch(s.name);
-    #[cfg_attr(not(feature = "object-store"), allow(unused_mut))]
-    let mut locs = vec![Location::Path(s.write_to(&dir).unwrap())];
-    #[cfg(feature = "object-store")]
-    locs.push(store::put(&engine, &s));
-    for loc in locs {
-        let e = engine.open(loc.clone()).err().unwrap();
-        assert_eq!(e.to_string(), message, "{loc:?}");
-        assert!(matches!(e, Error::Corrupt(_)), "{e}");
+    let mut checked = 0;
+    for s in synthetic() {
+        let file = corpus().join("pure-rust").join(format!("{}.json", s.name));
+        let expected = read_file(&file).unwrap();
+        let Some(recorded) = expected.get("open_error") else {
+            continue;
+        };
+        let dir = scratch(s.name);
+        let shown = dir.display().to_string();
+        #[cfg_attr(not(feature = "object-store"), allow(unused_mut))]
+        let mut locs = vec![Location::Path(s.write_to(&dir).unwrap())];
+        #[cfg(feature = "object-store")]
+        locs.push(store::put(&engine, &s));
+        for loc in locs {
+            let e = engine.open(loc.clone()).err().unwrap();
+            let f = failure(&e, &shown);
+            let field = |k: &str| expected.get(k).and_then(Value::as_str).unwrap().to_string();
+            let header = Header {
+                slide: field("slide"),
+                commit: field("commit"),
+                build: build.clone(),
+                seed: expected.get("seed").and_then(Value::as_u64).unwrap(),
+                centre: None,
+            };
+            let actual = open_failed(&header, &f);
+            if lamelle_testkit::golden::updating() {
+                lamelle_testkit::golden::write_file(&file, &actual).unwrap();
+                break;
+            }
+            assert_eq!(compare(&expected, &actual), vec![], "{}: {loc:?}", s.name);
+            let text = |k: &str| recorded.get(k).and_then(Value::as_str).unwrap().to_string();
+            assert_eq!(f.kind, text("error"), "{}: {loc:?}", s.name);
+            assert_eq!(f.message, text("message"), "{}: {loc:?}", s.name);
+        }
+        checked += 1;
     }
+    assert!(checked >= 4, "{checked}");
 }
 
 // 3 CZI slides of the corpus, two ways each (the MIRAX bundle records a refusal and no format)
