@@ -132,16 +132,8 @@ pub fn rgb8_to(format: PixelFormat, src: &[u8], dst: &mut [u8]) -> bool {
     }
     match format {
         PixelFormat::Rgb8 => dst.copy_from_slice(src),
-        PixelFormat::Rgba8 => {
-            for (d, &[r, g, b]) in dst.as_chunks_mut::<4>().0.iter_mut().zip(px) {
-                *d = [r, g, b, 255];
-            }
-        }
-        PixelFormat::Bgra8 => {
-            for (d, &[r, g, b]) in dst.as_chunks_mut::<4>().0.iter_mut().zip(px) {
-                *d = [b, g, r, 255];
-            }
-        }
+        PixelFormat::Rgba8 => super::simd::rgb8_to_rgba8::<false>(src, dst),
+        PixelFormat::Bgra8 => super::simd::rgb8_to_rgba8::<true>(src, dst),
         _ => return false,
     }
     true
