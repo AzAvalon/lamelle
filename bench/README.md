@@ -117,9 +117,9 @@ the pieces it read the way the run reads (`--api`) with lamelle's own blocking r
 finds a read path that disagrees with another, not a pixel change of lamelle's. Pixel regressions
 are caught by the stored references: `lamelle-bench verify --lib lamelle --against
 reference/verify.json` (`tests/verify_reference.rs`, the stored reads of every
-slide of `slides.toml`), and the golden corpus of the crate. `verify.json` was recorded with the
-C decoders lamelle had before (its `build` names them), so the test skips it until it is
-recorded again with the Rust decoders.
+slide of `slides.toml`), and the golden corpus of the crate. A reference of another build is
+skipped. `LAMELLE_GOLDEN_UPDATE=1` runs the test with `--record`: the stored reads are recorded
+again with this build.
 
 ## `lamelle-bench`
 
