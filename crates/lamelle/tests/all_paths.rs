@@ -3,6 +3,7 @@
 //! `tests/reference/all_paths.txt`. Paths missing on this machine are skipped. The slides outside
 //! the test data are `extra/<n>`, line `n` of `tests/reference/all_paths.extra` (local paths, never
 //! committed; missing: skipped). A build other than the recording's skips the test with a message.
+//! `LAMELLE_GOLDEN_UPDATE=1` records the paths found again; a missing path keeps its lines.
 //! Ignored by default (real slides): `cargo nextest run -p lamelle --cargo-profile ci --run-ignored
 //! only --test all_paths`.
 
@@ -113,7 +114,8 @@ fn every_path_reads_as_the_probe_recorded() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference");
     let text = std::fs::read_to_string(dir.join("all_paths.txt")).unwrap();
     let this = header(&Build::this());
-    if !text.starts_with(&this) {
+    let updating = lamelle_testkit::golden::updating();
+    if !updating && !text.starts_with(&this) {
         let recorded = text.lines().next().unwrap_or_default();
         println!("skipped: the probe was recorded by another build ({recorded}), this is {this}");
         return;
@@ -126,10 +128,12 @@ fn every_path_reads_as_the_probe_recorded() {
     let data = data();
     let engine = Engine::builder().build().unwrap();
     let (mut checked, mut bad) = (0, Vec::new());
+    let mut recorded = this.clone();
     for (entry, want) in parse(&text) {
         let path = resolve(&data, &extra, &entry);
         let Some(path) = path.filter(|p| p.exists()) else {
             println!("{entry}: missing, skipped");
+            recorded.push_str(&want);
             continue;
         };
         let opened = engine.open(path.as_path()).ok().map(New);
@@ -137,7 +141,12 @@ fn every_path_reads_as_the_probe_recorded() {
         if got != want {
             bad.push(format!("recorded:\n{want}now:\n{got}"));
         }
+        recorded.push_str(&got);
         checked += 1;
+    }
+    if updating {
+        std::fs::write(dir.join("all_paths.txt"), recorded).unwrap();
+        return;
     }
     assert!(
         bad.is_empty(),
