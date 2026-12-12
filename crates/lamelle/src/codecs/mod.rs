@@ -9,6 +9,7 @@
 mod bmp;
 mod check;
 mod env;
+mod expand;
 mod fields;
 #[cfg(feature = "fuzzing")]
 pub(crate) mod fuzz;
