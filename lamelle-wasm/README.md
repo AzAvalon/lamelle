@@ -74,8 +74,6 @@ make wasm-test     # the module in headless Firefox (needs node, Firefox and uv;
 make wasm-pack     # the npm package in target/npm/lamelle, checked (needs cargo-about)
 ```
 
-The build needs `clang`: Zstandard's C sources are compiled to WebAssembly too.
-
 ## Settings
 
 `createEngine({...})` takes:
@@ -137,8 +135,8 @@ caches.
 - An open takes one round trip per chain of dependent reads, so a slide whose open reads many
   tables one after another (iSyntax, a long DICOM series) opens more slowly over a slow link
   than natively.
-- Reads take about three times the CPU of the native library: JPEG is decoded without
-  WebAssembly SIMD, and each result is copied out of the module's memory. Four workers read
-  about twice as fast as one.
+- On one thread, reads run at about a third of the native library's speed. Each result is
+  copied out of the module's memory. Four workers read up to about twice as fast as one,
+  depending on the slide.
 - JPEG 2000 with the irreversible colour transform can decode one level apart from the native
   x86-64 build (WebAssembly rounds floats differently).

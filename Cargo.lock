@@ -48,12 +48,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
-name = "anyhow"
-version = "1.0.105"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -462,16 +456,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dicom-toolkit-jpeg2000"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f51888e27b226aeb853c5d1a839504c5f9afa995fad3c5ac9d55f15b19a972d"
-dependencies = [
- "fearless_simd",
- "openjph-core",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -539,7 +523,7 @@ dependencies = [
  "document-features",
  "image",
  "num-traits",
- "thiserror 2.0.21",
+ "thiserror",
 ]
 
 [[package]]
@@ -553,12 +537,9 @@ dependencies = [
 
 [[package]]
 name = "fearless_simd"
-version = "0.3.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fb2907d1f08b2b316b9223ced5b0e89d87028ba8deae9764741dba8ff7f3903"
-dependencies = [
- "bytemuck",
-]
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "find-msvc-tools"
@@ -674,12 +655,6 @@ dependencies = [
  "pin-project-lite",
  "slab",
 ]
-
-[[package]]
-name = "gcd"
-version = "2.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d758ba1b47b00caf47f24925c0074ecb20d6dfcffe7f6d53395c0465674841a"
 
 [[package]]
 name = "generic-array"
@@ -1073,6 +1048,68 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "j2k"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fd6823c81101998d5d22c8b9032050a36394bba9f5a57711a7511ffcfa22690"
+dependencies = [
+ "bytemuck",
+ "j2k-core",
+ "j2k-native",
+ "j2k-types",
+ "moxcms",
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
+name = "j2k-codec-math"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36edb466964327dd7b6a881ae7994b20ee61725e3a53c40442d69a4b1b6d1e4a"
+dependencies = [
+ "j2k-types",
+]
+
+[[package]]
+name = "j2k-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aeabb607a3f7d5addeb4962ad03341db9c3a2b9714d22e48874a28fb8d7e57b5"
+dependencies = [
+ "libc",
+ "thiserror",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "j2k-native"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d23bb5194ac84ec02422820fe929aedb44ce98e44a16fcfd6b722db29e2ece4c"
+dependencies = [
+ "bytemuck",
+ "fearless_simd",
+ "j2k-codec-math",
+ "j2k-profile",
+ "j2k-types",
+ "libm",
+ "rayon",
+]
+
+[[package]]
+name = "j2k-profile"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63c53b14c571b23ae00f40a1e8aba3922ade5ffc136c585c4462f7b2baddaa41"
+
+[[package]]
+name = "j2k-types"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75b49d7aa2b189e6a6a721dd745ae1e527f0d7b249a65534b64d378ec04d92ed"
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1084,7 +1121,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror",
  "walkdir",
  "windows-link",
 ]
@@ -1149,17 +1186,18 @@ dependencies = [
  "base64",
  "bytes",
  "criterion",
- "dicom-toolkit-jpeg2000",
  "fast_image_resize",
  "flate2",
  "futures-util",
+ "j2k",
+ "lamelle-jpeg",
+ "lamelle-jxr",
  "lamelle-testkit",
+ "lamelle-zstd",
  "libc",
  "memchr",
  "memmap2",
  "object_store",
- "openjpeg-sys",
- "openreadout-jpegxr",
  "png",
  "quick_cache",
  "rayon",
@@ -1168,11 +1206,8 @@ dependencies = [
  "smallvec",
  "tokio",
  "tracing",
- "turbojpeg",
  "weezl",
  "zstd",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -1190,6 +1225,16 @@ dependencies = [
  "tokio",
  "toml",
 ]
+
+[[package]]
+name = "lamelle-jpeg"
+version = "0.1.0"
+source = "git+https://github.com/AzAvalon/lamelle-codecs?rev=f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5#f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5"
+
+[[package]]
+name = "lamelle-jxr"
+version = "0.1.0"
+source = "git+https://github.com/AzAvalon/lamelle-codecs?rev=f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5#f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5"
 
 [[package]]
 name = "lamelle-py"
@@ -1228,6 +1273,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "lamelle-zstd"
+version = "0.1.0"
+source = "git+https://github.com/AzAvalon/lamelle-codecs?rev=f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5#f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1248,6 +1298,12 @@ dependencies = [
  "cfg-if",
  "windows-link",
 ]
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "litemap"
@@ -1473,7 +1529,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
- "thiserror 2.0.21",
+ "thiserror",
  "tokio",
  "tracing",
  "url",
@@ -1494,31 +1550,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
-name = "openjpeg-sys"
-version = "1.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92682cb92e7b01e2c020cf8ec12f3374558924bb24621df1112d8a7c93d419ef"
-dependencies = [
- "cc",
- "libc",
-]
-
-[[package]]
-name = "openjph-core"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8b96ed12b3d41623a771af4af8131abf353bc822b7a567c6ef3b35ab967a36d"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "openreadout-jpegxr"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e36e2e787cbaa846b7809c9c6ca250a97c3fe81c116eddb6c4441b988a418f9b"
-
-[[package]]
 name = "openslide-rs"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1528,7 +1559,7 @@ dependencies = [
  "image",
  "openslide-sys",
  "regex",
- "thiserror 2.0.21",
+ "thiserror",
 ]
 
 [[package]]
@@ -1765,7 +1796,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.21",
+ "thiserror",
  "tokio",
  "tracing",
  "web-time",
@@ -1788,7 +1819,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.21",
+ "thiserror",
  "tinyvec",
  "tracing",
  "web-time",
@@ -2370,31 +2401,11 @@ checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
 name = "thiserror"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
-dependencies = [
- "thiserror-impl 1.0.69",
-]
-
-[[package]]
-name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl 2.0.21",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "thiserror-impl",
 ]
 
 [[package]]
@@ -2657,29 +2668,6 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
-
-[[package]]
-name = "turbojpeg"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81313fcd64aaa30ddfd59eaa122968136b2dd9cd41d9619b126cf71e67a01702"
-dependencies = [
- "gcd",
- "libc",
- "thiserror 1.0.69",
- "turbojpeg-sys",
-]
-
-[[package]]
-name = "turbojpeg-sys"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49b5a974bc59382d35927e3a07eef2ba9a24fe7227cefe52ec44b508e1b90f86"
-dependencies = [
- "anyhow",
- "cmake",
- "libc",
-]
 
 [[package]]
 name = "typenum"
@@ -3185,19 +3173,4 @@ checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
  "pkg-config",
-]
-
-[[package]]
-name = "zune-core"
-version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
-
-[[package]]
-name = "zune-jpeg"
-version = "0.5.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
-dependencies = [
- "zune-core",
 ]

@@ -90,12 +90,9 @@ impl Slide {
     }
 }
 
-/// An engine whose JPEG back-end is the recorded one in this build.
+/// An engine of two decode threads.
 fn engine() -> Engine {
-    let codecs = crate::CodecOptions::default();
-    #[cfg(feature = "turbojpeg")]
-    let codecs = codecs.jpeg(crate::JpegChoice::Turbo);
-    Engine::builder().threads(2).codecs(codecs).build().unwrap()
+    Engine::builder().threads(2).build().unwrap()
 }
 
 /// The error under the [`Error::Shared`] of a read.

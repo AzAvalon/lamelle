@@ -523,9 +523,7 @@ fn ome_tiff_leica() {
         let (x, y) = (l.width as i64 / 2, l.height as i64 / 2);
         let got = s.read(Region::level(i, x, y, 300, 200)).unwrap();
         let want = gold.read_region(i, x, y, 300, 200).unwrap();
-        if !cfg!(feature = "turbojpeg") {
-            assert_eq!(got.as_bytes(), &want.data[..], "level {i}");
-        }
+        assert_eq!(got.as_bytes(), &want.data[..], "level {i}");
     }
     assert_eq!(names(&s), ["macro"]);
     let m = s.read_associated("macro").unwrap();

@@ -1,8 +1,8 @@
 //! The codec streams of the codec golden tests: JPEG, JPEG 2000, TIFF samples, DICOM RLE and CZI
 //! subblocks, each wrapped in a one-tile slide, and decoded here through [`CodecSet`] with the
 //! codec the format's driver lists. What the recorded decode gave is stored in
-//! `golden/codecs/<set>.json` of the test kit (the golden tables);
-//! [`the_rust_back_ends_decode_as_recorded`] and its C twin compare against it.
+//! `golden/codecs/pure-rust.json` of the test kit (the golden table);
+//! [`the_codecs_decode_as_recorded`] compares against it.
 
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ use crate::core::{
     },
 };
 
-use super::{CodecOptions, CodecSet, J2kChoice, JpegChoice};
+use super::CodecSet;
 
 /// One stream to compare: the file holding it, the area of its level it covers, and how this
 /// module decodes it.
@@ -170,8 +170,7 @@ fn jpeg_codec(tables: Option<&[u8]>, photometric: u16, (tw, th): (u32, u32)) -> 
     }
 }
 
-/// JPEG tiles of TIFF: the test kit's 4:2:0, 4:4:4 and abbreviated tiles, and (with
-/// libjpeg-turbo to write them) streams of every subsampling, baseline and progressive, at
+/// JPEG tiles of TIFF: the test kit's 4:2:0, 4:4:4 and abbreviated tiles and its macro image, at
 /// every photometric a TIFF JPEG may have, in a level that cuts them or not.
 fn jpeg_cases() -> Vec<Case> {
     let kit = |b: &[u8]| records(b);
@@ -197,10 +196,6 @@ fn jpeg_cases() -> Vec<Case> {
         include_bytes!("../../../lamelle-testkit/data/macro-24x16.jpg").to_vec(),
         (24, 16),
     ));
-    #[cfg(feature = "turbojpeg")]
-    for (k, s) in encoded_jpegs().into_iter().enumerate() {
-        streams.push((format!("turbojpeg/{k}"), s.0, s.1));
-    }
     let mut cases = Vec::new();
     for (name, s, t) in &streams {
         let t = *t;
@@ -250,48 +245,6 @@ fn jpeg_cases() -> Vec<Case> {
         ));
     }
     cases
-}
-
-/// Streams written by libjpeg-turbo: every subsampling and grey, baseline and progressive,
-/// sizes that are and are not multiples of the MCU, with their sizes.
-#[cfg(feature = "turbojpeg")]
-fn encoded_jpegs() -> Vec<(Vec<u8>, (u32, u32))> {
-    use turbojpeg::{Compressor, Image, PixelFormat, Subsamp};
-    let mut out = Vec::new();
-    for (w, h) in [(64usize, 64usize), (61, 37), (128, 96)] {
-        let px: Vec<u8> = (0..w * h)
-            .flat_map(|i| {
-                let (x, y) = (i % w, i / w);
-                [
-                    (x * 255 / w) as u8,
-                    (y * 255 / h) as u8,
-                    ((x ^ y) * 7) as u8,
-                ]
-            })
-            .collect();
-        for sub in [
-            Subsamp::None,
-            Subsamp::Sub2x1,
-            Subsamp::Sub2x2,
-            Subsamp::Gray,
-        ] {
-            for progressive in [false, true] {
-                let mut c = Compressor::new().unwrap();
-                c.set_quality(85).unwrap();
-                c.set_subsamp(sub).unwrap();
-                c.set_progressive(progressive).unwrap();
-                let img = Image {
-                    pixels: &px[..],
-                    width: w,
-                    pitch: w * 3,
-                    height: h,
-                    format: PixelFormat::RGB,
-                };
-                out.push((c.compress_to_vec(img).unwrap(), (w as u32, h as u32)));
-            }
-        }
-    }
-    out
 }
 
 /// JPEG 2000 tiles of TIFF (Aperio 33003, YCbCr without a colour transform, and 33005): the test
@@ -628,33 +581,10 @@ pub(super) fn all_cases() -> Vec<Case> {
     cases
 }
 
-/// The codec set of one side: the pure-Rust back-ends, or the C ones this build has.
-pub(super) fn codec_set(native: bool) -> CodecSet {
-    let opts = if native {
-        CodecOptions {
-            jpeg: if cfg!(feature = "turbojpeg") {
-                JpegChoice::Turbo
-            } else {
-                JpegChoice::Auto
-            },
-            j2k: if cfg!(feature = "openjpeg") {
-                J2kChoice::OpenJpeg
-            } else {
-                J2kChoice::Auto
-            },
-        }
-    } else {
-        CodecOptions::default()
-    };
-    CodecSet::new(opts).unwrap()
-}
-
-/// The stored table of the codec streams of a back-end set (`pure-rust` or
-/// `turbojpeg-openjpeg`).
-pub(super) fn table_path(set: &str) -> std::path::PathBuf {
+/// The stored table of the codec streams.
+pub(super) fn table_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../lamelle-testkit/golden/codecs")
-        .join(format!("{set}.json"))
+        .join("../lamelle-testkit/golden/codecs/pure-rust.json")
 }
 
 /// What this module makes of `case`, as a table value: the area's pixels, or a failure.
@@ -666,26 +596,34 @@ pub(super) fn table_value(o: &Outcome, case: &Case) -> String {
     }
 }
 
-/// Every stream decoded with `set` against the recorded decode of it with the
-/// back-ends of `build`: the same pixels, or both failing. A table recorded by another build
-/// (decoders, CPU level, architecture) is skipped with a message.
-fn check_recorded(set: &CodecSet, build: &Build) {
-    let name = build.set_name();
-    let mut t = Table::read(&table_path(&name)).unwrap();
-    if let Some(why) = t.other_build(build) {
-        println!("golden/codecs/{name}.json skipped: {why}");
+/// Every stream decoded against its recorded decode: the same pixels, or both failing. A table
+/// recorded by another build (decoders, CPU level, architecture) is skipped with a message.
+#[test]
+fn the_codecs_decode_as_recorded() {
+    let set = CodecSet::new();
+    let build = Build::this();
+    let t = Table::read(&table_path()).unwrap();
+    if lamelle_testkit::golden::updating() {
+        let got = all_cases()
+            .iter()
+            .map(|c| (c.name.clone(), table_value(&new_side(&set, c), c)))
+            .collect::<Vec<_>>();
+        t.updated(&build, |_| true, got)
+            .write(&table_path())
+            .unwrap();
         return;
     }
-    // the streams libjpeg-turbo encodes exist in a build with it (the tables are recorded in one)
-    t.entries
-        .retain(|k, _| cfg!(feature = "turbojpeg") || !k.starts_with("turbojpeg/"));
+    if let Some(why) = t.other_build(&build) {
+        println!("golden/codecs/pure-rust.json skipped: {why}");
+        return;
+    }
     let cases = all_cases();
     let got: std::collections::BTreeMap<String, String> = cases
         .iter()
-        .map(|c| (c.name.clone(), table_value(&new_side(set, c), c)))
+        .map(|c| (c.name.clone(), table_value(&new_side(&set, c), c)))
         .collect();
     assert_eq!(got.len(), cases.len(), "two streams of one name");
-    t.assert_matches(&got, &name);
+    t.assert_matches(&got, "pure-rust");
     let decoded = got.values().filter(|v| !v.starts_with("error")).count();
     assert!(
         decoded * 10 >= cases.len() * 8,
@@ -693,135 +631,3 @@ fn check_recorded(set: &CodecSet, build: &Build) {
         cases.len()
     );
 }
-
-/// The back-ends of the C side of this build: libjpeg-turbo and OpenJPEG where built in, the
-/// Rust decoder of the other codec otherwise.
-pub(super) fn c_build() -> Build {
-    Build::this(
-        if cfg!(feature = "turbojpeg") {
-            "turbojpeg"
-        } else {
-            "zune"
-        },
-        if cfg!(feature = "openjpeg") {
-            "openjpeg"
-        } else {
-            "rust"
-        },
-    )
-}
-
-#[test]
-fn the_rust_back_ends_decode_as_recorded() {
-    check_recorded(&codec_set(false), &Build::this("zune", "rust"));
-}
-
-/// Every back-end set has its table, whether or not this build checks it.
-#[test]
-fn every_back_end_set_has_its_table() {
-    for set in [
-        "pure-rust",
-        "turbojpeg-openjpeg",
-        "turbojpeg-rust",
-        "zune-openjpeg",
-    ] {
-        let t = Table::read(&table_path(set)).unwrap();
-        // the streams libjpeg-turbo encodes are in the tables of the builds with it
-        let common = all_cases()
-            .iter()
-            .filter(|c| !c.name.starts_with("turbojpeg/"))
-            .count();
-        assert!(t.entries.len() >= common, "{set}");
-    }
-}
-
-/// One table per C build: both C decoders, or one of them with the other codec's Rust decoder.
-#[cfg(any(feature = "turbojpeg", feature = "openjpeg"))]
-#[test]
-fn the_c_back_ends_decode_as_recorded() {
-    check_recorded(&codec_set(true), &c_build());
-}
-
-/// How far two back-ends' pixels are apart on the same streams: the largest difference of one
-/// sample, and how many samples differ, over the streams both decode.
-fn spread(a: &CodecSet, b: &CodecSet, cases: &[Case]) -> (u8, usize, usize, usize) {
-    let (mut max, mut differ, mut samples, mut streams) = (0u8, 0, 0, 0);
-    for case in cases {
-        let (Ok(x), Ok(y)) = (new_side(a, case), new_side(b, case)) else {
-            continue;
-        };
-        assert_eq!(x.len(), y.len(), "{}", case.name);
-        streams += 1;
-        samples += x.len();
-        for (p, q) in x.iter().zip(&y) {
-            let d = p.abs_diff(*q);
-            max = max.max(d);
-            differ += usize::from(d > 0);
-        }
-    }
-    (max, differ, samples, streams)
-}
-
-/// zune-jpeg against libjpeg-turbo on the JPEG streams of [`jpeg_cases`]: the two IDCTs and
-/// upsamplers differ by a few levels. The bound is the largest difference measured (recorded
-/// in `src/codecs/README.md`); a change past it is a change of
-/// a decoder.
-///
-/// Apart: JFIF streams (YCbCr) read as RGB, the Adobe marker of `JpegColor::Rgb` in front of their
-/// JFIF marker. libjpeg-turbo and zune-jpeg disagree on which marker wins, so one converts the
-/// colours and the other does not; the recorded decodes of the two back-ends differ the same way.
-#[cfg(feature = "turbojpeg")]
-#[test]
-fn zune_and_libjpeg_turbo_differ_by_a_few_levels() {
-    let rust = CodecSet::new(CodecOptions::default()).unwrap();
-    let turbo = CodecSet::new(CodecOptions {
-        jpeg: JpegChoice::Turbo,
-        ..CodecOptions::default()
-    })
-    .unwrap();
-    let (contradictory, agreed): (Vec<Case>, Vec<Case>) = jpeg_cases().into_iter().partition(|c| {
-        matches!(
-            c.codec,
-            Codec::Jpeg {
-                color: JpegColor::Rgb,
-                ..
-            }
-        ) && c.data.windows(5).any(|w| w == b"JFIF\0")
-    });
-    let (max, differ, samples, streams) = spread(&rust, &turbo, &agreed);
-    eprintln!("JPEG: {streams} streams, {differ} of {samples} samples differ, by at most {max}");
-    assert!(streams > 100);
-    assert!(max <= JPEG_SPREAD, "{max}");
-    let (max, differ, samples, streams) = spread(&rust, &turbo, &contradictory);
-    eprintln!(
-        "JFIF streams read as RGB: {streams} streams, {differ} of {samples} samples differ, by at \
-         most {max}"
-    );
-}
-
-/// The largest difference of one sample between zune-jpeg and libjpeg-turbo, measured.
-#[cfg(feature = "turbojpeg")]
-const JPEG_SPREAD: u8 = 4;
-
-/// dicom-toolkit-jpeg2000 against OpenJPEG on the JPEG 2000 streams of [`j2k_cases`]. The bound
-/// is the largest difference measured, as for JPEG.
-#[cfg(feature = "openjpeg")]
-#[test]
-fn the_rust_and_openjpeg_decoders_differ_by_a_few_levels() {
-    let rust = CodecSet::new(CodecOptions::default()).unwrap();
-    let openjpeg = CodecSet::new(CodecOptions {
-        j2k: J2kChoice::OpenJpeg,
-        ..CodecOptions::default()
-    })
-    .unwrap();
-    let (max, differ, samples, streams) = spread(&rust, &openjpeg, &j2k_cases());
-    eprintln!(
-        "JPEG 2000: {streams} streams, {differ} of {samples} samples differ, by at most {max}"
-    );
-    assert!(streams > 20);
-    assert!(max <= J2K_SPREAD, "{max}");
-}
-
-/// The largest difference of one sample between the two JPEG 2000 decoders, measured.
-#[cfg(feature = "openjpeg")]
-const J2K_SPREAD: u8 = 26;

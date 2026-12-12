@@ -6,7 +6,7 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use crate::{
-    codecs::{CodecOptions, CodecSet},
+    codecs::CodecSet,
     core::{
         cursor::wide,
         error::{ErrorKind, Result, bail},
@@ -132,7 +132,7 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
     let starts = starts(f.len(), &subblocks, &others);
 
     let mut codecs = Codecs {
-        set: Arc::new(CodecSet::new(CodecOptions::default())?),
+        set: Arc::new(CodecSet::new()),
         keys: Vec::new(),
         list: SmallVec::new(),
     };
@@ -480,7 +480,7 @@ fn subblock_image(
     starts: &[u64],
 ) -> Option<AssociatedDesc> {
     let mut codecs = Codecs {
-        set: Arc::new(CodecSet::new(CodecOptions::default()).ok()?),
+        set: Arc::new(CodecSet::new()),
         keys: Vec::new(),
         list: SmallVec::new(),
     };

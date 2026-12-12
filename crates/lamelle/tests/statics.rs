@@ -11,10 +11,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("api/global/browser.rs", "GLOBAL"),
     // per-thread decode scratch
     ("codecs/jpeg/decode.rs", "SCRATCH"),
-    ("codecs/jpeg/turbo.rs", "SCALED"),
-    ("codecs/jpeg/turbo.rs", "DEEP"),
-    ("codecs/jpeg/turbo.rs", "INPUT"),
-    ("codecs/jpeg/turbo.rs", "PLANES"),
+    // per-thread decoders, which keep their tables and working memory between tiles
+    ("codecs/jpeg/rust.rs", "DECODER"),
+    ("codecs/jpegxr.rs", "DECODER"),
+    ("codecs/zstandard.rs", "DECODER"),
     ("formats/isyntax/hulsken.rs", "SCRATCH"),
     ("formats/isyntax/pyramid.rs", "SCRATCH"),
     ("formats/isyntax/pyramid.rs", "PLANES"),

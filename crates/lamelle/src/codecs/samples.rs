@@ -16,6 +16,7 @@ use super::{
     check::check_size,
     env::{Env, Tile},
     ycbcr::{TIFF_COEFFICIENTS, TIFF_REFERENCE, TiffYcbcr},
+    zstandard,
 };
 
 impl Ycbcr {
@@ -209,7 +210,7 @@ pub(crate) fn decode_tiff_samples(
             PoolBuf::detached(out)
         }
         32773 => PoolBuf::detached(packbits(data, raw_len)),
-        50000 => PoolBuf::detached(zstd_tile(data, raw_len)?),
+        50000 => PoolBuf::detached(zstandard::prefix(data, raw_len)?),
         c => {
             return Err(unsupported(
                 Container::Tiff,
@@ -223,27 +224,6 @@ pub(crate) fn decode_tiff_samples(
         return Ok(Tile::vec(width, height, Vec::new()));
     }
     to_rgb(env, raw, raw_len, width, height, s)
-}
-
-/// zstd into at most `cap` bytes. One pass into a buffer of the tile's size: that buffer is the
-/// decoder's window, so the window a frame declares costs nothing more (libtiff streams its
-/// frames without their size: 4 MiB windows for 192 KiB tiles; a crafted frame declares up to
-/// 128 MiB, allocated by a streaming decoder). A stream longer than the tile is decoded as a
-/// stream and cut at the tile's bytes, its window at most twice the tile.
-fn zstd_tile(data: &[u8], cap: usize) -> Result<Vec<u8>> {
-    if let Ok(out) = zstd::bulk::decompress(data, cap) {
-        return Ok(out);
-    }
-    // ceil(log2(cap)) + 1, within zstd's window logs (2^10 at least, 2^27 its default limit)
-    let log = (usize::BITS - cap.saturating_sub(1).leading_zeros() + 1).clamp(10, 27);
-    let mut out = Vec::with_capacity(cap);
-    zstd::stream::read::Decoder::new(data)
-        .and_then(|mut d| {
-            d.window_log_max(log)?;
-            d.take(cap as u64).read_to_end(&mut out)
-        })
-        .map_err(|e| decode_err(CodecName::Zstd, e))?;
-    Ok(out)
 }
 
 /// TIFF LZW into at most `cap` bytes. Old-style LZW (libtiff before 5.0: codes LSB first, the

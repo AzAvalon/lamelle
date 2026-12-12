@@ -191,15 +191,12 @@ fn macro_beside_the_slide(
             let m = s.read_associated("macro").unwrap();
             assert_eq!((m.width(), m.height()), size);
             assert_eq!(m.as_bytes().len(), 24 * 16 * 3);
-            // recorded with libjpeg-turbo when it is built
-            if !cfg!(feature = "turbojpeg") {
-                golden_summary!("trestle", &p);
-                let gold = golden!("trestle", &p).unwrap();
-                assert_eq!(
-                    m.as_bytes(),
-                    &gold.read_associated_image("macro").unwrap().data[..]
-                );
-            }
+            golden_summary!("trestle", &p);
+            let gold = golden!("trestle", &p).unwrap();
+            assert_eq!(
+                m.as_bytes(),
+                &gold.read_associated_image("macro").unwrap().data[..]
+            );
         }
         Some(Err(())) => {
             let e = s.read_associated("macro").unwrap_err();
@@ -702,8 +699,7 @@ fn a_store_finds_the_macro_beside_the_file() {
 }
 
 /// The recorded view of the same slide: levels, properties, the macro image, and windows
-/// across the seams of each level (pixels compared on a build without libjpeg-turbo, whose
-/// recorded default is zune-jpeg too).
+/// across the seams of each level.
 fn same_as_recorded(s: &Slide, p: &std::path::Path) {
     golden_summary!("trestle", p);
     let gold = golden!("trestle", p).unwrap();
@@ -730,17 +726,13 @@ fn same_as_recorded(s: &Slide, p: &std::path::Path) {
         ] {
             let got = s.read(Region::level(i, x, y, w, h)).unwrap();
             let want = gold.read_region(i, x, y, w, h).unwrap();
-            if !cfg!(feature = "turbojpeg") {
-                assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
-            }
+            assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
         }
     }
     let m = s.read_associated("macro").unwrap();
     let om = gold.read_associated_image("macro").unwrap();
     assert_eq!((m.width(), m.height()), (om.width, om.height));
-    if !cfg!(feature = "turbojpeg") {
-        assert_eq!(m.as_bytes(), &om.data[..]);
-    }
+    assert_eq!(m.as_bytes(), &om.data[..]);
 }
 
 /// OpenSlide test data Trestle/CMU-1: tiles overlap on the first three

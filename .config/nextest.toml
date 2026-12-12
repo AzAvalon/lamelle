@@ -4,10 +4,11 @@
 # instead of blocking it
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Miri (make miri): tests run ~100x slower; a test past two minutes is too heavy for it and
-# fails (mark it `#[cfg_attr(miri, ignore)]`)
+# Miri (make miri): tests run ~100x slower. Tests that decode small images take up to two
+# minutes. A test past ten minutes is too heavy for Miri and fails: mark it
+# `#[cfg_attr(miri, ignore)]`.
 [profile.miri]
-slow-timeout = { period = "60s", terminate-after = 2 }
+slow-timeout = { period = "60s", terminate-after = 10 }
 
 # AddressSanitizer (sanitizers.yml): tests run several times slower, and the few that race
 # timers (hedged requests) can lose; a retry tells a slow race (FLAKY) from a failure

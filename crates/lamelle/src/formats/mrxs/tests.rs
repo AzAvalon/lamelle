@@ -83,12 +83,9 @@ impl Slide {
     }
 }
 
-/// An engine whose JPEG back-end is the recorded one in this build.
+/// An engine of two decode threads.
 fn engine() -> Engine {
-    let codecs = crate::CodecOptions::default();
-    #[cfg(feature = "turbojpeg")]
-    let codecs = codecs.jpeg(crate::JpegChoice::Turbo);
-    Engine::builder().threads(2).codecs(codecs).build().unwrap()
+    Engine::builder().threads(2).build().unwrap()
 }
 
 // --- edge cases of the layout ---
@@ -2650,8 +2647,7 @@ fn unshared(e: &Error) -> &Error {
 enum Gives {
     Size(u32, u32),
     Failure,
-    /// Whatever was recorded: the JPEG back-end decides (libjpeg-turbo refuses a
-    /// frame that does not match its scan, the pure-Rust decoder paints it).
+    /// Whatever was recorded: the JPEG decoder decides.
     AsRecorded,
 }
 
@@ -2810,16 +2806,12 @@ fn tile_bytes_on_the_first_read(#[case] off: i64, #[case] reads: bool) {
     }
 }
 
-/// An engine of the recorded JPEG back-end whose URLs `mem://<bucket>/...` read `store`,
+/// An engine of two decode threads whose URLs `mem://<bucket>/...` read `store`,
 /// hedges off (the tests count requests).
 #[cfg(feature = "object-store")]
 fn store_engine(store: Arc<crate::store::faulty::Faulty>, bucket: &str) -> Engine {
-    let codecs = crate::CodecOptions::default();
-    #[cfg(feature = "turbojpeg")]
-    let codecs = codecs.jpeg(crate::JpegChoice::Turbo);
     let e = Engine::builder()
         .threads(2)
-        .codecs(codecs)
         .store(crate::store::faulty::counted())
         .build()
         .unwrap();

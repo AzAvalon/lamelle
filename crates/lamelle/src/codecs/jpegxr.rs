@@ -1,19 +1,22 @@
-//! JPEG XR (ITU-T T.832), as Zeiss CZI subblocks store it: the pure-Rust, `forbid(unsafe_code)`
-//! port of jxrlib's decoder (openreadout-jpegxr), bit-exact with jxrlib. The size and layout are
-//! read from the stream's headers and checked against what the caller expects before any pixel
-//! is decoded, and the decoder allocates no more than the expected image.
+//! JPEG XR (ITU-T T.832), as Zeiss CZI subblocks store it: lamelle-jxr, pure Rust, jxrlib's
+//! pixels. The size and layout are read from the stream's headers and checked against what the
+//! caller expects before any pixel is decoded, and the decoder allocates no more than the
+//! expected image. One decoder a thread: it keeps its working memory between tiles.
 
-use openreadout_jpegxr::{self as jxr, SampleType};
+use std::cell::RefCell;
 
-use crate::core::{
-    buf::append_with,
-    error::{CodecName, Result, decode_err},
-};
+use lamelle_jxr::{DecodeOptions, Decoder, Limits, PixelFormat, SampleType};
+
+use crate::core::error::{CodecName, Result, decode_err};
 
 use super::{
     check::check_size,
     env::{Env, Tile},
 };
+
+thread_local! {
+    static DECODER: RefCell<Decoder> = RefCell::new(Decoder::new());
+}
 
 /// A `width` x `height` image of three colour samples, 8-bit (`wide` false) or 16-bit (`wide`
 /// true, reduced to its high byte), to RGB. Anything else in the stream is an error.
@@ -35,33 +38,40 @@ pub(crate) fn decode_rgb(
     } else {
         SampleType::U8
     };
-    let info = jxr::probe(data).map_err(|e| decode_err(CodecName::JpegXr, e))?;
-    if (info.width, info.height, info.channels, info.sample) != (width, height, 3, want) {
+    let h = lamelle_jxr::read_header(data).map_err(|e| decode_err(CodecName::JpegXr, e))?;
+    if (h.width, h.height, h.channels, h.sample) != (width, height, 3, want) {
         return Err(decode_err(
             CodecName::JpegXr,
             format!(
                 "{}x{} pixels of {} {:?} samples, {width}x{height} of 3 {want:?} expected",
-                info.width, info.height, info.channels, info.sample
+                h.width, h.height, h.channels, h.sample
             ),
         ));
     }
-    let n = width as usize * height as usize * 3;
-    let img = jxr::decode(data, n * want.bytes()).map_err(|e| decode_err(CodecName::JpegXr, e))?;
-    if img.data.len() != n * want.bytes() {
-        return Err(decode_err(CodecName::JpegXr, "short image"));
-    }
-    // samples in B, G, R or R, G, B order; 16-bit ones little-endian
-    let (step, hi) = if wide { (6, 1) } else { (3, 0) };
-    let (r, b) = if img.bgr { (2, 0) } else { (0, 2) };
+    let opts = DecodeOptions {
+        format: PixelFormat::Rgb,
+        limits: Limits {
+            max_pixels: u64::from(width) * u64::from(height),
+            ..Limits::default()
+        },
+        ..DecodeOptions::default()
+    };
+    let (n, stride) = (width as usize * height as usize * 3, width as usize * 3);
+    let err = |e| decode_err(CodecName::JpegXr, e);
     let mut out = env.bufs.empty::<u8>(n);
-    append_with(&mut out, n, 3, |at, o| {
-        let px = img.data[at / 3 * step..].chunks_exact(step);
-        for (o, p) in o.as_chunks_mut::<3>().0.iter_mut().zip(px) {
-            let s = |c: usize| p[c * (step / 3) + hi];
-            *o = [s(r), s(1), s(b)];
+    DECODER.with_borrow_mut(|d| {
+        if wide {
+            let mut px = env.bufs.empty::<u16>(n);
+            px.resize(n, 0);
+            d.decode_into_u16(data, &opts, &mut px, stride)
+                .map_err(err)?;
+            out.extend(px.iter().map(|&v| (v >> 8) as u8));
+        } else {
+            out.resize(n, 0);
+            d.decode_into(data, &opts, &mut out, stride).map_err(err)?;
         }
-    });
-    Ok(Tile::new(width, height, out))
+        Ok(Tile::new(width, height, out))
+    })
 }
 
 #[cfg(test)]

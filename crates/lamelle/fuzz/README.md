@@ -23,7 +23,6 @@ are in `lamelle::fuzzing::DRIVER_TARGETS`. A new driver adds one line there and 
 Nightly Rust and cargo-fuzz. From `crates/lamelle`:
 
 ```sh
-export ASAN_OPTIONS=detect_odr_violation=0   # OpenJPEG defines a static twice, not a bug
 cargo +nightly fuzz run -a aperio fuzz/corpus/aperio fuzz/seeds/aperio -- \
   -max_total_time=600 -rss_limit_mb=2048 -max_len=65536 -timeout=30
 ```

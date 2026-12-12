@@ -78,14 +78,9 @@ impl Slide {
     }
 }
 
-/// An engine whose decoders are the recorded ones in this build.
+/// An engine of two decode threads.
 fn engine() -> Engine {
-    let codecs = crate::CodecOptions::default();
-    #[cfg(feature = "turbojpeg")]
-    let codecs = codecs.jpeg(crate::JpegChoice::Turbo);
-    #[cfg(feature = "openjpeg")]
-    let codecs = codecs.j2k(crate::J2kChoice::OpenJpeg);
-    Engine::builder().threads(2).codecs(codecs).build().unwrap()
+    Engine::builder().threads(2).build().unwrap()
 }
 
 /// The error inside the errors other reads share.
@@ -1142,97 +1137,6 @@ mod deep {
                 d.signed
             );
         }
-    }
-
-    /// Offsets that do not increase are ignored, as a missing table is: the frames are found
-    /// by their item headers (and no frame range ends before it starts).
-    #[cfg(feature = "turbojpeg")]
-    #[test]
-    fn decreasing_extended_offsets_are_ignored() {
-        use crate::codecs::jpeg_encode as encode;
-        let d = Dcm {
-            ts: "1.2.840.10008.1.2.4.70",
-            photometric: "RGB",
-            comps: 3,
-            allocated: 16,
-            stored: 16,
-            signed: false,
-            t: T,
-        };
-        let frames: Vec<Vec<u8>> = frames_of(T, 3, 16)
-            .iter()
-            .map(|f| encode(f, T as usize, 3, 16, true))
-            .collect();
-        let eot: Vec<u8> = [0u64, 1000, 10, 2000]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        let f = with_element(
-            d.bytes(None, &frames),
-            tags::EXTENDED_OFFSETS,
-            b"OV",
-            &eot,
-            eot.len() as u32,
-        );
-        assert_eq!(read_file(f, None, 2 * T).unwrap(), expected(T, 3, 16, 8));
-    }
-
-    #[cfg(feature = "turbojpeg")]
-    #[test]
-    fn jpeg_lossless_and_12_bit_frames() {
-        use crate::codecs::jpeg_encode as encode;
-        let enc = |comps: u32, precision: u32, bits: u32, lossless: bool| -> Vec<Vec<u8>> {
-            frames_of(T, comps, bits)
-                .iter()
-                .map(|f| encode(f, T as usize, comps as usize, precision as i32, lossless))
-                .collect()
-        };
-        let lossless = Dcm {
-            ts: "1.2.840.10008.1.2.4.70",
-            photometric: "RGB",
-            comps: 3,
-            allocated: 16,
-            stored: 16,
-            signed: false,
-            t: T,
-        };
-        assert_eq!(
-            lossless.read(None, &enc(3, 16, 16, true)).unwrap(),
-            expected(T, 3, 16, 8)
-        );
-        // Process 14 grey, 12 bits stored in a 16-bit stream
-        let d = Dcm {
-            ts: "1.2.840.10008.1.2.4.57",
-            photometric: "MONOCHROME2",
-            comps: 1,
-            stored: 12,
-            ..lossless
-        };
-        assert_eq!(
-            d.read(None, &enc(1, 16, 12, true)).unwrap(),
-            expected(T, 1, 12, 4)
-        );
-        // 8-bit lossless RGB
-        let d = Dcm {
-            allocated: 8,
-            stored: 8,
-            ..lossless
-        };
-        assert_eq!(
-            d.read(None, &enc(3, 8, 8, true)).unwrap(),
-            expected(T, 3, 8, 0)
-        );
-        // 12-bit JPEG Extended, YCbCr: lossy, close
-        let d = Dcm {
-            ts: "1.2.840.10008.1.2.4.51",
-            photometric: "YBR_FULL",
-            stored: 12,
-            ..lossless
-        };
-        let got = d.read(None, &enc(3, 12, 12, false)).unwrap();
-        let want = expected(T, 3, 12, 4);
-        let err = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max();
-        assert!(err.unwrap() <= 40, "max error {err:?}");
     }
 
     /// A walk over `items` empty items, the one frame of a file: the frame is found (and fails

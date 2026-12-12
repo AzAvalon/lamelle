@@ -368,7 +368,7 @@ raw:
 
 | Tile | Recognised by | Decoding |
 |---|---|---|
-| JPEG 2000 | `FF 4F FF 51` (codestream) or `00 00 00 0C 'jP  '` (JP2) | dicom-toolkit-jpeg2000 by default, OpenJPEG when asked for; components taken as RGB with no conversion afterwards (the codestream's own multiple-component transform is undone by the codec) |
+| JPEG 2000 | `FF 4F FF 51` (codestream) or `00 00 00 0C 'jP  '` (JP2) | j2k; components taken as RGB with no conversion afterwards (the codestream's own multiple-component transform is undone by the codec) |
 | JPEG | `FF D8 FF` | baseline JPEG to RGB; YCbCr or RGB as the stream's markers say (JFIF, Adobe, component IDs): no ETS field overrides it |
 | raw | declared compression 0 and neither of the above | lamelle reads only 8-bit RGB: the first `tile_w × tile_h × 3` bytes, interleaved; a shorter payload is corrupt |
 
@@ -475,14 +475,11 @@ Read ([`reader.rs`](../crates/lamelle/src/formats/vsi/reader.rs)):
   grid cell present in the table, one byte range each, painted at its cell clipped to the level.
   Cells missing from the table are left to the background fill.
 - Cache key: (slide, level, `row × cols + col`). Decoded tiles are cached whole.
-- 512 × 512 tiles are heavy: they are handed to the decode pool, and with the OpenJPEG back-end
-  a lone read of one JPEG 2000 tile decodes it on up to 4 OpenJPEG threads
+- 512 × 512 tiles are heavy: they are handed to the decode pool
   ([ARCHITECTURE, The decode pool](../ARCHITECTURE.md#the-decode-pool),
   [Formats are data](../ARCHITECTURE.md#formats-are-data)).
-- A tile's codec is told by its first bytes (`Codec::Sniff`). JPEG tiles decode with zune-jpeg
-  by default, or libjpeg-turbo when asked for (`JpegChoice::Turbo`, feature `turbojpeg`);
-  JPEG 2000 tiles with dicom-toolkit-jpeg2000 by default, or OpenJPEG (`J2kChoice::OpenJpeg`,
-  feature `openjpeg`), 8-bit components only.
+- A tile's codec is told by its first bytes (`Codec::Sniff`). JPEG tiles decode with lamelle-jpeg,
+  JPEG 2000 tiles with j2k, 8-bit components only.
 - On object stores ETS files use the `vsi` fetch profile (exact ranges, no block reads; default
   512 KiB chunks, 2 MiB ahead;
   [ARCHITECTURE, The store](../ARCHITECTURE.md#the-store)).
@@ -498,23 +495,15 @@ of file) and the first payload's head, which usually falls in the header block.
   `openslide.background-color`).
 - Geometry (primary stack, image matching, `ceil` halving, power-of-two downsamples, ETS
   background) agrees with existing VSI readers, so coordinates carry over between them.
-- Pixels of the reference sample (JPEG 2000, 9 levels), read with lamelle's OpenJPEG back-end
-  (`J2kChoice::OpenJpeg`, the OpenJPEG 2.5.3 that the `openjpeg` feature builds), are
-  byte-identical, inside the image, to an independent reader: the ETS tile table parsed as
-  above, each codestream decoded by Debian's libopenjp2 2.5.3 (the CI image's). Measured on
-  1,212 tiles, every tile of levels 3 to 8 and 300 of each of levels 0 to 2, cropped to the
-  level. This holds provided OpenJPEG is compiled without floating-point contraction (with fused
-  multiply-adds about 3 bytes in 100,000 differ by 1;
-  [design notes, Decoding](design-notes.md#7-decoding)). The golden check of the real slides
-  (`make non-regression-pixels`, `crates/lamelle-testkit/golden-real/turbojpeg-openjpeg/vsi.json`)
-  keeps those pixels: any change to them fails it. At the right and bottom edges lamelle returns
-  the requested size with the background beyond the level; a reader that clamps the region
-  returns a smaller image there.
-- The default pure-Rust JPEG 2000 back-end (dicom-toolkit-jpeg2000) is not byte-identical to
-  OpenJPEG on the 9/7 wavelet. On those 1,212 tiles, 64.3 % of the bytes are equal, 91.3 % at
-  most 1 apart, 0.63 % more than 5 apart, and 0.09 % more than 10 apart, at most 51 (mean
-  difference 0.39 to 0.59 per level). Its own golden pixels (`golden-real/pure-rust/vsi.json`)
-  keep it from changing.
+- Pixels of the reference sample (JPEG 2000, 9 levels) agree, inside the image, with an
+  independent reader: the ETS tile table parsed as above, each codestream decoded by Debian's
+  libopenjp2 2.5.3 (the CI image's), measured on 1,212 tiles (every tile of levels 3 to 8 and 300
+  of each of levels 0 to 2, cropped to the level). j2k is not byte-identical to OpenJPEG on the
+  9/7 wavelet: samples are at most 1 apart, where j2k rounds with fused multiply-adds. The golden
+  check of the real slides (`make non-regression-pixels`, `golden-real/pure-rust/vsi.json`) keeps
+  lamelle's pixels from changing. At the right and bottom edges lamelle returns the requested
+  size with the background beyond the level; a reader that clamps the region returns a smaller
+  image there.
 
 ## Open items
 

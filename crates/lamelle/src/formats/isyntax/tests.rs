@@ -9,7 +9,6 @@ use lamelle_testkit::slides::TempDir;
 
 use crate::{
     api::{Engine, Location, Slide},
-    codecs::{CodecOptions, JpegChoice},
     core::{
         error::{CodecName, Error, ErrorKind, Limit, Result},
         geom::{Extent, Rect as Px, Region, Size},
@@ -49,22 +48,7 @@ fn desc(bytes: Vec<u8>, limits: &Limits) -> Result<SlideDesc> {
 }
 
 fn engine(limits: Limits) -> Engine {
-    Engine::builder()
-        .threads(2)
-        .limits(limits)
-        .codecs(golden_codecs())
-        .build()
-        .unwrap()
-}
-
-/// The JPEG back-end the label and macro were recorded with in this build:
-/// libjpeg-turbo when the feature `turbojpeg` is on (its default then), zune-jpeg otherwise.
-pub(super) fn golden_codecs() -> CodecOptions {
-    if cfg!(feature = "turbojpeg") {
-        CodecOptions::default().jpeg(JpegChoice::Turbo)
-    } else {
-        CodecOptions::default()
-    }
+    Engine::builder().threads(2).limits(limits).build().unwrap()
 }
 
 /// `bytes` opened by an engine of its own: blobs without a version share their tiles inside an
@@ -835,11 +819,7 @@ fn an_async_associated_read_decodes_on_the_pool() {
 
     use crate::core::exec::DecodeJob;
 
-    let engine = Engine::builder()
-        .threads(1)
-        .codecs(golden_codecs())
-        .build()
-        .unwrap();
+    let engine = Engine::builder().threads(1).build().unwrap();
     let slide = engine
         .open(Location::Blob(Arc::new(MemBlob::new(tiny().bytes()))))
         .unwrap();
@@ -905,7 +885,6 @@ fn async_metadata_of_a_local_slide_leaves_the_callers_task() {
     let counting = Arc::new(Counting::default());
     let engine = Engine::builder()
         .threads(2)
-        .codecs(golden_codecs())
         .spawner(Arc::clone(&counting) as Arc<dyn Spawn>)
         .build()
         .unwrap();

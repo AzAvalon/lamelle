@@ -19,11 +19,11 @@ without downloading them first.
   holds one tile cache and one pool of decode threads for all its slides.
 - **Fast on object storage.** A read fetches only the bytes it needs, in as few requests as it
   can. Fetched bytes can be kept in memory and on disk.
-- **Close to OpenSlide.** Same levels and property names. With the C decoders, the same pixels
-  as OpenSlide 4.0.1, apart from a few cases (see the
+- **Close to OpenSlide.** Same levels and property names. The same JPEG pixels as OpenSlide
+  4.0.1, apart from a few cases (see the
   [crate README](crates/lamelle/README.md#pixels-and-openslide)).
-- **Rust decoders by default.** Every default decoder is Rust except Zstandard (C). The C JPEG
-  and JPEG 2000 decoders (libjpeg-turbo, OpenJPEG) are optional.
+- **Decoders in Rust.** One decoder per format, all written in Rust: lamelle-jpeg, j2k,
+  lamelle-jxr and lamelle-zstd. No C decoder to build.
 
 ## Example
 
@@ -67,7 +67,6 @@ The default build reads local files. Each Cargo feature adds one thing:
 | `s3`, `gcs`, `azure`, `http` | opening `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://` URLs |
 | `object-store` | `Slide::open_store`, with an `object_store` client of your own |
 | `deepzoom` | Deep Zoom tiles (`lamelle::deepzoom`) and `Slide::thumbnail` |
-| `turbojpeg`, `openjpeg` | libjpeg-turbo and OpenJPEG, C decoders an engine can ask for |
 | `tracing` (default) | the library's events sent to the `tracing` crate |
 
 ## Support
