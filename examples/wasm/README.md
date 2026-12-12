@@ -12,8 +12,6 @@ make wasm-build                                  # examples/wasm/pkg/: the modul
 python3 -m http.server -d examples/wasm 8000    # then open http://localhost:8000
 ```
 
-The build needs `clang`, because Zstandard's C sources are compiled to WebAssembly too.
-
 Any static server works for local files. To open a slide by URL, the slide's server must answer
 `Range` requests with `206`. Python's `http.server` does not; nginx, `npx http-server` and object
 stores do.
