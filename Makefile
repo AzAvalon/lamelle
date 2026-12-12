@@ -251,7 +251,8 @@ bench-compare:
 ## after the other in an order that alternates from one repetition to the next, from local files
 ## (blocking API) and from the bucket (async API, without and with its disk cache). Report:
 ## BENCH_OUT/ab.md (PR / base, flagged only
-## past the noise bound of bench/ci/ab.py).
+## past the noise bound of bench/ci/ab.py). The base build reads the slide list of its own tree
+## (a path set at build time): that tree stays until the runs end.
 BASE ?= origin/develop
 bench-self:
 	rm -rf $(BENCH_OUT)/base-src $(BENCH_OUT)/bin && mkdir -p $(BENCH_OUT)/bin
@@ -260,7 +261,6 @@ bench-self:
 	cd $(BENCH_OUT)/base-src && CARGO_TARGET_DIR=$(BENCH_OUT)/base-target \
 		cargo build --release --locked -p lamelle-bench --bin lamelle-bench
 	cp $(BENCH_OUT)/base-target/release/lamelle-bench $(BENCH_OUT)/bin/lamelle-bench-base
-	git worktree remove --force $(BENCH_OUT)/base-src
 	cargo build --release --locked -p lamelle-bench --bin lamelle-bench
 	cp $(BENCH) $(BENCH_OUT)/bin/lamelle-bench-pr
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
@@ -274,6 +274,7 @@ bench-self:
 		$(BENCH_RUN) --out $(BENCH_OUT)/ab-bucket
 	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(BENCH_OUT)/ab-bucket \
 		--json $(BENCH_OUT)/ab.json > $(BENCH_OUT)/ab.md
+	git worktree remove --force $(BENCH_OUT)/base-src
 
 ## Coverage of the nextest tests (lcov.info, cargo-llvm-cov). Coverage needs its own mappings,
 ## not debug info.
