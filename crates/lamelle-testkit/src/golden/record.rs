@@ -68,7 +68,7 @@ pub trait DzSource {
 /// depend on both, so a file is compared only by a reader of the same build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Build {
-    /// `"rust"`: lamelle-jpeg. Older recordings name another decoder (`zune`) and are skipped.
+    /// `"rust"`: lamelle-jpeg. A recording that names another decoder is skipped.
     pub jpeg: String,
     /// `"rust"`: j2k.
     pub j2k: String,
@@ -915,11 +915,11 @@ pub(crate) mod tests {
     #[test]
     fn other_builds_and_missing_deepzoom() {
         let rec = record(&plain(), &header());
-        let zune = Build {
-            jpeg: "zune".into(),
+        let other_jpeg = Build {
+            jpeg: "other".into(),
             ..Build::this()
         };
-        let other = replay(&plain(), &rec, &zune).unwrap();
+        let other = replay(&plain(), &rec, &other_jpeg).unwrap();
         let m = compare(&rec, &other);
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].at, "build");
