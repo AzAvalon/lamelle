@@ -265,12 +265,15 @@ bench-self:
 	git worktree remove --force $(BENCH_OUT)/base-src
 	cargo build --release --locked -p lamelle-bench --bin lamelle-bench
 	cp $(BENCH) $(BENCH_OUT)/bin/lamelle-bench-pr
-	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
+	# the base binary reads slides.toml from its build tree (CARGO_MANIFEST_DIR), removed above:
+	# both sides read the pull request's, so both measure the same slides
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_SLIDES=$(CURDIR)/bench/slides.toml \
+		$(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage fs --no-verify \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random $(BENCH_RUN) \
 		--out $(BENCH_OUT)/ab-fs
-	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) \
-		$(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_SLIDES=$(CURDIR)/bench/slides.toml \
+		LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage bucket --api async --variants plain,dc --no-verify \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random \
 		$(BENCH_RUN) --out $(BENCH_OUT)/ab-bucket
