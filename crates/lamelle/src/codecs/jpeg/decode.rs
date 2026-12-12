@@ -381,7 +381,6 @@ mod decode_tests {
     /// decoding, at any scale and through every entry point, the error naming both sizes; the
     /// declared size or no declared size decodes as before.
     #[test]
-    #[cfg_attr(miri, ignore = "whole decodes: slow under Miri")]
     fn frames_larger_than_declared_are_refused() {
         let (j, _) = jpeg444();
         let want = "corrupt file: JPEG frame 64x64 larger than the";
@@ -413,7 +412,6 @@ mod decode_tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "whole decodes: slow under Miri")]
     fn decodes_full_and_scaled() {
         let (j, px) = jpeg444();
         let t = decode_stream(&j, None).unwrap();
@@ -436,7 +434,6 @@ mod decode_tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "whole decodes: slow under Miri")]
     fn reduced_decodes_average_the_full_one() {
         let (j, _) = jpeg444();
         let full = decode_stream(&j, None).unwrap();
@@ -549,7 +546,7 @@ mod decode_tests {
     /// A lenient decoder fills what the stream lacks and decodes the whole frame (seconds); it
     /// is refused.
     #[test]
-    #[cfg_attr(miri, ignore = "whole decodes: slow under Miri")]
+    #[cfg_attr(miri, ignore = "frames of millions of pixels: too slow under Miri")]
     fn short_stream_of_a_large_frame_is_refused() {
         // the first byte is the target's mode: 1, Coding::Rgb, whole stream
         let j = &include_bytes!("../../../fuzz/regressions/jpeg/short-wide-frame")[1..];
@@ -562,8 +559,8 @@ mod decode_tests {
     /// zeros. What time it takes is lamelle-jpeg's output buffer, zeroed before it decodes (up
     /// to 270 MB here). That takes a second in a debug build, and up to 21 s under
     /// AddressSanitizer, so the bound is 5 s, or 60 s under AddressSanitizer.
+    #[cfg_attr(miri, ignore = "frames of millions of pixels: too slow under Miri")]
     #[rstest::rstest]
-    #[cfg_attr(miri, ignore = "whole decodes: slow under Miri")]
     #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-4151x11316")[..])]
     #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-24600x4112")[..])]
     #[case::frame_61384x1480(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-61384x1480")[..])]
@@ -614,7 +611,6 @@ mod decode_tests {
     /// gives. A decoder that kept state across streams once sized a buffer from a failed
     /// stream and wrote the next one past it (fuzz target `bundle`, a DICOM series).
     #[test]
-    #[cfg_attr(miri, ignore = "whole decodes: slow under Miri")]
     fn a_failed_stream_does_not_size_the_next_one() {
         // 24 x 16, then 64 x 64
         let small = lamelle_testkit::slides::MACRO_JPEG.to_vec();
