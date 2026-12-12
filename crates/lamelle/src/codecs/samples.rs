@@ -414,11 +414,15 @@ fn narrow_row(
     }
 }
 
-/// `(v + 128) / 257`, as a multiplication: 65281 is `2^24 / 257` rounded up, and for every `v`
-/// the product (below `2^32`) shifts down to the quotient (tested for all 65536 values).
+/// `(v + 128) / 257` in 16 bits: with `x = v + 128`, `x / 257` is `(x - (x >> 8)) >> 8`, and
+/// past 65407 (where `x` leaves 16 bits) the quotient is 255, which the saturated `x` (65535)
+/// gives too. Tested for all 65536 values. In 16-bit lanes the loop takes 16 samples a 256-bit
+/// vector without a multiplication: a 32-bit multiply took the big-endian loop on x86-64 (its
+/// byte swap then a widening) past the former two-pass one.
 #[inline(always)]
 fn round_to_8(v: u16) -> u8 {
-    ((((u32::from(v)) + 128) * 65281) >> 24) as u8
+    let x = v.saturating_add(128);
+    ((x - (x >> 8)) >> 8) as u8
 }
 
 /// YCbCr data units to RGB: each unit's chroma covers its `H x V` pixels; the padding of units
@@ -497,7 +501,7 @@ mod tests {
             .collect()
     }
 
-    /// The multiplication is the division for all 65536 samples.
+    /// The 16-bit form is the division for all 65536 samples.
     #[test]
     fn round_to_8_is_exact() {
         for v in 0..=u16::MAX {
@@ -536,16 +540,31 @@ mod tests {
                 );
             }
         }
-        // the extremes
-        let edge: Vec<u8> = [0u16, 1, 127, 128, 129, 32767, 32768, 65534, 65535]
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        let s = Samples {
-            photometric: 2,
-            ..RGB
-        };
-        assert_eq!(to_8_bits(&edge, 9, s), old_to_8_bits(&edge, 9, s));
+        // the extremes, around the saturation (65407 + 128 = 65535) too, in both byte orders
+        let edges = [
+            0u16, 1, 127, 128, 129, 255, 256, 32767, 32768, 65406, 65407, 65408, 65534, 65535,
+        ];
+        for big_endian in [false, true] {
+            let edge: Vec<u8> = edges
+                .iter()
+                .flat_map(|v| {
+                    if big_endian {
+                        v.to_be_bytes()
+                    } else {
+                        v.to_le_bytes()
+                    }
+                })
+                .collect();
+            for photometric in [1, 2] {
+                let s = Samples {
+                    photometric,
+                    big_endian,
+                    ..RGB
+                };
+                let n = edges.len();
+                assert_eq!(to_8_bits(&edge, n, s), old_to_8_bits(&edge, n, s));
+            }
+        }
     }
 
     /// Grey expanded, and the alpha (or extra samples) dropped, for pixel counts 0 to 64.
