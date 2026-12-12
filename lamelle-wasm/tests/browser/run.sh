@@ -11,6 +11,8 @@
 #     (`make wasm-build` first; Firefox, node, the module in examples/wasm/pkg)
 # `query`: the page's (`lib=lamelle&workers=2&set=all` by default; check.html). The site, the
 # results and the server's request log go to target/browser-check.
+# LAMELLE_GOLDEN_UPDATE=1 records the stored browser answers again (golden/wasm32 and
+# golden-real/wasm32 of the test kit); the golden corpus is still checked.
 set -euo pipefail
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"

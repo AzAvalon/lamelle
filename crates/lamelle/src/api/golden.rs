@@ -1068,14 +1068,19 @@ fn golden_from_a_browser() {
             ));
         }
         if BROWSER_BUILD_DIFFERS.contains(&s.name) {
-            let stored = Table::read(&wasm32_golden(s.name)).unwrap();
+            let path = wasm32_golden(s.name);
+            let stored = Table::read(&path).unwrap();
             let reads = posted_reads(&dir);
             if reads.is_empty() {
                 bad.push(format!("{}: no RGBA read", s.name));
             }
-            let d = stored.diff(&reads, 5);
-            if !d.is_empty() {
-                bad.push(format!("{}: {}", s.name, d.join("\n")));
+            if lamelle_testkit::golden::updating() {
+                record_browser_table(&path, stored, reads);
+            } else {
+                let d = stored.diff(&reads, 5);
+                if !d.is_empty() {
+                    bad.push(format!("{}: {}", s.name, d.join("\n")));
+                }
             }
         }
         checked += 1;
@@ -1095,6 +1100,21 @@ fn reads_posted(dir: &Path, ext: &str) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// Writes `entries`, what the browser gave, in place of the stored browser table `stored` at
+/// `path`, as the browser's build (`LAMELLE_GOLDEN_UPDATE=1`).
+fn record_browser_table(
+    path: &Path,
+    stored: Table,
+    entries: std::collections::BTreeMap<String, String>,
+) {
+    let build = Build {
+        target_cpu: "wasm32".into(),
+        arch: "wasm32".into(),
+        ..Build::this()
+    };
+    stored.updated(&build, |_| true, entries).write(path).unwrap();
 }
 
 /// The stored browser reads of the synthetic slide `name` of [`BROWSER_BUILD_DIFFERS`].
@@ -1215,7 +1235,8 @@ fn real_entries(
 #[test]
 #[ignore = "the browser harness runs it after the page ran"]
 fn real_slides_from_a_browser_stored() {
-    let stored = Table::read(&wasm32_real()).unwrap();
+    let path = wasm32_real();
+    let stored = Table::read(&path).unwrap();
     let results = browser_dir().join("results").join("lamelle").join("real");
     let mut actual = std::collections::BTreeMap::new();
     for (name, ..) in REAL_SLIDES {
@@ -1230,6 +1251,10 @@ fn real_slides_from_a_browser_stored() {
             &got,
             !REAL_BUILD_DIFFERS.contains(name),
         ));
+    }
+    if lamelle_testkit::golden::updating() {
+        record_browser_table(&path, stored, actual);
+        return;
     }
     stored.assert_matches(&actual, "real slides read by the browser");
 }
@@ -1290,11 +1315,14 @@ fn deepzoom_posted(lib: &str, real: bool) -> std::collections::BTreeMap<String, 
 #[test]
 #[ignore = "the browser harness runs it after the page ran"]
 fn deepzoom_from_a_browser() {
-    let stored = Table::read(&wasm32_deepzoom(false)).unwrap();
-    stored.assert_matches(
-        &deepzoom_posted("lamelle", false),
-        "Deep Zoom tiles read by the browser",
-    );
+    let path = wasm32_deepzoom(false);
+    let stored = Table::read(&path).unwrap();
+    let posted = deepzoom_posted("lamelle", false);
+    if lamelle_testkit::golden::updating() {
+        record_browser_table(&path, stored, posted);
+        return;
+    }
+    stored.assert_matches(&posted, "Deep Zoom tiles read by the browser");
 }
 
 /// [`deepzoom_from_a_browser`] for the real slides of [`REAL_SLIDES`]
@@ -1302,11 +1330,14 @@ fn deepzoom_from_a_browser() {
 #[test]
 #[ignore = "the browser harness runs it after the page ran"]
 fn real_deepzoom_from_a_browser() {
-    let stored = Table::read(&wasm32_deepzoom(true)).unwrap();
-    stored.assert_matches(
-        &deepzoom_posted("lamelle", true),
-        "Deep Zoom tiles of real slides read by the browser",
-    );
+    let path = wasm32_deepzoom(true);
+    let stored = Table::read(&path).unwrap();
+    let posted = deepzoom_posted("lamelle", true);
+    if lamelle_testkit::golden::updating() {
+        record_browser_table(&path, stored, posted);
+        return;
+    }
+    stored.assert_matches(&posted, "Deep Zoom tiles of real slides read by the browser");
 }
 
 /// The real-slide golden corpus: `golden-real/<set>/<name>.json` of the test kit, recorded with
