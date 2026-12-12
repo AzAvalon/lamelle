@@ -6,11 +6,10 @@
 //!   viewer reads it, on an engine of [`engine`] (low limits, small caches).
 //! - The codec entry points ([`jpeg`], [`j2k`], [`jpegxr`], [`tiff_samples`], [`dicom_rle`]) and
 //!   [`xml`] call the decoders and the XML parse with the arguments the formats give them. Their
-//!   first bytes choose the mode, the back-end and the sizes; the rest is the stream.
+//!   first bytes choose the mode and the sizes; the rest is the stream.
 //!
 //! The codec entry points take the inputs of the first codec targets (their seeds are in
-//! `fuzz/seeds/<target>/`). The back-end comes from the input instead of an environment
-//! variable: one process reaches both.
+//! `fuzz/seeds/<target>/`).
 
 use std::sync::Arc;
 
