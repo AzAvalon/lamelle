@@ -20,7 +20,8 @@ use crate::{
 ///
 /// `--against FILE`: `--lib`'s reads of the regions stored in FILE for the same key, against
 /// their hashes: every read identical, or the run fails. FILE holds stored reads
-/// (`bench/reference/verify.json`), with their regions.
+/// (`bench/reference/verify.json`), with their regions. With `--record`, the hashes of this
+/// build replace the stored ones for the key, and FILE names this build.
 pub fn cmd_verify(a: &Args) {
     let library =
         Library::from_name(a.get("lib").unwrap_or("lamelle")).unwrap_or_else(|| fail("--lib"));
@@ -149,15 +150,16 @@ fn this_build() -> Value {
 }
 
 /// Why the reference `file` (at `path`) cannot be replayed by this build, or `None`: it must
-/// hold the reference reads (`lib` lamelle, the reference commit) of this build.
-fn not_replayable(file: &Value, path: &str) -> Option<String> {
+/// hold the reference reads (`lib` lamelle, the reference commit) of this build. A recording
+/// may replace the reads of another build.
+fn not_replayable(file: &Value, path: &str, recording: bool) -> Option<String> {
     if file["lib"] != "lamelle" || file["commit"] != RECORDING_COMMIT {
         return Some(format!(
             "{path}: not the reference reads (lib {}, commit {})",
             file["lib"], file["commit"]
         ));
     }
-    (file["build"] != this_build()).then(|| {
+    (!recording && file["build"] != this_build()).then(|| {
         format!(
             "{path}: recorded by build {}, this is {}",
             file["build"],
@@ -179,6 +181,42 @@ fn read_reference(path: &str) -> Result<Value, String> {
     }
     let text = std::fs::read_to_string(p).map_err(|e| format!("{path}: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+/// What `verify --against FILE --record` writes in the header of FILE.
+const RECORDER: &str = "lamelle-bench verify --lib lamelle --against FILE --record";
+
+/// Writes the reference `file` to `path`, recorded by this build, as it is stored: the header on
+/// the first line, then one line a key and one line a read.
+fn write_reference(path: &str, file: &Value) -> Result<(), String> {
+    let text = |v: &Value| serde_json::to_string(v).map_err(|e| format!("{path}: {e}"));
+    // the members of the build in the order of the golden files, not sorted
+    let b = Build::this();
+    let build = format!(
+        "{{\"jpeg\":{},\"j2k\":{},\"target_cpu\":{},\"arch\":{}}}",
+        text(&json!(b.jpeg))?,
+        text(&json!(b.j2k))?,
+        text(&json!(b.target_cpu))?,
+        text(&json!(b.arch))?
+    );
+    let mut out = format!(
+        "{{\"kind\": {}, \"lib\": {}, \"build\": {build}, \"recorded_at\": {}, \"commit\": {}, \"recorder\": {}, \"entries\": [\n",
+        text(&file["kind"])?,
+        text(&file["lib"])?,
+        text(&file["recorded_at"])?,
+        text(&file["commit"])?,
+        text(&json!(RECORDER))?,
+    );
+    let entries = file["entries"].as_array().map_or(&[][..], Vec::as_slice);
+    for (i, e) in entries.iter().enumerate() {
+        out.push_str(&format!("{{\"key\": {}, \"reads\": [\n", text(&e["key"])?));
+        let reads = e["reads"].as_array().map_or(&[][..], Vec::as_slice);
+        let lines: Vec<String> = reads.iter().map(text).collect::<Result<_, _>>()?;
+        out.push_str(&lines.join(",\n"));
+        out.push_str(if i + 1 < entries.len() { "\n]},\n" } else { "\n]}\n" });
+    }
+    out.push_str("]}\n");
+    std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))
 }
 
 /// The key of a stored sample.
@@ -205,20 +243,21 @@ fn stored(
     let mut r = Map::new();
     r.insert("status".into(), json!("ok"));
     let path = a.get("against").unwrap_or_default();
-    let file = read_reference(path)?;
-    if let Some(why) = not_replayable(&file, path) {
+    let recording = a.flag("record");
+    let mut file = read_reference(path)?;
+    if let Some(why) = not_replayable(&file, path, recording) {
         r.insert("status".into(), json!("skipped"));
         r.insert("reason".into(), json!(why));
         return Ok(r);
     }
     let reads = file["entries"]
-        .as_array()
-        .and_then(|es| es.iter().find(|e| e["key"] == k))
-        .and_then(|e| e["reads"].as_array())
+        .as_array_mut()
+        .and_then(|es| es.iter_mut().find(|e| e["key"] == k))
+        .and_then(|e| e["reads"].as_array_mut())
         .ok_or_else(|| format!("{path}: nothing stored for {k}"))?;
     let (mut identical, mut different) = (0, 0);
     let mut first = String::new();
-    for s in reads {
+    for s in reads.iter_mut() {
         let num = |f: &str| s[f].as_i64().ok_or_else(|| format!("{path}: {f}"));
         let side = |f: &str| -> Result<u32, String> {
             u32::try_from(num(f)?).map_err(|_| format!("{path}: {f}"))
@@ -246,7 +285,10 @@ fn stored(
             },
         };
         let got = read(&g);
-        if s["rgb"].as_str() == Some(got.as_str()) {
+        if recording {
+            s["rgb"] = json!(got);
+            identical += 1;
+        } else if s["rgb"].as_str() == Some(got.as_str()) {
             identical += 1;
         } else {
             different += 1;
@@ -257,6 +299,11 @@ fn stored(
                 );
             }
         }
+    }
+    if recording {
+        write_reference(path, &file)?;
+        r.insert("recorded".into(), json!(identical));
+        return Ok(r);
     }
     r.insert("checked".into(), json!(identical + different));
     r.insert("identical".into(), json!(identical));

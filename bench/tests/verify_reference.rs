@@ -4,6 +4,7 @@
 //! Needs the slides (`LAMELLE_TEST_DATA`), the release build of the bench being the faster to
 //! run: `cargo nextest run -p lamelle-bench --cargo-profile ci --run-ignored only --test
 //! verify_reference`. A reference of another build (CPU level, architecture) is skipped.
+//! `LAMELLE_GOLDEN_UPDATE=1` records the stored reads again with this build (`--record`).
 
 use std::{path::Path, process::Command};
 
@@ -28,6 +29,7 @@ fn lamelle_reads_the_verify_reference() {
         slides.len(),
         manifest.display()
     );
+    let record = lamelle_testkit::golden::updating();
     let mut bad = Vec::new();
     let mut checked = 0;
     for slide in &slides {
@@ -37,6 +39,7 @@ fn lamelle_reads_the_verify_reference() {
                 .args(["verify", "--lib", "lamelle", "--slide", slide])
                 .args(["--scenario", scenario, "--tiles-checked", "64", "--against"])
                 .arg(&reference)
+                .args(record.then_some("--record"))
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&out.stdout);
