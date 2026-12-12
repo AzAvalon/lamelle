@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::codestream::codestream;
 
-/// Most decomposition levels (ISO/IEC 15444-1, A.6.1; the decoders' limit too).
+/// Most decomposition levels (ISO/IEC 15444-1, A.6.1; the decoder's limit too).
 const MAX_LEVELS: u8 = 32;
 
 /// A component's coding style (COD or COC): what sizes its code-blocks and precincts.
