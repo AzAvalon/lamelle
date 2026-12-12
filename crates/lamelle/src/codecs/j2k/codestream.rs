@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn planes_over_the_decoder_budget_are_refused() {
         // the fuzz input's first byte is the target's YCbCr flag: 11033 x 12161, 3 components
-        let cs = &include_bytes!("../../../fuzz/regressions/j2k/openjpeg-i32-buffers")[1..];
+        let cs = &include_bytes!("../../../fuzz/regressions/j2k/planes-over-budget")[1..];
         let e = check(cs, None).unwrap_err().to_string();
         assert!(e.contains("decoder budget"), "{e}");
     }

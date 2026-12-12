@@ -548,7 +548,7 @@ mod decode_tests {
     #[test]
     fn short_stream_of_a_large_frame_is_refused() {
         // the first byte is the target's mode: 1, Coding::Rgb, whole stream
-        let j = &include_bytes!("../../../fuzz/regressions/jpeg/zune-short-wide-frame")[1..];
+        let j = &include_bytes!("../../../fuzz/regressions/jpeg/short-wide-frame")[1..];
         assert!(decode_stream(j, None).is_err());
         assert!(decode(j, None, Coding::Rgb, None).is_err());
     }
@@ -558,9 +558,9 @@ mod decode_tests {
     /// zeros. What time it takes is lamelle-jpeg's output buffer, zeroed before it decodes (up
     /// to 270 MB here; a second in a debug build).
     #[rstest::rstest]
-    #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-4151x11316")[..])]
-    #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-24600x4112")[..])]
-    #[case::frame_61384x1480(&include_bytes!("../../../fuzz/regressions/jpeg/zune-eoi-mid-scan-61384x1480")[..])]
+    #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-4151x11316")[..])]
+    #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-24600x4112")[..])]
+    #[case::frame_61384x1480(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-61384x1480")[..])]
     fn scans_too_short_for_their_blocks_are_refused(#[case] input: &[u8]) {
         // the first byte is the target's mode
         let j = &input[1..];
