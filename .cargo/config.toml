@@ -31,7 +31,7 @@ rustflags = [
 rustflags = ["-C", "target-feature=+lse,+rdm,+crc,+rcpc,+fp16,+dotprod"]
 
 # WebAssembly SIMD (128-bit vectors): every browser since 2021-2023 (Chrome 91, Firefox 89,
-# Safari 16.4); the JPEG 2000 transforms, the Deep Zoom resize and loops the compiler vectorises
-# use it.
+# Safari 16.4); the kernels of lamelle-jpeg and lamelle-jxr, the JPEG 2000 transforms, the Deep
+# Zoom resize and loops the compiler vectorises use it.
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
