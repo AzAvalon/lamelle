@@ -8,7 +8,7 @@ use crate::core::{
     cursor::{to_usize, wide},
     error::{CodecName, CorruptKind, Result, bail, corrupt, decode_err},
     limits::Limits,
-    simd::bgr8_to_rgb8,
+    simd::{bgr8_to_rgb8, bgr48_to_rgb8},
     source::RawLayout,
 };
 
@@ -201,10 +201,7 @@ fn to_rgb(bufs: &BufPool, samples: &[u8], wide: bool) -> PoolBuf<u8> {
             bgr8_to_rgb8(&samples[at..], o);
             return;
         }
-        let px = samples[at / 3 * step..].as_chunks::<6>().0;
-        for (o, p) in o.as_chunks_mut::<3>().0.iter_mut().zip(px) {
-            *o = [p[5], p[3], p[1]];
-        }
+        bgr48_to_rgb8(&samples[at / 3 * step..], o);
     });
     out
 }
