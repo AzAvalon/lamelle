@@ -136,6 +136,7 @@ caches.
   tables one after another (iSyntax, a long DICOM series) opens more slowly over a slow link
   than natively.
 - On one thread, reads run at about a third of the native library's speed. Each result is
-  copied out of the module's memory. Four workers read about twice as fast as one.
+  copied out of the module's memory. Four workers read up to about twice as fast as one,
+  depending on the slide.
 - JPEG 2000 with the irreversible colour transform can decode one level apart from the native
   x86-64 build (WebAssembly rounds floats differently).
