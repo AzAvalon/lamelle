@@ -54,11 +54,11 @@ Idea: trace the fetches of one warm pass and find the ranges that miss the disk 
 
 ## Performance (browser)
 
-Measured on the sandbox machine of the reference run (4 workers, Firefox, slides on a local HTTP
+Measured on the machine of the reference run (4 workers, Firefox, slides on a local HTTP
 server): the WebAssembly module reads at 0.28 of the native library over the same server, 0.17
 of the native library on local files.
 
-### JPEG decoding without SIMD
+### JPEG decoding in the browser
 
 lamelle-jpeg has WebAssembly SIMD kernels (simd128, relaxed-simd optional), about 0.4 of its
 native AVX2 speed in Node. To measure in the browser.
