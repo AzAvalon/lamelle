@@ -558,8 +558,6 @@ mod tests {
         (s.w, s.h)
     }
 
-    /// `Auto` is the pure-Rust back-end on every build; a C back-end is used only when asked
-    /// for, and refused by a build without it.
     /// The tolerance of each format: exactly the expected frame (DICOM, MIRAX), a frame up
     /// to the nominal tile decoding to at least the expected size (TIFF), any non-empty frame
     /// up to the expected one (VSI). A frame past the bound is refused before decoding.
