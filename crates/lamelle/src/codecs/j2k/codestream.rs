@@ -833,6 +833,7 @@ mod tests {
     /// grids are 1 x 1485 (or empty). j2k's tag trees grow linearly with the grid: the image is
     /// decoded or refused at once. The same image in 1 x 64 pixels decodes.
     #[test]
+    #[cfg_attr(miri, ignore = "a time bound: Miri runs ~100x slower")]
     fn thin_images_take_no_time_in_the_pure_decoder() {
         let thin = &include_bytes!("../../../fuzz/regressions/j2k/pure-tag-trees-thin-image")[1..];
         assert!(check(thin, None).is_ok());
