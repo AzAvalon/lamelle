@@ -213,7 +213,11 @@ fn write_reference(path: &str, file: &Value) -> Result<(), String> {
         let reads = e["reads"].as_array().map_or(&[][..], Vec::as_slice);
         let lines: Vec<String> = reads.iter().map(text).collect::<Result<_, _>>()?;
         out.push_str(&lines.join(",\n"));
-        out.push_str(if i + 1 < entries.len() { "\n]},\n" } else { "\n]}\n" });
+        out.push_str(if i + 1 < entries.len() {
+            "\n]},\n"
+        } else {
+            "\n]}\n"
+        });
     }
     out.push_str("]}\n");
     std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))

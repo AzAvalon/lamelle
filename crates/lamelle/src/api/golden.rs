@@ -1114,7 +1114,10 @@ fn record_browser_table(
         arch: "wasm32".into(),
         ..Build::this()
     };
-    stored.updated(&build, |_| true, entries).write(path).unwrap();
+    stored
+        .updated(&build, |_| true, entries)
+        .write(path)
+        .unwrap();
 }
 
 /// The stored browser reads of the synthetic slide `name` of [`BROWSER_BUILD_DIFFERS`].
@@ -1337,7 +1340,10 @@ fn real_deepzoom_from_a_browser() {
         record_browser_table(&path, stored, posted);
         return;
     }
-    stored.assert_matches(&posted, "Deep Zoom tiles of real slides read by the browser");
+    stored.assert_matches(
+        &posted,
+        "Deep Zoom tiles of real slides read by the browser",
+    );
 }
 
 /// The real-slide golden corpus: `golden-real/<set>/<name>.json` of the test kit, recorded with
