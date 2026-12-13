@@ -200,14 +200,9 @@ pub(crate) fn decode_tiff_samples(
     let raw = match compression {
         1 => env.bufs.pixels_from(&data[..data.len().min(raw_len)]),
         5 => PoolBuf::detached(lzw(data, raw_len)?),
-        8 | 32946 => {
-            let mut out = Vec::with_capacity(raw_len);
-            flate2::read::ZlibDecoder::new(data)
-                .take(raw_len as u64)
-                .read_to_end(&mut out)
-                .map_err(|e| decode_err(CodecName::Deflate, e))?;
-            PoolBuf::detached(out)
-        }
+        8 | 32946 => PoolBuf::detached(
+            inflate(data, raw_len).map_err(|e| decode_err(CodecName::Deflate, e))?,
+        ),
         32773 => PoolBuf::detached(packbits(data, raw_len)),
         50000 => PoolBuf::detached(zstd_tile(data, raw_len)?),
         c => {
@@ -243,6 +238,25 @@ fn zstd_tile(data: &[u8], cap: usize) -> Result<Vec<u8>> {
             d.take(cap as u64).read_to_end(&mut out)
         })
         .map_err(|e| decode_err(CodecName::Zstd, e))?;
+    Ok(out)
+}
+
+/// Zlib (TIFF deflate) into at most `cap` bytes: the stream decodes straight into a buffer of the
+/// tile's size, which is a pass faster than reading it through `Read` and growing a `Vec`. A
+/// stream longer than `cap` is cut there; one that ends in `cap` bytes or fewer gives what it
+/// holds, for the caller's size check; one whose input stops before its end is refused.
+fn inflate(data: &[u8], cap: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind};
+    let mut out = vec![0u8; cap];
+    let mut dec = flate2::Decompress::new(true);
+    let status = dec
+        .decompress(data, &mut out, flate2::FlushDecompress::Finish)
+        .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+    let got = usize::try_from(dec.total_out()).unwrap_or(cap).min(cap);
+    if status != flate2::Status::StreamEnd && got < cap {
+        return Err(Error::from(ErrorKind::UnexpectedEof));
+    }
+    out.truncate(got);
     Ok(out)
 }
 
@@ -599,6 +613,35 @@ mod tests {
             d
         );
         assert!(decode_tiff_samples(50000, &zs[..zs.len() / 2], 64, 16, RGB).is_err());
+    }
+
+    /// A deflate stream longer than the tile is cut at its bytes, one cut short in its input or
+    /// corrupt is refused (a complete one that holds fewer bytes is padded, as every codec's).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "zlib-rs 0.6.8's compressor (test data) is undefined behaviour under Miri (Stacked and Tree Borrows)"
+    )]
+    fn deflate_streams_past_short_or_damaged() {
+        let deflate = |d: &[u8]| {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            z.write_all(d).unwrap();
+            z.finish().unwrap()
+        };
+        let d = rgb_ramp(64, 16);
+        // a stream of twice the tile: the tile's bytes come out, the rest is dropped
+        let long = rgb_ramp(64, 32);
+        let t = decode_tiff_samples(8, &deflate(&long), 64, 16, RGB).unwrap();
+        assert_eq!(t.data, &long[..d.len()]);
+        // cut short: not the tile's bytes
+        let z = deflate(&d);
+        assert!(decode_tiff_samples(8, &z[..z.len() / 2], 64, 16, RGB).is_err());
+        // damaged in the middle of the data
+        let mut bad = z.clone();
+        let m = bad.len() / 2;
+        bad[m] ^= 0xff;
+        assert!(decode_tiff_samples(8, &bad, 64, 16, RGB).map_or(true, |t| t.data != d));
+        assert!(decode_tiff_samples(8, &[], 64, 16, RGB).is_err());
     }
 
     /// A zstd frame streamed without its size, as libtiff writes them: its window (4 MiB at
