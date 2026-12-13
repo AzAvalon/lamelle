@@ -32,6 +32,12 @@ on:
   # by hand: a dry run of every package, nothing uploaded
   workflow_dispatch:
 
+# a new push to a pull request cancels its older run; develop, main, tags, schedules and releases
+# never cancel a run, and a run of a pull request is not cancelled by another workflow
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -85,6 +91,7 @@ jobs:
     needs: wheels
     if: github.event_name == 'release'
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: pypi
     permissions:
       id-token: write  # trusted publishing
