@@ -103,7 +103,7 @@ fn hostile_codestreams_hold_little_memory() {
             "planes of 12 GB",
             codestream(32768, 32768, 32768, 3, &cod(4, 4)),
         ),
-        // a tile grid of 65536 tiles, within the decoder's cap and past lamelle's
+        // a tile grid of 65536 tiles, the decoder's own cap and 16 times the default `j2k_tiles`
         ("65536 tiles", codestream(4096, 4096, 16, 1, &cod(4, 4))),
         // code-blocks of 2^10 x 2^10, past the 2^12 samples of the standard
         (
@@ -124,4 +124,16 @@ fn hostile_codestreams_hold_little_memory() {
         let peak = peak_of(|| lamelle::fuzzing::j2k(data));
         assert!(peak < BOUND, "{name}: {} MiB held at once", peak >> 20);
     }
+}
+
+/// The tile cap raised to its ceiling, 65536: the decoder itself sets up that many tiles of a
+/// header and refuses or decodes them within the same bound.
+#[test]
+fn the_ceiling_of_the_tile_cap_holds_little_memory() {
+    let cs = codestream(4096, 4096, 16, 1, &cod(4, 4));
+    let peak = peak_of(|| {
+        let mut out = vec![0u8; 4096];
+        let _ = lamelle_j2k::Decoder::new().decode_into(&cs, 0, &mut out, 4096);
+    });
+    assert!(peak < BOUND, "{} MiB held at once", peak >> 20);
 }

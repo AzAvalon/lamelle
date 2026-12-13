@@ -20,6 +20,7 @@ LIMIT_DEFAULTS = {
     "image_bytes": 1 << 30,
     "decode_pixels": 1 << 27,
     "j2k_decoder_bytes": 512 << 20,
+    "j2k_tiles": 4096,
     "tag_bytes": 64 << 20,
     "tiff_entries": 1 << 20,
     "tile_table_bytes": 1 << 30,

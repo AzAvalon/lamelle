@@ -364,7 +364,7 @@ pub struct SlideIdentity {
     pub versions: Vec<Option<Version>>,
     /// The values of the slide's limits ([`Limits::values`](super::limits::Limits::values))
     /// when its open set limits other than the engine's; `None` under the engine's.
-    pub limits: Option<[u64; 12]>,
+    pub limits: Option<[u64; 13]>,
 }
 
 /// One scene, Z, channel and time of an image.

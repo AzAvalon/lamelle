@@ -2,7 +2,7 @@
 //! of the main header run before it allocates.
 
 use crate::core::{
-    error::{CodecName, Result, decode_err},
+    error::{CodecName, Limit, Result, decode_err},
     limits::Limits,
 };
 
@@ -107,18 +107,10 @@ fn check(limits: &Limits, data: &[u8], declared: Option<(u32, u32)>) -> Result<(
     if has_palette(data) {
         return Err(decode_err(CodecName::J2k, "JPEG 2000: palette (pclr box)"));
     }
-    // a few bytes can declare millions of tiles, each set up by the decoder
+    // a few bytes can declare thousands of tiles, each set up by the decoder
     match tiles(data) {
-        Some(n) if n <= MAX_TILES => {}
-        n => {
-            return Err(decode_err(
-                CodecName::J2k,
-                format!(
-                    "JPEG 2000: {} tiles",
-                    n.map_or("bad".into(), |n| n.to_string())
-                ),
-            ));
-        }
+        Some(n) => limits.within(Limit::J2kTiles, n)?,
+        None => return Err(decode_err(CodecName::J2k, "JPEG 2000: bad tiles")),
     }
     Ok(())
 }
@@ -246,9 +238,6 @@ fn has_palette(data: &[u8]) -> bool {
     false
 }
 
-/// Most tiles in one codestream: slide frames hold one, or a few dozen.
-pub(super) const MAX_TILES: u64 = 4096;
-
 /// Most components: RGB and alpha. Slides hold 1 or 3.
 pub(super) const MAX_COMPONENTS: u64 = 4;
 
@@ -306,7 +295,7 @@ mod tests {
             env::{TestEnv, TestTile},
             ycbcr::YcbcrTables,
         },
-        core::error::Error,
+        core::error::{Error, Limit},
     };
 
     /// The decoder with the codec tests' arguments, buffers and limits of its own.
@@ -687,16 +676,25 @@ mod tests {
         }
     }
 
+    /// The tile cap is `Limits::j2k_tiles`: 4096 by default; past it, `LimitExceeded` naming it.
     #[rstest::rstest]
     #[case::at_the_cap(64, 64, None)]
-    #[case::one_past(64, 65, Some("JPEG 2000: 4160 tiles"))]
-    fn tiles_up_to_4096(#[case] across: u32, #[case] down: u32, #[case] want: Option<&str>) {
+    #[case::one_past(64, 65, Some(4160))]
+    fn tiles_up_to_4096(#[case] across: u32, #[case] down: u32, #[case] refused: Option<u64>) {
         let cs = siz_full([across * 2, down * 2], [0, 0], [2, 2], [0, 0], 3);
         assert_eq!(tiles(&cs), Some(u64::from(across) * u64::from(down)));
-        assert_eq!(
-            check(&cs, None).err().map(|e| e.to_string()),
-            want.map(|w| format!("JPEG 2000 decode error: {w}"))
-        );
+        match (check(&cs, None), refused) {
+            (Ok(()), None) => {}
+            (
+                Err(Error::LimitExceeded {
+                    limit: Limit::J2kTiles,
+                    value,
+                    max: 4096,
+                }),
+                Some(v),
+            ) => assert_eq!(value, v),
+            (r, w) => panic!("{r:?}, expected {w:?}"),
+        }
     }
 
     #[rstest::rstest]
@@ -861,20 +859,45 @@ mod tests {
         assert!(decode(fuzz, false, None).is_err());
     }
 
-    /// A 1 x 1 tile grid past [`MAX_TILES`] tiles is refused by [`check`]; at the cap it passes.
-    /// 1 x 1 tiles of a `w` x 1 image (XTsiz and YTsiz set to 1).
+    /// A tile grid past `Limits::j2k_tiles` is refused by [`check`]; at the cap it passes; with
+    /// the limit raised, 4097 tiles pass, and the ceiling (65536) is the most `Limits::check`
+    /// takes. 1 x 1 tiles of a `w` x 1 image (XTsiz and YTsiz set to 1).
     #[rstest::rstest]
-    #[case::at_the_cap(4096, None)]
-    #[case::one_past(4097, Some("JPEG 2000: 4097 tiles"))]
-    fn tile_grids_past_the_cap_are_refused(#[case] w: u32, #[case] want: Option<&str>) {
+    #[case::at_the_cap(4096, 4096, true)]
+    #[case::one_past(4097, 4096, false)]
+    #[case::raised(4097, 8192, true)]
+    #[case::raised_one_past(8193, 8192, false)]
+    #[case::at_the_ceiling(65536, 65536, true)]
+    fn tile_grids_past_the_cap_are_refused(#[case] w: u32, #[case] cap: u64, #[case] ok: bool) {
         let mut cs = coded(w, 1, 1, &coding(0, 6, 6), &[]);
         // SOC, SIZ marker and length, Rsiz, Xsiz, Ysiz, XOsiz, YOsiz: XTsiz and YTsiz
         cs[24..32].copy_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1]);
         assert_eq!(tiles(&cs), Some(u64::from(w)));
-        assert_eq!(
-            check(&cs, None).err().map(|e| e.to_string()),
-            want.map(|w| format!("JPEG 2000 decode error: {w}"))
-        );
+        let limits = Limits {
+            j2k_tiles: cap,
+            ..Limits::DEFAULT
+        };
+        assert!(limits.check().is_ok());
+        match super::check(&limits, &cs, None) {
+            Ok(()) => assert!(ok),
+            Err(Error::LimitExceeded {
+                limit: Limit::J2kTiles,
+                value,
+                max,
+            }) => assert!(!ok && value == u64::from(w) && max == cap),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// Past the ceiling, 65536 tiles, `Limits::check` refuses the setting by name.
+    #[test]
+    fn the_tile_cap_has_a_ceiling() {
+        let l = Limits {
+            j2k_tiles: 65537,
+            ..Limits::DEFAULT
+        };
+        let e = l.check().unwrap_err().to_string();
+        assert!(e.contains("limits.j2k_tiles"), "{e}");
     }
 
     /// An image of no pixel (the image offset at the image's edge, XOsiz = Xsiz or YOsiz =

@@ -660,19 +660,20 @@ fn plain_and_tight_opens_alone() {
 }
 
 /// An open whose own limits differ in any one limit
-/// gets an id of its own. For each of the twelve limits, two opens with that limit lowered to
+/// gets an id of its own. For each of the thirteen limits, two opens with that limit lowered to
 /// two other values get two ids, neither the plain open's nor another limit's; an open under
 /// the same own limits again shares its id.
 #[test]
 fn each_limit_of_an_open_is_in_its_identity() {
     let (p, _dir) = rebuilt_file("every-limit.svs");
     let engine = engine();
-    let lower: [fn(&mut Limits, u64); 12] = [
+    let lower: [fn(&mut Limits, u64); 13] = [
         |l, by| l.read_bytes /= by,
         |l, by| l.tile_bytes /= by,
         |l, by| l.image_bytes /= by,
         |l, by| l.decode_pixels /= by,
         |l, by| l.j2k_decoder_bytes /= by,
+        |l, by| l.j2k_tiles /= by,
         |l, by| l.tag_bytes /= by,
         |l, by| l.tiff_entries /= by,
         |l, by| l.tile_table_bytes /= by,
