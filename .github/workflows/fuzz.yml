@@ -3,11 +3,14 @@ name: Fuzz
 on:
   schedule:
     - cron: "0 2 * * *"
+  push:
+    branches:
+      - main
+      - develop
+  # a pull request runs the 25 targets (60 s each) only with the label `full-ci`; `fuzz-build`
+  # (ci.yml) builds them all on every pull request
   pull_request:
-    paths:
-      - "crates/lamelle/**"
-      - "Cargo.toml"
-      - ".github/workflows/fuzz.yml"
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       seconds:
@@ -17,6 +20,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# a new push to a pull request cancels its older run; develop, main, tags, schedules and releases
+# never cancel a run, and a run of a pull request is not cancelled by another workflow
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # read-only token unless a job asks for more
 permissions:
   contents: read
@@ -25,6 +34,9 @@ jobs:
   # lamelle: one target per driver, the codecs and the XML (crates/lamelle/fuzz), each
   # seeded from crates/lamelle/fuzz/seeds/<target>
   fuzz:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    # a hung target runs for 6 h otherwise (runs take 30 min at most)
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

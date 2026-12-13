@@ -13,22 +13,56 @@ name: Sanitizers
 on:
   schedule:
     - cron: "0 3 * * *"
+  push:
+    branches:
+      - main
+      - develop
+  # a pull request runs them when it carries the label `full-ci` or touches unsafe code or a
+  # codec (the `changes` job); `labeled` starts a run when the label is added
   pull_request:
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/sanitizers.yml"
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+
+# a new push to a pull request cancels its older run; develop, main, tags, schedules and releases
+# never cancel a run, and a run of a pull request is not cancelled by another workflow
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # read-only token unless a job asks for more
 permissions:
   contents: read
 
 jobs:
+  # the paths of the unsafe sites (tools/ci/invariants.py, I12), the codecs and the SIMD loops
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      unsafe: ${{ steps.filter.outputs.unsafe }}
+    steps:
+      - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
+        id: filter
+        with:
+          filters: |
+            unsafe:
+              - "crates/lamelle/src/codecs/**"
+              - "crates/lamelle/src/core/simd/**"
+              - "crates/lamelle/src/local/native.rs"
+              - "crates/lamelle/src/store/adapter/disk/pread.rs"
+              - "Cargo.lock"
+              - "Makefile"
+              - ".github/workflows/sanitizers.yml"
+
   # about 40 instrumented test binaries, statically linked, outgrow the runner's free disk: the
   # job container runs as root with the runner's / at /host and frees it first
   asan:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.outputs.unsafe == 'true') }}
     uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
     permissions:
       contents: read
@@ -49,6 +83,8 @@ jobs:
       github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
 
   miri:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.outputs.unsafe == 'true') }}
     uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
     permissions:
       contents: read
