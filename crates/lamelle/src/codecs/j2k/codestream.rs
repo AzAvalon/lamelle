@@ -1,4 +1,4 @@
-//! JPEG 2000 frames and tiles (raw codestreams or JP2), decoded by j2k (pure Rust). The checks
+//! JPEG 2000 frames and tiles (raw codestreams or JP2), decoded by lamelle-j2k (pure Rust). The checks
 //! of the main header run before it allocates.
 
 use crate::core::{

@@ -479,7 +479,7 @@ Read ([`reader.rs`](../crates/lamelle/src/formats/vsi/reader.rs)):
   ([ARCHITECTURE, The decode pool](../ARCHITECTURE.md#the-decode-pool),
   [Formats are data](../ARCHITECTURE.md#formats-are-data)).
 - A tile's codec is told by its first bytes (`Codec::Sniff`). JPEG tiles decode with lamelle-jpeg,
-  JPEG 2000 tiles with j2k, 8-bit components only.
+  JPEG 2000 tiles with lamelle-j2k, 8-bit components only.
 - On object stores ETS files use the `vsi` fetch profile (exact ranges, no block reads; default
   512 KiB chunks, 2 MiB ahead;
   [ARCHITECTURE, The store](../ARCHITECTURE.md#the-store)).
@@ -498,7 +498,7 @@ of file) and the first payload's head, which usually falls in the header block.
 - Pixels of the reference sample (JPEG 2000, 9 levels) agree, inside the image, with an
   independent reader: the ETS tile table parsed as above, each codestream decoded by Debian's
   libopenjp2 2.5.3 (the CI image's), measured on 1,212 tiles (every tile of levels 3 to 8 and 300
-  of each of levels 0 to 2, cropped to the level). j2k is not byte-identical to OpenJPEG on the
+  of each of levels 0 to 2, cropped to the level). lamelle-j2k is not byte-identical to OpenJPEG on the
   9/7 wavelet: samples are at most 1 apart, where j2k rounds with fused multiply-adds. The golden
   check of the real slides (`make non-regression-pixels`, `golden-real/pure-rust/vsi.json`) keeps
   lamelle's pixels from changing. At the right and bottom edges lamelle returns the requested

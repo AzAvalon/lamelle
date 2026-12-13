@@ -13,6 +13,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("codecs/jpeg/decode.rs", "SCRATCH"),
     // per-thread decoders, which keep their tables and working memory between tiles
     ("codecs/jpeg/rust.rs", "DECODER"),
+    ("codecs/j2k/rust.rs", "DECODER"),
     ("codecs/jpegxr.rs", "DECODER"),
     ("codecs/zstandard.rs", "DECODER"),
     ("formats/isyntax/hulsken.rs", "SCRATCH"),

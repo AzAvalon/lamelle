@@ -57,7 +57,7 @@ thing:
 
 lamelle uses OpenSlide's level geometry and property names. Where OpenSlide copies the stored
 JPEG pixels, lamelle returns the same bytes as OpenSlide 4.0.1: its JPEG decoder, lamelle-jpeg,
-gives libjpeg-turbo's bytes. Its JPEG 2000 decoder, j2k, is within one level of OpenJPEG where
+gives libjpeg-turbo's bytes. Its JPEG 2000 decoder, lamelle-j2k, is within one level of OpenJPEG where
 the 9/7 wavelet rounds with fused multiply-adds. lamelle differs from OpenSlide where OpenSlide resamples (levels whose downsample is not a whole
 number, tiles at fractional positions in MIRAX and CZI), for Ventana BIF tile positions, and for
 overlapping CZI fields. `make parity` checks all of this on the test slides

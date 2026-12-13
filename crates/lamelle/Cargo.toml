@@ -56,8 +56,6 @@ fast_image_resize = { version = "6", optional = true, default-features = false, 
 tracing = { version = "0.1", optional = true, default-features = false, features = ["std"] }
 # one range, or a handful, without a heap allocation on the warm path
 smallvec = { version = "1", default-features = false }
-# JPEG 2000 and HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203), reduced resolutions by wavelet level
-j2k = { version = "0.15", default-features = false }
 # deflate TIFF samples
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # joins, shared futures (the flights of the store) and select; `std` for the shared future
@@ -68,14 +66,17 @@ memchr = { version = "2", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
 # LZW TIFF samples
 weezl = { version = "0.2", default-features = false, features = ["alloc"] }
-# The decoders of lamelle-codecs (pure Rust; `simd`: vector kernels chosen at run time). Not on
-# crates.io yet: the commit of their repository's develop branch.
+# The decoders, one repository each (pure Rust; `simd`: vector kernels chosen at run time). Not on
+# crates.io yet: the commit of the develop branch of each repository. At the release, `git` and `rev`
+# go and the version requirement stays.
 # JPEG: byte-exact with libjpeg-turbo, DCT-scaled decodes, 12-bit and lossless streams
-lamelle-jpeg = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
+lamelle-jpeg = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-jpeg", rev = "58350e8814abad7d66eb2a9769707a92f4ae4f4b" }
+# JPEG 2000 and HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203), reduced resolutions by wavelet level
+lamelle-j2k = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-j2k", rev = "ea2ded2fc95f5f32316c09987b56459294ba563e" }
 # JPEG XR (Zeiss CZI): jxrlib's pixels
-lamelle-jxr = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
+lamelle-jxr = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-jxr", rev = "8fb9cfd640008fae8f36042b14571534b753e680" }
 # Zstandard TIFF samples (compression 50000) and CZI subblocks: libzstd's bytes
-lamelle-zstd = { git = "https://github.com/AzAvalon/lamelle-codecs", rev = "f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5" }
+lamelle-zstd = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-zstd", rev = "901d0030f8c2b8d36784a1ec6ae8a4f178f91bb3" }
 # iSyntax: the XML header, and the base64 tables and images in it
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }

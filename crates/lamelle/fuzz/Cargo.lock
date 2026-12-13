@@ -15,12 +15,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "autocfg"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
-
-[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -118,12 +112,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fearless_simd"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -188,68 +176,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
-name = "j2k"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fd6823c81101998d5d22c8b9032050a36394bba9f5a57711a7511ffcfa22690"
-dependencies = [
- "bytemuck",
- "j2k-core",
- "j2k-native",
- "j2k-types",
- "moxcms",
- "rayon",
- "thiserror",
-]
-
-[[package]]
-name = "j2k-codec-math"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36edb466964327dd7b6a881ae7994b20ee61725e3a53c40442d69a4b1b6d1e4a"
-dependencies = [
- "j2k-types",
-]
-
-[[package]]
-name = "j2k-core"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aeabb607a3f7d5addeb4962ad03341db9c3a2b9714d22e48874a28fb8d7e57b5"
-dependencies = [
- "libc",
- "thiserror",
- "windows-sys",
-]
-
-[[package]]
-name = "j2k-native"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d23bb5194ac84ec02422820fe929aedb44ce98e44a16fcfd6b722db29e2ece4c"
-dependencies = [
- "bytemuck",
- "fearless_simd",
- "j2k-codec-math",
- "j2k-profile",
- "j2k-types",
- "libm",
- "rayon",
-]
-
-[[package]]
-name = "j2k-profile"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63c53b14c571b23ae00f40a1e8aba3922ade5ffc136c585c4462f7b2baddaa41"
-
-[[package]]
-name = "j2k-types"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75b49d7aa2b189e6a6a721dd745ae1e527f0d7b249a65534b64d378ec04d92ed"
-
-[[package]]
 name = "jobserver"
 version = "0.1.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -267,7 +193,7 @@ dependencies = [
  "bytes",
  "flate2",
  "futures-util",
- "j2k",
+ "lamelle-j2k",
  "lamelle-jpeg",
  "lamelle-jxr",
  "lamelle-zstd",
@@ -291,19 +217,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "lamelle-j2k"
+version = "0.1.0"
+source = "git+https://github.com/AzAvalon/lamelle-j2k?rev=ea2ded2fc95f5f32316c09987b56459294ba563e#ea2ded2fc95f5f32316c09987b56459294ba563e"
+dependencies = [
+ "bytemuck",
+ "libm",
+ "thiserror",
+]
+
+[[package]]
 name = "lamelle-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-codecs?rev=f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5#f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5"
+source = "git+https://github.com/AzAvalon/lamelle-jpeg?rev=58350e8814abad7d66eb2a9769707a92f4ae4f4b#58350e8814abad7d66eb2a9769707a92f4ae4f4b"
 
 [[package]]
 name = "lamelle-jxr"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-codecs?rev=f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5#f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5"
+source = "git+https://github.com/AzAvalon/lamelle-jxr?rev=8fb9cfd640008fae8f36042b14571534b753e680#8fb9cfd640008fae8f36042b14571534b753e680"
 
 [[package]]
 name = "lamelle-zstd"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-codecs?rev=f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5#f8714a00f63af31a8e2f0b0efa6f293d0cc12ce5"
+source = "git+https://github.com/AzAvalon/lamelle-zstd?rev=901d0030f8c2b8d36784a1ec6ae8a4f178f91bb3#901d0030f8c2b8d36784a1ec6ae8a4f178f91bb3"
 
 [[package]]
 name = "libc"
@@ -372,25 +308,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "moxcms"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
-dependencies = [
- "num-traits",
- "pxfm",
-]
-
-[[package]]
-name = "num-traits"
-version = "0.2.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
-dependencies = [
- "autocfg",
-]
-
-[[package]]
 name = "parking_lot"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -439,12 +356,6 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
-
-[[package]]
-name = "pxfm"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "quick_cache"
@@ -589,15 +500,6 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
-
-[[package]]
-name = "windows-sys"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
-dependencies = [
- "windows-link",
-]
 
 [[package]]
 name = "zlib-rs"

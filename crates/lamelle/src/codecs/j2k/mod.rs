@@ -1,4 +1,4 @@
-//! JPEG 2000: codestreams and JP2 files, by j2k.
+//! JPEG 2000: codestreams and JP2 files, by lamelle-j2k.
 
 mod codestream;
 mod layout;
