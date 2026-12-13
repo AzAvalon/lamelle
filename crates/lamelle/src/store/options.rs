@@ -28,12 +28,13 @@ pub struct StoreOptions {
     /// back-ends, so that one slow back-end cannot take every request slot and stall the
     /// others.
     pub max_requests_per_backend: usize,
-    /// Longest wait for one request, its body included (default 30 s).
+    /// Longest wait for one request, its body included (default 30 s, at most 120 s: a read of a
+    /// large block on a slow link needs more than the default).
     pub request_timeout: Duration,
     /// Retries of a failed request (default 3).
     pub max_retries: usize,
-    /// Longest time a request is retried for, from its first try (default 30 s): past it the
-    /// read fails.
+    /// Longest time a request is retried for, from its first try (default 30 s, at most 120 s):
+    /// past it the read fails.
     pub retry_timeout: Duration,
     /// Clients kept, one per bucket or host (default 256): past it, the clients no open slide
     /// uses are dropped.
@@ -99,6 +100,9 @@ pub(crate) const MAX_LISTED: usize = 10_000;
 const MIN_BLOCK: u64 = 4 << 10;
 const MAX_BLOCK: u64 = 64 << 20;
 
+/// The longest a request or its retries may be given (`request_timeout`, `retry_timeout`):
+/// a request covers its body, and blocks are up to 64 MiB.
+const MAX_TIMEOUT: Duration = Duration::from_secs(120);
 /// The most threads of the request runtime: four times the default request slots.
 const MAX_IO_THREADS: usize = 256;
 
@@ -247,7 +251,7 @@ impl StoreOptions {
     }
 
     /// `Ok` when a store can run with these settings: its checks
-    /// and its bounds, which a setting may lower, never raise.
+    /// and its bounds: a setting may lower most, and raise the timeouts up to `MAX_TIMEOUT`.
     pub(crate) fn check(&self) -> Result<()> {
         let refuse = |why: &'static str| -> Result<()> {
             Err(Error::InvalidRequest(InvalidRequest::Settings(why.into())))
@@ -285,11 +289,11 @@ impl StoreOptions {
         if self.max_clients == 0 || self.max_clients > d.max_clients {
             return refuse("a store keeps 1 to 256 clients (max_clients)");
         }
-        if self.request_timeout.is_zero() || self.request_timeout > d.request_timeout {
-            return refuse("a request is given more than 0 and at most 30 s (request_timeout)");
+        if self.request_timeout.is_zero() || self.request_timeout > MAX_TIMEOUT {
+            return refuse("a request is given more than 0 and at most 120 s (request_timeout)");
         }
-        if self.retry_timeout.is_zero() || self.retry_timeout > d.retry_timeout {
-            return refuse("retries go on for more than 0 and at most 30 s (retry_timeout)");
+        if self.retry_timeout.is_zero() || self.retry_timeout > MAX_TIMEOUT {
+            return refuse("retries go on for more than 0 and at most 120 s (retry_timeout)");
         }
         if self.max_retries > d.max_retries {
             return refuse("a request is retried 3 times at most (max_retries)");
@@ -395,12 +399,11 @@ mod tests {
             StoreOptions::default().max_clients(257),
             StoreOptions::default().max_clients(usize::MAX),
             StoreOptions::default().max_clients(0),
-            StoreOptions::default()
-                .request_timeout(Duration::from_secs(30) + Duration::from_nanos(1)),
+            StoreOptions::default().request_timeout(MAX_TIMEOUT + Duration::from_nanos(1)),
             StoreOptions::default().request_timeout(Duration::MAX),
             StoreOptions::default().retries(4, Duration::from_secs(30)),
+            StoreOptions::default().retries(3, MAX_TIMEOUT + Duration::from_nanos(1)),
             StoreOptions::default().retries(usize::MAX, Duration::MAX),
-            StoreOptions::default().retries(3, Duration::from_secs(31)),
             StoreOptions::default().io_threads(257),
             StoreOptions::default().io_threads(100_000),
             StoreOptions::default().max_block_bytes(1),
@@ -468,6 +471,14 @@ mod tests {
             .io_threads(1);
         assert!(low.check().is_ok());
         assert!(StoreOptions::default().io_threads(256).check().is_ok());
+        // the timeouts go up to 120 s, not past
+        assert!(
+            StoreOptions::default()
+                .request_timeout(MAX_TIMEOUT)
+                .retries(3, MAX_TIMEOUT)
+                .check()
+                .is_ok()
+        );
         assert!(
             StoreOptions::default()
                 .disk_cache(Some(DiskCache::new("d")))
