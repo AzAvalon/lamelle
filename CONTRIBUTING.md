@@ -55,8 +55,8 @@ make parity                  # pixels against OpenSlide 4.0.1
 
 `tests/slides.txt` lists every file of the bucket with its size: `make check-slides` checks a
 download against it. CI compares every real slide with its golden file on each pull request
-(`.github/workflows/slides.yml`). It reads the bucket with the repository variables `R2_BUCKET`
-and `R2_ENDPOINT` and the secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` (a read-only
+(`.github/workflows/slides.yml`). It reads the bucket with the repository variables `R2_BUCKET_LAMELLE`
+and `R2_ENDPOINT_LAMELLE` and the secrets `R2_ACCESS_KEY_ID_LAMELLE` and `R2_SECRET_ACCESS_KEY_LAMELLE` (a read-only
 token). Dependabot's pull requests read Dependabot secrets, so the two secrets are set there too.
 
 A slide that lamelle reads wrongly is the most useful bug report. If you can share it, say where
