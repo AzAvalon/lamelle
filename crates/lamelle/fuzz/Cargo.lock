@@ -219,7 +219,7 @@ dependencies = [
 [[package]]
 name = "lamelle-j2k"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-j2k?rev=ea2ded2fc95f5f32316c09987b56459294ba563e#ea2ded2fc95f5f32316c09987b56459294ba563e"
+source = "git+https://github.com/AzAvalon/lamelle-j2k?rev=836cdcc8d52d13735533e50d2b9dedcf7a1a226f#836cdcc8d52d13735533e50d2b9dedcf7a1a226f"
 dependencies = [
  "bytemuck",
  "libm",
@@ -234,12 +234,12 @@ source = "git+https://github.com/AzAvalon/lamelle-jpeg?rev=58350e8814abad7d66eb2
 [[package]]
 name = "lamelle-jxr"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-jxr?rev=8fb9cfd640008fae8f36042b14571534b753e680#8fb9cfd640008fae8f36042b14571534b753e680"
+source = "git+https://github.com/AzAvalon/lamelle-jxr?rev=2372d7c067ffe1d48e44a389971696c6e9cd793b#2372d7c067ffe1d48e44a389971696c6e9cd793b"
 
 [[package]]
 name = "lamelle-zstd"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-zstd?rev=901d0030f8c2b8d36784a1ec6ae8a4f178f91bb3#901d0030f8c2b8d36784a1ec6ae8a4f178f91bb3"
+source = "git+https://github.com/AzAvalon/lamelle-zstd?rev=9a742a3f1e3f10b07309213ba97d2d471f69204c#9a742a3f1e3f10b07309213ba97d2d471f69204c"
 
 [[package]]
 name = "libc"
