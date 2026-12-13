@@ -109,6 +109,10 @@ rstest = { version = "0.29", default-features = false }
 criterion = { version = "0.8", default-features = false }
 
 [[test]]
+name = "j2k_hostile"
+required-features = ["fuzzing"]
+
+[[test]]
 name = "deepzoom"
 required-features = ["deepzoom", "testing"]
 

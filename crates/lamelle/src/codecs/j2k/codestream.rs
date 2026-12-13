@@ -13,7 +13,7 @@ use super::{
         fields::{be_u32, be_u64},
         jpeg::box_downscale,
     },
-    layout, rust,
+    rust,
 };
 
 /// Decodes to RGB. `ycbcr`: the components are Y, Cb, Cr without a codestream colour transform
@@ -106,19 +106,6 @@ fn check(limits: &Limits, data: &[u8], declared: Option<(u32, u32)>) -> Result<(
     }
     if has_palette(data) {
         return Err(decode_err(CodecName::J2k, "JPEG 2000: palette (pclr box)"));
-    }
-    // code-blocks the standard does not allow (j2k takes 2^11-wide ones)
-    if let Some(s) = layout::read(data)
-        .as_ref()
-        .and_then(|l| l.styles().find(|s| !s.in_spec()).cloned())
-    {
-        return Err(decode_err(
-            CodecName::J2k,
-            format!(
-                "JPEG 2000: code-blocks of 2^{} x 2^{} samples (at most 2^10 a side, 2^12 in all)",
-                s.xcb, s.ycb
-            ),
-        ));
     }
     // a few bytes can declare millions of tiles, each set up by the decoder
     match tiles(data) {
@@ -851,37 +838,27 @@ mod tests {
         assert!(check(&coded(1, 32768, 1, &coding(1, 6, 2), &[]), None).is_ok());
     }
 
-    /// Fuzz input (target `j2k`): code-blocks 2^11 samples wide, which j2k takes. Out of the
-    /// standard (at most 2^10 a side, 2^12 samples), in the main or a tile-part header, COD or
-    /// COC: refused before decoding.
+    /// Fuzz input (target `j2k`): code-blocks 2^11 samples wide. Out of the standard (at most
+    /// 2^10 a side, 2^12 samples), in the main or a tile-part header, COD or COC: lamelle-j2k
+    /// refuses them in its marker parser, before it allocates for the image. The largest
+    /// code-blocks of the standard, and 4 x 4 ones, are not refused for their size.
     #[rstest::rstest]
-    #[case::cod_width(coded(64, 64, 1, &coding(1, 11, 2), &[]), (11, 2))]
-    #[case::cod_height(coded(64, 64, 1, &coding(1, 2, 11), &[]), (2, 11))]
-    #[case::cod_area(coded(64, 64, 1, &coding(1, 7, 6), &[]), (7, 6))]
-    #[case::tile_part_cod(coded(64, 64, 1, &coding(1, 6, 6), &seg(0x52, &[&[0, 0, 0, 1, 0], &coding(1, 10, 4)[..]].concat())), (10, 4))]
-    #[case::tile_part_coc(coded(64, 64, 2, &coding(1, 6, 6), &seg(0x53, &[&[1, 0], &coding(0, 3, 11)[..]].concat())), (3, 11))]
-    fn code_blocks_out_of_the_standard_are_refused(#[case] cs: Vec<u8>, #[case] cb: (u8, u8)) {
-        let e = check(&cs, None).unwrap_err().to_string();
-        let (x, y) = cb;
-        assert!(
-            e.ends_with(&format!(
-                "code-blocks of 2^{x} x 2^{y} samples (at most 2^10 a side, 2^12 in all)"
-            )),
-            "{e}"
-        );
+    #[case::cod_width(coded(64, 64, 1, &coding(1, 11, 2), &[]), false)]
+    #[case::cod_height(coded(64, 64, 1, &coding(1, 2, 11), &[]), false)]
+    #[case::cod_area(coded(64, 64, 1, &coding(1, 7, 6), &[]), false)]
+    #[case::tile_part_cod(coded(64, 64, 1, &coding(1, 6, 6), &seg(0x52, &[&[0, 0, 0, 1, 0], &coding(1, 10, 4)[..]].concat())), false)]
+    #[case::tile_part_coc(coded(64, 64, 2, &coding(1, 6, 6), &seg(0x53, &[&[1, 0], &coding(0, 3, 11)[..]].concat())), false)]
+    #[case::wide(coded(64, 64, 1, &coding(1, 10, 2), &[]), true)]
+    #[case::square(coded(64, 64, 1, &coding(1, 6, 6), &[]), true)]
+    #[case::tall(coded(64, 64, 1, &coding(1, 2, 10), &[]), true)]
+    #[case::smallest(coded(64, 64, 1, &coding(1, 2, 2), &[]), true)]
+    fn code_blocks_out_of_the_standard_are_refused(#[case] cs: Vec<u8>, #[case] in_spec: bool) {
+        // the size is no reason to refuse: `check` takes every one, the decoder the standard's
+        assert!(check(&cs, None).is_ok());
+        let parsed = lamelle_j2k::Decoder::new().output_size(&cs, 0, None);
+        assert_eq!(parsed.is_ok(), in_spec, "{parsed:?}");
         let fuzz = &include_bytes!("../../../fuzz/regressions/j2k/pure-code-blocks-2-11")[1..];
-        let e = check(fuzz, None).unwrap_err().to_string();
-        assert!(e.contains("code-blocks of 2^11 x 2^2"), "{e}");
-    }
-
-    /// The largest code-blocks of the standard, and 4 x 4 ones, pass.
-    #[rstest::rstest]
-    #[case::wide(10, 2)]
-    #[case::square(6, 6)]
-    #[case::tall(2, 10)]
-    #[case::smallest(2, 2)]
-    fn code_blocks_of_the_standard_pass(#[case] xcb: u8, #[case] ycb: u8) {
-        assert!(check(&coded(64, 64, 1, &coding(1, xcb, ycb), &[]), None).is_ok());
+        assert!(decode(fuzz, false, None).is_err());
     }
 
     /// A 1 x 1 tile grid past [`MAX_TILES`] tiles is refused by [`check`]; at the cap it passes.
@@ -940,6 +917,6 @@ mod tests {
     #[test]
     fn tiles_outside_the_image_are_refused() {
         let cs = &include_bytes!("../../../fuzz/regressions/j2k/pure-tile-before-image")[1..];
-        assert!(layout::read(cs).is_none());
+        assert!(decode(cs, false, None).is_err());
     }
 }
