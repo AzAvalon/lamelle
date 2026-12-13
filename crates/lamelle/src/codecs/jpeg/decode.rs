@@ -559,12 +559,16 @@ mod decode_tests {
     /// zeros. What time it takes is lamelle-jpeg's output buffer, zeroed before it decodes (up
     /// to 270 MB here). That takes a second in a debug build, and up to 21 s under
     /// AddressSanitizer, so the bound is 5 s, or 60 s under AddressSanitizer.
-    #[cfg_attr(miri, ignore = "frames of millions of pixels: too slow under Miri")]
     #[rstest::rstest]
     #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-4151x11316")[..])]
     #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-24600x4112")[..])]
     #[case::frame_61384x1480(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-61384x1480")[..])]
     fn scans_too_short_for_their_blocks_are_refused(#[case] input: &[u8]) {
+        // frames of millions of pixels: too slow under Miri (an `ignore` above `rstest` lands
+        // on its original function, not on the generated cases)
+        if cfg!(miri) {
+            return;
+        }
         // the first byte is the target's mode
         let j = &input[1..];
         let t = std::time::Instant::now();
