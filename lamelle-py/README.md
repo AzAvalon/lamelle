@@ -113,7 +113,8 @@ Credentials and endpoints come from the usual environment variables (`AWS_ACCESS
 The engine's `block_cache`, `max_block`, `readahead`, `hedge`, `request_timeout`, `retries`
 and `disk_cache_dir` settings tune how a slide in a store is read. Reads fetch whole blocks,
 1 MiB for most formats, which suits a store close by. On a slow link with random reads,
-`max_block="64KiB"` fetches much less.
+`max_block="64KiB"` fetches much less. `request_timeout` and `retry_timeout` default to
+30 seconds and go up to 120 for large reads on a slow link.
 
 ## Coming from openslide-python
 
