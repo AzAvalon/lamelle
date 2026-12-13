@@ -28,8 +28,8 @@ name: Benchmark
 # Runs compare with each other only within one job: GitHub's runners are shared machines, so a
 # number of one run is never checked against another run's.
 #
-# Slides: the R2 bucket (as slides.yml): variables R2_BUCKET and R2_ENDPOINT, secrets
-# R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY. A fork's pull request gets no secrets: the label
+# Slides: the R2 bucket (as slides.yml): variables R2_BUCKET_LAMELLE and R2_ENDPOINT_LAMELLE, secrets
+# R2_ACCESS_KEY_ID_LAMELLE and R2_SECRET_ACCESS_KEY_LAMELLE. A fork's pull request gets no secrets: the label
 # does not run it.
 
 on:
@@ -101,10 +101,10 @@ jobs:
       cache-key: bench
       skip-save-cache-github: true
       env: |
-        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET }}
+        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET_LAMELLE }}
         AWS_REGION=auto
         AWS_DEFAULT_REGION=auto
-        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT }}
+        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT_LAMELLE }}
         BENCH_SLIDES=${{ matrix.slides }}
         BENCH_REPS=${{ inputs.reps || '3' }}
       setup-cmd: make pull-slides
@@ -121,8 +121,8 @@ jobs:
     secrets:
       github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
       env-secrets: |
-        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
-        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
+        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID_LAMELLE }}
+        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY_LAMELLE }}
 
   self:
     # an unrelated label, or a label added while `bench` is there, starts no run; a fork's pull
@@ -167,10 +167,10 @@ jobs:
       cache-key: bench-self
       skip-save-cache-github: true
       env: |
-        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET }}
+        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET_LAMELLE }}
         AWS_REGION=auto
         AWS_DEFAULT_REGION=auto
-        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT }}
+        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT_LAMELLE }}
         BASE=${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
         BENCH_SLIDES=${{ matrix.slides }}
         BENCH_REPS=${{ inputs.reps || '5' }}
@@ -188,8 +188,8 @@ jobs:
     secrets:
       github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
       env-secrets: |
-        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
-        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
+        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID_LAMELLE }}
+        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY_LAMELLE }}
 
   # the benchmark site: a develop push or a published release, also when some families failed (the
   # run holds the others). pages: write and id-token: write (the deployment); runs only

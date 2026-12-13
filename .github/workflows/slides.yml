@@ -11,8 +11,8 @@ name: Slides
 # disk: the job container (AzAvalon/workflows' _tests_app.yml) runs as root with the runner's /
 # mounted, and frees it first.
 #
-# R2: repository variables R2_BUCKET and R2_ENDPOINT, repository secrets R2_ACCESS_KEY_ID and
-# R2_SECRET_ACCESS_KEY (a read-only token: these tests run a fork's code once it is approved).
+# R2: repository variables R2_BUCKET_LAMELLE and R2_ENDPOINT_LAMELLE, repository secrets R2_ACCESS_KEY_ID_LAMELLE and
+# R2_SECRET_ACCESS_KEY_LAMELLE (a read-only token: these tests run a fork's code once it is approved).
 # Dependabot's pull requests read Dependabot secrets: the same two names must be set there too
 # (Settings > Secrets and variables > Dependabot). Without them the job fails in this
 # repository; in a fork's own repository (its pushes) it is skipped with a notice.
@@ -25,9 +25,9 @@ on:
         type: string
         required: true
     secrets:
-      R2_ACCESS_KEY_ID:
+      R2_ACCESS_KEY_ID_LAMELLE:
         required: false
-      R2_SECRET_ACCESS_KEY:
+      R2_SECRET_ACCESS_KEY_LAMELLE:
         required: false
       CI_APP_PRIVATE_KEY:
         required: true
@@ -44,7 +44,7 @@ jobs:
       - name: Slide bucket configured
         id: bucket
         env:
-          HAS_SLIDES: ${{ vars.R2_BUCKET != '' && secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_SLIDES: ${{ vars.R2_BUCKET_LAMELLE != '' && secrets.R2_ACCESS_KEY_ID_LAMELLE != '' }}
           UPSTREAM: ${{ github.repository == 'AzAvalon/lamelle' }}
         run: |
           echo "configured=$HAS_SLIDES" >> "$GITHUB_OUTPUT"
@@ -55,7 +55,7 @@ jobs:
             echo "::notice::no slide bucket in this repository: the real-slide tests are skipped"
             exit 0
           fi
-          echo "::error::no slide bucket: variables R2_BUCKET, R2_ENDPOINT and secrets R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY (repository and Dependabot)"
+          echo "::error::no slide bucket: variables R2_BUCKET_LAMELLE, R2_ENDPOINT_LAMELLE and secrets R2_ACCESS_KEY_ID_LAMELLE, R2_SECRET_ACCESS_KEY_LAMELLE (repository and Dependabot)"
           exit 1
 
   integration:
@@ -76,10 +76,10 @@ jobs:
       cache-key: slides
       skip-save-cache-github: true
       env: |
-        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET }}
+        SLIDES_BUCKET=s3://${{ vars.R2_BUCKET_LAMELLE }}
         AWS_REGION=auto
         AWS_DEFAULT_REGION=auto
-        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT }}
+        AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT_LAMELLE }}
       setup-cmd: make pull-slides check-slides
       # every check runs after another fails, and a failure says which; the browser's HTTP
       # behaviour runs in ci.yml's wasm job (its hedging timings need a quiet machine)
@@ -97,5 +97,5 @@ jobs:
       github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
       # read by the AWS CLI and by object_store (the bucket tests)
       env-secrets: |
-        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
-        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
+        AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID_LAMELLE }}
+        AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY_LAMELLE }}
