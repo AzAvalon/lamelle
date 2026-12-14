@@ -4,4 +4,6 @@
 
 mod native;
 
-pub use native::{bgr8_to_rgb8, bgr48_to_rgb8, rgb8_to_rgba8};
+pub use native::{
+    bgr8_to_rgb8, bgr48_to_rgb8, rgb8_to_rgba8, undo_predictor2_u8, undo_predictor2_u16,
+};

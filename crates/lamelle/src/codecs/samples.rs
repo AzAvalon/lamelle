@@ -7,6 +7,7 @@ use crate::core::{
     cursor::to_usize,
     error::{CodecName, Feature, Result, decode_err, unsupported},
     limits::Limits,
+    simd::{undo_predictor2_u8, undo_predictor2_u16},
     source::{Container, Samples, Ycbcr},
 };
 
@@ -311,9 +312,7 @@ fn to_rgb(
     if s.predictor == 2 && s.bits == 8 {
         // YCbCr: not subsampled, so laid out as RGB
         for row in raw.chunks_exact_mut(w * spp) {
-            for i in spp..row.len() {
-                row[i] = row[i].wrapping_add(row[i - spp]);
-            }
+            undo_predictor2_u8(row, spp);
         }
     }
     if s.photometric == 6 {
@@ -391,9 +390,7 @@ fn to_8_bits(raw: &[u8], row_len: usize, s: Samples) -> Vec<u8> {
                 u16::from_le_bytes(b)
             };
         }
-        for i in spp..row_len {
-            row[i] = row[i].wrapping_add(row[i - spp]);
-        }
+        undo_predictor2_u16(&mut row, spp);
         for (o, &v) in o.iter_mut().zip(&row) {
             *o = if rgb { round_to_8(v) } else { (v >> 8) as u8 };
         }
