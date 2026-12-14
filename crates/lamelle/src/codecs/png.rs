@@ -167,7 +167,9 @@ mod tests {
         let rgba = &px[..];
         let grey = &px[..512 * 512];
         let grey_alpha = &px[..512 * 512 * 2];
-        let old: [(&str, png::ColorType, &[u8], fn(&[u8]) -> Vec<u8>); 3] = [
+        // a name, the colour type, its samples and the former loop
+        type Case<'a> = (&'a str, png::ColorType, &'a [u8], fn(&[u8]) -> Vec<u8>);
+        let old: [Case<'_>; 3] = [
             ("rgba", Rgba, rgba, |p| {
                 p.as_chunks::<4>()
                     .0
