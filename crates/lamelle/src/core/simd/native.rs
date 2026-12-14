@@ -66,9 +66,13 @@ fn bgr48_to_rgb8_neon<'a, 'b>(src: &'a [u8], dst: &'b mut [u8]) -> (&'a [u8], &'
         // lane j of load k holds byte 3j + k: blue's high byte (6i + 1) is lane 2i of the
         // second, green's (6i + 3) lane 2i + 1 of the first, red's (6i + 5) lane 2i + 1 of the
         // third
+        #[allow(
+            unsafe_code,
+            clippy::multiple_unsafe_ops_per_block,
+            reason = "two loads, the lane picks and a store of one 16-pixel block"
+        )]
         // SAFETY: NEON is part of every AArch64 CPU; the loads read the 96 bytes of `s`, the
         // store writes the 48 of `d`, byte loads and stores have no alignment
-        #[allow(unsafe_code)]
         unsafe {
             let a = vld3q_u8(s.as_ptr());
             let b = vld3q_u8(s.as_ptr().add(48));
