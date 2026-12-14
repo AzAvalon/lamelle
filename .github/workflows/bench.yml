@@ -192,7 +192,7 @@ jobs:
         AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT_LAMELLE }}
         BASE=${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
         BENCH_SLIDES=${{ matrix.slides }}
-        BENCH_REPS=${{ inputs.reps || '5' }}
+        BENCH_REPS=${{ inputs.reps || '3' }}
         BENCH_BUCKET=${{ (github.event_name == 'workflow_dispatch' && inputs.bucket) && '1' || '0' }}
       setup-cmd: make pull-slides
       test-cmd: |

@@ -56,7 +56,7 @@ the AWS_* variables). `make` variables:
 | `BENCH_SLIDES` | empty: every slide | formats of `slides.toml`, comma-separated |
 | `BENCH_SCENARIOS` | `viewer,random,scan224@0.5,scan512@4` | `bench-compare`'s scenarios (`bench-self` reads `scan512@4,viewer,random`) |
 | `BENCH_THREADS` | `1,$(nproc)` | thread counts |
-| `BENCH_REPS` | `3` | repetitions (CI: 3 for `bench-compare`, 5 for `bench-self`) |
+| `BENCH_REPS` | `3` | repetitions (CI: 3 for both modes) |
 | `BENCH_OUT` | `target/bench` | where results go |
 | `BASE` | `origin/develop` | `bench-self`'s base |
 | `SLIDES_BUCKET` | `s3://lamelle-ci-assets` | the slide bucket |

@@ -1374,7 +1374,7 @@ crosses two runners. A last job merges the cells of every family into one report
 slides (one each of svs, philips, dicom, isyntax, czi-jxr, huron, trestle, vmu and tiff-strips),
 scenarios `scan512@4`, `viewer` and `random`, local files (blocking API) and the bucket (async
 API, without and with the disk cache), the scan at 1 and 4 threads and `viewer` and `random` at
-4, 5 repetitions. The report (`bench/ci/ab.py`) gives tiles/s, p95, p99 and peak memory of the
+4, 3 repetitions. The report (`bench/ci/ab.py`) gives tiles/s, p95, p99 and peak memory of the
 pull request ÷ the base, in the job summary and in a comment. A change is flagged only past its
 noise bound: twice the larger spread of the two sides' repetitions, at least 5 % for tiles/s,
 15 % for p95, 25 % for p99 and 10 % for memory, and every repetition of one side past every
