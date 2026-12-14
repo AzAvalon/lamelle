@@ -57,7 +57,7 @@ slide sent about 515,000 of them and an A/B run about 260,000 (iSyntax alone abo
 200,000), most of the account's requests. So CI reads the bucket only on a published release
 and on a run started by hand with `bucket` checked (`bench.yml`); a push to `develop` and the
 `bench` label read local files only, and the benchmark site has S3 numbers for releases only.
-When it runs, the pass is kept small (below), and its report gives the S3 requests it sent.
+When it runs, its report gives the S3 requests it sent.
 
 `make` variables:
 
@@ -65,20 +65,15 @@ When it runs, the pass is kept small (below), and its report gives the S3 reques
 |---|---|---|
 | `BENCH_SLIDES` | empty: every slide | formats of `slides.toml`, comma-separated |
 | `BENCH_BUCKET` | `0` | `1`: also the bucket pass (paid R2 requests) |
-| `BENCH_SCENARIOS` | `viewer,random,scan224@0.5,scan512@4` | `bench-compare`'s scenarios on local files (`bench-self` reads `scan512@4,viewer,random`) |
-| `BENCH_THREADS` | `1,$(nproc)` | thread counts on local files |
-| `BENCH_BUCKET_SCENARIOS` | `viewer,random,scan224@0.5` | `bench-compare`'s scenarios in the bucket (`bench-self` reads `viewer,random`) |
-| `BENCH_BUCKET_THREADS` | `$(nproc)` | the thread count in the bucket |
+| `BENCH_SCENARIOS` | `viewer,random,scan224@0.5,scan512@4` | `bench-compare`'s scenarios, in both passes (`bench-self` reads `scan512@4,viewer,random`) |
+| `BENCH_THREADS` | `1,$(nproc)` | thread counts |
 | `BENCH_REPS` | `3` | repetitions (CI: 3 for both modes) |
 | `BENCH_OUT` | `target/bench` | where results go |
 | `BASE` | `origin/develop` | `bench-self`'s base |
 | `SLIDES_BUCKET` | `s3://lamelle-ci-assets` | the slide bucket |
 
-On local files, `bench-compare` reads every scenario at every thread count (`--all-threads`);
+`bench-compare` reads every scenario at every thread count (`--all-threads`), on local files and in the bucket;
 `bench-self` reads the scan at every thread count and `viewer` and `random` at the largest only.
-In the bucket, both read at one thread count, the machine's: object storage is read with many
-reads in flight, and one thread mostly measures one round trip after another. The full scan
-(`scan512@4`), the scenario with the most GETs, is left out there.
 
 Results: `BENCH_OUT/fs` and, with the bucket pass, `BENCH_OUT/bucket` for `bench-compare`, each
 with `README.md`, `summary.json` and `results.jsonl`; `BENCH_OUT/ab.md` and `ab.json` for `bench-self`. In CI, the
