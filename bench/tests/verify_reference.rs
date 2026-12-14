@@ -1,9 +1,10 @@
-//! The verify reference (`bench/reference/verify-turbojpeg-openjpeg.json`): the
+//! The verify reference (`bench/reference/verify.json`): the
 //! stored reads of each slide of `slides.toml` and scenario, at their stored regions,
 //! read again by lamelle through `lamelle-bench verify --against` and compared by hash.
 //! Needs the slides (`LAMELLE_TEST_DATA`), the release build of the bench being the faster to
 //! run: `cargo nextest run -p lamelle-bench --cargo-profile ci --run-ignored only --test
 //! verify_reference`. A reference of another build (CPU level, architecture) is skipped.
+//! `LAMELLE_GOLDEN_UPDATE=1` records the stored reads again with this build (`--record`).
 
 use std::{path::Path, process::Command};
 
@@ -15,7 +16,7 @@ const SCENARIOS: [&str; 3] = ["viewer", "random", "scan"];
 fn lamelle_reads_the_verify_reference() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = root.join("slides.toml");
-    let reference = root.join("reference/verify-turbojpeg-openjpeg.json");
+    let reference = root.join("reference/verify.json");
     let text = std::fs::read_to_string(&manifest).unwrap();
     let slides: Vec<&str> = text
         .lines()
@@ -28,6 +29,7 @@ fn lamelle_reads_the_verify_reference() {
         slides.len(),
         manifest.display()
     );
+    let record = lamelle_testkit::golden::updating();
     let mut bad = Vec::new();
     let mut checked = 0;
     for slide in &slides {
@@ -37,6 +39,7 @@ fn lamelle_reads_the_verify_reference() {
                 .args(["verify", "--lib", "lamelle", "--slide", slide])
                 .args(["--scenario", scenario, "--tiles-checked", "64", "--against"])
                 .arg(&reference)
+                .args(record.then_some("--record"))
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&out.stdout);

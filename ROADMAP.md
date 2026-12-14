@@ -54,16 +54,14 @@ Idea: trace the fetches of one warm pass and find the ranges that miss the disk 
 
 ## Performance (browser)
 
-Measured on the sandbox machine of the reference run (4 workers, Firefox, slides on a local HTTP
-server): the WebAssembly module reads at 0.28 of the native library over the same server, 0.17
-of the native library on local files.
+Measured on a laptop with Firefox, 1 and 4 workers, and slides on a local HTTP server. Over that
+server, the WebAssembly module reads at 0.31 of the native library's speed. On local files, it
+reads at 0.19.
 
-### JPEG decoding without SIMD
+### JPEG decoding in the browser
 
-zune-jpeg has AVX2 and NEON code but none for WebAssembly, so in the browser its inverse DCT,
-colour conversion and upsampling run without SIMD: JPEG decoding is about 60 % of a worker's
-time and runs 2 to 4 times slower than native. Idea: WebAssembly SIMD versions of these steps,
-upstream in zune-jpeg or in a browser-only file of lamelle.
+lamelle-jpeg has WebAssembly SIMD kernels (simd128, relaxed-simd optional), about 0.4 of its
+native AVX2 speed in Node. To measure in the browser.
 
 ### One new buffer per read
 
@@ -91,6 +89,6 @@ an aarch64 golden set.
 
 The npm package runs in browsers only: it needs Web Workers, `ImageBitmap` and the browser's
 private file storage, which Node.js does not have. A server in Node.js has no binding today.
-Idea: a native Node.js addon (napi-rs) over the Rust crate, with real threads, local files and
-the C decoders, as the Python binding does. A Node.js build of the WebAssembly module would be
+Idea: a native Node.js addon (napi-rs) over the Rust crate, with real threads and local files, as
+the Python binding does. A Node.js build of the WebAssembly module would be
 less work but keeps its speed, about a fifth of the native crate's.

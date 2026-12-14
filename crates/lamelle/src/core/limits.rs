@@ -37,6 +37,10 @@ pub struct Limits {
     /// resolution (default 512 MiB, 3 components of 6688 x 6688; ceiling 2 GiB). Slide tiles and
     /// frames are 240 to 2048 pixels a side (48 MiB).
     pub j2k_decoder_bytes: u64,
+    /// Most tiles one JPEG 2000 codestream holds (default 4096, ceiling 65536, the decoder's
+    /// own bound): slide frames hold one or a few dozen. A few bytes of SIZ can declare 65536
+    /// tiles, each set up by the decoder.
+    pub j2k_tiles: u64,
     /// The largest text, XML, byte or integer tag read (TIFF descriptions with embedded images
     /// are megabytes) and the largest DICOM ICC profile (13 MiB in GT450 slides) (default 64 MiB,
     /// ceiling 256 MiB).
@@ -75,6 +79,7 @@ impl Limits {
         image_bytes: 1 << 30,
         decode_pixels: 1 << 27,
         j2k_decoder_bytes: 512 << 20,
+        j2k_tiles: 4096,
         tag_bytes: 64 << 20,
         tiff_entries: 1 << 20,
         tile_table_bytes: 1 << 30,
@@ -91,6 +96,7 @@ impl Limits {
         image_bytes: 4 << 30,
         decode_pixels: 1 << 29,
         j2k_decoder_bytes: 2 << 30,
+        j2k_tiles: 65536,
         tag_bytes: 256 << 20,
         tiff_entries: 1 << 22,
         tile_table_bytes: 4 << 30,
@@ -101,13 +107,14 @@ impl Limits {
     };
 
     /// Each field with its limit, in declaration order.
-    fn fields(&self) -> [(Limit, u64); 12] {
+    fn fields(&self) -> [(Limit, u64); 13] {
         [
             (Limit::ReadBytes, self.read_bytes),
             (Limit::TileBytes, self.tile_bytes),
             (Limit::ImageBytes, self.image_bytes),
             (Limit::DecodePixels, self.decode_pixels),
             (Limit::J2kDecoderBytes, self.j2k_decoder_bytes),
+            (Limit::J2kTiles, self.j2k_tiles),
             (Limit::TagBytes, self.tag_bytes),
             (Limit::TiffEntries, self.tiff_entries),
             (Limit::TileTableBytes, self.tile_table_bytes),
@@ -119,7 +126,7 @@ impl Limits {
     }
 
     /// Every field's value, in declaration order: what a slide's identity holds of its limits.
-    pub fn values(&self) -> [u64; 12] {
+    pub fn values(&self) -> [u64; 13] {
         self.fields().map(|(_, v)| v)
     }
 
@@ -151,6 +158,7 @@ impl Limits {
             image_bytes: self.image_bytes.min(by.image_bytes),
             decode_pixels: self.decode_pixels.min(by.decode_pixels),
             j2k_decoder_bytes: self.j2k_decoder_bytes.min(by.j2k_decoder_bytes),
+            j2k_tiles: self.j2k_tiles.min(by.j2k_tiles),
             tag_bytes: self.tag_bytes.min(by.tag_bytes),
             tiff_entries: self.tiff_entries.min(by.tiff_entries),
             tile_table_bytes: self.tile_table_bytes.min(by.tile_table_bytes),
@@ -201,6 +209,7 @@ mod tests {
         assert_eq!(d.image_bytes, 1 << 30);
         assert_eq!(d.decode_pixels, 1 << 27);
         assert_eq!(d.j2k_decoder_bytes, 512 << 20);
+        assert_eq!(d.j2k_tiles, 4096);
         assert_eq!(d.tag_bytes, 64 << 20);
         assert_eq!(d.tiff_entries, 1 << 20);
         assert_eq!(d.tile_table_bytes, 1 << 30);
@@ -222,6 +231,7 @@ mod tests {
                 4 << 30,
                 1 << 29,
                 2 << 30,
+                65536,
                 256 << 20,
                 1 << 22,
                 4 << 30,
@@ -246,12 +256,13 @@ mod tests {
         }
     }
 
-    const FIELDS: [fn(&mut Limits) -> &mut u64; 12] = [
+    const FIELDS: [fn(&mut Limits) -> &mut u64; 13] = [
         |l| &mut l.read_bytes,
         |l| &mut l.tile_bytes,
         |l| &mut l.image_bytes,
         |l| &mut l.decode_pixels,
         |l| &mut l.j2k_decoder_bytes,
+        |l| &mut l.j2k_tiles,
         |l| &mut l.tag_bytes,
         |l| &mut l.tiff_entries,
         |l| &mut l.tile_table_bytes,
@@ -270,7 +281,7 @@ mod tests {
 
     #[rstest::rstest]
     fn one_and_the_ceiling_are_accepted(
-        #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)] field: usize,
+        #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)] field: usize,
         #[values(1, 2)] value: u64,
     ) {
         let (limit, max) = Limits::CEILING.fields()[field];
@@ -283,7 +294,7 @@ mod tests {
     /// and its ceiling.
     #[rstest::rstest]
     fn zero_and_past_the_ceiling_are_refused(
-        #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)] field: usize,
+        #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)] field: usize,
         #[values(0, 1, 2)] bad: usize,
     ) {
         let (limit, max) = Limits::CEILING.fields()[field];
@@ -305,8 +316,8 @@ mod tests {
         3,
         "limits.decode_pixels is 0: it must be 1 to 536870912 (its ceiling)"
     )]
-    #[case::planned_tiles(8, "limits.planned_tiles is 0: it must be 1 to 4194304 (its ceiling)")]
-    #[case::open_requests(11, "limits.open_requests is 0: it must be 1 to 65536 (its ceiling)")]
+    #[case::planned_tiles(9, "limits.planned_tiles is 0: it must be 1 to 4194304 (its ceiling)")]
+    #[case::open_requests(12, "limits.open_requests is 0: it must be 1 to 65536 (its ceiling)")]
     fn messages_spell_the_ceiling(#[case] field: usize, #[case] want: &str) {
         let mut l = Limits::default();
         *FIELDS[field](&mut l) = 0;
@@ -315,9 +326,9 @@ mod tests {
 
     /// With several fields out of range, the first in declaration order is named.
     #[rstest::rstest]
-    #[case::first_and_last(&[0, 11], "read_bytes")]
-    #[case::last_two(&[10, 11], "derive_depth")]
-    #[case::all(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "read_bytes")]
+    #[case::first_and_last(&[0, 12], "read_bytes")]
+    #[case::last_two(&[11, 12], "derive_depth")]
+    #[case::all(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "read_bytes")]
     #[case::middle(&[5, 3], "decode_pixels")]
     fn the_first_bad_field_is_named(#[case] bad: &[usize], #[case] name: &str) {
         let mut l = Limits::default();
@@ -343,6 +354,7 @@ mod tests {
                 "image_bytes",
                 "decode_pixels",
                 "j2k_decoder_bytes",
+                "j2k_tiles",
                 "tag_bytes",
                 "tiff_entries",
                 "tile_table_bytes",

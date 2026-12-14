@@ -218,17 +218,15 @@ fn sample(rel: &str, levels: &[(u64, u64)], mpp: f64, windows: [((i64, i64, u32,
     assert_eq!(size("thumbnail"), levels[2]);
     assert_eq!(size("label"), (250, 230));
     assert_eq!(size("macro"), (273, 530));
-    // the hashes are of OpenSlide's pixels, decoded by libjpeg-turbo: zune-jpeg rounds its IDCT
-    // otherwise. The engine decodes with zune-jpeg unless asked: the JPEG windows are compared
-    // with the recorded answers instead, on a build without libjpeg-turbo (the recorded
-    // back-end then is zune-jpeg too)
+    // uncompressed windows are compared with OpenSlide's hashes, JPEG windows with the recorded
+    // answers
     let raw = rel.contains("Uncompressed");
     for ((x, y, w, h), want) in windows {
         let img = s.read(Region::level(0, x, y, w, h)).unwrap();
         assert_eq!(img.as_bytes().len(), (w * h * 3) as usize, "{rel}");
         if raw {
             assert_eq!(hash(img.as_bytes()), want, "{rel} window at ({x}, {y})");
-        } else if !cfg!(feature = "turbojpeg") {
+        } else {
             let gold = gold.read_region(0, x, y, w, h).unwrap();
             assert_eq!(img.as_bytes(), &gold.data[..], "{rel} window at ({x}, {y})");
         }

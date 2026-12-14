@@ -20,13 +20,9 @@ const PROPERTY_MAP: u16 = 65449;
 const MCU_STARTS: u16 = 65426;
 const MCU_STARTS_HIGH: u16 = 65432;
 
-/// An engine whose JPEG back-end is the recorded one in this build: libjpeg-turbo when the
-/// feature `turbojpeg` builds it, else zune-jpeg.
+/// An engine of two decode threads.
 fn engine() -> Engine {
-    let codecs = crate::CodecOptions::default();
-    #[cfg(feature = "turbojpeg")]
-    let codecs = codecs.jpeg(crate::JpegChoice::Turbo);
-    Engine::builder().threads(2).codecs(codecs).build().unwrap()
+    Engine::builder().threads(2).build().unwrap()
 }
 
 /// An NDPI: a 24 x 16 level (the test JPEG, one strip, 20x lens) and a macro (the same JPEG,

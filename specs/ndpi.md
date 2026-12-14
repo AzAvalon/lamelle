@@ -364,8 +364,7 @@ None.
   above (a block of `k > 1` segments must hold exactly `k` segment-end markers, the last at its
   end, else `Error::Corrupt`; a block of one segment is decoded as stored), then one JPEG call at `1/denom`
   ([`crates/lamelle/src/codecs/jpeg/restart.rs`](../crates/lamelle/src/codecs/jpeg/restart.rs)).
-- **Decoders**: zune-jpeg (the default) decodes fully and box-averages for 1/2..1/8;
-  libjpeg-turbo (`JpegChoice::Turbo`, feature `turbojpeg`) scales in the IDCT.
+- **Decoder**: lamelle-jpeg scales in the IDCT for 1/2..1/8, to libjpeg-turbo's bytes.
 - **Macro**: read of its strip (at most 256 MiB), decoded as a whole JPEG. A damaged macro
   (no strip, too large, a bad JPEG header) does not fail the open: it is listed and each read of
   it fails.
@@ -373,10 +372,9 @@ None.
 
 ## Compatibility
 
-Levels, geometry and pixels follow OpenSlide 4.0.1. With libjpeg-turbo (`JpegChoice::Turbo`),
-pixels are byte-identical to OpenSlide on the NDPI test slides
-([ARCHITECTURE, Tests](../ARCHITECTURE.md#tests)); zune-jpeg, the default, may differ slightly, and
-its 1/2..1/8 levels are box-averaged.
+Levels, geometry and pixels follow OpenSlide 4.0.1. Pixels are byte-identical to OpenSlide on the
+NDPI test slides ([ARCHITECTURE, Tests](../ARCHITECTURE.md#tests)): lamelle-jpeg gives
+libjpeg-turbo's bytes.
 
 | Aspect | OpenSlide | lamelle |
 |---|---|---|

@@ -6,11 +6,10 @@
 //!   viewer reads it, on an engine of [`engine`] (low limits, small caches).
 //! - The codec entry points ([`jpeg`], [`j2k`], [`jpegxr`], [`tiff_samples`], [`dicom_rle`]) and
 //!   [`xml`] call the decoders and the XML parse with the arguments the formats give them. Their
-//!   first bytes choose the mode, the back-end and the sizes; the rest is the stream.
+//!   first bytes choose the mode and the sizes; the rest is the stream.
 //!
 //! The codec entry points take the inputs of the first codec targets (their seeds are in
-//! `fuzz/seeds/<target>/`). The back-end comes from the input instead of an environment
-//! variable: one process reaches both.
+//! `fuzz/seeds/<target>/`).
 
 use std::sync::Arc;
 
@@ -18,7 +17,7 @@ use roxmltree::ParsingOptions;
 
 use crate::{
     api::{Engine, Location, Slide},
-    codecs::fuzz::{self, Backends},
+    codecs::fuzz,
     core::{
         error::{ErrorKind, Result},
         geom::Region,
@@ -87,7 +86,7 @@ pub const DRIVER_TARGETS: &[(&str, &str, &[&str])] = &[
 ];
 
 /// The engine the driver targets read on: low limits, so that a real over-allocation fails
-/// fast, small caches, two decode threads, the pure-Rust codecs.
+/// fast, small caches, two decode threads.
 ///
 /// # Panics
 ///
@@ -260,38 +259,34 @@ impl<'a> Input<'a> {
 
 /// JPEG: whole streams in every colour coding, with shared tables split from the front (as
 /// TIFF's JPEGTables), at 1/2 to 1/8 scale, and of 2 to 16 bits (DICOM lossless, 12-bit).
-/// Bit 7 of the mode byte: zune-jpeg even when libjpeg-turbo is built.
+/// Bit 7 of the mode byte is not read (it once picked the decoder).
 pub fn jpeg(data: &[u8]) {
     let mut i = Input(data);
     let mode = i.byte();
-    let b = Backends {
-        pure: mode & 0x80 != 0,
-    };
     let coding = [JpegColor::Auto, JpegColor::Rgb, JpegColor::YCbCr][usize::from(mode % 3)];
     match mode / 3 % 4 {
-        0 => fuzz::jpeg(b, i.0, None, coding),
+        0 => fuzz::jpeg(i.0, None, coding),
         1 => {
             let n = (usize::from(i.byte()) * 4).min(i.0.len());
             let (tables, stream) = i.0.split_at(n);
-            fuzz::jpeg(b, stream, Some(tables), coding)
+            fuzz::jpeg(stream, Some(tables), coding)
         }
-        2 => fuzz::jpeg_scaled(b, i.0, 1 << (1 + u32::from(mode) % 3)),
+        2 => fuzz::jpeg_scaled(i.0, 1 << (1 + u32::from(mode) % 3)),
         _ => {
             let stored = 2 + u32::from(i.byte()) % 15;
-            fuzz::jpeg_deep(b, i.0, coding, stored)
+            fuzz::jpeg_deep(i.0, coding, stored)
         }
     }
 }
 
 /// JPEG 2000: codestreams and JP2 files, with and without the YCbCr transform (bit 0 of the
-/// mode byte), by OpenJPEG or the pure-Rust decoder (bit 1; the one with an HTJ2K block
-/// decoder of its own, OpenJPEG having another), whole or at 1/2 to 1/8 of the resolution
-/// (bits 2-3, OpenJPEG skipping wavelet levels).
+/// mode byte), whole or at 1/2 to 1/8 of the resolution (bits 2-3, wavelet levels skipped). Bit
+/// 1 is not read (it once picked the decoder).
 pub fn j2k(data: &[u8]) {
     let mut i = Input(data);
     let mode = i.byte();
-    let (ycbcr, pure, shift) = (mode & 1 == 1, mode & 2 != 0, u32::from(mode >> 2 & 3));
-    fuzz::j2k(Backends { pure }, i.0, ycbcr, shift);
+    let (ycbcr, shift) = (mode & 1 == 1, u32::from(mode >> 2 & 3));
+    fuzz::j2k(i.0, ycbcr, shift);
 }
 
 /// JPEG XR as CZI stores it: the expected size and sample width from the front.

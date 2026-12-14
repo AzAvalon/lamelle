@@ -75,7 +75,7 @@ limits and the storage settings. `Slide::open` uses the global engine, made on f
 the defaults. Build your own to choose the settings:
 
 ```rust no_run
-use lamelle::{CodecOptions, Engine, JpegChoice, Limits, LocalOptions};
+use lamelle::{Engine, Limits, LocalOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
@@ -85,7 +85,6 @@ fn main() -> lamelle::Result<()> {
         .tile_cache(1 << 30) // 1 GiB of decoded tiles
         .threads(8) // decode threads
         .limits(limits)
-        .codecs(CodecOptions::default().jpeg(JpegChoice::Zune))
         .local(LocalOptions::default().map(true)) // map local files
         .build()?;
 

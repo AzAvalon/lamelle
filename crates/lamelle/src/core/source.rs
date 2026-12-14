@@ -84,7 +84,7 @@ pub enum Codec {
     },
     /// A JPEG stream of any precision, lossless or 12-bit DCT (DICOM), reduced to 8 bits: a
     /// sample `v` becomes `v >> (bits - 8)`, `bits` the smaller of `stored` and the stream's
-    /// precision. 8-bit DCT streams decode as [`Codec::Jpeg`]; the others need libjpeg-turbo.
+    /// precision. 8-bit DCT streams decode as [`Codec::Jpeg`].
     JpegDeep {
         color: JpegColor,
         stored: u8,
@@ -364,7 +364,7 @@ pub struct SlideIdentity {
     pub versions: Vec<Option<Version>>,
     /// The values of the slide's limits ([`Limits::values`](super::limits::Limits::values))
     /// when its open set limits other than the engine's; `None` under the engine's.
-    pub limits: Option<[u64; 12]>,
+    pub limits: Option<[u64; 13]>,
 }
 
 /// One scene, Z, channel and time of an image.

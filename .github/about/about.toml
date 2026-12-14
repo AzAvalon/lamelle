@@ -19,12 +19,3 @@ accepted = [
 ]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
-
-# its own licence file is the C library's (vendor/), not the headers cargo-about finds in the
-# sources (the checksum: cargo about fails when the file changes, to look again)
-[openjpeg-sys.clarify]
-license = "BSD-2-Clause"
-[[openjpeg-sys.clarify.files]]
-path = "vendor/LICENSE"
-license = "BSD-2-Clause"
-checksum = "a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6"

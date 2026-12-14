@@ -1,9 +1,13 @@
-//! The pure-Rust JPEG 2000 back-end, dicom-toolkit-jpeg2000, behind a bound on the tag trees
-//! it builds.
+//! The JPEG 2000 decoder, lamelle-j2k (pure Rust): OpenJPEG's pixels within one level, reduced
+//! resolutions by wavelet level as OpenJPEG decodes them. It decodes on the calling thread: the
+//! executor decodes chunks in parallel. One decoder a thread: it keeps its working memory
+//! between tiles.
 
-use dicom_toolkit_jpeg2000::{DecodeSettings, Image};
+use std::cell::RefCell;
 
-use crate::core::error::{CodecName, Result, decode_err};
+use lamelle_j2k::{ColorConversion, Decoder, Limits};
+
+use crate::core::error::{CodecName, Error, Result, decode_err};
 
 use super::{
     super::{
@@ -11,85 +15,98 @@ use super::{
         env::{Env, Tile},
     },
     codestream::MAX_COMPONENTS,
-    layout,
 };
 
-/// Tag tree nodes the decoder may build for any codestream: the JPEG 2000 slides of
-/// tests/data need 2 720 at most (528 for the 512 x 512 tiles of 64 x 64 code-blocks of
-/// Aperio 33003), a 1 x 11877 image of 64 x 4 code-blocks 44.7 million (1.4 s). 4
-/// million take about 0.1 s (30 ns a node).
-const TAG_TREE_NODES: u64 = 1 << 22;
-
-/// And per sample past that: a large image of small code-blocks builds about one node a
-/// sample; the decoder spends far more on each sample anyway.
-const TAG_TREE_NODES_PER_SAMPLE: u64 = 4;
-
-/// The decoder builds a full quadtree for each tag tree, `max(gx, gy)²` nodes for a grid
-/// of `gx` x `gy` code-blocks ([`layout`]): refused past [`TAG_TREE_NODES`], or
-/// [`TAG_TREE_NODES_PER_SAMPLE`] a sample, before decoding. OpenJPEG builds `gx * gy`.
-fn check_tag_trees(data: &[u8]) -> Result<()> {
-    let layout = layout::read(data)
-        .ok_or_else(|| decode_err(CodecName::J2k, "JPEG 2000: unreadable headers"))?;
-    let (nodes, samples) = layout.tag_tree_nodes();
-    let budget = samples
-        .saturating_mul(TAG_TREE_NODES_PER_SAMPLE)
-        .max(TAG_TREE_NODES);
-    if nodes > budget {
-        return Err(decode_err(
-            CodecName::J2k,
-            format!(
-                "JPEG 2000: code-block grids of {nodes} tag tree nodes for {samples} samples \
-                 (at most {budget})"
-            ),
-        ));
-    }
-    Ok(())
+thread_local! {
+    static DECODER: RefCell<Decoder> = RefCell::new(Decoder::new());
 }
 
+/// The working memory a decoder keeps for the next tile.
+const RETAINED: u64 = 64 << 20;
+
+fn failed(e: lamelle_j2k::Error) -> Error {
+    decode_err(CodecName::J2k, format!("JPEG 2000: {e}"))
+}
+
+/// Decodes at 1/2^`reduce` of the resolution: the finest `reduce` wavelet levels are not
+/// decoded (OpenJPEG's `cp_reduce`); `reduce` at most the codestream's levels. The image is the
+/// area OpenJPEG decodes, `ceil(x1 / 2^reduce) - ceil(x0 / 2^reduce)` wide (likewise high).
 pub(super) fn decode(
     env: Env<'_>,
     data: &[u8],
     ycbcr: bool,
+    reduce: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
-    check_tag_trees(data)?;
-    let img = Image::new(data, &DecodeSettings::default())
-        .map_err(|e| decode_err(CodecName::J2k, format!("JPEG 2000: {e:?}")))?;
-    let (w, h) = (img.width(), img.height());
+    let header = lamelle_j2k::read_header(data).map_err(failed)?;
+    let comps = header.components;
     // what the decoder will allocate for, checked again on its own reading of the header
     check_frame(
         CodecName::J2k,
-        u64::from(w),
-        u64::from(h),
+        u64::from(header.width),
+        u64::from(header.height),
         declared,
         env.limits,
     )?;
-    let channels = img.color_space().num_channels() as usize + usize::from(img.has_alpha());
-    if channels == 0 || channels as u64 > MAX_COMPONENTS {
+    if comps == 0 || u64::from(comps) > MAX_COMPONENTS {
         return Err(decode_err(
             CodecName::J2k,
-            format!("JPEG 2000: {channels} components"),
+            format!("JPEG 2000: {comps} components"),
         ));
     }
-    let px = img
-        .decode()
-        .map_err(|e| decode_err(CodecName::J2k, format!("JPEG 2000: {e:?}")))?;
-    if channels == 3 && !ycbcr {
-        return Ok(Tile::vec(w, h, px));
-    }
-    let mut out = Vec::with_capacity(w as usize * h as usize * 3);
-    let t = &env.tables.jpeg2000;
-    for p in px.chunks_exact(channels) {
-        let v = if channels >= 3 {
-            if ycbcr {
-                t.rgb(i32::from(p[0]), p[1], p[2])
-            } else {
-                [p[0], p[1], p[2]]
-            }
+    let channels = usize::from(comps);
+    let reduce = u8::try_from(reduce).unwrap_or(u8::MAX);
+    // the decoder converts the colour of three components as it writes them; four are
+    // converted here, with their alpha left out
+    let convert = ycbcr && comps == 3;
+    DECODER.with_borrow_mut(|dec| {
+        dec.set_limits(Limits {
+            max_memory: env.limits.j2k_decoder_bytes,
+            max_retained: RETAINED,
+            ..Limits::default()
+        });
+        dec.set_color_conversion(if convert {
+            ColorConversion::YcbcrToRgb
         } else {
-            [p[0]; 3]
-        };
-        out.extend_from_slice(&v);
-    }
-    Ok(Tile::vec(w, h, out))
+            ColorConversion::None
+        });
+        let size = dec.output_size(data, reduce, None).map_err(failed)?;
+        let (rw, rh) = (size.width, size.height);
+        if rw == 0 || rh == 0 {
+            return Err(decode_err(CodecName::J2k, "JPEG 2000: empty image"));
+        }
+        let stride = rw as usize * channels;
+        let mut px = vec![0u8; stride * rh as usize];
+        let done = dec
+            .decode_into(data, reduce, &mut px, stride)
+            .map_err(failed)?;
+        if (done.width, done.height) != (rw, rh) {
+            return Err(decode_err(
+                CodecName::J2k,
+                format!(
+                    "JPEG 2000: {}x{} decoded, {rw}x{rh} expected",
+                    done.width, done.height
+                ),
+            ));
+        }
+        if channels == 3 {
+            return Ok(Tile::vec(rw, rh, px));
+        }
+        let n = rw as usize * rh as usize * 3;
+        let mut out = env.bufs.empty::<u8>(n);
+        let t = &env.tables.jpeg2000;
+        for p in px.chunks_exact(channels) {
+            let v = if channels >= 3 {
+                if ycbcr {
+                    t.rgb(i32::from(p[0]), p[1], p[2])
+                } else {
+                    [p[0], p[1], p[2]]
+                }
+            } else {
+                [p[0]; 3]
+            };
+            out.extend_from_slice(&v);
+        }
+        Ok(Tile::new(rw, rh, out))
+    })
 }

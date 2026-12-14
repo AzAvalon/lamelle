@@ -1,1 +1,0 @@
-{"slide": "synthetic/seed-bundle-vms", "recorded_at": "initial", "commit": "cf98f815c96b5094fd9bed89eecf47b636cf5374", "build": {"jpeg": "turbojpeg", "j2k": "openjpeg", "target_cpu": "x86-64-v3", "arch": "x86_64"}, "seed": 1, "centre": null, "open_error": {"error": "Corrupt", "message": "corrupt file: VMS: JPEG <dir>/s.jpg has no restart markers"}}

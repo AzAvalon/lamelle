@@ -68,32 +68,22 @@ pub trait DzSource {
 /// depend on both, so a file is compared only by a reader of the same build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Build {
-    /// `"zune"` or `"turbojpeg"`.
+    /// `"rust"`: lamelle-jpeg. A recording that names another decoder is skipped.
     pub jpeg: String,
-    /// `"rust"` or `"openjpeg"`.
+    /// `"rust"`: j2k.
     pub j2k: String,
     pub target_cpu: String,
     pub arch: String,
 }
 
 impl Build {
-    /// This build, with the given decoders.
-    pub fn this(jpeg: &str, j2k: &str) -> Build {
+    /// This build: lamelle's decoders, on this CPU level and architecture.
+    pub fn this() -> Build {
         Build {
-            jpeg: jpeg.into(),
-            j2k: j2k.into(),
+            jpeg: "rust".into(),
+            j2k: "rust".into(),
             target_cpu: target_cpu().into(),
             arch: std::env::consts::ARCH.into(),
-        }
-    }
-
-    /// The directory of this back-end set in a corpus: `pure-rust` for the Rust decoders, else
-    /// the two decoders' names (`turbojpeg-openjpeg`).
-    pub fn set_name(&self) -> String {
-        if self.jpeg == "zune" && self.j2k == "rust" {
-            "pure-rust".into()
-        } else {
-            format!("{}-{}", self.jpeg, self.j2k)
         }
     }
 
@@ -840,7 +830,7 @@ pub(crate) mod tests {
         Header {
             slide: "synthetic/fake".into(),
             commit: "cf98f81".into(),
-            build: Build::this("zune", "rust"),
+            build: Build::this(),
             seed: 1,
             centre: None,
         }
@@ -925,7 +915,11 @@ pub(crate) mod tests {
     #[test]
     fn other_builds_and_missing_deepzoom() {
         let rec = record(&plain(), &header());
-        let other = replay(&plain(), &rec, &Build::this("turbojpeg", "openjpeg")).unwrap();
+        let other_jpeg = Build {
+            jpeg: "other".into(),
+            ..Build::this()
+        };
+        let other = replay(&plain(), &rec, &other_jpeg).unwrap();
         let m = compare(&rec, &other);
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].at, "build");

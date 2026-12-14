@@ -1,4 +1,4 @@
-//! What a decoder works with: the back-ends and tables of its codec set, the buffers and limits
+//! What a decoder works with: the tables of its codec set, the buffers and limits
 //! of its core ([`Env`]), and the RGB image it returns ([`Tile`]).
 
 use crate::core::{
@@ -15,16 +15,9 @@ use super::ycbcr::Tables;
 /// One decode's view of its codec set and core. Copied into every decoder call.
 #[derive(Clone, Copy)]
 pub(crate) struct Env<'a> {
-    /// libjpeg-turbo decodes JPEG; zune-jpeg otherwise.
-    pub turbo: bool,
-    /// OpenJPEG decodes JPEG 2000; dicom-toolkit-jpeg2000 otherwise.
-    pub openjpeg: bool,
     pub tables: &'a Tables,
     pub bufs: &'a BufPool,
     pub limits: &'a Limits,
-    /// Threads a large JPEG 2000 tile decoded alone may use (OpenJPEG's own): the decode
-    /// pool's when the read is the only one in progress, 1 otherwise.
-    pub cores: usize,
 }
 
 /// A decoded RGB image, three bytes a pixel, rows packed.
@@ -81,24 +74,11 @@ impl TestEnv {
         }
     }
 
-    /// The pure-Rust back-ends.
     pub(crate) fn env(&self) -> Env<'_> {
         Env {
-            turbo: false,
-            openjpeg: false,
             tables: &self.tables,
             bufs: &self.bufs,
             limits: &self.limits,
-            cores: 1,
-        }
-    }
-
-    /// The C back-ends that are built: libjpeg-turbo and OpenJPEG.
-    pub(crate) fn native(&self) -> Env<'_> {
-        Env {
-            turbo: cfg!(feature = "turbojpeg"),
-            openjpeg: cfg!(feature = "openjpeg"),
-            ..self.env()
         }
     }
 }

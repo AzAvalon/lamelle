@@ -9,8 +9,8 @@
 # scans), the one layout of four that read a zstd CZI 13 % slower gone, other formats within 1 %;
 # Xeon 8124M (Skylake-SP) +3 % on iSyntax; AMD EPYC 7R13 unchanged (+0.1 %). The code grows by
 # about 2 %.
-# The pixels are the same (only padding is added). Rust code only: the C libraries (libjpeg-turbo,
-# OpenJPEG, zstd) keep their own CFLAGS.
+# The pixels are the same (only padding is added). Rust code only: C libraries keep their own
+# CFLAGS.
 [target.x86_64-unknown-linux-gnu]
 rustflags = [
     "-C", "target-cpu=x86-64-v3",
@@ -26,21 +26,12 @@ rustflags = [
     "-C", "llvm-args=-x86-align-branch=fused+jcc+jmp",
 ]
 
-[env]
-# C dependencies built by the cc crate (OpenJPEG); libjpeg-turbo picks SIMD at run time anyway.
-# No FMA contraction: fused multiply-adds round the 9/7 wavelet and colour transform differently
-# from the x86-64 builds of OpenJPEG other libraries link (pixels 1 apart); no measurable cost.
-# No errno from math functions: lrintf (OpenJPEG's float to integer rounding of every 9/7 sample)
-# is then one instruction instead of a libm call, same rounding.
-CFLAGS_x86_64_unknown_linux_gnu = "-O3 -march=x86-64-v3 -ffp-contract=off -fno-math-errno"
-CFLAGS_wasm32_unknown_unknown = "-O3 -msimd128"
-
 # Graviton2 and later
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "target-feature=+lse,+rdm,+crc,+rcpc,+fp16,+dotprod"]
 
 # WebAssembly SIMD (128-bit vectors): every browser since 2021-2023 (Chrome 91, Firefox 89,
-# Safari 16.4); the JPEG 2000 transforms, the Deep Zoom resize and loops the compiler vectorises
-# use it. The C sources (Zstandard) too.
+# Safari 16.4); the kernels of lamelle-jpeg and lamelle-jxr, the JPEG 2000 transforms, the Deep
+# Zoom resize and loops the compiler vectorises use it.
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]

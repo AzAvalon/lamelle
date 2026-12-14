@@ -422,9 +422,7 @@ None.
   ([`crates/lamelle/src/codecs/jpeg/restart.rs`](../crates/lamelle/src/codecs/jpeg/restart.rs)).
   Blocks of 256K pixels or more are handed to the decode pool
   ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)).
-- **Decoders**: zune-jpeg (the default) decodes fully and box-averages, so its derived levels
-  differ from DCT scaling; libjpeg-turbo (`JpegChoice::Turbo`, feature `turbojpeg`) scales in
-  the IDCT.
+- **Decoder**: lamelle-jpeg scales in the IDCT, to libjpeg-turbo's bytes.
 - **VMU** ([`crates/lamelle/src/formats/vms/vmu.rs`](../crates/lamelle/src/formats/vms/vmu.rs),
   [`ngr.rs`](../crates/lamelle/src/formats/vms/ngr.rs)): the key file as above; `BitsPerPixel` and `PixelOrder`
   checked first, then both NGR headers read (28 bytes, in parallel on object stores) and
@@ -439,14 +437,12 @@ None.
 
 ## Compatibility
 
-Levels, geometry and pixels follow OpenSlide 4.0.1: with libjpeg-turbo (`JpegChoice::Turbo`),
-byte-identical on all 7 levels of CMU-1, with and without the `.opt`; read from an object store,
+Levels, geometry and pixels follow OpenSlide 4.0.1: byte-identical on all 7 levels of CMU-1, with and without the `.opt`; read from an object store,
 the pixels are those of the local files
 ([ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)). `bench/tests/parity.rs`
 (`make parity`) checks all three, three regions per level. OpenSlide decodes one segment per call
-with libjpeg defaults (accurate integer IDCT, fancy upsampling). zune-jpeg, the default, rounds
-differently and its derived levels are box-averaged: on those regions bytes are at most 2 apart, at least 84 % of them equal, mean
-difference 0.16 at most.
+with libjpeg defaults (accurate integer IDCT, fancy upsampling). lamelle-jpeg, the default, gives the
+same bytes.
 
 | Aspect | OpenSlide | lamelle |
 |---|---|---|

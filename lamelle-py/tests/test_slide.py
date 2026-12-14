@@ -161,7 +161,6 @@ def test_engines_are_separate(grid: Path) -> None:
     [
         ({"tile_cache": "1 parsec"}, "unknown unit"),
         ({"tile_cache": "1.5B"}, "whole number"),
-        ({"jpeg": "fast"}, "jpeg must be"),
         ({"limits": {"tag_bytes": 0}}, "tag_bytes"),
         ({"limits": {"no_such": 1}}, "unknown limit"),
         ({"disk_cache_max": 1}, "need disk_cache_dir"),
