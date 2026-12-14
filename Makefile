@@ -245,27 +245,18 @@ BENCH_BUCKET ?= 0
 BENCH_REPS ?= 3
 BENCH_SLIDES ?=
 BENCH_THREADS ?= 1,$(shell nproc)
-# bench-compare's scenarios on local files, each at every thread count (--all-threads)
+# bench-compare's scenarios, the same in every pass, each at every thread count (--all-threads)
 BENCH_SCENARIOS ?= viewer,random,scan224@0.5,scan512@4
-# The bucket pass, kept cheap in R2 requests: no full scan (scan512@4 reads a whole window of
-# tiles, the most GETs of any scenario, and adds nothing the other scans do not show of the
-# store) and one thread count, the machine's: object storage is read with many reads in flight
-# (the async API's case), and one thread mostly measures one round trip after another, the
-# slowest cell of the pass. viewer and random already ran at that count alone.
-BENCH_BUCKET_SCENARIOS ?= viewer,random,scan224@0.5
-BENCH_BUCKET_THREADS ?= $(shell nproc)
 BENCH := $(CURDIR)/target/release/lamelle-bench
 BENCH_RUN = --threads $(BENCH_THREADS) --reps $(BENCH_REPS)
 BENCH_COMPARE = --scenarios $(BENCH_SCENARIOS) --all-threads $(BENCH_RUN)
-BENCH_BUCKET_RUN = --threads $(BENCH_BUCKET_THREADS) --reps $(BENCH_REPS)
 
 ## compare: lamelle against OpenSlide and fastslide on local files with the blocking API (in the CI
 ## image; fastslide found under FASTSLIDE_PREFIX). Each library's pixels are checked against
 ## lamelle's before it is timed: one that reads another image is recorded not comparable, with its
 ## reason. Then lamelle from the bucket with the async API, without and with its disk cache: each
 ## storage with the API it is used with (local files block for microseconds; object storage waits
-## on the network). Local files: BENCH_SCENARIOS at every thread count; the bucket:
-## BENCH_BUCKET_SCENARIOS at BENCH_BUCKET_THREADS.
+## on the network). Both passes read the same scenarios (BENCH_SCENARIOS) at every thread count.
 ## The bucket pass runs only with BENCH_BUCKET=1; BENCH_OUT/bucket is removed otherwise, so that a
 ## report never shows an earlier run's.
 bench-compare:
@@ -277,17 +268,16 @@ bench-compare:
 ifeq ($(BENCH_BUCKET),1)
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH) matrix --storage bucket \
 		--libs lamelle --api async --variants plain,dc --no-verify $(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) \
-		--scenarios $(BENCH_BUCKET_SCENARIOS) $(BENCH_BUCKET_RUN) --out $(BENCH_OUT)/bucket
+		$(BENCH_COMPARE) --out $(BENCH_OUT)/bucket
 	$(BENCH) report $(BENCH_OUT)/bucket
 endif
 
 ## self: this tree against BASE (a commit), lamelle alone: both builds made here, then run one
 ## after the other in an order that alternates from one repetition to the next, from local files
 ## (blocking API) and, with BENCH_BUCKET=1, from the bucket (async API, without and with its disk
-## cache; viewer and random at BENCH_BUCKET_THREADS: the A/B of the store's requests and of its
-## cache, without the scan's many GETs). Report: BENCH_OUT/ab.md (PR / base, flagged only past
-## the noise bound of bench/ci/ab.py). The base build reads the slide list of its own tree (a
-## path set at build time): that tree stays until the runs end.
+## cache). Report: BENCH_OUT/ab.md (PR / base, flagged only past the noise bound of
+## bench/ci/ab.py). The base build reads the slide list of its own tree (a path set at build
+## time): that tree stays until the runs end.
 BASE ?= origin/develop
 bench-self:
 	rm -rf $(BENCH_OUT)/base-src $(BENCH_OUT)/bin $(BENCH_OUT)/ab-bucket && mkdir -p $(BENCH_OUT)/bin
@@ -309,8 +299,8 @@ ifeq ($(BENCH_BUCKET),1)
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_SLIDES=$(CURDIR)/bench/slides.toml \
 		LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage bucket --api async --variants plain,dc --no-verify \
-		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios viewer,random \
-		$(BENCH_BUCKET_RUN) --out $(BENCH_OUT)/ab-bucket
+		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random \
+		$(BENCH_RUN) --out $(BENCH_OUT)/ab-bucket
 endif
 	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(if $(filter 1,$(BENCH_BUCKET)),$(BENCH_OUT)/ab-bucket) \
 		--json $(BENCH_OUT)/ab.json > $(BENCH_OUT)/ab.md
