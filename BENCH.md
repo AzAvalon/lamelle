@@ -1356,14 +1356,17 @@ built in. `.github/workflows/bench.yml` has two modes, each answering one questi
 `make` targets, so a laptop with the image runs the same thing.
 
 **How does lamelle compare with OpenSlide and fastslide?** `make bench-compare`, on every push to
-`develop` and by hand: every slide, one runner per family of formats, so that every ratio is
-measured on one machine. `read_region` of lamelle, OpenSlide and fastslide on local files with the
-blocking API, then lamelle from the slide bucket (R2, read in place: real network latency) with the
+`develop`, on every release and by hand: every slide, one runner per family of formats, so that
+every ratio is measured on one machine. `read_region` of lamelle, OpenSlide and fastslide on local
+files with the blocking API, reading the scenarios `viewer`, `random`, `scan224@0.5` and
+`scan512@4`, each at 1 and 4 threads, 3 repetitions. On a release and on a run by hand that asks
+for it, then lamelle from the slide bucket (R2, read in place: real network latency) with the
 async API, without and with its disk cache: each storage with the API it is used with (a read from
 a local file blocks for microseconds; one from object storage waits on the network, where async
-frees the caller's threads). Both passes read the scenarios `viewer`, `random`, `scan224@0.5` and
-`scan512@4`, each at 1 and 4 threads, 3 repetitions; lamelle's request runtime keeps its default 4
-I/O threads. The numbers are in each job's summary and in an artifact per
+frees the caller's threads). That pass reads `viewer`, `random` and `scan224@0.5` at 4 threads,
+3 repetitions; lamelle's request runtime keeps its default 4 I/O threads. Each of its tile reads
+is a paid R2 request (about half a million a run before this pass was cut down), so a push to
+`develop` does not run it. The numbers are in each job's summary and in an artifact per
 family.
 
 **Is a pull request faster or slower?** `make bench-self`, when a maintainer adds the `bench`
@@ -1372,9 +1375,9 @@ label to a pull request (and on every push while it stays), or by hand. One runn
 order at each repetition (A/B), so that both meet the same machine at the same time; a ratio never
 crosses two runners. A last job merges the cells of every family into one report. lamelle only, on nine
 slides (one each of svs, philips, dicom, isyntax, czi-jxr, huron, trestle, vmu and tiff-strips),
-scenarios `scan512@4`, `viewer` and `random`, local files (blocking API) and the bucket (async
-API, without and with the disk cache), the scan at 1 and 4 threads and `viewer` and `random` at
-4, 3 repetitions. The report (`bench/ci/ab.py`) gives tiles/s, p95, p99 and peak memory of the
+scenarios `scan512@4`, `viewer` and `random` on local files (blocking API), the scan at 1 and 4
+threads and `viewer` and `random` at 4; by hand with `bucket`, also `viewer` and `random` from the
+bucket (async API, without and with the disk cache) at 4 threads; 3 repetitions. The report (`bench/ci/ab.py`) gives tiles/s, p95, p99 and peak memory of the
 pull request ÷ the base, in the job summary and in a comment. A change is flagged only past its
 noise bound: twice the larger spread of the two sides' repetitions, at least 5 % for tiles/s,
 15 % for p95, 25 % for p99 and 10 % for memory, and every repetition of one side past every

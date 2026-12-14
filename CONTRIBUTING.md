@@ -54,8 +54,10 @@ make non-regression-pixels   # every real slide against its stored answers: one 
 make parity                  # pixels against OpenSlide 4.0.1
 ```
 
-`tests/slides.txt` lists every file of the bucket with its size: `make check-slides` checks a
-download against it. CI compares every real slide with its golden file on each pull request
+`tests/slides.txt` lists every file of the bucket (but `codecs/`, which lamelle does not read)
+with its size: `make check-slides` checks a download against it. R2 bills every GET past a free
+tier: `make pull-slides` leaves `codecs/` out and downloads in 128 MB ranges (`SLIDES_CHUNK`),
+about 240 GETs instead of 4,200. CI compares every real slide with its golden file on each pull request
 (`.github/workflows/slides.yml`). It reads the bucket with the repository variables `R2_BUCKET_LAMELLE`
 and `R2_ENDPOINT_LAMELLE` and the secrets `R2_ACCESS_KEY_ID_LAMELLE` and `R2_SECRET_ACCESS_KEY_LAMELLE` (a read-only
 token). Dependabot's pull requests read Dependabot secrets, so the two secrets are set there too.
@@ -81,7 +83,10 @@ pytest
 `bench/` holds `lamelle-bench` ([bench/README.md](bench/README.md); how and where it runs:
 [BENCH.md](BENCH.md#how-we-benchmark)). A maintainer adds the `bench` label to run the timed A/B
 benchmark (`make bench-self` in `bench.yml`): tiles/s, p95, p99 and peak memory against the
-base, in a comment. A change made for speed says what it gains, measured.
+base, in a comment, on local files. The benchmark reads the slide bucket in place (S3 numbers)
+only on a release and on a run started by hand with `bucket`: each tile read there is a paid R2
+request, half a million a run ([bench/README.md](bench/README.md#make-targets)). A change made
+for speed says what it gains, measured.
 
 ## Rules the code follows
 

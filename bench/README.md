@@ -45,27 +45,43 @@ is built this way):
 
 | Mode | When | What |
 |---|---|---|
-| `make bench-compare` | every push to `develop`, by hand | lamelle, OpenSlide and fastslide on local files with the blocking API, one runner per family of formats; then lamelle from the slide bucket with the async API, without and with its disk cache |
-| `make bench-self` | label `bench` on a pull request, by hand | lamelle of the PR against its base (`BASE`), both built and run alternately (A/B) in one job a family (nine jobs, one slide each, merged into one report), local files (blocking API) and the bucket (async API, without and with the disk cache); `ci/ab.py` flags changes past the noise bound in a comment |
+| `make bench-compare` | every push to `develop`, every release, by hand | lamelle, OpenSlide and fastslide on local files with the blocking API, one runner per family of formats; on a release and by hand with `bucket`, then lamelle from the slide bucket with the async API, without and with its disk cache |
+| `make bench-self` | label `bench` on a pull request, by hand | lamelle of the PR against its base (`BASE`), both built and run alternately (A/B) in one job a family (nine jobs, one slide each, merged into one report), local files (blocking API); by hand with `bucket`, also the bucket (async API, without and with the disk cache); `ci/ab.py` flags changes past the noise bound in a comment |
 
-Both read the slides `make pull-slides` downloads, and the bucket in place (`SLIDES_BUCKET` and
-the AWS_* variables). `make` variables:
+Both read the slides `make pull-slides` downloads; with `BENCH_BUCKET=1`, also the bucket in
+place (`SLIDES_BUCKET` and the AWS_* variables).
+
+The bucket pass is off by default because R2 bills it: each tile read from the bucket is a GET,
+an R2 Class B request, paid past the free tier of 10 million a month. A compare run of every
+slide sent about 515,000 of them and an A/B run about 260,000 (iSyntax alone about 330,000 and
+200,000), most of the account's requests. So CI reads the bucket only on a published release
+and on a run started by hand with `bucket` checked (`bench.yml`); a push to `develop` and the
+`bench` label read local files only, and the benchmark site has S3 numbers for releases only.
+When it runs, the pass is kept small (below), and its report gives the S3 requests it sent.
+
+`make` variables:
 
 | Variable | Default | What |
 |---|---|---|
 | `BENCH_SLIDES` | empty: every slide | formats of `slides.toml`, comma-separated |
-| `BENCH_SCENARIOS` | `viewer,random,scan224@0.5,scan512@4` | `bench-compare`'s scenarios (`bench-self` reads `scan512@4,viewer,random`) |
-| `BENCH_THREADS` | `1,$(nproc)` | thread counts |
+| `BENCH_BUCKET` | `0` | `1`: also the bucket pass (paid R2 requests) |
+| `BENCH_SCENARIOS` | `viewer,random,scan224@0.5,scan512@4` | `bench-compare`'s scenarios on local files (`bench-self` reads `scan512@4,viewer,random`) |
+| `BENCH_THREADS` | `1,$(nproc)` | thread counts on local files |
+| `BENCH_BUCKET_SCENARIOS` | `viewer,random,scan224@0.5` | `bench-compare`'s scenarios in the bucket (`bench-self` reads `viewer,random`) |
+| `BENCH_BUCKET_THREADS` | `$(nproc)` | the thread count in the bucket |
 | `BENCH_REPS` | `3` | repetitions (CI: 3 for both modes) |
 | `BENCH_OUT` | `target/bench` | where results go |
 | `BASE` | `origin/develop` | `bench-self`'s base |
 | `SLIDES_BUCKET` | `s3://lamelle-ci-assets` | the slide bucket |
 
-`bench-compare` reads every scenario at every thread count (`--all-threads`). `bench-self` reads
-the scan at every thread count and `viewer` and `random` at the largest only.
+On local files, `bench-compare` reads every scenario at every thread count (`--all-threads`);
+`bench-self` reads the scan at every thread count and `viewer` and `random` at the largest only.
+In the bucket, both read at one thread count, the machine's: object storage is read with many
+reads in flight, and one thread mostly measures one round trip after another. The full scan
+(`scan512@4`), the scenario with the most GETs, is left out there.
 
-Results: `BENCH_OUT/fs` and `BENCH_OUT/bucket` for `bench-compare`, each with `README.md`,
-`summary.json` and `results.jsonl`; `BENCH_OUT/ab.md` and `ab.json` for `bench-self`. In CI, the
+Results: `BENCH_OUT/fs` and, with the bucket pass, `BENCH_OUT/bucket` for `bench-compare`, each
+with `README.md`, `summary.json` and `results.jsonl`; `BENCH_OUT/ab.md` and `ab.json` for `bench-self`. In CI, the
 job summary and an artifact.
 
 ## The same image
