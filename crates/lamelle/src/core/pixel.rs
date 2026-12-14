@@ -143,6 +143,10 @@ pub fn rgb8_to(format: PixelFormat, src: &[u8], dst: &mut [u8]) -> bool {
 /// its `d` x `d` box, rounded half up, the edge boxes over the pixels they hold. The image is
 /// `ceil(width / d)` x `ceil(height / d)`. `None` when `data` is not `width * height` pixels or
 /// `d` is 0.
+///
+/// A band of `d` rows at a time: its column sums in one pass over the bytes (a loop the compiler
+/// vectorises), then each box the sum of `d` of them; a box of a power-of-two count of pixels
+/// (every whole box when `d` is a power of two) is divided by a shift.
 #[must_use]
 pub fn box_downscale_rgb8(
     width: u32,
@@ -157,43 +161,119 @@ pub fn box_downscale_rgb8(
     let (w, h) = (width.div_ceil(d), height.div_ceil(d));
     // no larger than `data`, whose length was checked
     let n_out = usize::try_from(u64::from(w) * u64::from(h) * 3).ok()?;
-    let width_px = usize::try_from(width).ok()?;
     let mut out = vec![0u8; n_out];
-    for oy in 0..h {
-        let y0 = oy * d;
-        let y1 = y0.saturating_add(d).min(height);
-        for ox in 0..w {
-            let x0 = ox * d;
-            let x1 = x0.saturating_add(d).min(width);
-            let mut acc = [0u64; 3];
-            for y in y0..y1 {
-                // inside `data`: y < height, x0 < x1 <= width
-                let row = usize::try_from(y).ok()?.checked_mul(width_px)?;
-                let from = row.checked_add(usize::try_from(x0).ok()?)?.checked_mul(3)?;
-                let to = row.checked_add(usize::try_from(x1).ok()?)?.checked_mul(3)?;
-                for p in data.get(from..to)?.as_chunks::<3>().0 {
-                    acc[0] += u64::from(p[0]);
-                    acc[1] += u64::from(p[1]);
-                    acc[2] += u64::from(p[2]);
-                }
-            }
-            // at least one pixel: x0 < width and y0 < height
-            let n = u64::from(y1 - y0) * u64::from(x1 - x0);
-            let o = usize::try_from(u64::from(oy) * u64::from(w) + u64::from(ox))
-                .ok()?
-                .checked_mul(3)?;
-            for (c, sum) in acc.into_iter().enumerate() {
-                // a mean of bytes: at most 255
-                *out.get_mut(o + c)? = u8::try_from((sum + n / 2) / n).unwrap_or(u8::MAX);
-            }
-        }
+    if n_out == 0 {
+        return Some((w, h, out));
+    }
+    let row = usize::try_from(width).ok()? * 3;
+    let out_row = usize::try_from(w).ok()? * 3;
+    let d = usize::try_from(d).ok()?;
+    // a column sum of `d` bytes fits 32 bits up to d = 2^32 / 255
+    if d <= (u32::MAX / 255) as usize {
+        box_bands::<u32>(data, row, d, &mut out, out_row);
+    } else {
+        box_bands::<u64>(data, row, d, &mut out, out_row);
     }
     Some((w, h, out))
+}
+
+/// [`box_downscale_rgb8`] on rows of `row` bytes (more than 0), the column sums in `A`.
+fn box_bands<A: ColumnSum>(data: &[u8], row: usize, d: usize, out: &mut [u8], out_row: usize) {
+    let mut sums = vec![A::default(); row];
+    for (band, o) in data
+        .chunks(row.saturating_mul(d))
+        .zip(out.chunks_exact_mut(out_row))
+    {
+        let mut lines = band.chunks_exact(row);
+        // a band holds one row or more
+        if let Some(first) = lines.next() {
+            for (s, &b) in sums.iter_mut().zip(first) {
+                *s = A::from(b);
+            }
+        }
+        for line in lines {
+            for (s, &b) in sums.iter_mut().zip(line) {
+                *s += A::from(b);
+            }
+        }
+        let rows = (band.len() / row) as u64;
+        // the whole boxes of a whole band, then the rest
+        let done = if rows == d as u64 {
+            A::whole_boxes(&sums, d, o)
+        } else {
+            0
+        };
+        for (o, cols) in o.as_chunks_mut::<3>().0[done..]
+            .iter_mut()
+            .zip(sums[done * d * 3..].chunks(d.saturating_mul(3)))
+        {
+            let mut acc = [0u64; 3];
+            for p in cols.as_chunks::<3>().0 {
+                for (a, &s) in acc.iter_mut().zip(p) {
+                    *a += s.into();
+                }
+            }
+            // one pixel or more: a band is one row or more, `cols` one pixel or more
+            let n = rows * (cols.len() / 3) as u64;
+            let shift = n.trailing_zeros();
+            *o = acc.map(|sum| {
+                let mean = if n.is_power_of_two() {
+                    (sum + n / 2) >> shift
+                } else {
+                    (sum + n / 2) / n
+                };
+                // a mean of bytes: at most 255
+                u8::try_from(mean).unwrap_or(u8::MAX)
+            });
+        }
+    }
+}
+
+/// The column sums of a band: 32 bits, or 64 for a band too tall for them.
+trait ColumnSum: Copy + Default + From<u8> + std::ops::AddAssign + Into<u64> {
+    /// The means of the boxes of a band of `d` rows wholly inside `sums` into `out`, when `d`
+    /// is 2, 4 or 8: their count (0 otherwise).
+    fn whole_boxes(_sums: &[Self], _d: usize, _out: &mut [u8]) -> usize {
+        0
+    }
+}
+
+impl ColumnSum for u64 {}
+
+impl ColumnSum for u32 {
+    fn whole_boxes(sums: &[u32], d: usize, out: &mut [u8]) -> usize {
+        match d {
+            2 => whole_boxes::<2>(sums, out),
+            4 => whole_boxes::<4>(sums, out),
+            8 => whole_boxes::<8>(sums, out),
+            _ => 0,
+        }
+    }
+}
+
+/// [`ColumnSum::whole_boxes`] for `D` (a power of two up to 8): a box sums `D` column sums of
+/// `D` bytes each, at most 64 * 255, and its mean rounded half up is a shift.
+fn whole_boxes<const D: usize>(sums: &[u32], out: &mut [u8]) -> usize {
+    let shift = 2 * D.trailing_zeros();
+    let half = (D * D / 2) as u32;
+    let (boxes, _) = sums.as_chunks::<3>().0.as_chunks::<D>();
+    for (o, b) in out.as_chunks_mut::<3>().0.iter_mut().zip(boxes) {
+        let mut acc = [half; 3];
+        for p in b {
+            for (a, &s) in acc.iter_mut().zip(p) {
+                *a += s;
+            }
+        }
+        // at most (64 * 255 + 32) >> 6 = 255
+        *o = acc.map(|a| (a >> shift) as u8);
+    }
+    boxes.len().min(out.len() / 3)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::test_rng::Rng;
 
     #[rstest::rstest]
     #[case::rgb8(SampleLayout::RGB8, 3)]
@@ -299,5 +379,83 @@ mod tests {
         assert!(box_downscale_rgb8(2, 2, &[0; 11], 2).is_none());
         assert!(box_downscale_rgb8(2, 2, &[0; 12], 0).is_none());
         assert_eq!(box_downscale_rgb8(0, 3, &[], 2), Some((0, 2, Vec::new())));
+    }
+
+    /// The former loop: per output pixel, its box summed in 64 bits.
+    fn old_box_downscale(width: u32, height: u32, data: &[u8], d: u32) -> Vec<u8> {
+        let (w, h) = (width.div_ceil(d), height.div_ceil(d));
+        let mut out = vec![0u8; (w * h * 3) as usize];
+        for oy in 0..h {
+            let (y0, y1) = (oy * d, (oy * d).saturating_add(d).min(height));
+            for ox in 0..w {
+                let (x0, x1) = (ox * d, (ox * d).saturating_add(d).min(width));
+                let mut acc = [0u64; 3];
+                for y in y0..y1 {
+                    let from = ((y * width + x0) * 3) as usize;
+                    let to = ((y * width + x1) * 3) as usize;
+                    for p in data[from..to].as_chunks::<3>().0 {
+                        for c in 0..3 {
+                            acc[c] += u64::from(p[c]);
+                        }
+                    }
+                }
+                let n = u64::from(y1 - y0) * u64::from(x1 - x0);
+                let o = ((oy * w + ox) * 3) as usize;
+                for (c, sum) in acc.into_iter().enumerate() {
+                    out[o + c] = ((sum + n / 2) / n) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    /// Random images of every size up to 19 x 7 and some larger, factors 1 to 9 and some
+    /// larger than the image: the former loop's bytes, the edge boxes too.
+    #[test]
+    fn box_downscale_matches_the_former_loop() {
+        let mut rng = Rng::new(0xb0c5);
+        let sizes = (1..=19).flat_map(|w| (1..=7).map(move |h| (w, h)));
+        for (w, h) in sizes.chain([(64, 64), (100, 37), (513, 3), (3, 300)]) {
+            let data: Vec<u8> = (0..w * h * 3).map(|_| rng.next_u64() as u8).collect();
+            for d in (1..=9).chain([16, 31, 64, 1000]) {
+                let (_, _, out) = box_downscale_rgb8(w, h, &data, d).unwrap();
+                assert_eq!(out, old_box_downscale(w, h, &data, d), "{w} x {h} by {d}");
+            }
+        }
+        // the largest sums: every byte 255, rounding at the top
+        let data = vec![255u8; 77 * 41 * 3];
+        for d in [2, 3, 7, 8, 64] {
+            let (_, _, out) = box_downscale_rgb8(77, 41, &data, d).unwrap();
+            assert!(out.iter().all(|&b| b == 255), "by {d}");
+        }
+    }
+
+    /// The former loop against the new one on a 512 x 512 tile. Run, not asserted:
+    /// `cargo test --release -p lamelle --lib box_downscale_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing"]
+    fn box_downscale_timing() {
+        let mut rng = Rng::new(3);
+        let data: Vec<u8> = (0..512 * 512 * 3).map(|_| rng.next_u64() as u8).collect();
+        for d in [2u32, 4, 8, 3] {
+            let best = |f: &dyn Fn() -> Vec<u8>| {
+                let mut best = f64::MAX;
+                for _ in 0..30 {
+                    let t = std::time::Instant::now();
+                    for _ in 0..10 {
+                        std::hint::black_box(f());
+                    }
+                    best = best.min(t.elapsed().as_secs_f64() * 1e6 / 10.0);
+                }
+                best
+            };
+            let old = best(&|| old_box_downscale(512, 512, std::hint::black_box(&data), d));
+            let new = best(&|| {
+                box_downscale_rgb8(512, 512, std::hint::black_box(&data), d)
+                    .unwrap()
+                    .2
+            });
+            println!("box by {d}: former {old:.1} us, new {new:.1} us");
+        }
     }
 }
