@@ -14,7 +14,7 @@
 use std::{borrow::Cow, collections::BinaryHeap, ops::Range};
 
 use crate::core::{
-    buf::append_filled,
+    buf::{append_filled, fill_pattern},
     cursor::{saturating_usize, to_usize, wide},
     error::{CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, exceeded},
     geom::{Point, Size},
@@ -657,9 +657,7 @@ fn shade(dst: &mut [u8], px: &[u8]) {
         dst.fill(px[0]);
         return;
     }
-    for p in dst.chunks_exact_mut(px.len()) {
-        p.copy_from_slice(px);
-    }
+    fill_pattern(dst, px);
 }
 
 /// One span of a band's rows, worked out once for the band: a paint's bytes from `off` in its

@@ -307,9 +307,25 @@ pub fn append_filled(v: &mut Vec<u8>, n: usize, px: &[u8]) {
     if px.iter().all(|&b| b == px[0]) {
         v.resize(v.len() + n, px[0]);
     } else {
-        for _ in 0..n / px.len() {
-            v.extend_from_slice(px);
-        }
+        let at = v.len();
+        v.resize(at + n - n % px.len(), 0);
+        fill_pattern(&mut v[at..], px);
+    }
+}
+
+/// The whole pixels of `dst` set to `px` (not empty): the first one written, then the bytes
+/// written so far copied after themselves, doubling each time.
+pub fn fill_pattern(dst: &mut [u8], px: &[u8]) {
+    let n = dst.len() - dst.len() % px.len();
+    let Some(first) = dst.get_mut(..px.len()) else {
+        return;
+    };
+    first.copy_from_slice(px);
+    let mut done = px.len();
+    while done < n {
+        let k = done.min(n - done);
+        dst.copy_within(..k, done);
+        done += k;
     }
 }
 
@@ -579,5 +595,27 @@ mod tests {
         let v = BufPool::new(LIMIT).pixels_from(&src);
         assert_eq!(*v, src);
         assert!(v.capacity() >= capacity(n));
+    }
+
+    /// Every length up to a few doublings, pixels of 2 to 6 bytes: the pixel in every whole
+    /// pixel, the bytes past the last whole one untouched, as the per-pixel copy wrote them.
+    #[test]
+    fn fill_pattern_matches_the_per_pixel_copy() {
+        for k in 2..=6usize {
+            let px: Vec<u8> = (1..=k as u8).collect();
+            for len in 0..200 {
+                let mut want = vec![0xeeu8; len];
+                for p in want.chunks_exact_mut(k) {
+                    p.copy_from_slice(&px);
+                }
+                let mut got = vec![0xeeu8; len];
+                fill_pattern(&mut got, &px);
+                assert_eq!(got, want, "{k} bytes, {len}");
+                let mut v = vec![7u8; 3];
+                append_filled(&mut v, len - len % k, &px);
+                assert_eq!(&v[..3], &[7, 7, 7]);
+                assert_eq!(v[3..], want[..len - len % k], "{k} bytes, {len}");
+            }
+        }
     }
 }
