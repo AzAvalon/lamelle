@@ -356,6 +356,16 @@ pub fn markdown(summary: &Value) -> String {
             out,
             "`plain`: no disk cache; `dc`: lamelle's disk cache (empty at the start of the process: the cold pass fills it, the warm pass reads it). Fetch columns: GET requests per tile, MiB fetched, MiB fetched more than once. Local-file columns: lamelle on the same scenario.\n"
         );
+        if let Some(t) = summary.get("s3_requests_total") {
+            let n = |k: &str| t.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "S3 requests of this pass, every repetition: **{}** ({} for the reads, {} for the opens), by lamelle's store; pixel checks and repeated opens not counted.\n",
+                n("reads") + n("opens"),
+                n("reads"),
+                n("opens")
+            );
+        }
         let headers: Vec<String> = [
             "slide",
             "scenario",
