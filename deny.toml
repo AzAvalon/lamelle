@@ -49,10 +49,3 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# the decoders, until they are on crates.io
-allow-git = [
-    "https://github.com/AzAvalon/lamelle-jpeg",
-    "https://github.com/AzAvalon/lamelle-j2k",
-    "https://github.com/AzAvalon/lamelle-jxr",
-    "https://github.com/AzAvalon/lamelle-zstd",
-]

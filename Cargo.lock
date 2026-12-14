@@ -1161,7 +1161,8 @@ dependencies = [
 [[package]]
 name = "lamelle-j2k"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-j2k?rev=836cdcc8d52d13735533e50d2b9dedcf7a1a226f#836cdcc8d52d13735533e50d2b9dedcf7a1a226f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53cc30365c970cb72f77b45b433000acb60c6267940a33a61f99afdcbb9bf8f4"
 dependencies = [
  "bytemuck",
  "libm",
@@ -1171,12 +1172,14 @@ dependencies = [
 [[package]]
 name = "lamelle-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-jpeg?rev=58350e8814abad7d66eb2a9769707a92f4ae4f4b#58350e8814abad7d66eb2a9769707a92f4ae4f4b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26463780168efb9a6f97d34f8dd7efc783325cee178676f4352ad825b05a6bf6"
 
 [[package]]
 name = "lamelle-jxr"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-jxr?rev=2372d7c067ffe1d48e44a389971696c6e9cd793b#2372d7c067ffe1d48e44a389971696c6e9cd793b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c747bc4781200e65ece8e83fc86639adc71664f9a505e1ced573c8110a813bd5"
 
 [[package]]
 name = "lamelle-py"
@@ -1217,7 +1220,8 @@ dependencies = [
 [[package]]
 name = "lamelle-zstd"
 version = "0.1.0"
-source = "git+https://github.com/AzAvalon/lamelle-zstd?rev=9a742a3f1e3f10b07309213ba97d2d471f69204c#9a742a3f1e3f10b07309213ba97d2d471f69204c"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfa42a9bc0e2120ff93e9d2f8793efb6c157cb1879fef3b4c989b7a0fbe959fb"
 
 [[package]]
 name = "lazy_static"

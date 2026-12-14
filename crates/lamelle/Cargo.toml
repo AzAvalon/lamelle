@@ -66,23 +66,23 @@ memchr = { version = "2", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
 # LZW TIFF samples
 weezl = { version = "0.2", default-features = false, features = ["alloc"] }
-# The decoders, one repository each (pure Rust; `simd`: vector kernels chosen at run time). Not on
-# crates.io yet: the commit of the develop branch of each repository. At the release, `git` and `rev`
-# go and the version requirement stays.
+# The decoders, published on crates.io, one repository each (pure Rust; vector kernels chosen at
+# run time)
 # JPEG: byte-exact with libjpeg-turbo, DCT-scaled decodes, 12-bit and lossless streams
-lamelle-jpeg = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-jpeg", rev = "58350e8814abad7d66eb2a9769707a92f4ae4f4b" }
+lamelle-jpeg = "0.1.0"
 # JPEG 2000 and HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203), reduced resolutions by wavelet level
-lamelle-j2k = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-j2k", rev = "836cdcc8d52d13735533e50d2b9dedcf7a1a226f" }
+lamelle-j2k = "0.1.0"
 # JPEG XR (Zeiss CZI): jxrlib's pixels
-lamelle-jxr = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-jxr", rev = "2372d7c067ffe1d48e44a389971696c6e9cd793b" }
+lamelle-jxr = "0.1.0"
 # Zstandard TIFF samples (compression 50000) and CZI subblocks: libzstd's bytes
-lamelle-zstd = { version = "0.1.0", git = "https://github.com/AzAvalon/lamelle-zstd", rev = "9a742a3f1e3f10b07309213ba97d2d471f69204c" }
-# iSyntax: the XML header, and the base64 tables and images in it
+lamelle-zstd = "0.1.0"
+# iSyntax: the base64 tables and images of the header
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+# iSyntax: the XML header
 roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }
-# the chunk cache and the block cache of the store: caches with a byte budget. Not its `stats` feature: a counter written on
-# every hit costs 1.4 times the hit path without it (measured on the micro-benchmarks); the
-# executor counts its hits once per read instead
+# the chunk cache and the block cache of the store: caches with a byte budget. Not its `stats`
+# feature: a counter written on every hit costs 1.4 times the hit path without it (measured on
+# the micro-benchmarks); the executor counts its hits once per read instead
 quick_cache = { version = "0.8", default-features = false, features = ["custom-hasher", "parking_lot"] }
 
 # The decode pool on native targets (core/exec/native.rs). The browser runs a job on the calling
