@@ -339,7 +339,7 @@ fn to_rgb(
 }
 
 /// The first three of every `n` (4 or more) samples: RGB of RGBA and of what follows it.
-fn drop_extra_samples(raw: &[u8], n: usize) -> Vec<u8> {
+pub(super) fn drop_extra_samples(raw: &[u8], n: usize) -> Vec<u8> {
     let mut out = vec![0u8; raw.len() / n * 3];
     if n == 4 {
         for (o, p) in out

@@ -8,6 +8,8 @@ use crate::core::{
 use super::{
     check::check_size,
     env::{Env, Tile},
+    expand::gray_to_rgb,
+    samples::drop_extra_samples,
 };
 
 /// A PNG of `width` x `height` pixels (refused before decoding when its header says otherwise).
@@ -47,25 +49,30 @@ pub(super) fn decode_png(env: Env<'_>, data: &[u8], width: u32, height: u32) -> 
     if color_type == png::ColorType::Rgb {
         return Ok(Tile::new(w, h, buf));
     }
-    let px = &buf[..];
-    let data = match color_type {
-        png::ColorType::Rgb => unreachable!(),
-        png::ColorType::Rgba => px
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|&[r, g, b, _]| [r, g, b])
-            .collect(),
-        png::ColorType::Grayscale => px.iter().flat_map(|&v| [v, v, v]).collect(),
-        png::ColorType::GrayscaleAlpha => px
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|&[v, _]| [v, v, v])
-            .collect(),
+    Ok(Tile::vec(w, h, to_rgb(color_type, &buf)?))
+}
+
+/// The RGB pixels of `px`, decoded samples of `color_type` (not RGB), into pre-sized output in
+/// the loops the TIFF samples take.
+fn to_rgb(color_type: png::ColorType, px: &[u8]) -> Result<Vec<u8>> {
+    Ok(match color_type {
+        png::ColorType::Rgb => px.to_vec(),
+        png::ColorType::Rgba => drop_extra_samples(px, 4),
+        png::ColorType::Grayscale => {
+            let mut out = vec![0u8; px.len() * 3];
+            gray_to_rgb(px, 0, &mut out);
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let (grey, _) = px.as_chunks::<2>();
+            let mut out = vec![0u8; grey.len() * 3];
+            for (o, &[v, _]) in out.as_chunks_mut::<3>().0.iter_mut().zip(grey) {
+                *o = [v, v, v];
+            }
+            out
+        }
         png::ColorType::Indexed => return Err(decode_err(CodecName::Png, "palette not expanded")),
-    };
-    Ok(Tile::vec(w, h, data))
+    })
 }
 
 #[cfg(test)]
@@ -148,5 +155,48 @@ mod tests {
     fn png_refused(#[case] data: Vec<u8>) {
         let e = decode_png(&data, 4, 3).err().unwrap();
         assert!(matches!(e, crate::core::error::Error::Decode { .. }), "{e}");
+    }
+
+    /// The former `flat_map` loops against the pre-sized ones on a 512 x 512 image. Run, not
+    /// asserted: `cargo test --release -p lamelle --lib png_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing"]
+    fn png_timing() {
+        use std::hint::black_box;
+
+        use crate::codecs::expand::best_us;
+        let px: Vec<u8> = (0..512 * 512 * 4).map(|i: u32| (i * 7) as u8).collect();
+        let rgba = &px[..];
+        let grey = &px[..512 * 512];
+        let grey_alpha = &px[..512 * 512 * 2];
+        let old: [(&str, png::ColorType, &[u8], fn(&[u8]) -> Vec<u8>); 3] = [
+            ("rgba", Rgba, rgba, |p| {
+                p.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[r, g, b, _]| [r, g, b])
+                    .collect()
+            }),
+            ("grey", Grayscale, grey, |p| {
+                p.iter().flat_map(|&v| [v, v, v]).collect()
+            }),
+            ("grey alpha", GrayscaleAlpha, grey_alpha, |p| {
+                p.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .flat_map(|&[v, _]| [v, v, v])
+                    .collect()
+            }),
+        ];
+        for (name, color, p, former) in old {
+            assert_eq!(to_rgb(color, p).unwrap(), former(p), "{name}");
+            let t = best_us(|| {
+                black_box(former(black_box(p)));
+            });
+            let u = best_us(|| {
+                black_box(to_rgb(color, black_box(p)).unwrap());
+            });
+            println!("png {name}: former {t:.1} us, new {u:.1} us");
+        }
     }
 }
