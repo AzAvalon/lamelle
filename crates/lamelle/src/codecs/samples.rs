@@ -2,7 +2,6 @@
 //! samples, YCbCr data units and the photometric conversion to RGB. The layout types
 //! ([`Samples`], [`Ycbcr`]) are in `core::source`, where `Codec::Samples` names them.
 
-
 use crate::core::{
     buf::PoolBuf,
     cursor::to_usize,
