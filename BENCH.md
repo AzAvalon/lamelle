@@ -90,6 +90,28 @@ lamelle reading the slide from S3 with the async API, against the blocking reads
 | lamelle, S3 | 0.30 (224 cells) | 0.42 (224 cells) |
 | lamelle, S3 + disk cache | 0.81 (224 cells) | 0.49 (224 cells) |
 
+## Network: the sandbox and GitHub's runners
+
+lamelle reads a slide from S3 slower than from a local file, by how much the network allows. On
+the sandbox, where the node and the bucket are in the same AWS region, an S3 read keeps about half
+of the tiles per second of the same read from a local file. On GitHub's shared runners, which reach
+the bucket across the internet, it keeps about a fifth. Median over the slides of S3 tiles/s
+divided by local-file tiles/s, lamelle, 4 threads, the S3 run without disk cache:
+
+| scenario | sandbox x86-64 | sandbox arm64 | GitHub runner |
+|---|--:|--:|--:|
+| viewer, cold | 0.61 | 0.61 | 0.27 |
+| viewer, warm | 0.47 | 0.49 | 0.18 |
+| random, cold | 0.62 | 0.72 | 0.27 |
+| random, warm | 0.53 | 0.58 | 0.18 |
+
+For example, svs in the `viewer` scenario, warm, 4 threads, reads 2,713 tiles/s from S3 on the
+sandbox and 842 on a GitHub runner (3,533 and 2,335 from a local file); iSyntax 1,552 against 350.
+GitHub's local-file numbers are of the same order as the sandbox's, so the gap comes from the
+network, not the CPU. The same ratio on Graviton3 and on the x86-64 nodes points the same way.
+So the S3 numbers of a run on GitHub's runners measure the link between the runner and the bucket
+as much as lamelle, and are never compared with these; use the sandbox for any S3 figure.
+
 ## Aperio SVS
 
 CMU-2.svs, JPEG tiles, 78000 x 30462.
