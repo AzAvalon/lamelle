@@ -115,7 +115,7 @@ jobs:
     secrets:
       github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
 
-  # the real slides: local files, the R2 bucket, the golden checks, the pixel parity with
+  # the real slides, downloaded from the R2 bucket: the golden checks, the pixel parity with
   # OpenSlide and the browser. A fork's pull request has no secrets here: slides-external.yml
   # runs it once a maintainer approves.
   integration:

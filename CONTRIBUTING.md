@@ -49,7 +49,7 @@ export AWS_ENDPOINT_URL=https://<account>.r2.cloudflarestorage.com
 export AWS_REGION=auto
 export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
 make pull-slides             # downloads them to tests/data, for the local-file tests
-make test-slides             # the other real-slide tests: local files, and the bucket read in place
+make test-slides             # the other real-slide tests, on the local files
 make non-regression-pixels   # every real slide against its stored answers: one pixel changed fails
 make parity                  # pixels against OpenSlide 4.0.1
 ```

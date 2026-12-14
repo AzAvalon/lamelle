@@ -2,8 +2,7 @@
 #
 #   path    file (or DICOM series directory) relative to LAMELLE_TEST_DATA (make: tests/data, filled by
 #           `make pull-slides` from the slide bucket; also the default when unset), and its key in the
-#           slide bucket (LAMELLE_BENCH_BUCKET, LAMELLE_TEST_BUCKET): one layout for both, every slide
-#           in both
+#           slide bucket (LAMELLE_BENCH_BUCKET): one layout for both, every slide in both
 #   file    for a directory: the suffix of the file to give libraries that open one file of a series
 #   centre  level-0 point the benchmark scans around (default: the slide centre)
 #   openslide  whether OpenSlide reads the format

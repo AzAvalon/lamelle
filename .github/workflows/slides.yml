@@ -1,7 +1,8 @@
 name: Slides
 
-# The tests on real slides, in the CI image like ci.yml: local files and the R2 bucket, the golden
-# checks (`make non-regression-pixels`: one pixel changed fails), the pixel parity with OpenSlide
+# The tests on real slides, in the CI image like ci.yml, on local files downloaded from the R2
+# bucket (no test reads the bucket in place): the golden checks (`make non-regression-pixels`: one
+# pixel changed fails), the pixel parity with OpenSlide
 # and with fastslide on iSyntax (`make parity-fastslide`), and the browser binding on one real slide of each format. Called by ci.yml (this repository's
 # branches and pull requests) and by slides-external.yml (a fork's pull request, once a
 # maintainer has approved it).
@@ -95,7 +96,7 @@ jobs:
       github-client-id: ${{ vars.CI_APP_CLIENT_ID }}
     secrets:
       github-private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
-      # read by the AWS CLI and by object_store (the bucket tests)
+      # read by the AWS CLI (`make pull-slides`)
       env-secrets: |
         AWS_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID_LAMELLE }}
         AWS_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY_LAMELLE }}

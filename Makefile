@@ -203,12 +203,12 @@ slides-manifest:
 # there by their path)
 SLIDES_TMPDIR := $(CURDIR)/target/tmp
 
-## Every test on the real slides but the golden checks (`make non-regression-pixels`): local
-## files (`make pull-slides` first) and the bucket, read in place (AWS_* variables set). Only
-## these tests, ignored without the slides: `make test` runs the others.
+## Every test on the real slides but the golden checks (`make non-regression-pixels`), from
+## local files (`make pull-slides` first). Only these tests, ignored without the slides: `make
+## test` runs the others.
 test-slides:
 	mkdir -p $(SLIDES_TMPDIR)
-	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_TEST_BUCKET=$(SLIDES_BUCKET) \
+	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) \
 		cargo nextest run -p lamelle -p lamelle-testkit --cargo-profile ci --all-features \
 		--no-fail-fast --run-ignored only -E 'not ($(GOLDEN)) & not ($(HARNESS))'
 
