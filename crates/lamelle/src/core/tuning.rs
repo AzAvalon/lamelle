@@ -18,7 +18,7 @@ pub enum DecodeOn {
 }
 
 /// When a read decodes only the part of a chunk it paints, with the codecs that decode a part
-/// with the pixels of the whole decode (JPEG 2000). A part is never cached: a read
+/// with the pixels of the whole decode (JPEG 2000, JPEG XR). A part is never cached: a read
 /// painting from a chunk the cache holds paints from it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RegionDecode {
@@ -26,8 +26,10 @@ pub enum RegionDecode {
     Off,
     /// A chunk of at least [`LARGE_CHUNK_PIXELS`] at the read's resolution, of which the read
     /// paints a quarter or less, the first time a read needs it: its part is decoded. A read
-    /// that needs it again decodes it whole and caches it. The 256 x 256 tiles of JPEG 2000
-    /// slides are decoded whole, as a part of one saves nothing.
+    /// that needs it again decodes it whole and caches it. A small read of a large JPEG XR
+    /// subblock (a CZI camera tile of 2056 x 2464) decodes the stream tiles under the window
+    /// only; the 256 x 256 tiles of JPEG 2000 slides are decoded whole, as a part of one saves
+    /// nothing.
     #[default]
     Large,
     /// Every chunk the cache does not hold of which the read paints a part, each time: the

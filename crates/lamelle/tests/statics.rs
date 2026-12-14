@@ -30,6 +30,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // per-thread test switches and counters of the part decodes (`#[cfg(test)]`)
     ("codecs/j2k/codestream.rs", "FAIL_NATIVE"),
     ("codecs/j2k/codestream.rs", "NATIVE_TRIES"),
+    ("codecs/jpegxr.rs", "FAIL_REGIONS"),
+    ("codecs/jpegxr.rs", "FALLBACKS"),
     ("core/exec/read.rs", "PART_BOX_RUNS"),
 ];
 

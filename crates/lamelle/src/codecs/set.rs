@@ -154,7 +154,7 @@ impl CodecSet {
                 fits(*frame, (t.width, t.height), req, name)?;
                 t
             }
-            Codec::JpegXr { wide } => jpegxr::decode_rgb(env, data, w, h, *wide)?,
+            Codec::JpegXr { wide } => jpegxr::decode_rgb(env, data, w, h, *wide, req.region)?,
             Codec::Samples(spec) => {
                 let SampleSpec {
                     compression,
@@ -472,7 +472,7 @@ impl Decoders for CodecSet {
         match codec {
             Codec::Items(inner) => self.decodes_regions(inner),
             Codec::Custom(d) => d.decodes_regions(),
-            Codec::J2k { .. } => true,
+            Codec::J2k { .. } | Codec::JpegXr { .. } => true,
             _ => false,
         }
     }

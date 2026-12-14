@@ -272,7 +272,7 @@ pub trait Decoders: Send + Sync {
     fn heavy_pixels(&self, codec: &Codec) -> u64;
     fn name(&self, codec: &Codec) -> CodecName;
     /// True when the codec decodes a part of a chunk ([`DecodeReq::region`]) with the pixels of
-    /// the whole decode (JPEG 2000). No other codec is given a region.
+    /// the whole decode (JPEG 2000, JPEG XR). No other codec is given a region.
     fn decodes_regions(&self, codec: &Codec) -> bool {
         let _ = codec;
         false

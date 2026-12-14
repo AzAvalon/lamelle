@@ -118,6 +118,11 @@ impl ChunkDecoder for CziDecoder {
     fn name(&self) -> CodecName {
         self.set.name(&self.inner)
     }
+
+    /// As the codec of the subblock's data: JPEG XR decodes regions.
+    fn decodes_regions(&self) -> bool {
+        self.set.decodes_regions(&self.inner)
+    }
 }
 
 /// The data regions of a level: the box of each scene's subblocks.
