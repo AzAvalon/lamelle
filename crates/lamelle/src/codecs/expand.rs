@@ -1,12 +1,11 @@
 //! Grey to RGB, in plain loops over pre-sized output that the compiler vectorises.
 
+use crate::core::simd::gray8_to_rgb8;
+
 /// Writes each sample of `src`, xor `flip` (255 inverts, 0 keeps), three times into `out`: as
-/// many pixels as both hold.
+/// many pixels as both hold ([`gray8_to_rgb8`], AVX2 on a baseline build when the CPU has it).
 pub(super) fn gray_to_rgb(src: &[u8], flip: u8, out: &mut [u8]) {
-    for (o, &v) in out.as_chunks_mut::<3>().0.iter_mut().zip(src) {
-        let v = v ^ flip;
-        *o = [v, v, v];
-    }
+    gray8_to_rgb8(src, flip, out);
 }
 
 /// Each sample of `src` shifted down by `shift`, capped at 255, three times into `out`: as many

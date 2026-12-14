@@ -7,7 +7,7 @@ use crate::core::{
     cursor::to_usize,
     error::{CodecName, Feature, Result, decode_err, unsupported},
     limits::Limits,
-    simd::{undo_predictor2_u8, undo_predictor2_u16},
+    simd::{rgba8_to_rgb8, undo_predictor2_u8, undo_predictor2_u16},
     source::{Container, Samples, Ycbcr},
 };
 
@@ -342,14 +342,7 @@ fn to_rgb(
 pub(super) fn drop_extra_samples(raw: &[u8], n: usize) -> Vec<u8> {
     let mut out = vec![0u8; raw.len() / n * 3];
     if n == 4 {
-        for (o, p) in out
-            .as_chunks_mut::<3>()
-            .0
-            .iter_mut()
-            .zip(raw.as_chunks::<4>().0)
-        {
-            *o = [p[0], p[1], p[2]];
-        }
+        rgba8_to_rgb8(raw, &mut out);
     } else {
         for (o, p) in out
             .as_chunks_mut::<3>()

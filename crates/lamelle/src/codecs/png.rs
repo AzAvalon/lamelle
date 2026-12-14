@@ -3,6 +3,7 @@
 use crate::core::{
     buf::PoolBuf,
     error::{CodecName, Result, decode_err},
+    simd::gray_alpha8_to_rgb8,
 };
 
 use super::{
@@ -64,11 +65,8 @@ fn to_rgb(color_type: png::ColorType, px: &[u8]) -> Result<Vec<u8>> {
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            let (grey, _) = px.as_chunks::<2>();
-            let mut out = vec![0u8; grey.len() * 3];
-            for (o, &[v, _]) in out.as_chunks_mut::<3>().0.iter_mut().zip(grey) {
-                *o = [v, v, v];
-            }
+            let mut out = vec![0u8; px.len() / 2 * 3];
+            gray_alpha8_to_rgb8(px, &mut out);
             out
         }
         png::ColorType::Indexed => return Err(decode_err(CodecName::Png, "palette not expanded")),

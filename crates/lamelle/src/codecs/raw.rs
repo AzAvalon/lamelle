@@ -8,7 +8,7 @@ use crate::core::{
     cursor::{to_usize, wide},
     error::{CodecName, CorruptKind, Result, bail, corrupt, decode_err},
     limits::Limits,
-    simd::{bgr8_to_rgb8, bgr48_to_rgb8},
+    simd::{bgr8_to_rgb8, bgr48_to_rgb8, planes8_to_rgb8},
     source::RawLayout,
 };
 
@@ -241,9 +241,7 @@ fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples, planar: bool) -> Po
 pub(super) fn interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
     let n = r.len().min(g.len()).min(b.len());
     let mut out = vec![0u8; n * 3];
-    for (((o, &r), &g), &b) in out.as_chunks_mut::<3>().0.iter_mut().zip(r).zip(g).zip(b) {
-        *o = [r, g, b];
-    }
+    planes8_to_rgb8(r, g, b, &mut out);
     out
 }
 

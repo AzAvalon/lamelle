@@ -138,6 +138,74 @@ fn rgb8_to_rgba8_any<const BGRA: bool>(src: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// A plain loop the compiler vectorises with byte shuffles, and on x86-64 without AVX2 at build
+/// time (the Python wheel) its AVX2 build, taken when the CPU has AVX2: SSE2 has no byte
+/// shuffle, and its loop is slower than the scalar code these loops replaced. The pattern of
+/// [`bgr8_to_rgb8`].
+macro_rules! shuffle_loop {
+    ($(#[$doc:meta])* pub fn $name:ident($($a:ident: $t:ty),* $(,)?) $body:block) => {
+        $(#[$doc])*
+        pub fn $name($($a: $t),*) {
+            #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+            if std::arch::is_x86_feature_detected!("avx2") {
+                #[target_feature(enable = "avx2")]
+                fn avx2($($a: $t),*) {
+                    any($($a),*);
+                }
+                // SAFETY: the CPU has AVX2, checked on the line above
+                #[allow(unsafe_code)]
+                unsafe {
+                    avx2($($a),*);
+                }
+                return;
+            }
+            any($($a),*);
+
+            #[inline(always)]
+            fn any($($a: $t),*) $body
+        }
+    };
+}
+
+shuffle_loop! {
+    /// Each sample of `src`, xor `flip` (255 inverts, 0 keeps), three times into `dst`: as many
+    /// pixels as both hold.
+    pub fn gray8_to_rgb8(src: &[u8], flip: u8, dst: &mut [u8]) {
+        for (o, &v) in dst.as_chunks_mut::<3>().0.iter_mut().zip(src) {
+            let v = v ^ flip;
+            *o = [v, v, v];
+        }
+    }
+}
+
+shuffle_loop! {
+    /// Grey and alpha pairs of `src` as RGB into `dst`, the alpha left out: as many pixels as
+    /// both hold.
+    pub fn gray_alpha8_to_rgb8(src: &[u8], dst: &mut [u8]) {
+        for (o, &[v, _]) in dst.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+            *o = [v, v, v];
+        }
+    }
+}
+
+shuffle_loop! {
+    /// RGBA pixels of `src` as RGB into `dst`, the alpha left out: as many pixels as both hold.
+    pub fn rgba8_to_rgb8(src: &[u8], dst: &mut [u8]) {
+        for (o, p) in dst.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+            *o = [p[0], p[1], p[2]];
+        }
+    }
+}
+
+shuffle_loop! {
+    /// Three planes, one byte per pixel each, as RGB into `dst`: as many pixels as all hold.
+    pub fn planes8_to_rgb8(r: &[u8], g: &[u8], b: &[u8], dst: &mut [u8]) {
+        for (((o, &r), &g), &b) in dst.as_chunks_mut::<3>().0.iter_mut().zip(r).zip(g).zip(b) {
+            *o = [r, g, b];
+        }
+    }
+}
+
 /// Undoes TIFF predictor 2 (horizontal differencing) on one row of 8-bit samples, `spp` per
 /// pixel: each sample past the first pixel adds the same sample of the pixel before it,
 /// wrapping.
@@ -610,6 +678,49 @@ mod tests {
             rgb8_to_rgba8::<true>(s, &mut a);
             rgb8_to_rgba8_any::<true>(s, &mut b);
             assert_eq!((&a, &b), (&want(true), &want(true)), "BGRA {n}");
+        }
+    }
+
+    /// Every length up to a few vectors: the dispatched loops (AVX2 on a baseline build when
+    /// the CPU has it) write what the per-pixel definitions give, `dst` longer or shorter too.
+    #[test]
+    fn shuffle_loops_every_length() {
+        let mut rng = Rng::new(0x5a5a);
+        let src: Vec<u8> = (0..1300).map(|_| rng.next_u64() as u8).collect();
+        for n in (0..=100).chain([255, 256, 257, 300]) {
+            for extra in [0usize, 1, 3] {
+                let s = &src[..n];
+                let mut got = vec![9u8; n * 3 + extra];
+                gray8_to_rgb8(s, 255, &mut got);
+                let want: Vec<u8> = s.iter().flat_map(|&v| [!v; 3]).collect();
+                assert_eq!(&got[..n * 3], &want[..], "grey {n}");
+                assert!(got[n * 3..].iter().all(|&v| v == 9));
+
+                let s = &src[..n * 2 + extra];
+                let mut got = vec![9u8; n * 3];
+                gray_alpha8_to_rgb8(s, &mut got);
+                let want: Vec<u8> = s.as_chunks::<2>().0[..n]
+                    .iter()
+                    .flat_map(|&[v, _]| [v; 3])
+                    .collect();
+                assert_eq!(got, want, "grey alpha {n}");
+
+                let s = &src[..n * 4 + extra];
+                let mut got = vec![9u8; n * 3];
+                rgba8_to_rgb8(s, &mut got);
+                let want: Vec<u8> = s.as_chunks::<4>().0[..n]
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2]])
+                    .collect();
+                assert_eq!(got, want, "RGBA {n}");
+
+                let (r, g, b) = (&src[..n], &src[300..300 + n + extra], &src[700..700 + n]);
+                let mut got = vec![9u8; n * 3 + extra];
+                planes8_to_rgb8(r, g, b, &mut got);
+                let want: Vec<u8> = (0..n).flat_map(|i| [r[i], g[i], b[i]]).collect();
+                assert_eq!(&got[..n * 3], &want[..], "planes {n}");
+                assert!(got[n * 3..].iter().all(|&v| v == 9));
+            }
         }
     }
 
