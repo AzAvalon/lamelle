@@ -175,7 +175,26 @@ pub fn summarize(dir: &Path) -> Value {
             metas.insert(storage.into(), v);
         }
     }
-    json!({ "meta": metas, "rows": rows, "verify": read_jsonl(&dir.join("verify.jsonl")) })
+    let mut summary =
+        json!({ "meta": metas, "rows": rows, "verify": read_jsonl(&dir.join("verify.jsonl")) });
+    if let Some(total) = s3_requests_total(&runs) {
+        summary["s3_requests_total"] = total;
+    }
+    summary
+}
+
+/// The S3 requests of every run of the bucket (each repetition, side and pass), by lamelle's
+/// store: `reads` (the timed reads) and `opens` (the first open of each pass). A lower bound of
+/// what the run cost in requests (the pixel checks and the later opens of a pass are not
+/// counted); None without a run of the bucket.
+fn s3_requests_total(runs: &[Value]) -> Option<Value> {
+    let bucket: Vec<&Value> = runs
+        .iter()
+        .filter(|r| text(r, "storage") == "bucket")
+        .collect();
+    let sum = |k: &str| -> u64 { bucket.iter().filter_map(|r| r.get(k)?.as_u64()).sum() };
+    (!bucket.is_empty())
+        .then(|| json!({ "reads": sum("s3_requests"), "opens": sum("s3_open_requests") }))
 }
 
 /// Writes `summary.json`, `README.md` and `charts/` of `dir`.
@@ -209,5 +228,25 @@ pub fn cmd_report(a: &Args) {
     for dir in &a.positional {
         write(Path::new(dir));
         println!("{dir}/summary.json, {dir}/README.md, {dir}/charts/index.md");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s3_requests_total_sums_the_bucket_runs_only() {
+        let runs = [
+            json!({"storage": "bucket", "s3_requests": 300, "s3_open_requests": 4}),
+            json!({"storage": "bucket", "s3_requests": 200, "s3_open_requests": 3}),
+            json!({"storage": "bucket", "status": "error"}),
+            json!({"storage": "fs", "s3_requests": 999}),
+        ];
+        assert_eq!(
+            s3_requests_total(&runs),
+            Some(json!({"reads": 500, "opens": 7}))
+        );
+        assert_eq!(s3_requests_total(&runs[3..]), None);
     }
 }

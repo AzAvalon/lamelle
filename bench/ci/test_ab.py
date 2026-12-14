@@ -80,6 +80,16 @@ class Report(unittest.TestCase):
         self.assertEqual(len(cells), 2)
         self.assertIn("| svs | random | S3 + disk cache | 4 | warm | tiles/s |", text)
 
+    def test_s3_requests_of_the_bucket_runs_are_summed(self):
+        rs = [rec("base", 100, storage="bucket", s3_requests=300, s3_open_requests=4),
+              rec("pr", 100, storage="bucket", s3_requests=200, s3_open_requests=3),
+              rec("pr", 100, s3_requests=999)]
+        self.assertEqual(ab.s3_requests(rs), (500, 7))
+        self.assertIsNone(ab.s3_requests(rs[2:]))
+        text = ab.markdown(*ab.analyse(rs), ab.s3_requests(rs))
+        self.assertIn("S3 requests of the bucket runs: 507 (500 for the reads, 7 for the opens)", text)
+        self.assertNotIn("S3 requests", ab.markdown(*ab.analyse(rs[2:]), ab.s3_requests(rs[2:])))
+
     def test_a_zero_median_is_reported_not_a_crash(self):
         rows = [rec("base", 1000), rec("base", 1001), rec("pr", 0), rec("pr", 0)]
         with tempfile.TemporaryDirectory() as d:

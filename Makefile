@@ -158,10 +158,24 @@ wasm-test:
 wasm-pack:
 	node lamelle-wasm/npm/pack.mjs
 
-## Downloads the slide bucket to LAMELLE_TEST_DATA.
+## Downloads the slide bucket to LAMELLE_TEST_DATA: every file but those under `codecs/` (the
+## codec crates' samples, which lamelle does not read).
+##
+## Each GET is an R2 Class B request. The AWS CLI (v1 and v2) downloads a file of
+## multipart_threshold (8 MiB) or more in ranged GETs of multipart_chunksize (8 MiB): one GET per
+## 8 MiB, about 2,070 for the slides. With SLIDES_CHUNK (128 MiB) about 240, near the floor of one
+## GET a file (135). The CLI reads it only from its config file (no variable sets it), so the
+## setting goes into a copy of the caller's config (AWS_CONFIG_FILE, else ~/.aws/config) under
+## target/, for the profile in use: the caller's own file is left as it is.
+SLIDES_CHUNK ?= 128MB
+SLIDES_AWS_CONFIG := $(CURDIR)/target/pull-slides.aws-config
 pull-slides:
-	mkdir -p $(LAMELLE_TEST_DATA)
-	aws s3 sync --only-show-errors --size-only $(SLIDES_BUCKET)/ $(LAMELLE_TEST_DATA)/
+	mkdir -p $(LAMELLE_TEST_DATA) $(dir $(SLIDES_AWS_CONFIG))
+	cfg="$${AWS_CONFIG_FILE:-$$HOME/.aws/config}"; rm -f $(SLIDES_AWS_CONFIG); \
+		if [ -f "$$cfg" ]; then install -m 600 "$$cfg" $(SLIDES_AWS_CONFIG); else install -m 600 /dev/null $(SLIDES_AWS_CONFIG); fi
+	AWS_CONFIG_FILE=$(SLIDES_AWS_CONFIG) aws configure set s3.multipart_chunksize $(SLIDES_CHUNK)
+	AWS_CONFIG_FILE=$(SLIDES_AWS_CONFIG) aws s3 sync --only-show-errors --size-only --exclude 'codecs/*' \
+		$(SLIDES_BUCKET)/ $(LAMELLE_TEST_DATA)/
 
 ## Every file of tests/slides.txt is in LAMELLE_TEST_DATA with its size: a download that missed a
 ## file fails here, not as a skipped test.
@@ -175,12 +189,13 @@ check-slides:
 	[ $$bad = 0 ] && echo "slides: every file of tests/slides.txt is in $(LAMELLE_TEST_DATA)"; exit $$bad
 
 ## Rewrites tests/slides.txt from the slide bucket (its comment kept; keys may hold spaces,
-## directory markers `dir/` are left out), after a change of the bucket.
+## directory markers `dir/` and `codecs/`, which `make pull-slides` leaves out, are left out),
+## after a change of the bucket.
 slides-manifest:
 	{ grep '^#' tests/slides.txt; \
 		aws s3api list-objects-v2 --bucket $(patsubst s3://%,%,$(SLIDES_BUCKET)) \
 			--query 'Contents[].[Size,Key]' --output text \
-		| awk -F'\t' '$$2 !~ /\/$$/ {print $$1 " " $$2}' | LC_ALL=C sort -k2; } > tests/slides.txt.new
+		| awk -F'\t' '$$2 !~ /\/$$/ && $$2 !~ /^codecs\// {print $$1 " " $$2}' | LC_ALL=C sort -k2; } > tests/slides.txt.new
 	mv tests/slides.txt.new tests/slides.txt
 
 # The real-slide tests link slides into temporary directories: TMPDIR on the slides' file system
@@ -188,12 +203,12 @@ slides-manifest:
 # there by their path)
 SLIDES_TMPDIR := $(CURDIR)/target/tmp
 
-## Every test on the real slides but the golden checks (`make non-regression-pixels`): local
-## files (`make pull-slides` first) and the bucket, read in place (AWS_* variables set). Only
-## these tests, ignored without the slides: `make test` runs the others.
+## Every test on the real slides but the golden checks (`make non-regression-pixels`), from
+## local files (`make pull-slides` first). Only these tests, ignored without the slides: `make
+## test` runs the others.
 test-slides:
 	mkdir -p $(SLIDES_TMPDIR)
-	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_TEST_BUCKET=$(SLIDES_BUCKET) \
+	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) \
 		cargo nextest run -p lamelle -p lamelle-testkit --cargo-profile ci --all-features \
 		--no-fail-fast --run-ignored only -E 'not ($(GOLDEN)) & not ($(HARNESS))'
 
@@ -218,10 +233,15 @@ parity-fastslide:
 		cargo test --profile ci -p lamelle-bench --features fastslide --test parity_fastslide
 
 ## The benchmark (bench/README.md, BENCH.md), in two modes. Both read the real slides from
-## LAMELLE_TEST_DATA (`make pull-slides` first) and from the slide bucket in place (AWS_*
-## variables; every slide is in both, under the same path); results go to BENCH_OUT. BENCH_SLIDES:
-## formats of bench/slides.toml (empty: every slide).
+## LAMELLE_TEST_DATA (`make pull-slides` first); with BENCH_BUCKET=1, also from the slide bucket
+## in place (AWS_* variables; every slide is in both, under the same path). Results go to
+## BENCH_OUT. BENCH_SLIDES: formats of bench/slides.toml (empty: every slide).
+##
+## BENCH_BUCKET (default 0): the bucket pass. Its reads are R2 Class B requests, paid past the free
+## tier (a compare run of every slide sends about half a million): CI sets it only on a release
+## and on a run by hand that asks for it (bench.yml).
 BENCH_OUT ?= $(CURDIR)/target/bench
+BENCH_BUCKET ?= 0
 BENCH_REPS ?= 3
 BENCH_SLIDES ?=
 BENCH_THREADS ?= 1,$(shell nproc)
@@ -237,25 +257,30 @@ BENCH_COMPARE = --scenarios $(BENCH_SCENARIOS) --all-threads $(BENCH_RUN)
 ## reason. Then lamelle from the bucket with the async API, without and with its disk cache: each
 ## storage with the API it is used with (local files block for microseconds; object storage waits
 ## on the network). Both passes read the same scenarios (BENCH_SCENARIOS) at every thread count.
+## The bucket pass runs only with BENCH_BUCKET=1; BENCH_OUT/bucket is removed otherwise, so that a
+## report never shows an earlier run's.
 bench-compare:
 	cargo build --release --locked -p lamelle-bench --features fastslide --bin lamelle-bench
+	rm -rf $(BENCH_OUT)/bucket
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) $(BENCH) matrix --storage fs --libs lamelle,openslide,fastslide \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) $(BENCH_COMPARE) --out $(BENCH_OUT)/fs
+	$(BENCH) report $(BENCH_OUT)/fs
+ifeq ($(BENCH_BUCKET),1)
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH) matrix --storage bucket \
 		--libs lamelle --api async --variants plain,dc --no-verify $(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) \
 		$(BENCH_COMPARE) --out $(BENCH_OUT)/bucket
-	$(BENCH) report $(BENCH_OUT)/fs
 	$(BENCH) report $(BENCH_OUT)/bucket
+endif
 
 ## self: this tree against BASE (a commit), lamelle alone: both builds made here, then run one
 ## after the other in an order that alternates from one repetition to the next, from local files
-## (blocking API) and from the bucket (async API, without and with its disk cache). Report:
-## BENCH_OUT/ab.md (PR / base, flagged only
-## past the noise bound of bench/ci/ab.py). The base build reads the slide list of its own tree
-## (a path set at build time): that tree stays until the runs end.
+## (blocking API) and, with BENCH_BUCKET=1, from the bucket (async API, without and with its disk
+## cache). Report: BENCH_OUT/ab.md (PR / base, flagged only past the noise bound of
+## bench/ci/ab.py). The base build reads the slide list of its own tree (a path set at build
+## time): that tree stays until the runs end.
 BASE ?= origin/develop
 bench-self:
-	rm -rf $(BENCH_OUT)/base-src $(BENCH_OUT)/bin && mkdir -p $(BENCH_OUT)/bin
+	rm -rf $(BENCH_OUT)/base-src $(BENCH_OUT)/bin $(BENCH_OUT)/ab-bucket && mkdir -p $(BENCH_OUT)/bin
 	git worktree prune
 	git worktree add --detach $(BENCH_OUT)/base-src $(BASE)
 	cd $(BENCH_OUT)/base-src && CARGO_TARGET_DIR=$(BENCH_OUT)/base-target \
@@ -270,12 +295,14 @@ bench-self:
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage fs --no-verify \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random $(BENCH_RUN) \
 		--out $(BENCH_OUT)/ab-fs
+ifeq ($(BENCH_BUCKET),1)
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_SLIDES=$(CURDIR)/bench/slides.toml \
 		LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage bucket --api async --variants plain,dc --no-verify \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random \
 		$(BENCH_RUN) --out $(BENCH_OUT)/ab-bucket
-	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(BENCH_OUT)/ab-bucket \
+endif
+	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(if $(filter 1,$(BENCH_BUCKET)),$(BENCH_OUT)/ab-bucket) \
 		--json $(BENCH_OUT)/ab.json > $(BENCH_OUT)/ab.md
 	git worktree remove --force $(BENCH_OUT)/base-src
 

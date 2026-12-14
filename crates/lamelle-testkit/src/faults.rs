@@ -29,29 +29,3 @@ pub fn wait_for(limit: Duration, what: &str, done: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-
-/// The real slides also read in place from `LAMELLE_TEST_BUCKET` (the slide bucket): paths under
-/// `LAMELLE_TEST_DATA`, the same keys under `LAMELLE_TEST_BUCKET`, as in bench/slides.toml.
-pub const BUCKET_SLIDES: &[&str] = &[
-    "aperio/CMU-2.svs",
-    "hamamatsu/OS-1.ndpi",
-    "philips-tiff/Philips-2.tiff",
-    "fmt/bif0.bif",
-    "fmt/mrxs0.mrxs",
-    "fmt/dcm0",
-    "isyntax/v1.isyntax",
-    "isyntax/v2.i2syntax",
-    "fmt/scn0.scn",
-    "fmt/vms0/CMU.vms",
-    "fmt/vsi0.vsi",
-    "trestle/CMU-1/CMU-1.tif",
-    "czi/Zeiss-5-Uncompressed.czi",
-];
-
-/// The URL of `key` under `LAMELLE_TEST_BUCKET` ([`crate::slides::bucket_root`]).
-pub fn bucket_url(key: &str) -> String {
-    format!(
-        "{}/{key}",
-        crate::slides::bucket_root().trim_end_matches('/')
-    )
-}

@@ -709,16 +709,6 @@ pub fn slide(rel: &str) -> PathBuf {
     })
 }
 
-/// `LAMELLE_TEST_BUCKET`: the slide bucket the bucket tests read in place (`s3://bucket/prefix`, the
-/// layout of `LAMELLE_TEST_DATA`). Credentials, region and endpoint (an S3-compatible store such as Cloudflare
-/// R2: `AWS_ENDPOINT_URL`) come from the `AWS_*` variables. Those tests are
-/// `#[ignore = "real slides in the bucket: LAMELLE_TEST_BUCKET"]`: one run without it fails.
-pub fn bucket_root() -> String {
-    std::env::var("LAMELLE_TEST_BUCKET").expect(
-        "LAMELLE_TEST_BUCKET not set: the slide bucket, s3://bucket/prefix (CONTRIBUTING.md)",
-    )
-}
-
 /// FNV-1a of a buffer: compact equality of large pixel buffers in assertion messages.
 pub fn hash(b: &[u8]) -> u64 {
     b.iter().fold(0xcbf29ce484222325u64, |h, &v| {

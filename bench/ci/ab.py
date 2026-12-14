@@ -123,7 +123,17 @@ def label(k):
     return f"{d['slide']} | {d['scenario']} | {storage} | {d['threads']} | {d['pass']}"
 
 
-def markdown(cells, missing):
+def s3_requests(rs):
+    """(reads, opens): the S3 requests lamelle's store counted in the runs of the bucket, both
+    sides and every repetition; None without such a run."""
+    bucket = [r for r in rs if r.get("storage") == "bucket"]
+    if not bucket:
+        return None
+    n = lambda k: sum(r[k] for r in bucket if isinstance(r.get(k), int))
+    return n("s3_requests"), n("s3_open_requests")
+
+
+def markdown(cells, missing, requests=None):
     out = ["## Benchmark: this pull request against its base", ""]
     ratios = [c["tiles_per_s"]["ratio"] for c in cells.values() if "tiles_per_s" in c]
     ratios = [x for x in ratios if x > 0 and not math.isnan(x)]
@@ -140,6 +150,9 @@ def markdown(cells, missing):
         out.append(f"**{len(broken)} cells measured on the base fail on the pull request.**")
     out.append(f"Past the noise bound: **{len(worse)} worse**, {len(better)} better"
                + (f"; {len(other)} cells not measured on either side." if other else "."))
+    if requests:
+        out.append(f"S3 requests of the bucket runs: {sum(requests)} ({requests[0]} for the reads, "
+                   f"{requests[1]} for the opens), by lamelle's store.")
     out.append("")
     if broken:
         out += ["### Fail on the pull request", "", "| cell | why |", "|---|---|"]
@@ -185,10 +198,11 @@ def main(argv):
             dirs.append(a)
     if not dirs:
         sys.exit(__doc__)
-    cells, missing = analyse(records(dirs))
+    rs = records(dirs)
+    cells, missing = analyse(rs)
     if not cells and not missing:
         sys.exit("ab.py: no record of sides base and pr")
-    print(markdown(cells, missing))
+    print(markdown(cells, missing, s3_requests(rs)))
     if out_json:
         with open(out_json, "w") as f:
             json.dump({"cells": [{"cell": dict(zip(CELL, k)), **c} for k, c in cells.items()],
