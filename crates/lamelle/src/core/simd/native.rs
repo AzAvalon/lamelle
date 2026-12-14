@@ -48,10 +48,27 @@ fn bgr8_to_rgb8_any(src: &[u8], dst: &mut [u8]) {
 /// even or odd lanes of each, and one 3-way store writes them. The plain loop reads bytes 6
 /// apart, which NEON's 2- to 4-way loads cannot: the compiler loaded each byte into its lane
 /// one by one, no faster than the former scalar loop. On x86-64 the plain loop vectorises with
-/// byte shuffles.
+/// byte shuffles: AVX2's, taken at run time on a baseline build as in [`bgr8_to_rgb8`] (its SSE2
+/// loop was slower than the scalar one it replaced).
 pub fn bgr48_to_rgb8(src: &[u8], dst: &mut [u8]) {
     #[cfg(target_arch = "aarch64")]
     let (src, dst) = bgr48_to_rgb8_neon(src, dst);
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the CPU has AVX2, checked on the line above
+        #[allow(unsafe_code)]
+        unsafe {
+            bgr48_to_rgb8_avx2(src, dst);
+        }
+        return;
+    }
+    bgr48_to_rgb8_any(src, dst);
+}
+
+/// The plain loop compiled with AVX2.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+#[target_feature(enable = "avx2")]
+fn bgr48_to_rgb8_avx2(src: &[u8], dst: &mut [u8]) {
     bgr48_to_rgb8_any(src, dst);
 }
 
