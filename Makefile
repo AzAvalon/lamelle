@@ -158,10 +158,24 @@ wasm-test:
 wasm-pack:
 	node lamelle-wasm/npm/pack.mjs
 
-## Downloads the slide bucket to LAMELLE_TEST_DATA.
+## Downloads the slide bucket to LAMELLE_TEST_DATA: every file but those under `codecs/` (the
+## codec crates' samples, which lamelle does not read).
+##
+## Each GET is an R2 Class B request. The AWS CLI (v1 and v2) downloads a file of
+## multipart_threshold (8 MiB) or more in ranged GETs of multipart_chunksize (8 MiB): one GET per
+## 8 MiB, about 2,070 for the slides. With SLIDES_CHUNK (128 MiB) about 240, near the floor of one
+## GET a file (135). The CLI reads it only from its config file (no variable sets it), so the
+## setting goes into a copy of the caller's config (AWS_CONFIG_FILE, else ~/.aws/config) under
+## target/, for the profile in use: the caller's own file is left as it is.
+SLIDES_CHUNK ?= 128MB
+SLIDES_AWS_CONFIG := $(CURDIR)/target/pull-slides.aws-config
 pull-slides:
-	mkdir -p $(LAMELLE_TEST_DATA)
-	aws s3 sync --only-show-errors --size-only $(SLIDES_BUCKET)/ $(LAMELLE_TEST_DATA)/
+	mkdir -p $(LAMELLE_TEST_DATA) $(dir $(SLIDES_AWS_CONFIG))
+	cfg="$${AWS_CONFIG_FILE:-$$HOME/.aws/config}"; rm -f $(SLIDES_AWS_CONFIG); \
+		if [ -f "$$cfg" ]; then install -m 600 "$$cfg" $(SLIDES_AWS_CONFIG); else install -m 600 /dev/null $(SLIDES_AWS_CONFIG); fi
+	AWS_CONFIG_FILE=$(SLIDES_AWS_CONFIG) aws configure set s3.multipart_chunksize $(SLIDES_CHUNK)
+	AWS_CONFIG_FILE=$(SLIDES_AWS_CONFIG) aws s3 sync --only-show-errors --size-only --exclude 'codecs/*' \
+		$(SLIDES_BUCKET)/ $(LAMELLE_TEST_DATA)/
 
 ## Every file of tests/slides.txt is in LAMELLE_TEST_DATA with its size: a download that missed a
 ## file fails here, not as a skipped test.
@@ -175,12 +189,13 @@ check-slides:
 	[ $$bad = 0 ] && echo "slides: every file of tests/slides.txt is in $(LAMELLE_TEST_DATA)"; exit $$bad
 
 ## Rewrites tests/slides.txt from the slide bucket (its comment kept; keys may hold spaces,
-## directory markers `dir/` are left out), after a change of the bucket.
+## directory markers `dir/` and `codecs/`, which `make pull-slides` leaves out, are left out),
+## after a change of the bucket.
 slides-manifest:
 	{ grep '^#' tests/slides.txt; \
 		aws s3api list-objects-v2 --bucket $(patsubst s3://%,%,$(SLIDES_BUCKET)) \
 			--query 'Contents[].[Size,Key]' --output text \
-		| awk -F'\t' '$$2 !~ /\/$$/ {print $$1 " " $$2}' | LC_ALL=C sort -k2; } > tests/slides.txt.new
+		| awk -F'\t' '$$2 !~ /\/$$/ && $$2 !~ /^codecs\// {print $$1 " " $$2}' | LC_ALL=C sort -k2; } > tests/slides.txt.new
 	mv tests/slides.txt.new tests/slides.txt
 
 # The real-slide tests link slides into temporary directories: TMPDIR on the slides' file system
