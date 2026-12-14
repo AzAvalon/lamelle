@@ -218,10 +218,15 @@ parity-fastslide:
 		cargo test --profile ci -p lamelle-bench --features fastslide --test parity_fastslide
 
 ## The benchmark (bench/README.md, BENCH.md), in two modes. Both read the real slides from
-## LAMELLE_TEST_DATA (`make pull-slides` first) and from the slide bucket in place (AWS_*
-## variables; every slide is in both, under the same path); results go to BENCH_OUT. BENCH_SLIDES:
-## formats of bench/slides.toml (empty: every slide).
+## LAMELLE_TEST_DATA (`make pull-slides` first); with BENCH_BUCKET=1, also from the slide bucket
+## in place (AWS_* variables; every slide is in both, under the same path). Results go to
+## BENCH_OUT. BENCH_SLIDES: formats of bench/slides.toml (empty: every slide).
+##
+## BENCH_BUCKET (default 0): the bucket pass. Its reads are R2 Class B requests, paid past the free
+## tier (a compare run of every slide sends about half a million): CI sets it only on a release
+## and on a run by hand that asks for it (bench.yml).
 BENCH_OUT ?= $(CURDIR)/target/bench
+BENCH_BUCKET ?= 0
 BENCH_REPS ?= 3
 BENCH_SLIDES ?=
 BENCH_THREADS ?= 1,$(shell nproc)
@@ -237,25 +242,30 @@ BENCH_COMPARE = --scenarios $(BENCH_SCENARIOS) --all-threads $(BENCH_RUN)
 ## reason. Then lamelle from the bucket with the async API, without and with its disk cache: each
 ## storage with the API it is used with (local files block for microseconds; object storage waits
 ## on the network). Both passes read the same scenarios (BENCH_SCENARIOS) at every thread count.
+## The bucket pass runs only with BENCH_BUCKET=1; BENCH_OUT/bucket is removed otherwise, so that a
+## report never shows an earlier run's.
 bench-compare:
 	cargo build --release --locked -p lamelle-bench --features fastslide --bin lamelle-bench
+	rm -rf $(BENCH_OUT)/bucket
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) $(BENCH) matrix --storage fs --libs lamelle,openslide,fastslide \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) $(BENCH_COMPARE) --out $(BENCH_OUT)/fs
+	$(BENCH) report $(BENCH_OUT)/fs
+ifeq ($(BENCH_BUCKET),1)
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH) matrix --storage bucket \
 		--libs lamelle --api async --variants plain,dc --no-verify $(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) \
 		$(BENCH_COMPARE) --out $(BENCH_OUT)/bucket
-	$(BENCH) report $(BENCH_OUT)/fs
 	$(BENCH) report $(BENCH_OUT)/bucket
+endif
 
 ## self: this tree against BASE (a commit), lamelle alone: both builds made here, then run one
 ## after the other in an order that alternates from one repetition to the next, from local files
-## (blocking API) and from the bucket (async API, without and with its disk cache). Report:
-## BENCH_OUT/ab.md (PR / base, flagged only
-## past the noise bound of bench/ci/ab.py). The base build reads the slide list of its own tree
-## (a path set at build time): that tree stays until the runs end.
+## (blocking API) and, with BENCH_BUCKET=1, from the bucket (async API, without and with its disk
+## cache). Report: BENCH_OUT/ab.md (PR / base, flagged only past the noise bound of
+## bench/ci/ab.py). The base build reads the slide list of its own tree (a path set at build
+## time): that tree stays until the runs end.
 BASE ?= origin/develop
 bench-self:
-	rm -rf $(BENCH_OUT)/base-src $(BENCH_OUT)/bin && mkdir -p $(BENCH_OUT)/bin
+	rm -rf $(BENCH_OUT)/base-src $(BENCH_OUT)/bin $(BENCH_OUT)/ab-bucket && mkdir -p $(BENCH_OUT)/bin
 	git worktree prune
 	git worktree add --detach $(BENCH_OUT)/base-src $(BASE)
 	cd $(BENCH_OUT)/base-src && CARGO_TARGET_DIR=$(BENCH_OUT)/base-target \
@@ -270,12 +280,14 @@ bench-self:
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage fs --no-verify \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random $(BENCH_RUN) \
 		--out $(BENCH_OUT)/ab-fs
+ifeq ($(BENCH_BUCKET),1)
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_SLIDES=$(CURDIR)/bench/slides.toml \
 		LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage bucket --api async --variants plain,dc --no-verify \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random \
 		$(BENCH_RUN) --out $(BENCH_OUT)/ab-bucket
-	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(BENCH_OUT)/ab-bucket \
+endif
+	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(if $(filter 1,$(BENCH_BUCKET)),$(BENCH_OUT)/ab-bucket) \
 		--json $(BENCH_OUT)/ab.json > $(BENCH_OUT)/ab.md
 	git worktree remove --force $(BENCH_OUT)/base-src
 

@@ -8,15 +8,23 @@ name: Benchmark
 #            slide of bench/slides.toml, one runner per family of formats, local files with the
 #            blocking API. Each library's pixels are checked against lamelle's before it is
 #            timed; one that reads another image is recorded not comparable, with its reason.
-#            Then lamelle from the slide bucket with the async API, without and with its disk
-#            cache. Results: the job summaries and an artifact per family; on develop and on a
-#            release, also the benchmark site (`pages`, below).
+#            On a release, and by hand with `bucket`, then lamelle from the slide bucket with the
+#            async API, without and with its disk cache. Results: the job summaries and an
+#            artifact per family; on develop and on a release, also the benchmark site (`pages`,
+#            below).
 #   self     a pull request carrying the label `bench` (added, or a push while it is there), and
 #            by hand: lamelle of the pull request against its base, on a few slides of each
-#            format. One runner a family (as compare): each builds both, runs them one after
-#            the other, alternating (A/B), so a ratio never crosses two machines. `report` merges
-#            the cells of every runner (PR ÷ base, flagged only past a noise bound:
-#            bench/ci/ab.py) into the job summary and a comment on the pull request.
+#            format, from local files; by hand with `bucket`, from the bucket too. One runner a
+#            family (as compare): each builds both, runs them one after the other, alternating
+#            (A/B), so a ratio never crosses two machines. `report` merges the cells of every
+#            runner (PR ÷ base, flagged only past a noise bound: bench/ci/ab.py) into the job
+#            summary and a comment on the pull request.
+#
+# The bucket pass (BENCH_BUCKET=1) reads the slides from R2 in place: each tile a GET, an R2
+# Class B request, paid past the free tier of 10 million a month. A compare run of every slide
+# sent about half a million and the A/B about a quarter million, so it runs only on a published
+# release and on a run by hand that asks for it (`bucket`), never on a push or a label: those
+# read local files only, and the site shows S3 numbers for releases only.
 #
 # The site (GitHub Pages, deployed from Actions: Settings > Pages > Source "GitHub Actions"; the
 # environment `github-pages` allows develop and the release tags): bench/pages/ (the runs, and one
@@ -53,6 +61,10 @@ on:
       reps:
         description: "Repetitions of each measurement"
         default: "3"
+      bucket:
+        description: "Also read the slides from the R2 bucket in place (paid R2 requests)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -67,7 +79,7 @@ jobs:
       fail-fast: false
       matrix:
         # one family a runner: the formats of bench/slides.toml before their first `-`, read
-        # from local files and from the bucket (every slide is in both)
+        # from local files and, in the bucket pass, from the bucket (every slide is in both)
         include:
           - { family: svs, slides: svs }
           - { family: ndpi, slides: ndpi }
@@ -107,11 +119,18 @@ jobs:
         AWS_ENDPOINT_URL=${{ vars.R2_ENDPOINT_LAMELLE }}
         BENCH_SLIDES=${{ matrix.slides }}
         BENCH_REPS=${{ inputs.reps || '3' }}
+        BENCH_BUCKET=${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.bucket)) && '1' || '0' }}
       setup-cmd: make pull-slides
+      # target/bench/bucket only when the bucket pass ran
       test-cmd: |
         lscpu >> "$GITHUB_STEP_SUMMARY"
         make bench-compare
-        for d in fs bucket; do cat "target/bench/$d/README.md" >> "$GITHUB_STEP_SUMMARY"; done
+        for d in fs bucket; do
+          if [ -f "target/bench/$d/README.md" ]; then cat "target/bench/$d/README.md" >> "$GITHUB_STEP_SUMMARY"; fi
+        done
+        if [ ! -d target/bench/bucket ]; then
+          echo "No bucket pass: R2 is read only on a release and on a run by hand with \`bucket\`." >> "$GITHUB_STEP_SUMMARY"
+        fi
       post-test-cmd: "true"
       extra-upload: |
         target/bench/*/summary.json
@@ -174,6 +193,7 @@ jobs:
         BASE=${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
         BENCH_SLIDES=${{ matrix.slides }}
         BENCH_REPS=${{ inputs.reps || '5' }}
+        BENCH_BUCKET=${{ (github.event_name == 'workflow_dispatch' && inputs.bucket) && '1' || '0' }}
       setup-cmd: make pull-slides
       test-cmd: |
         lscpu >> "$GITHUB_STEP_SUMMARY"
@@ -276,18 +296,25 @@ jobs:
         run: |
           # the latest attempt of each family: artifacts/extra-RUN-ATTEMPT-bench-self-FAMILY
           dirs=()
+          bucket=0
           shopt -s nullglob
           for d in $(for d in artifacts/extra-*-bench-self-*; do echo "${d##*/}"; done \
                      | sed -n 's/^extra-[0-9]*-\([0-9]*\)-bench-self-\(.*\)$/\2 \1 &/p' \
                      | sort -k1,1 -k2,2n | awk '{l[$1]=$3} END{for (f in l) print l[f]}'); do
             for s in ab-fs ab-bucket; do
-              [ -f "artifacts/$d/$s/results.jsonl" ] && dirs+=("artifacts/$d/$s")
+              if [ -f "artifacts/$d/$s/results.jsonl" ]; then
+                dirs+=("artifacts/$d/$s")
+                if [ "$s" = ab-bucket ]; then bucket=1; fi
+              fi
             done
           done
           if [ "${#dirs[@]}" -gt 0 ]; then
             python3 -I bench/ci/ab.py "${dirs[@]}" > ab.md
           else
             echo "no report: the benchmark failed (see the self jobs)" > ab.md
+          fi
+          if [ "${#dirs[@]}" -gt 0 ] && [ "$bucket" = 0 ]; then
+            printf '\nLocal files only: the bucket pass (R2) runs only by hand, with `bucket`.\n' >> ab.md
           fi
           if [ "$SELF_RESULT" != success ]; then
             printf '\n**Some families failed or were cancelled (see the self jobs): this report covers the others.**\n' >> ab.md
