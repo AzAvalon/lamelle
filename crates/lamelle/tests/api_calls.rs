@@ -246,7 +246,7 @@ fn readers_open_alone_and_paths_are_normalised() {
 /// The hidden tuning switches change where and how reads decode, never the pixels.
 #[test]
 fn tuning_changes_no_pixel() {
-    use lamelle::tuning::{DecodeOn, Tuning};
+    use lamelle::tuning::{DecodeOn, RegionDecode, Tuning};
     let base = engine();
     let tunings = [
         Tuning {
@@ -267,10 +267,20 @@ fn tuning_changes_no_pixel() {
             ..Tuning::default()
         },
         Tuning {
+            region_decode: RegionDecode::Off,
+            ..Tuning::default()
+        },
+        Tuning {
+            region_decode: RegionDecode::Always,
+            decode_on: DecodeOn::Pool,
+            ..Tuning::default()
+        },
+        Tuning {
             band_bytes: 1,
             fan_out: false,
             decode_on: DecodeOn::Pool,
             recycle: false,
+            region_decode: RegionDecode::Always,
         },
     ];
     let engines: Vec<Engine> = tunings
@@ -339,4 +349,85 @@ fn opened_paths_are_normalised() {
         );
     }
     assert!(Slide::open(Location::Dir(mem, "a/../x.svs".into())).is_err());
+}
+
+/// The JPEG 2000 test slide read with chunks decoded in part (`region_decode` `Always`: every
+/// chunk a window paints in part; `Large`, the default: the first read of a quarter or less of
+/// a chunk of 1 Mpx or more) gives the pixels of the reads that decode every chunk whole
+/// (`Off`): windows at odd places and of odd sizes inside chunks, across their edges and the
+/// level's, on every level, at 1/1 to 1/8. The parts are decoded: the reads that decode them
+/// claim fewer chunks (misses) than those that do not.
+#[test]
+#[ignore = "real slides: LAMELLE_TEST_DATA"]
+fn region_decodes_read_the_whole_decodes_pixels() {
+    use lamelle::tuning::{RegionDecode, Tuning};
+    let engine = |region_decode| {
+        Engine::builder()
+            .threads(4)
+            .tuning(Tuning {
+                region_decode,
+                ..Tuning::default()
+            })
+            .build()
+            .unwrap()
+    };
+    for rel in ["aperio-j2k/JP2K-33003-1.svs"] {
+        let path = lamelle_testkit::slides::slide(rel);
+        let engines = [
+            engine(RegionDecode::Off),
+            engine(RegionDecode::Large),
+            engine(RegionDecode::Always),
+        ];
+        let slides: Vec<Slide> = engines.iter().map(|e| e.open(&path).unwrap()).collect();
+        let mut compared = 0;
+        for (level, l) in slides[0].levels().iter().enumerate() {
+            let (w, h) = (
+                i64::try_from(l.width).unwrap(),
+                i64::try_from(l.height).unwrap(),
+            );
+            for reduce in 0..=3u8 {
+                let (rw, rh) = (w >> reduce, h >> reduce);
+                let mut windows = vec![
+                    (rw / 2 + 1, rh / 2 + 3, 37, 29),
+                    (rw / 3 + 77, rh / 4 + 5, 301, 211),
+                    (rw / 5 - 1, rh / 3 - 7, 1, 1),
+                    (rw / 2 - 255, rh / 2 - 255, 510, 510),
+                    (rw / 4 + 13, rh / 2 + 101, 700, 3),
+                    (rw - 50, rh - 40, 100, 100),
+                    (-7, -9, 64, 64),
+                ];
+                // a grid of windows over the level, through the overlaps of the camera tiles
+                if reduce == 0 && level < 2 {
+                    for i in 1..6 {
+                        for j in 1..6 {
+                            windows.push((rw * i / 6 - 3, rh * j / 6 + 5, 333, 257));
+                        }
+                    }
+                }
+                for (x, y, ww, wh) in windows {
+                    let r = || Region::level(level, x, y, ww, wh).reduce(reduce);
+                    let want = slides[0].read(r());
+                    for (s, e) in slides[1..].iter().zip(&engines[1..]) {
+                        let got = s.read(r());
+                        match (&want, &got) {
+                            (Ok(a), Ok(b)) => assert!(
+                                a == b,
+                                "{rel} level {level} 1/2^{reduce} ({x}, {y}) {ww}x{wh} {:?}",
+                                e.stats().tiles
+                            ),
+                            (Err(_), Err(_)) => {}
+                            _ => panic!("{rel} level {level} 1/2^{reduce}: {want:?} {got:?}"),
+                        }
+                    }
+                    compared += usize::from(want.is_ok());
+                }
+            }
+        }
+        let misses: Vec<u64> = engines.iter().map(|e| e.stats().tiles.misses).collect();
+        eprintln!(
+            "{rel}: {compared} windows identical; chunks claimed off/large/always {misses:?}"
+        );
+        assert!(compared > 20, "{rel}: {compared}");
+        assert!(misses[2] < misses[0], "{rel}: no part decoded: {misses:?}");
+    }
 }

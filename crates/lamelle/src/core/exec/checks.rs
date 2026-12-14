@@ -30,7 +30,7 @@ use crate::core::{
     },
     task::{Spawn, block_on},
     test_rng::Rng,
-    tuning::Tuning,
+    tuning::{RegionDecode, Tuning},
 };
 
 pub(super) struct CountSpawn {
@@ -536,4 +536,905 @@ fn a_cached_16_bit_window_is_not_painted_on_the_caller() {
         }
         spawn.join();
     }
+}
+
+/// `Pattern` for a codec that decodes regions: a part asked for is the part of the whole
+/// decode, each pixel as it has it. It counts whole decodes and keeps the parts it was asked.
+/// `Codec::Png` stands for a codec of no region decode: a part of one is refused, as
+/// `CodecSet` refuses it.
+struct PartPattern {
+    whole: AtomicUsize,
+    parts: Mutex<Vec<Rect>>,
+}
+
+impl PartPattern {
+    fn new() -> Arc<PartPattern> {
+        Arc::new(PartPattern {
+            whole: AtomicUsize::new(0),
+            parts: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl Decoders for PartPattern {
+    fn probe(&self, _: &Codec, _: &[Bytes]) -> Result<FrameInfo> {
+        panic!("probe");
+    }
+
+    fn decode(
+        &self,
+        codec: &Codec,
+        _: &[Bytes],
+        req: &DecodeReq,
+        cx: &DecodeCx<'_>,
+    ) -> Result<Chunk> {
+        if req.region.is_some() && !self.decodes_regions(codec) {
+            return Err(crate::core::error::corrupt(
+                crate::core::error::CorruptKind::Inconsistent,
+                "a part of a chunk of no region decode",
+            ));
+        }
+        let d = 1u32 << req.reduce.min(3);
+        let (w, h) = ((req.expect.w / d).max(1), (req.expect.h / d).max(1));
+        // the region cut to the picture
+        let (x0, y0, x1, y1) = match req.region {
+            None => {
+                self.whole.fetch_add(1, Ordering::SeqCst);
+                (0, 0, w, h)
+            }
+            Some(r) => {
+                self.parts.lock().unwrap().push(r);
+                let cut = |a: i64, len: u32, size: u32| {
+                    let a0 = a.clamp(0, i64::from(size));
+                    let a1 = (a + i64::from(len)).clamp(a0, i64::from(size));
+                    (a0 as u32, a1 as u32)
+                };
+                let (x0, x1) = cut(r.x, r.w, w);
+                let (y0, y1) = cut(r.y, r.h, h);
+                (x0, y0, x1, y1)
+            }
+        };
+        let mut data = Vec::new();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                data.extend_from_slice(&pixel(req.at.index, x, y));
+            }
+        }
+        Ok(Chunk::U8 {
+            size: Size {
+                w: x1 - x0,
+                h: y1 - y0,
+            },
+            layout: SampleLayout::RGB8,
+            data: cx.bufs.pixels_from(&data),
+        })
+    }
+
+    fn can_reduce(&self, _: &Codec, shift: u8) -> bool {
+        shift <= 3
+    }
+
+    fn heavy_pixels(&self, _: &Codec) -> u64 {
+        u64::MAX
+    }
+
+    fn name(&self, _: &Codec) -> CodecName {
+        CodecName::J2k
+    }
+
+    fn decodes_regions(&self, codec: &Codec) -> bool {
+        !matches!(codec, Codec::Png)
+    }
+}
+
+/// A core over `dec` whose reads decode parts of chunks as `region_decode` says.
+fn part_core(dec: Arc<dyn Decoders>, spawn: Arc<CountSpawn>, region_decode: RegionDecode) -> Core {
+    Core::new(CoreParts {
+        limits: Limits::default(),
+        chunk_cache: 64 << 20,
+        metadata_cache: 1 << 20,
+        derived_cache: 1 << 20,
+        threads: 2,
+        decoders: dec,
+        spawner: spawn,
+        tuning: Tuning {
+            region_decode,
+            ..Tuning::default()
+        },
+    })
+    .unwrap()
+}
+
+/// A chunk is decoded in part once: [`Core::first_part`] stays false for it while more than
+/// half of [`PART_KEYS`](crate::core::owner::PART_KEYS) other chunks are asked after it, and
+/// forgets it in the end.
+#[test]
+fn first_part_forgets_a_chunk_late_and_alone() {
+    use crate::core::{
+        chunk::{ChunkKey, ChunkKind},
+        owner::PART_KEYS,
+    };
+    let core = part_core(PartPattern::new(), CountSpawn::new(), RegionDecode::Large);
+    let key = |index: usize| ChunkKey {
+        slide: SlideId(1),
+        image: 0,
+        level: 0,
+        kind: ChunkKind::Pixels { reduce: 0 },
+        index: u64::try_from(index).unwrap(),
+    };
+    assert!(core.first_part(key(0)));
+    assert!(!core.first_part(key(0)));
+    for index in 1..=PART_KEYS / 2 + 1 {
+        assert!(core.first_part(key(index)));
+    }
+    assert!(!core.first_part(key(0)), "a recent chunk is not forgotten");
+    assert!(!core.first_part(key(1)), "nor the ones after it");
+    for index in PART_KEYS / 2 + 2..=PART_KEYS + 1 {
+        assert!(core.first_part(key(index)));
+    }
+    assert!(core.first_part(key(0)), "forgotten in the end");
+}
+
+/// A property test: a read that decodes the parts of its chunks it paints reads the pixels of
+/// the read that decodes them whole, over random grids (chunks of 3 to 40 pixels a side, origins
+/// off the level's corner, clipped or padded edges), windows across every edge, at 1/1 to 1/8,
+/// in every mode, one band or a band a chunk row. Under `Always`, every chunk the window paints
+/// in part is decoded in part, and nothing a part decode gives is cached.
+#[test]
+fn part_decodes_read_the_whole_decodes_pixels() {
+    let mut rng = Rng::new(11);
+    let mut parts_seen = 0;
+    for case in 0..40 {
+        let tile = Size {
+            w: 3 + rng.below(38) as u32,
+            h: 3 + rng.below(38) as u32,
+        };
+        let grid = Grid {
+            extent: Extent {
+                w: 1 + rng.below(120),
+                h: 1 + rng.below(120),
+            },
+            tile,
+            origin: Point {
+                x: rng.range_i64(1 - i64::from(tile.w), 0),
+                y: rng.range_i64(1 - i64::from(tile.h), 0),
+            },
+            clipped_edge: rng.below(2) == 0,
+        };
+        let n = grid.chunks().unwrap();
+        let locs: Vec<Option<Loc>> = (0..n)
+            .map(|i| {
+                Some(Loc {
+                    blob: BlobId(0),
+                    ranges: smallvec![i..i + 1],
+                    codec: 0,
+                    size: grid.stored_size(i).unwrap(),
+                })
+            })
+            .collect();
+        let (mut desc, _) = grid_slide(1, 1, 8);
+        let level = &mut desc.images[0].levels[0];
+        level.extent = grid.extent;
+        level.tile_hint = tile;
+        level.layout = Layout::Grid {
+            grid,
+            index: Arc::new(Fixed { locs }),
+        };
+        desc.blobs = vec![Arc::new(Mem::new(n as usize + 8))];
+        let slide = state(desc);
+        let spawn = CountSpawn::new();
+        let whole_dec = PartPattern::new();
+        let part_dec = PartPattern::new();
+        let whole = part_core(whole_dec.clone(), spawn.clone(), RegionDecode::Off);
+        let part = part_core(part_dec.clone(), spawn.clone(), RegionDecode::Always);
+        for _ in 0..6 {
+            let reduce = rng.below(4) as u8;
+            let (w, h) = (grid.extent.w as i64, grid.extent.h as i64);
+            let rect = Rect {
+                x: rng.range_i64(-8, (w >> reduce) + 4),
+                y: rng.range_i64(-8, (h >> reduce) + 4),
+                w: 1 + rng.below((w >> reduce) as u64 + 12) as u32,
+                h: 1 + rng.below((h >> reduce) as u64 + 12) as u32,
+            };
+            for mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+                let job = || ReadJob {
+                    slide: &slide,
+                    image: 0,
+                    level: 0,
+                    rect,
+                    reduce,
+                    cache: true,
+                };
+                let mut want = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+                let wanted = block_on(read(&whole, job(), &mut want, mode));
+                let mut got = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+                let read_ = block_on(read(&part, job(), &mut got, mode));
+                assert_eq!(
+                    wanted.is_ok(),
+                    read_.is_ok(),
+                    "case {case}: {rect:?} 1/2^{reduce}"
+                );
+                assert!(
+                    got.buf == want.buf,
+                    "case {case}: {rect:?} at 1/2^{reduce} over {grid:?}, {mode:?}"
+                );
+            }
+        }
+        assert!(
+            whole_dec.parts.lock().unwrap().is_empty(),
+            "Off decodes no part"
+        );
+        parts_seen += part_dec.parts.lock().unwrap().len();
+        // a part is never cached: the cache holds whole chunks only, those the reads painted
+        // whole
+        assert_eq!(
+            part.cache(crate::core::source::CacheClass::Chunks)
+                .stats()
+                .misses,
+            part_dec.whole.load(Ordering::SeqCst) as u64,
+            "case {case}"
+        );
+        spawn.join();
+    }
+    assert!(parts_seen > 100, "{parts_seen} parts decoded");
+}
+
+/// The cache and the parts: under `Large`, a read painting a quarter or less of a large chunk
+/// the cache does not hold decodes that part, uncached; the next read needing the chunk decodes
+/// it whole and caches it, and the reads after it paint from the cache. A chunk no read touched
+/// of which the read paints more than a quarter, or a small chunk, is decoded whole; exactly a
+/// quarter, in part. Under `Always`, a part is decoded each time,
+/// until a read painting the whole chunk caches it: then parts paint from the cache.
+#[test]
+fn parts_are_decoded_once_then_chunks_whole() {
+    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    // 2 x 2 chunks of 1024 x 1024: 1 Mpx each
+    let (desc, _) = grid_slide(2, 2, 1024);
+    let slide = state(desc);
+    let key = |index| ChunkKey {
+        slide: SlideId(1),
+        image: 0,
+        level: 0,
+        kind: ChunkKind::Pixels { reduce: 0 },
+        index,
+    };
+    let run = |core: &Core, rect: Rect| {
+        let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect,
+            reduce: 0,
+            cache: true,
+        };
+        block_on(read(core, job, &mut w, Mode::Caller)).unwrap();
+        w.buf
+    };
+    let spawn = CountSpawn::new();
+    let dec = PartPattern::new();
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+    let small = Rect::new(100, 200, 300, 400);
+    let first = run(&core, small);
+    assert_eq!(*dec.parts.lock().unwrap(), [small]);
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 0);
+    assert!(
+        core.cache(CacheClass::Chunks).get(&key(0)).is_none(),
+        "a part is not cached"
+    );
+    // the chunk again: whole, cached
+    assert_eq!(run(&core, small), first);
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 1);
+    assert!(core.cache(CacheClass::Chunks).get(&key(0)).is_some());
+    // and from the cache since
+    assert_eq!(run(&core, Rect::new(10, 20, 30, 40)).len(), 30 * 40 * 3);
+    assert_eq!(
+        (
+            dec.whole.load(Ordering::SeqCst),
+            dec.parts.lock().unwrap().len()
+        ),
+        (1, 1)
+    );
+    // a window over the four chunks' corners: chunk 0 from the cache, a part of each other one
+    let corners = Rect::new(1000, 1000, 50, 60);
+    run(&core, corners);
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        dec.parts.lock().unwrap()[1..],
+        [
+            Rect::new(0, 1000, 26, 24),
+            Rect::new(1000, 0, 24, 36),
+            Rect::new(0, 0, 26, 36),
+        ]
+    );
+    spawn.join();
+    // the threshold, on chunks no read touched before: a quarter of a chunk is decoded in
+    // part, a row more than a quarter whole
+    for (rect, want) in [
+        (Rect::new(0, 0, 512, 512), (1, 0)),
+        (Rect::new(0, 0, 512, 513), (0, 1)),
+        (Rect::new(1100, 0, 600, 600), (0, 1)),
+    ] {
+        let spawn = CountSpawn::new();
+        let dec = PartPattern::new();
+        let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+        run(&core, rect);
+        let got = (
+            dec.parts.lock().unwrap().len(),
+            dec.whole.load(Ordering::SeqCst),
+        );
+        assert_eq!(got, want, "{rect:?}");
+        spawn.join();
+    }
+
+    // small chunks are decoded whole under `Large`, in part each time under `Always`
+    let (desc, _) = grid_slide(2, 2, 256);
+    let slide = state(desc);
+    let run = |core: &Core, rect: Rect| {
+        let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect,
+            reduce: 0,
+            cache: true,
+        };
+        block_on(read(core, job, &mut w, Mode::Caller)).unwrap();
+    };
+    for (mode, parts, whole) in [(RegionDecode::Large, 0, 1), (RegionDecode::Always, 3, 1)] {
+        let spawn = CountSpawn::new();
+        let dec = PartPattern::new();
+        let core = part_core(dec.clone(), spawn.clone(), mode);
+        for _ in 0..3 {
+            run(&core, Rect::new(10, 10, 20, 20));
+        }
+        // a read of the whole chunk caches it: the part reads after it paint from the cache
+        run(&core, Rect::new(0, 0, 256, 256));
+        run(&core, Rect::new(10, 10, 20, 20));
+        let got = (
+            dec.parts.lock().unwrap().len(),
+            dec.whole.load(Ordering::SeqCst),
+        );
+        assert_eq!(got, (parts, whole), "{mode:?}");
+        spawn.join();
+    }
+}
+
+/// A core over `dec` whose reads decode parts as `region_decode` says, in bands of
+/// `band_bytes`.
+fn band_core(dec: Arc<dyn Decoders>, spawn: Arc<CountSpawn>, rd: RegionDecode, band: u64) -> Core {
+    Core::new(CoreParts {
+        limits: Limits::default(),
+        chunk_cache: 64 << 20,
+        metadata_cache: 1 << 20,
+        derived_cache: 1 << 20,
+        threads: 2,
+        decoders: dec,
+        spawner: spawn,
+        tuning: Tuning {
+            region_decode: rd,
+            band_bytes: band,
+            ..Tuning::default()
+        },
+    })
+    .unwrap()
+}
+
+/// Reads each of `rects` (at its reduction) of `slide` with `Off` and with `Always`, in every
+/// mode, cached and not, in bands of `band` bytes: the same outcome and the same pixels. The
+/// parts decoded.
+fn parts_match(slide: &Arc<SlideState>, rects: &[(Rect, u8)], band: u64, tag: &str) -> usize {
+    let spawn = CountSpawn::new();
+    let wd = PartPattern::new();
+    let pd = PartPattern::new();
+    let whole = band_core(wd.clone(), spawn.clone(), RegionDecode::Off, band);
+    let part = band_core(pd.clone(), spawn.clone(), RegionDecode::Always, band);
+    for &(rect, reduce) in rects {
+        for mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+            for cache in [true, false] {
+                let job = || ReadJob {
+                    slide,
+                    image: 0,
+                    level: 0,
+                    rect,
+                    reduce,
+                    cache,
+                };
+                let mut want = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+                let a = block_on(read(&whole, job(), &mut want, mode));
+                let mut got = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+                let b = block_on(read(&part, job(), &mut got, mode));
+                assert_eq!(a.is_ok(), b.is_ok(), "{tag} {rect:?} {a:?} {b:?}");
+                assert!(
+                    got.buf == want.buf,
+                    "{tag}: {rect:?} 1/2^{reduce} {mode:?} cache {cache}"
+                );
+            }
+        }
+    }
+    spawn.join();
+    assert!(
+        wd.parts.lock().unwrap().is_empty(),
+        "{tag}: Off decodes no part"
+    );
+    pd.parts.lock().unwrap().len()
+}
+
+/// A placed level of `items` over chunks of `sizes`, each its own codec 0 location.
+fn placed_slide(
+    items: Vec<crate::core::source::Placed>,
+    sizes: &[Size],
+    extent: Extent,
+) -> Arc<SlideState> {
+    use crate::core::source::SpatialIndex;
+    let items: Arc<[crate::core::source::Placed]> = Arc::from(items);
+    let n = sizes.len() as u64;
+    let locs: Vec<Option<Loc>> = (0..n)
+        .map(|i| {
+            Some(Loc {
+                blob: BlobId(0),
+                ranges: smallvec![i..i + 1],
+                codec: 0,
+                size: sizes[i as usize],
+            })
+        })
+        .collect();
+    let (mut desc, _) = grid_slide(1, 1, 8);
+    let level = &mut desc.images[0].levels[0];
+    level.extent = extent;
+    level.tile_hint = Size { w: 64, h: 64 };
+    level.layout = Layout::Placed {
+        spatial: SpatialIndex::new(Arc::clone(&items)),
+        items,
+        index: Arc::new(Fixed { locs }),
+    };
+    desc.blobs = vec![Arc::new(Mem::new(n as usize + 8))];
+    state(desc)
+}
+
+/// A property test of placed levels (CZI's): random overlapping items, several items of a
+/// chunk, sources off the chunk's corner, items larger than their chunk, windows across them;
+/// a read decoding the parts it paints reads the pixels of the read decoding chunks whole. The
+/// paints that start before a part (outside the window) are cut, and each part's box is the
+/// chunk pixels its items show in the window.
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri")]
+fn part_decodes_of_placed_levels_read_the_whole_decodes_pixels() {
+    use crate::core::source::Placed;
+    let mut rng = Rng::new(0xC21);
+    let mut parts = 0;
+    for case in 0..60 {
+        let nchunks = 1 + rng.below(6);
+        let sizes: Vec<Size> = (0..nchunks)
+            .map(|_| Size {
+                w: 4 + rng.below(60) as u32,
+                h: 4 + rng.below(60) as u32,
+            })
+            .collect();
+        let items: Vec<Placed> = (0..1 + rng.below(10))
+            .map(|_| {
+                let chunk = rng.below(nchunks);
+                let s = sizes[chunk as usize];
+                Placed {
+                    dst: Rect::new(
+                        rng.range_i64(0, 120),
+                        rng.range_i64(0, 120),
+                        1 + rng.below(80) as u32,
+                        1 + rng.below(80) as u32,
+                    ),
+                    src: Point {
+                        x: rng.below(u64::from(s.w)) as i64,
+                        y: rng.below(u64::from(s.h)) as i64,
+                    },
+                    chunk,
+                }
+            })
+            .collect();
+        let slide = placed_slide(items, &sizes, Extent { w: 200, h: 200 });
+        let rects: Vec<(Rect, u8)> = (0..6)
+            .map(|_| {
+                let r = Rect::new(
+                    rng.range_i64(-10, 190),
+                    rng.range_i64(-10, 190),
+                    1 + rng.below(90) as u32,
+                    1 + rng.below(90) as u32,
+                );
+                (r, 0)
+            })
+            .collect();
+        for band in [128 << 20, 1] {
+            parts += parts_match(&slide, &rects, band, &format!("placed case {case}"));
+        }
+    }
+    assert!(parts > 50, "{parts}");
+}
+
+/// The property test of grids, further: origins past the level's corner, missing chunks (the
+/// background), reads uncached, a band a chunk row.
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri")]
+fn part_decodes_of_grids_with_holes_read_the_whole_decodes_pixels() {
+    let mut rng = Rng::new(0xBEEF);
+    let mut parts = 0;
+    for case in 0..40 {
+        let tile = Size {
+            w: 8 * (1 + rng.below(6) as u32),
+            h: 8 * (1 + rng.below(6) as u32),
+        };
+        let grid = Grid {
+            extent: Extent {
+                w: 1 + rng.below(150),
+                h: 1 + rng.below(150),
+            },
+            tile,
+            origin: Point {
+                x: rng.range_i64(-i64::from(tile.w) + 1, 13),
+                y: rng.range_i64(-i64::from(tile.h) + 1, 13),
+            },
+            clipped_edge: rng.below(2) == 0,
+        };
+        let Some(n) = grid.chunks() else { continue };
+        let locs: Vec<Option<Loc>> = (0..n)
+            .map(|i| {
+                (rng.below(8) != 0).then(|| Loc {
+                    blob: BlobId(0),
+                    ranges: smallvec![i..i + 1],
+                    codec: 0,
+                    size: grid.stored_size(i).unwrap(),
+                })
+            })
+            .collect();
+        let (mut desc, _) = grid_slide(1, 1, 8);
+        let level = &mut desc.images[0].levels[0];
+        level.extent = grid.extent;
+        level.tile_hint = tile;
+        level.layout = Layout::Grid {
+            grid,
+            index: Arc::new(Fixed { locs }),
+        };
+        desc.blobs = vec![Arc::new(Mem::new(n as usize + 8))];
+        let slide = state(desc);
+        let rects: Vec<(Rect, u8)> = (0..5)
+            .map(|_| {
+                let reduce = rng.below(4) as u8;
+                let (w, h) = (
+                    grid.extent.w as i64 >> reduce,
+                    grid.extent.h as i64 >> reduce,
+                );
+                let r = Rect::new(
+                    rng.range_i64(-6, w + 3),
+                    rng.range_i64(-6, h + 3),
+                    1 + rng.below(w as u64 + 8) as u32,
+                    1 + rng.below(h as u64 + 8) as u32,
+                );
+                (r, reduce)
+            })
+            .collect();
+        for band in [128 << 20, 1] {
+            parts += parts_match(&slide, &rects, band, &format!("grid case {case} {grid:?}"));
+        }
+    }
+    assert!(parts > 50, "{parts}");
+}
+
+/// A placed item whose source starts before its chunk (a negative source, which no format
+/// makes today), next to another item of the same chunk: the whole decode paints nothing of
+/// it, and a read decoding parts paints the same, as it decodes that chunk whole.
+#[test]
+fn a_placed_source_before_its_chunk_paints_as_the_whole_decode() {
+    use crate::core::source::Placed;
+    let items = vec![
+        Placed {
+            dst: Rect::new(12, 12, 30, 30),
+            src: Point { x: 0, y: 0 },
+            chunk: 0,
+        },
+        Placed {
+            dst: Rect::new(0, 0, 40, 40),
+            src: Point { x: -5, y: -5 },
+            chunk: 0,
+        },
+    ];
+    let slide = placed_slide(items, &[Size { w: 40, h: 40 }], Extent { w: 64, h: 64 });
+    let rects = [(Rect::new(10, 10, 5, 5), 0), (Rect::new(14, 14, 8, 8), 0)];
+    assert_eq!(parts_match(&slide, &rects, 128 << 20, "negative src"), 0);
+}
+
+/// Missing cells rebuilt in a level's pixels: a solid ramp of the level's coordinates, so a
+/// piece painted anywhere but its own place shows.
+struct Ramp;
+
+impl crate::core::source::Synthesize for Ramp {
+    fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+        if !rect.is_empty() {
+            out.push(rect);
+        }
+    }
+
+    fn key(&self, _: Rect) -> crate::core::source::DerivedKey {
+        crate::core::source::DerivedKey::Uncached
+    }
+
+    fn inputs(
+        &self,
+        _: Rect,
+        _: &crate::core::plan::Tables<'_>,
+    ) -> std::result::Result<Vec<crate::core::source::Input>, crate::core::plan::PlanError> {
+        Ok(Vec::new())
+    }
+
+    fn compose(&self, piece: Rect, _: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+        let mut data = Vec::new();
+        for y in 0..i64::from(piece.h) {
+            for x in 0..i64::from(piece.w) {
+                data.extend_from_slice(&pixel(200, (piece.x + x) as u32, (piece.y + y) as u32));
+            }
+        }
+        Ok(Chunk::U8 {
+            size: piece.size(),
+            layout: SampleLayout::RGB8,
+            data: cx.bufs.pixels_from(&data),
+        })
+    }
+}
+
+/// A level that rebuilds its missing cells: a read decoding parts rebuilds a missing cell
+/// whole, at its place, as the read decoding chunks whole does.
+#[test]
+fn missing_cells_rebuilt_whole_under_part_decodes() {
+    let mut rng = Rng::new(0x5EED);
+    let tile = 16u32;
+    let (mut desc, _) = grid_slide(4, 3, tile);
+    let level = &mut desc.images[0].levels[0];
+    let Layout::Grid { grid, .. } = &level.layout else {
+        unreachable!()
+    };
+    let grid = *grid;
+    let locs: Vec<Option<Loc>> = (0..12u64)
+        .map(|i| {
+            (i % 3 != 1).then(|| Loc {
+                blob: BlobId(0),
+                ranges: smallvec![i..i + 1],
+                codec: 0,
+                size: Size { w: tile, h: tile },
+            })
+        })
+        .collect();
+    level.layout = Layout::Grid {
+        grid,
+        index: Arc::new(Fixed { locs }),
+    };
+    level.missing = Missing::Derive(Arc::new(Ramp));
+    let slide = state(desc);
+    let mut rects = vec![(Rect::new(18, 3, 9, 11), 0), (Rect::new(5, 5, 50, 40), 0)];
+    for _ in 0..10 {
+        let r = Rect::new(
+            rng.range_i64(-4, 64),
+            rng.range_i64(-4, 48),
+            1 + rng.below(40) as u32,
+            1 + rng.below(40) as u32,
+        );
+        rects.push((r, 0));
+    }
+    assert!(parts_match(&slide, &rects, 128 << 20, "rebuilt") > 10);
+}
+
+/// A level of two codecs, one that decodes regions and one that does not (`Codec::Png` in
+/// `PartPattern`): a read decoding parts decodes a chunk of the second whole, and reads the
+/// pixels of the read decoding all chunks whole.
+#[test]
+fn a_level_of_two_codecs_decodes_the_other_codecs_chunks_whole() {
+    let (mut desc, _) = grid_slide(3, 3, 16);
+    let level = &mut desc.images[0].levels[0];
+    let Layout::Grid { grid, .. } = &level.layout else {
+        unreachable!()
+    };
+    let grid = *grid;
+    let locs: Vec<Option<Loc>> = (0..9u64)
+        .map(|i| {
+            Some(Loc {
+                blob: BlobId(0),
+                ranges: smallvec![i..i + 1],
+                codec: (i % 2) as u16,
+                size: Size { w: 16, h: 16 },
+            })
+        })
+        .collect();
+    level.layout = Layout::Grid {
+        grid,
+        index: Arc::new(Fixed { locs }),
+    };
+    level.codecs = smallvec![Codec::Raw(RawLayout::Bgr { wide: false }), Codec::Png];
+    let slide = state(desc);
+    let rects = [
+        (Rect::new(3, 4, 30, 35), 0),
+        (Rect::new(17, 1, 5, 5), 0),
+        (Rect::new(20, 20, 9, 9), 1),
+    ];
+    assert!(parts_match(&slide, &rects, 128 << 20, "two codecs") > 0);
+}
+
+/// On a level of two codecs, under `Large`, a large chunk of the codec that decodes no region
+/// is claimed, decoded whole and cached by the first small read of it: the next read paints it
+/// from the cache.
+#[test]
+fn a_large_chunk_of_no_region_decode_is_cached_the_first_time() {
+    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    let (mut desc, _) = grid_slide(2, 1, 1024);
+    let level = &mut desc.images[0].levels[0];
+    let Layout::Grid { grid, .. } = &level.layout else {
+        unreachable!()
+    };
+    let grid = *grid;
+    let locs: Vec<Option<Loc>> = (0..2u64)
+        .map(|i| {
+            Some(Loc {
+                blob: BlobId(0),
+                ranges: smallvec![i..i + 1],
+                codec: i as u16,
+                size: Size { w: 1024, h: 1024 },
+            })
+        })
+        .collect();
+    level.layout = Layout::Grid {
+        grid,
+        index: Arc::new(Fixed { locs }),
+    };
+    level.codecs = smallvec![Codec::Raw(RawLayout::Bgr { wide: false }), Codec::Png];
+    let slide = state(desc);
+    let spawn = CountSpawn::new();
+    let dec = PartPattern::new();
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+    let rect = Rect::new(1100, 10, 40, 40);
+    let reads: Vec<Vec<u8>> = (0..2)
+        .map(|_| {
+            let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+            let job = ReadJob {
+                slide: &slide,
+                image: 0,
+                level: 0,
+                rect,
+                reduce: 0,
+                cache: true,
+            };
+            block_on(read(&core, job, &mut w, Mode::Caller)).unwrap();
+            w.buf
+        })
+        .collect();
+    assert!(reads[0] == reads[1]);
+    assert_eq!(&reads[0][..3], &pixel(1, 76, 10));
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 1);
+    assert!(dec.parts.lock().unwrap().is_empty());
+    let key = ChunkKey {
+        slide: SlideId(1),
+        image: 0,
+        level: 0,
+        kind: ChunkKind::Pixels { reduce: 0 },
+        index: 1,
+    };
+    assert!(core.cache(CacheClass::Chunks).get(&key).is_some());
+    spawn.join();
+}
+
+/// A read the cache serves whole works out no part box, whatever the tuning: the same pixels,
+/// no part decoded, [`part_boxes`](super::read) not called. A read missing a chunk works them
+/// out once.
+#[test]
+fn cached_reads_work_out_no_part() {
+    let (desc, _) = grid_slide(2, 2, 1024);
+    let slide = state(desc);
+    let spawn = CountSpawn::new();
+    let dec = PartPattern::new();
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Always);
+    let run = |rect: Rect| {
+        let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect,
+            reduce: 0,
+            cache: true,
+        };
+        block_on(read(&core, job, &mut w, Mode::Caller)).unwrap();
+        w.buf
+    };
+    // the whole level, cached
+    let all = run(Rect::new(0, 0, 2048, 2048));
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 4);
+    let before = read::part_box_runs();
+    for rect in [
+        Rect::new(1000, 1000, 50, 60),
+        Rect::new(3, 4, 5, 6),
+        Rect::new(1500, 20, 100, 900),
+    ] {
+        let got = run(rect);
+        let mut want = Vec::new();
+        for y in rect.y..rect.y + i64::from(rect.h) {
+            let at = (y as usize * 2048 + rect.x as usize) * 3;
+            want.extend_from_slice(&all[at..at + rect.w as usize * 3]);
+        }
+        assert!(got == want, "{rect:?}");
+    }
+    assert_eq!(
+        read::part_box_runs(),
+        before,
+        "a cached read works out no part"
+    );
+    assert!(dec.parts.lock().unwrap().is_empty());
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 4);
+    // a chunk the cache drops: the read misses it, works the parts out once, decodes a part
+    core.cache(crate::core::source::CacheClass::Chunks).clear();
+    run(Rect::new(1000, 1000, 50, 60));
+    assert_eq!(read::part_box_runs(), before + 1);
+    assert_eq!(dec.parts.lock().unwrap().len(), 4);
+    spawn.join();
+}
+
+/// A read that would decode a part of a chunk another read is decoding whole now waits for
+/// that decode and paints from it: no part is decoded.
+#[test]
+fn a_part_waits_for_the_whole_chunk_in_flight() {
+    use crate::core::{
+        cache::Claimed,
+        chunk::{ChunkKey, ChunkKind},
+        source::CacheClass,
+    };
+    let (desc, _) = grid_slide(1, 1, 1024);
+    let slide = state(desc);
+    let spawn = CountSpawn::new();
+    let dec = PartPattern::new();
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+    let key = ChunkKey {
+        slide: SlideId(1),
+        image: 0,
+        level: 0,
+        kind: ChunkKind::Pixels { reduce: 0 },
+        index: 0,
+    };
+    let cache = core.cache(CacheClass::Chunks);
+    let Claimed::Mine(claim) = cache.claim(key) else {
+        panic!("the claim");
+    };
+    let rect = Rect::new(10, 20, 30, 40);
+    let reader = {
+        let (core, slide) = (core.clone(), Arc::clone(&slide));
+        thread::spawn(move || {
+            let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+            let job = ReadJob {
+                slide: &slide,
+                image: 0,
+                level: 0,
+                rect,
+                reduce: 0,
+                cache: true,
+            };
+            block_on(read(&core, job, &mut w, Mode::Caller)).unwrap();
+            w.buf
+        })
+    };
+    let start = std::time::Instant::now();
+    while cache.listeners(&key) == 0 && !reader.is_finished() {
+        assert!(start.elapsed().as_secs() < 30, "the read never waited");
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut data = Vec::new();
+    for y in 0..1024 {
+        for x in 0..1024 {
+            data.extend_from_slice(&pixel(0, x, y));
+        }
+    }
+    claim
+        .publish(Ok(Chunk::U8 {
+            size: Size { w: 1024, h: 1024 },
+            layout: SampleLayout::RGB8,
+            data: crate::core::buf::PoolBuf::detached(data),
+        }))
+        .unwrap();
+    let got = reader.join().unwrap();
+    assert!(dec.parts.lock().unwrap().is_empty(), "no part decoded");
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 0);
+    assert_eq!(&got[..3], &pixel(0, 10, 20));
+    spawn.join();
 }

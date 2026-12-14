@@ -178,6 +178,7 @@ fn overwritten_jpeg_tiles_decode_as_absent(#[case] head: &[u8], #[case] absent: 
         limits: &limits,
     };
     let req = DecodeReq {
+        region: None,
         reduce: 0,
         expect: Size { w: 16, h: 16 },
         at: ChunkAt {

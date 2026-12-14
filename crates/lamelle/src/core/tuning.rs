@@ -17,6 +17,27 @@ pub enum DecodeOn {
     Caller,
 }
 
+/// When a read decodes only the part of a chunk it paints, with the codecs that decode a part
+/// with the pixels of the whole decode (JPEG 2000). A part is never cached: a read
+/// painting from a chunk the cache holds paints from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RegionDecode {
+    /// Never: every chunk is decoded whole and cached.
+    Off,
+    /// A chunk of at least [`LARGE_CHUNK_PIXELS`] at the read's resolution, of which the read
+    /// paints a quarter or less, the first time a read needs it: its part is decoded. A read
+    /// that needs it again decodes it whole and caches it. The 256 x 256 tiles of JPEG 2000
+    /// slides are decoded whole, as a part of one saves nothing.
+    #[default]
+    Large,
+    /// Every chunk the cache does not hold of which the read paints a part, each time: the
+    /// tests' switch, which takes every such read through the part decodes.
+    Always,
+}
+
+/// The size from which [`RegionDecode::Large`] decodes a part of a chunk: 1 Mpx.
+pub const LARGE_CHUNK_PIXELS: u64 = 1 << 20;
+
 /// The switches. A benchmark of one of them is the reason a field is here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tuning {
@@ -28,6 +49,8 @@ pub struct Tuning {
     pub band_bytes: u64,
     /// Dropped pixel buffers go back to their pool.
     pub recycle: bool,
+    /// When a read decodes a part of a chunk instead of all of it.
+    pub region_decode: RegionDecode,
 }
 
 impl Default for Tuning {
@@ -37,6 +60,7 @@ impl Default for Tuning {
             decode_on: DecodeOn::Auto,
             band_bytes: 128 << 20,
             recycle: true,
+            region_decode: RegionDecode::Large,
         }
     }
 }
@@ -52,5 +76,6 @@ mod tests {
         assert_eq!(tuning.decode_on, DecodeOn::Auto);
         assert_eq!(tuning.band_bytes, 128 << 20);
         assert!(tuning.recycle);
+        assert_eq!(tuning.region_decode, RegionDecode::Large);
     }
 }

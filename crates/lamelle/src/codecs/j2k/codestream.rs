@@ -1,15 +1,18 @@
 //! JPEG 2000 frames and tiles (raw codestreams or JP2), decoded by lamelle-j2k (pure Rust). The checks
 //! of the main header run before it allocates.
 
+use lamelle_j2k::Region;
+
 use crate::core::{
     error::{CodecName, Limit, Result, decode_err},
+    geom::Rect,
     limits::Limits,
 };
 
 use super::{
     super::{
         check::check_frame,
-        env::{Env, Tile},
+        env::{Env, Tile, clip},
         fields::{be_u32, be_u64},
         jpeg::box_downscale,
     },
@@ -66,6 +69,147 @@ pub(crate) fn decode_reduced(
         return Ok(reduce(t, shift - r));
     }
     Ok(reduce(backend(env, data, ycbcr, 0, declared)?, shift))
+}
+
+/// [`decode_reduced`] of `region` only, in the pixels of the picture at 1/2^`shift` (`shift` 0
+/// to 3): the pixels of the region cut to the picture, each as the whole decode gives it, and
+/// the size of the whole picture, which the caller checks as it checks a whole decode. The
+/// decoder reads and decodes only the code-blocks of the region when the main header has
+/// `shift` wavelet levels and the image starts on a multiple of 2^`shift` with no subsampled
+/// component (the reduced pixels of a region then lie where the whole picture has them);
+/// otherwise, or when that decode fails or gives another size, the picture is decoded whole
+/// and cut.
+pub(crate) fn decode_region(
+    env: Env<'_>,
+    data: &[u8],
+    ycbcr: bool,
+    shift: u32,
+    declared: Option<(u32, u32)>,
+    region: Rect,
+) -> Result<(Tile, (u32, u32))> {
+    let shift = shift.min(3);
+    check(env.limits, data, declared)?;
+    if let Some(part) = native_region(env, data, ycbcr, shift, declared, region) {
+        return Ok(part);
+    }
+    let t = decode_reduced(env, data, ycbcr, shift, declared)?;
+    let full = (t.width, t.height);
+    Ok((t.crop(env, region), full))
+}
+
+/// [`decode_region`] by the decoder's own region decode, the checks of [`check`] made: `None`
+/// when the codestream does not allow it, or when the decode fails or gives another size than
+/// the region's. A codestream that failed is remembered ([`REFUSED`]): a part of it again is
+/// `None` without a try, as a codestream the decoder refuses would fail each time.
+fn native_region(
+    env: Env<'_>,
+    data: &[u8],
+    ycbcr: bool,
+    shift: u32,
+    declared: Option<(u32, u32)>,
+    region: Rect,
+) -> Option<(Tile, (u32, u32))> {
+    let (full, image) = reduced_size(data, shift)?;
+    if shift > 0 && decompositions(data).unwrap_or(0) < shift {
+        return None;
+    }
+    let (x, y, w, h) = clip(region, full.0, full.1);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    // the full-resolution pixels of the reduced ones, cut at the image's edge
+    let d = 1u64 << shift;
+    let span = |at: u32, len: u32, size: u64| {
+        let a = u64::from(at) * d;
+        let b = (u64::from(at) + u64::from(len)).saturating_mul(d).min(size);
+        Some((
+            u32::try_from(a).ok()?,
+            u32::try_from(b.checked_sub(a)?).ok()?,
+        ))
+    };
+    let ((rx, rw), (ry, rh)) = (span(x, w, image.0)?, span(y, h, image.1)?);
+    let part = Region {
+        x: rx,
+        y: ry,
+        width: rw,
+        height: rh,
+    };
+    // a codestream whose region decode failed before is decoded whole at once
+    let key = refusal_key(data, shift);
+    if REFUSED.with_borrow(|r| r.contains(&key)) {
+        return None;
+    }
+    #[cfg(test)]
+    NATIVE_TRIES.set(NATIVE_TRIES.get() + 1);
+    #[cfg(test)]
+    let failed = FAIL_NATIVE.get();
+    #[cfg(not(test))]
+    let failed = false;
+    let t = rust::decode_part(env, data, ycbcr, shift, declared, Some(part))
+        .ok()
+        .filter(|t| !failed && (t.width, t.height) == (w, h));
+    if t.is_none() {
+        REFUSED.with_borrow_mut(|r| {
+            if r.len() >= REFUSED_KEYS {
+                r.remove(0);
+            }
+            r.push(key);
+        });
+    }
+    Some((t?, full))
+}
+
+/// Codestreams [`REFUSED`] remembers on a thread; past them the oldest is forgotten.
+const REFUSED_KEYS: usize = 64;
+
+thread_local! {
+    /// The codestreams (their [`refusal_key`]) whose region decode failed on this thread: a part
+    /// of one again is decoded whole and cut without trying the region decode first. A
+    /// remembered key that another codestream shares only costs that one its region decode.
+    static REFUSED: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' switch: the decoder's region decode fails, as a bug of it would.
+    static FAIL_NATIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Region decodes tried on this thread.
+    static NATIVE_TRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// What names a codestream (and the reduction) in [`REFUSED`]: its length and its first and
+/// last bytes (the main header, the tile header, the end of the data) hashed, not the whole
+/// stream.
+fn refusal_key(data: &[u8], shift: u32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    let ends = 256.min(data.len());
+    (data.len(), shift).hash(&mut h);
+    data[..ends].hash(&mut h);
+    data[data.len() - ends..].hash(&mut h);
+    h.finish()
+}
+
+/// The size at 1/2^`shift` of the image of the SIZ marker (`ceil(x1 / 2^shift) - ceil(x0 /
+/// 2^shift)`, likewise high), and its full-resolution size: `None` unless the image starts on a
+/// multiple of 2^`shift` and no component is subsampled, or when the marker is cut.
+fn reduced_size(data: &[u8], shift: u32) -> Option<((u32, u32), (u64, u64))> {
+    let n = usize::try_from(components(data)?).ok()?;
+    let siz = codestream(data)?.get(2..2 + 40 + 3 * n)?;
+    let u = |i: usize| be_u32(siz, i).map(u64::from);
+    let (x1, y1, x0, y0) = (u(6)?, u(10)?, u(14)?, u(18)?);
+    let d = 1u64 << shift;
+    // Ssiz, XRsiz, YRsiz of each component
+    let plain = siz[40..]
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .all(|c| c[1] == 1 && c[2] == 1);
+    if !plain || x0 % d != 0 || y0 % d != 0 || x1 < x0 || y1 < y0 {
+        return None;
+    }
+    let reduced = |a: u64, b: u64| u32::try_from(b.div_ceil(d) - a / d).ok();
+    Some(((reduced(x0, x1)?, reduced(y0, y1)?), (x1 - x0, y1 - y0)))
 }
 
 /// `t` box-averaged by 2^`shift`.
@@ -941,5 +1085,272 @@ mod tests {
     fn tiles_outside_the_image_are_refused() {
         let cs = &include_bytes!("../../../fuzz/regressions/j2k/pure-tile-before-image")[1..];
         assert!(decode(cs, false, None).is_err());
+    }
+
+    /// The codestreams of the test kit's golden corpus (64 x 64 tiles: Aperio 33003, YCbCr
+    /// 9/7, and 33005, RGB 5/3) and the fuzz seeds (32 x 24 RGB and YCbCr, tiled, JP2), each
+    /// with whether its samples are YCbCr.
+    fn region_codestreams() -> Vec<(String, Vec<u8>, bool)> {
+        fn records(b: &[u8]) -> Vec<Vec<u8>> {
+            let mut out = Vec::new();
+            let mut at = 0;
+            while at + 4 <= b.len() {
+                let n = u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+                out.push(b[at + 4..at + 4 + n].to_vec());
+                at += 4 + n;
+            }
+            out
+        }
+        let mut out = Vec::new();
+        for (name, b, ycbcr) in [
+            (
+                "j2k-ycc",
+                &include_bytes!("../../../../lamelle-testkit/data/codec/j2k-ycc.bin")[..],
+                true,
+            ),
+            (
+                "j2k-rgb",
+                &include_bytes!("../../../../lamelle-testkit/data/codec/j2k-rgb.bin")[..],
+                false,
+            ),
+        ] {
+            for (i, r) in records(b).into_iter().enumerate() {
+                out.push((format!("{name} {i}"), r, ycbcr));
+            }
+        }
+        for (name, b) in [
+            (
+                "codestream-rgb",
+                &include_bytes!("../../../fuzz/seeds/j2k/codestream-rgb")[..],
+            ),
+            (
+                "codestream-ycc",
+                &include_bytes!("../../../fuzz/seeds/j2k/codestream-ycc")[..],
+            ),
+            (
+                "tiled",
+                &include_bytes!("../../../fuzz/seeds/j2k/tiled")[..],
+            ),
+            ("jp2", &include_bytes!("../../../fuzz/seeds/j2k/jp2")[..]),
+        ] {
+            // the first byte is the fuzz target's mode
+            out.push((name.to_string(), b[1..].to_vec(), b[0] & 1 == 1));
+        }
+        out
+    }
+
+    /// Regions of a `w` x `h` picture: the whole, odd corners, single rows and columns, the
+    /// last pixel, regions over the right and bottom edges, one past the picture, one from
+    /// left of and above it.
+    fn regions_of(w: u32, h: u32) -> Vec<Rect> {
+        let (wi, hi) = (i64::from(w), i64::from(h));
+        let mut v = vec![
+            Rect::new(0, 0, w, h),
+            Rect::new(1, 1, 3, 5),
+            Rect::new(3, 5, 7, 9),
+            Rect::new(wi / 2 + 1, hi / 3, w / 3 + 1, h / 2 + 1),
+            Rect::new(wi - 1, hi - 1, 1, 1),
+            Rect::new(wi - 5, 3, 10, 4),
+            Rect::new(5, hi - 3, 6, 9),
+            Rect::new(wi / 2, hi / 2, w, h),
+            Rect::new(3, 0, 1, h),
+            Rect::new(0, 7, w, 1),
+            Rect::new(-3, -2, 9, 7),
+            Rect::new(wi, 0, 4, 4),
+        ];
+        let mut rng = crate::core::test_rng::Rng::new(u64::from(w) << 32 | u64::from(h));
+        for _ in 0..8 {
+            let (x, y) = (rng.below(u64::from(w)), rng.below(u64::from(h)));
+            let rw = 1 + rng.below(u64::from(w) - x) as u32;
+            let rh = 1 + rng.below(u64::from(h) - y) as u32;
+            v.push(Rect::new(x as i64, y as i64, rw, rh));
+        }
+        v
+    }
+
+    /// The whole picture cut to `r`, as [`clip`] cuts it.
+    fn cut(t: &TestTile, r: Rect) -> (u32, u32, Vec<u8>) {
+        let (x, y, w, h) = clip(r, t.width, t.height);
+        let mut px = Vec::new();
+        for row in y..y + h {
+            let at = (row * t.width + x) as usize * 3;
+            px.extend_from_slice(&t.data[at..at + w as usize * 3]);
+        }
+        (w, h, px)
+    }
+
+    /// A region of the picture, at every reduction, is the whole decode at that reduction cut
+    /// to it, pixel for pixel: corners at odd places, edges, regions over the edge and past
+    /// it; and the whole picture's size comes with it. The native region decode runs for the
+    /// 64 x 64 codestreams at every reduction (5 wavelet levels, the image at the origin), the
+    /// cut of the whole decode where the codestream has fewer levels than the reduction.
+    #[test]
+    #[cfg_attr(miri, ignore = "too slow under Miri (many decodes)")]
+    fn regions_are_the_whole_decode_cut() {
+        let t = TestEnv::new();
+        let mut native = 0;
+        for (name, cs, ycbcr) in region_codestreams() {
+            for shift in 0..=3u32 {
+                let whole = decode_reduced(&cs, ycbcr, shift, None).unwrap();
+                let levels = decompositions(&cs).unwrap_or(0);
+                let eligible =
+                    reduced_size(&cs, shift).is_some() && (shift == 0 || levels >= shift);
+                native += usize::from(eligible);
+                for r in regions_of(whole.width, whole.height) {
+                    // the decoder's own region decode, wherever it is allowed and the region
+                    // holds a pixel
+                    let (_, _, w, h) = clip(r, whole.width, whole.height);
+                    let own = native_region(t.env(), &cs, ycbcr, shift, None, r);
+                    assert_eq!(
+                        own.is_some(),
+                        eligible && w > 0 && h > 0,
+                        "{name} 1/2^{shift} {r:?}"
+                    );
+                    let (part, full) = decode_region(t.env(), &cs, ycbcr, shift, None, r).unwrap();
+                    assert_eq!(
+                        full,
+                        (whole.width, whole.height),
+                        "{name} 1/2^{shift} {r:?}"
+                    );
+                    let (w, h, px) = cut(&whole, r);
+                    assert_eq!(
+                        (part.width, part.height),
+                        (w, h),
+                        "{name} 1/2^{shift} {r:?}"
+                    );
+                    assert!(
+                        part.data[..] == px[..],
+                        "{name} 1/2^{shift} {r:?}: pixels differ"
+                    );
+                }
+            }
+        }
+        // every 64 x 64 codestream at every reduction, and the seeds at some
+        assert!(native >= 2 * 6 * 4, "{native}");
+    }
+
+    /// A region is in the pixels of the picture at the reduction: the full-resolution pixels
+    /// of the reduced ones, cut at the image's edge, and the reduced size of an image that
+    /// starts past the origin; no region decode for an image starting off a multiple of the
+    /// reduction or of subsampled components.
+    #[rstest::rstest]
+    #[case::origin([64, 48], [0, 0], 1, Some(((32, 24), (64, 48))))]
+    #[case::odd_size([33, 23], [0, 0], 2, Some(((9, 6), (33, 23))))]
+    #[case::offset_on_the_grid([72, 52], [8, 4], 2, Some(((16, 12), (64, 48))))]
+    #[case::offset_off_the_grid([72, 52], [6, 4], 2, None)]
+    #[case::full_resolution([72, 52], [7, 3], 0, Some(((65, 49), (65, 49))))]
+    fn reduced_sizes(
+        #[case] x: [u32; 2],
+        #[case] o: [u32; 2],
+        #[case] shift: u32,
+        #[case] want: Option<((u32, u32), (u64, u64))>,
+    ) {
+        let cs = siz_full(x, o, [x[0], x[1]], [0, 0], 3);
+        assert_eq!(reduced_size(&cs, shift), want);
+    }
+
+    #[test]
+    fn subsampled_components_take_no_region_decode() {
+        let mut cs = siz_full([64, 64], [0, 0], [64, 64], [0, 0], 3);
+        assert!(reduced_size(&cs, 1).is_some());
+        // XRsiz of the second component
+        cs[2 + 40 + 3 + 1] = 2;
+        assert_eq!(reduced_size(&cs, 1), None);
+    }
+
+    /// The golden 64 x 64 codestreams moved to image and tile origin (64, 64): XOsiz, YOsiz,
+    /// XTOsiz and YTOsiz are no longer 0, every partition and wavelet parity is the same, so
+    /// are the pixels. A region of them, at every reduction, is decoded by the decoder's own
+    /// region decode and is the whole decode cut to it.
+    #[test]
+    #[cfg_attr(miri, ignore = "too slow under Miri (many decodes)")]
+    fn regions_of_an_image_off_the_origin_are_the_whole_decode_cut() {
+        let t = TestEnv::new();
+        let mut native = 0;
+        for (name, cs0, ycbcr) in region_codestreams() {
+            if !name.starts_with("j2k-") {
+                continue;
+            }
+            let mut cs = cs0.clone();
+            assert_eq!(&cs[0..4], &[0xff, 0x4f, 0xff, 0x51]);
+            // SIZ: Xsiz, Ysiz at 8, XOsiz, YOsiz at 16, XTsiz, YTsiz at 24, XTOsiz, YTOsiz at 32
+            let rd = |c: &[u8], i: usize| u32::from_be_bytes(c[i..i + 4].try_into().unwrap());
+            let wr =
+                |c: &mut Vec<u8>, i: usize, v: u32| c[i..i + 4].copy_from_slice(&v.to_be_bytes());
+            let (xs, ys) = (rd(&cs, 8), rd(&cs, 12));
+            assert_eq!(
+                (rd(&cs, 16), rd(&cs, 20), rd(&cs, 32), rd(&cs, 36)),
+                (0, 0, 0, 0)
+            );
+            assert!(rd(&cs, 24) >= xs && rd(&cs, 28) >= ys, "{name}: one tile");
+            wr(&mut cs, 8, xs + 64);
+            wr(&mut cs, 12, ys + 64);
+            for i in [16, 20, 32, 36] {
+                wr(&mut cs, i, 64);
+            }
+            for shift in 0..=3u32 {
+                let base = decode_reduced(&cs0, ycbcr, shift, None).unwrap();
+                let whole = decode_reduced(&cs, ycbcr, shift, None).unwrap();
+                assert_eq!(
+                    (whole.width, whole.height),
+                    (base.width, base.height),
+                    "{name}"
+                );
+                assert!(
+                    whole.data == base.data,
+                    "{name} 1/2^{shift}: the origin changed pixels"
+                );
+                for r in regions_of(whole.width, whole.height) {
+                    let (_, _, w, h) = clip(r, whole.width, whole.height);
+                    let own = native_region(t.env(), &cs, ycbcr, shift, None, r);
+                    assert_eq!(own.is_some(), w > 0 && h > 0, "{name} 1/2^{shift} {r:?}");
+                    native += usize::from(own.is_some());
+                    let (part, full) = decode_region(t.env(), &cs, ycbcr, shift, None, r).unwrap();
+                    assert_eq!(full, (whole.width, whole.height));
+                    let (w, h, px) = cut(&whole, r);
+                    assert_eq!(
+                        (part.width, part.height),
+                        (w, h),
+                        "{name} 1/2^{shift} {r:?}"
+                    );
+                    assert!(
+                        part.data[..] == px[..],
+                        "{name} 1/2^{shift} {r:?}: pixels differ"
+                    );
+                }
+            }
+        }
+        assert!(native > 100, "{native}");
+    }
+
+    /// A codestream whose region decode failed is decoded whole and cut, the same pixels, and
+    /// the region decode is not tried for it again; another codestream still tries it.
+    #[test]
+    #[cfg_attr(miri, ignore = "too slow under Miri (many decodes)")]
+    fn a_failed_region_decode_is_not_tried_again() {
+        let t = TestEnv::new();
+        let streams = region_codestreams();
+        let (_, cs, ycbcr) = &streams[0];
+        let (_, other, other_ycbcr) = &streams[1];
+        let whole = decode_reduced(cs, *ycbcr, 1, None).unwrap();
+        let r = Rect::new(3, 5, 7, 9);
+        let (w, h, px) = cut(&whole, r);
+        let tries = || NATIVE_TRIES.get();
+        let before = tries();
+        FAIL_NATIVE.set(true);
+        let (part, _) = decode_region(t.env(), cs, *ycbcr, 1, None, r).unwrap();
+        FAIL_NATIVE.set(false);
+        assert_eq!(tries(), before + 1);
+        assert_eq!((part.width, part.height), (w, h));
+        assert!(part.data[..] == px[..], "pixels differ");
+        // the same codestream: not tried, decoded whole and cut
+        assert!(native_region(t.env(), cs, *ycbcr, 1, None, r).is_none());
+        let (part, _) = decode_region(t.env(), cs, *ycbcr, 1, None, r).unwrap();
+        assert_eq!(tries(), before + 1);
+        assert!(part.data[..] == px[..], "pixels differ");
+        // at another reduction, or another codestream: tried
+        assert!(native_region(t.env(), cs, *ycbcr, 0, None, r).is_some());
+        assert!(native_region(t.env(), other, *other_ycbcr, 1, None, r).is_some());
+        assert_eq!(tries(), before + 3);
     }
 }

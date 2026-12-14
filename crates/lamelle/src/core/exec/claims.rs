@@ -806,6 +806,7 @@ pub(super) fn decode_job(index: u64) -> DecodeJob {
         codec: Codec::Raw(RawLayout::Bgr { wide: false }),
         parts: vec![Bytes::from_static(&[7])],
         req: DecodeReq {
+            region: None,
             reduce: 0,
             expect: Size { w: 4, h: 4 },
             at: ChunkAt {

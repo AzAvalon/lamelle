@@ -271,6 +271,12 @@ pub trait Decoders: Send + Sync {
     /// Pixel count from which one chunk is worth a pool hand-off: 256K, 64K for JPEG 2000.
     fn heavy_pixels(&self, codec: &Codec) -> u64;
     fn name(&self, codec: &Codec) -> CodecName;
+    /// True when the codec decodes a part of a chunk ([`DecodeReq::region`]) with the pixels of
+    /// the whole decode (JPEG 2000). No other codec is given a region.
+    fn decodes_regions(&self, codec: &Codec) -> bool {
+        let _ = codec;
+        false
+    }
 }
 
 /// A decoder owned by a format, for [`Codec::Custom`].
@@ -284,6 +290,10 @@ pub trait ChunkDecoder: Send + Sync {
     }
     /// The codec of its chunks, for errors and statistics ([`Decoders::name`]).
     fn name(&self) -> CodecName;
+    /// [`Decoders::decodes_regions`] for its chunks.
+    fn decodes_regions(&self) -> bool {
+        false
+    }
 }
 
 /// One decode: at 1/2^`reduce` of the resolution, of a chunk expected to be `expect` pixels at
@@ -293,6 +303,11 @@ pub struct DecodeReq {
     pub reduce: u8,
     pub expect: Size,
     pub at: ChunkAt,
+    /// Only this part of the decoded chunk, in its pixels at 1/2^`reduce`, for a codec that
+    /// [`Decoders::decodes_regions`]: the chunk returned holds the region cut to the decoded
+    /// picture, the region's corner its pixel (0, 0), each pixel as the whole decode gives it.
+    /// `None`: the whole chunk. A part is never cached under the chunk's key.
+    pub region: Option<Rect>,
 }
 
 /// What a decode borrows from the core: the buffers it fills and the limits it checks.

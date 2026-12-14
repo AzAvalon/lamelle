@@ -2,11 +2,12 @@
 //!
 //! Two values share nothing. The facade's engine adds drivers and files on top of this.
 
-use std::thread::available_parallelism;
+use std::{collections::HashSet, thread::available_parallelism};
 
 use super::{
     buf::BufPool,
     cache::{CacheStats, ChunkCache},
+    chunk::ChunkKey,
     error::Result,
     exec::{DecodePool, PoolStats},
     io::BoxFut,
@@ -34,7 +35,21 @@ struct Inner {
     spawner: std::sync::Arc<dyn Spawn>,
     tuning: Tuning,
     variants: std::sync::Mutex<Variants>,
+    /// Chunks a read decoded a part of ([`Core::first_part`]).
+    parts: std::sync::Mutex<Parts>,
 }
+
+/// The chunks [`Core::first_part`] remembers, in two generations: when `now` holds half of
+/// [`PART_KEYS`], `old` is dropped and `now` becomes `old`. A chunk is forgotten after at
+/// least half of [`PART_KEYS`] others, and never all at once.
+#[derive(Default)]
+struct Parts {
+    now: HashSet<ChunkKey>,
+    old: HashSet<ChunkKey>,
+}
+
+/// Chunks [`Core::first_part`] remembers at most ([`Parts`]).
+pub(crate) const PART_KEYS: usize = 4096;
 
 /// Numbers of the option sets that change derived pixels ([`Core::variant_of`]).
 struct Variants {
@@ -115,6 +130,7 @@ impl Core {
                     known: Vec::new(),
                     next: 1,
                 }),
+                parts: std::sync::Mutex::new(Parts::default()),
             }),
         })
     }
@@ -178,6 +194,25 @@ impl Core {
         self.inner.chunks.clear();
         self.inner.derived.clear();
         self.inner.meta.clear();
+        *super::sync::lock(&self.inner.parts) = Parts::default();
+    }
+
+    /// True the first time a read asks to decode a part of chunk `key` (and the core
+    /// remembers the chunk), false once a read did: [`RegionDecode::Large`] decodes a part
+    /// of a chunk once, and the chunk whole, cached, when a read needs it again. It remembers
+    /// up to [`PART_KEYS`] chunks: a chunk is forgotten after at least half as many others,
+    /// and is then decoded in part once more.
+    ///
+    /// [`RegionDecode::Large`]: super::tuning::RegionDecode::Large
+    pub(crate) fn first_part(&self, key: ChunkKey) -> bool {
+        let mut parts = super::sync::lock(&self.inner.parts);
+        if parts.now.contains(&key) || parts.old.contains(&key) {
+            return false;
+        }
+        if parts.now.len() >= PART_KEYS / 2 {
+            parts.old = std::mem::take(&mut parts.now);
+        }
+        parts.now.insert(key)
     }
 
     /// The metadata cache of [`Tables`](super::plan::Tables).

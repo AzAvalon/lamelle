@@ -3,4 +3,4 @@
 mod codestream;
 mod rust;
 
-pub(crate) use codestream::{codestream_mct, decode, decode_reduced, size};
+pub(crate) use codestream::{codestream_mct, decode, decode_reduced, decode_region, size};

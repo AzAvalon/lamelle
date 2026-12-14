@@ -62,7 +62,7 @@ pub use crate::{
 /// size, buffer recycling. Unstable and exempt from semver: not for applications.
 #[doc(hidden)]
 pub mod tuning {
-    pub use crate::core::tuning::{DecodeOn, Tuning};
+    pub use crate::core::tuning::{DecodeOn, RegionDecode, Tuning};
 }
 /// The bytes every blob hands out: the one dependency type of the public API.
 pub use bytes::Bytes;

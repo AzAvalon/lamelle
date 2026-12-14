@@ -46,6 +46,7 @@ use crate::core::{
         LevelSource, Loc, Missing, Synthesize,
     },
     sync::lock,
+    tuning::{LARGE_CHUNK_PIXELS, RegionDecode},
 };
 
 /// The limits of `slide`'s reads: its own when its open tightened them, else the core's.
@@ -1042,6 +1043,7 @@ async fn whole_chunk(
         limits: limits(core, slide),
     };
     let req = DecodeReq {
+        region: None,
         reduce: 0,
         expect: loc.size,
         at: ChunkAt {
@@ -1235,7 +1237,7 @@ pub(crate) fn read_owned_cached(
     // the cap bounds the output, not the work: a 16-bit chunk is converted whole before it
     // paints (`band_paints`), however little of it the window covers
     if chunks
-        .0
+        .chunks
         .iter()
         .flatten()
         .any(|c| matches!(**c, Chunk::U16 { .. }))
@@ -1636,21 +1638,43 @@ async fn produce_in(
     let mut out = Got::with_steps(last);
     // a reduced read the level refuses for a chunk of the window (`apply_resolved`)
     let mut refused = false;
+    // the boxes of the parts the read may decode ([`part_boxes`]), worked out at the first
+    // stored step the cache does not hold: a read the cache serves pays nothing for them
+    let regions = core.tuning().region_decode != RegionDecode::Off;
+    let mut parts: Option<PartBoxes> = None;
     for &step_i in steps {
         let Some(step) = planned.steps.get(saturating_usize(u64::from(step_i))) else {
             continue;
         };
         match step.what {
-            StepKind::Stored { chunk } => claim_stored(
-                core,
-                job,
-                step.key,
-                step_i,
-                chunk,
-                items,
-                &mut waiting,
-                &mut out,
-            ),
+            StepKind::Stored { .. }
+                if regions && job.cache && cache_hit(core, step.key, step_i, &mut out) => {}
+            StepKind::Stored { chunk } => match parts
+                .get_or_insert_with(|| part_boxes(core, job, planned, steps, grid))
+                .get(step_i)
+            {
+                Some(part) => claim_part(
+                    core,
+                    job,
+                    step.key,
+                    step_i,
+                    chunk,
+                    part,
+                    items,
+                    &mut waiting,
+                    &mut out,
+                ),
+                None => claim_stored(
+                    core,
+                    job,
+                    step.key,
+                    step_i,
+                    chunk,
+                    items,
+                    &mut waiting,
+                    &mut out,
+                ),
+            },
             StepKind::Derived { piece } => {
                 let synth = synth_of(job, planned, step_i)?;
                 claim_derived(
@@ -1839,6 +1863,9 @@ struct Item {
     ready: Option<Arc<Chunk>>,
     stored: Option<St>,
     derived: Option<Dv>,
+    /// Only this part of the stored chunk is decoded, in its pixels at the read's resolution
+    /// ([`part_boxes`]): no claim, nothing cached.
+    part: Option<Rect>,
 }
 
 struct St {
@@ -1926,6 +1953,206 @@ fn claim_stored(
     }
 }
 
+/// Step `step`'s chunk from the cache into `out`: false when the cache does not hold it.
+fn cache_hit(core: &Core, key: ChunkKey, step: u32, out: &mut Got) -> bool {
+    match core.cache(CacheClass::Chunks).get(&key) {
+        Some(c) => {
+            out.insert(step, c);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Step `step`'s chunk `index`, which the cache did not hold ([`cache_hit`]), of which the read
+/// paints `part` ([`part_boxes`]): the first time a read needs it under [`RegionDecode::Large`]
+/// or every time under [`RegionDecode::Always`], only the part is decoded, without a claim: it
+/// is not cached, and a read waiting for the whole chunk does not wait for it. Otherwise, or
+/// when another read is decoding the whole chunk now (the read waits for it), the whole chunk is
+/// claimed, as [`claim_stored`] claims it.
+#[allow(clippy::too_many_arguments)]
+fn claim_part(
+    core: &Core,
+    job: &ReadJob<'_>,
+    key: ChunkKey,
+    step: u32,
+    index: u64,
+    part: Rect,
+    items: &mut Vec<Item>,
+    waiting: &mut Vec<Pending>,
+    out: &mut Got,
+) {
+    if (job.cache && core.cache(CacheClass::Chunks).in_flight(&key))
+        || (core.tuning().region_decode == RegionDecode::Large && !core.first_part(key))
+    {
+        claim_stored(core, job, key, step, index, items, waiting, out);
+        return;
+    }
+    let mut item = fresh_stored(step, index, None);
+    item.part = Some(part);
+    items.push(item);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`part_boxes`] on this thread.
+    static PART_BOX_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The calls of [`part_boxes`] on this thread: a read in [`Mode::Caller`] works them out on it.
+#[cfg(test)]
+pub(super) fn part_box_runs() -> u64 {
+    PART_BOX_RUNS.get()
+}
+
+/// The steps of a read whose chunk it may decode in part: by step, the box of the step's
+/// paints in its chunk's pixels at the read's resolution.
+struct PartBoxes(Vec<Option<Rect>>);
+
+impl PartBoxes {
+    fn get(&self, step: u32) -> Option<Rect> {
+        *self.0.get(saturating_usize(u64::from(step)))?
+    }
+}
+
+/// The stored steps of `steps` whose chunk the read decodes in part ([`RegionDecode`]): on a
+/// level with a codec that decodes regions with the pixels of the whole decode, a chunk of which
+/// the read paints a part, a quarter or less of a chunk of at least [`LARGE_CHUNK_PIXELS`] under
+/// [`RegionDecode::Large`]. A chunk's size is its grid cell, or on a placed level the part of it
+/// its items show (at full resolution only). A chunk with a paint from before its corner is
+/// decoded whole.
+fn part_boxes(
+    core: &Core,
+    job: &ReadJob<'_>,
+    planned: &Plan,
+    steps: &[u32],
+    grid: Option<Grid>,
+) -> PartBoxes {
+    #[cfg(test)]
+    PART_BOX_RUNS.set(PART_BOX_RUNS.get() + 1);
+    let none = PartBoxes(Vec::new());
+    let mode = core.tuning().region_decode;
+    if mode == RegionDecode::Off || planned.paints.is_empty() {
+        return none;
+    }
+    let Some(src) = level_src(job, job.level) else {
+        return none;
+    };
+    // a chunk of a codec that decodes no region is decoded whole when its location names it
+    // (`decode`)
+    if !src
+        .codecs
+        .iter()
+        .any(|codec| core.decoders().decodes_regions(codec))
+    {
+        return none;
+    }
+    // a level whose chunks are all smaller than a large one (JPEG 2000 slides' tiles): no step
+    // looked at
+    let largest = match &src.layout {
+        Layout::Grid { .. } => grid.map(|g| g.tile),
+        _ => Some(src.tile_hint),
+    };
+    if mode == RegionDecode::Large && largest.is_some_and(|t| t.pixels() < LARGE_CHUNK_PIXELS) {
+        return none;
+    }
+    // the size of each chunk the read paints from a placed level, as its items show it
+    let shown: Option<HashMap<u64, Size>> = match &src.layout {
+        Layout::Grid { .. } if grid.is_some() => None,
+        Layout::Placed { items, spatial, .. } if job.reduce == 0 => {
+            let Ok(hits) = spatial.query(job.rect, u64::MAX) else {
+                return none;
+            };
+            let mut shown: HashMap<u64, Size> = HashMap::new();
+            for item in hits.filter_map(|i| items.get(i)) {
+                let (Ok(x), Ok(y)) = (u32::try_from(item.src.x), u32::try_from(item.src.y)) else {
+                    continue;
+                };
+                let size = shown.entry(item.chunk).or_default();
+                size.w = size.w.max(x.saturating_add(item.dst.w));
+                size.h = size.h.max(y.saturating_add(item.dst.h));
+            }
+            Some(shown)
+        }
+        _ => return none,
+    };
+    // the box of the chunk pixels each step's paints put in the window: left, top, right,
+    // bottom (a placed item's paint is its whole place, which the window cuts)
+    let mut boxes: Vec<Option<[i64; 4]>> = vec![None; planned.steps.len()];
+    // steps with a paint from before the chunk's corner (a placed item's negative source): the
+    // whole decode paints nothing of it (`clip_to_chunk`), a part would paint chunk pixels, so
+    // the chunk is decoded whole
+    let mut negative = vec![false; planned.steps.len()];
+    for p in &planned.paints {
+        let i = saturating_usize(u64::from(p.step));
+        if p.src.x < 0 || p.src.y < 0 {
+            if let Some(w) = negative.get_mut(i) {
+                *w = true;
+            }
+            continue;
+        }
+        let Some(b) = boxes.get_mut(i) else {
+            continue;
+        };
+        let Some(seen) = p.dst.intersect(&job.rect) else {
+            continue;
+        };
+        let (x, y) = (
+            p.src.x.saturating_add(seen.x.saturating_sub(p.dst.x)),
+            p.src.y.saturating_add(seen.y.saturating_sub(p.dst.y)),
+        );
+        let (r, d) = (
+            x.saturating_add(i64::from(seen.w)),
+            y.saturating_add(i64::from(seen.h)),
+        );
+        *b = Some(match *b {
+            None => [x, y, r, d],
+            Some([x0, y0, x1, y1]) => [x0.min(x), y0.min(y), x1.max(r), y1.max(d)],
+        });
+    }
+    let mut out = vec![None; planned.steps.len()];
+    let mut any = false;
+    for &step in steps {
+        let i = saturating_usize(u64::from(step));
+        let (Some(s), Some(Some([x0, y0, x1, y1])), Some(false)) =
+            (planned.steps.get(i), boxes.get(i), negative.get(i).copied())
+        else {
+            continue;
+        };
+        let StepKind::Stored { chunk } = s.what else {
+            continue;
+        };
+        let size = match (&shown, grid) {
+            (Some(shown), _) => shown.get(&chunk).copied(),
+            (None, Some(g)) => cell_rect(&g, chunk).map(|c| c.size()),
+            (None, None) => None,
+        };
+        let (Some(size), Ok(w), Ok(h)) = (size, u32::try_from(x1 - x0), u32::try_from(y1 - y0))
+        else {
+            continue;
+        };
+        let part = Rect::new(*x0, *y0, w, h);
+        let whole = Rect::new(0, 0, size.w, size.h);
+        // a box past the chunk, or holding all of it, is decoded whole
+        if *x0 < 0 || *y0 < 0 || part.size().pixels() == 0 || part == whole {
+            continue;
+        }
+        let decoded = match mode {
+            RegionDecode::Off => false,
+            RegionDecode::Large => {
+                size.pixels() >= LARGE_CHUNK_PIXELS
+                    && part.size().pixels().saturating_mul(4) <= size.pixels()
+            }
+            RegionDecode::Always => part.size().pixels() < size.pixels(),
+        };
+        if decoded {
+            out[i] = Some(part);
+            any = true;
+        }
+    }
+    if any { PartBoxes(out) } else { none }
+}
+
 fn fresh_stored(step: u32, index: u64, hold: Option<Claim>) -> Item {
     Item {
         step,
@@ -1941,6 +2168,7 @@ fn fresh_stored(step: u32, index: u64, hold: Option<Claim>) -> Item {
             parts: None,
         }),
         derived: None,
+        part: None,
     }
 }
 
@@ -1999,6 +2227,7 @@ fn fresh_derived(step: u32, piece: Rect, synth: Arc<dyn Synthesize>, hold: Optio
             inputs: None,
             shrink: 0,
         }),
+        part: None,
     }
 }
 
@@ -2495,7 +2724,7 @@ async fn locate(
             limits(core, job.slide),
         ) {
             Ok(resolved) => {
-                *refused |= apply_resolved(job, items, &mine, resolved, grid)?;
+                *refused |= apply_resolved(core, job, planned, items, &mine, resolved, grid)?;
                 return Ok(true);
             }
             Err(PlanError::Need(n)) => {
@@ -2512,7 +2741,9 @@ async fn locate(
 }
 
 fn apply_resolved(
+    core: &Core,
     job: &ReadJob<'_>,
+    planned: &Plan,
     items: &mut [Item],
     mine: &[(usize, u32)],
     resolved: Vec<Resolved>,
@@ -2522,7 +2753,41 @@ fn apply_resolved(
     for ((i, _), one) in mine.iter().zip(resolved) {
         match one {
             Resolved::Stored { loc, heavy } => {
-                let stored = items[*i].stored.as_mut().ok_or_else(|| {
+                let item = &mut items[*i];
+                // a chunk of a codec that decodes no region (a level of several codecs) is
+                // decoded whole, and claimed as `claim_stored` claims it, so the next read
+                // paints it from the cache
+                if item.part.is_some()
+                    && !level_codec(job, job.level, loc.codec)
+                        .is_some_and(|codec| core.decoders().decodes_regions(codec))
+                {
+                    item.part = None;
+                    let key = planned
+                        .steps
+                        .get(saturating_usize(u64::from(item.step)))
+                        .map(|s| s.key);
+                    if let Some(key) = key.filter(|_| job.cache && item.hold.is_none()) {
+                        match core.cache(CacheClass::Chunks).claim(key) {
+                            Claimed::Hit(c) => {
+                                core.cache(CacheClass::Chunks).count_hits(1);
+                                item.stored = None;
+                                item.ready = Some(c);
+                                continue;
+                            }
+                            Claimed::Mine(claim) => item.hold = Some(claim),
+                            // another read is decoding it: this one decodes it too, uncached
+                            Claimed::Theirs(_) => {}
+                        }
+                    }
+                }
+                // a part is worth a hand-off as a chunk of its size is
+                let heavy = match item.part {
+                    Some(part) => level_codec(job, job.level, loc.codec).is_some_and(|codec| {
+                        part.size().pixels() >= core.decoders().heavy_pixels(codec)
+                    }),
+                    None => heavy,
+                };
+                let stored = item.stored.as_mut().ok_or_else(|| {
                     corrupt(CorruptKind::Inconsistent, "a stored step lost its state")
                 })?;
                 stored.loc = Some(loc);
@@ -2535,6 +2800,7 @@ fn apply_resolved(
             // fails with the refusal.
             Resolved::Missing if job.reduce > 0 && missing_refuses_reduce(job) => {
                 let item = &mut items[*i];
+                item.part = None;
                 let refusal = InvalidRequest::Reduce { shift: job.reduce }.into();
                 let _ = publish_held(&mut item.hold, Err(refusal));
                 item.stored = None;
@@ -2542,6 +2808,8 @@ fn apply_resolved(
                 refused = true;
             }
             Resolved::Missing => {
+                // nothing stored: the cell is rebuilt or left to the background, whole
+                items[*i].part = None;
                 if let Some(synth) = derive_missing(job) {
                     let index = items[*i].stored.as_ref().map(|s| s.index).unwrap_or(0);
                     let piece = grid.and_then(|g| cell_rect(&g, index)).unwrap_or_default();
@@ -2769,7 +3037,9 @@ async fn decode(
             .map(|s| kind_reduce(s.key.kind))
             .unwrap_or(job.reduce);
         item.decode_started = true;
-        jobs.push(stored_job(job, job.level, index, &loc, parts, reduce)?);
+        jobs.push(stored_job(
+            job, job.level, index, &loc, parts, reduce, item.part,
+        )?);
         work.push(Work {
             item: i,
             input: None,
@@ -2800,7 +3070,7 @@ async fn decode(
             let level = inp.key.level;
             let reduce = kind_reduce(inp.key.kind);
             inp.decode_started = true;
-            jobs.push(stored_job(job, level, index, &loc, parts, reduce)?);
+            jobs.push(stored_job(job, level, index, &loc, parts, reduce, None)?);
             work.push(Work {
                 item: i,
                 input: Some(j),
@@ -2842,6 +3112,8 @@ async fn decode(
             let index = item.stored.as_ref().map(|s| s.index).unwrap_or(0);
             item.stored = None;
             item.decode_started = false;
+            // the whole cell is rebuilt
+            item.part = None;
             // the whole cell at full size, shrunk afterwards when the read is reduced (the
             // tile rendered, then its box mean taken)
             item.derived = Some(Dv {
@@ -2882,6 +3154,7 @@ fn stored_job(
     loc: &Loc,
     parts: Vec<Bytes>,
     reduce: u8,
+    region: Option<Rect>,
 ) -> Result<DecodeJob> {
     let codec = level_codec(job, level, loc.codec).cloned().ok_or_else(|| {
         corrupt(
@@ -2893,6 +3166,7 @@ fn stored_job(
         codec,
         parts,
         req: DecodeReq {
+            region,
             reduce,
             expect: loc.size,
             at: ChunkAt {
@@ -3167,7 +3441,7 @@ async fn run_many(
             .into_iter()
             .map(|job| {
                 pool.try_run_now(job)
-                    .map_err(|job| pool.submit_for(job, active))
+                    .map_err(|job| pool.submit_for(*job, active))
             })
             .collect();
         let mut out = Vec::with_capacity(started.len());
@@ -3218,36 +3492,90 @@ async fn run_many(
         .collect()
 }
 
-/// The chunks of a read's steps, by step index: a plan's steps are numbered from 0, so a slot
-/// per step, no hashing per paint.
+/// The chunks of a read's steps, by step. A step whose chunk is a part of its chunk (a region
+/// decode, [`part_boxes`]) has the corner of that part in `parts`, by step: its paints are moved
+/// by it.
 #[derive(Default)]
-struct Got(Vec<Option<Arc<Chunk>>>);
+struct Got {
+    chunks: Vec<Option<Arc<Chunk>>>,
+    parts: Vec<Option<Point>>,
+}
 
 impl Got {
     fn with_steps(n: usize) -> Got {
-        Got(Vec::with_capacity(n))
+        Got {
+            chunks: Vec::with_capacity(n),
+            parts: Vec::new(),
+        }
     }
 
     fn insert(&mut self, step: u32, chunk: Arc<Chunk>) {
         let i = saturating_usize(u64::from(step));
-        if i >= self.0.len() {
-            self.0.resize(i.saturating_add(1), None);
+        if i >= self.chunks.len() {
+            self.chunks.resize(i.saturating_add(1), None);
         }
-        self.0[i] = Some(chunk);
+        self.chunks[i] = Some(chunk);
+        // the whole chunk: its paints are not moved
+        if let Some(corner) = self.parts.get_mut(i) {
+            *corner = None;
+        }
+    }
+
+    /// `chunk`, the part of step `step`'s chunk whose pixel (0, 0) is the chunk's `corner`.
+    fn insert_part(&mut self, step: u32, chunk: Arc<Chunk>, corner: Point) {
+        self.insert(step, chunk);
+        let i = saturating_usize(u64::from(step));
+        if i >= self.parts.len() {
+            self.parts.resize(i.saturating_add(1), None);
+        }
+        self.parts[i] = Some(corner);
     }
 
     fn get(&self, step: u32) -> Option<&Arc<Chunk>> {
-        self.0.get(saturating_usize(u64::from(step)))?.as_ref()
+        self.chunks.get(saturating_usize(u64::from(step)))?.as_ref()
     }
 
     fn remove(&mut self, step: u32) -> Option<Arc<Chunk>> {
-        self.0.get_mut(saturating_usize(u64::from(step)))?.take()
+        self.chunks
+            .get_mut(saturating_usize(u64::from(step)))?
+            .take()
+    }
+
+    /// `paint` from its step's chunk as held. From a part: moved by the part's corner, and cut
+    /// where it starts before the part (outside the window, which the part covers).
+    fn placed(&self, paint: &plan::Paint) -> plan::Paint {
+        let Some(Some(corner)) = self.parts.get(saturating_usize(u64::from(paint.step))) else {
+            return *paint;
+        };
+        let cut = |src: i64, at: i64| u32::try_from(at.saturating_sub(src)).unwrap_or(0);
+        let (dx, dy) = (cut(paint.src.x, corner.x), cut(paint.src.y, corner.y));
+        plan::Paint {
+            step: paint.step,
+            dst: Rect {
+                x: paint.dst.x.saturating_add(i64::from(dx)),
+                y: paint.dst.y.saturating_add(i64::from(dy)),
+                w: paint.dst.w.saturating_sub(dx),
+                h: paint.dst.h.saturating_sub(dy),
+            },
+            src: Point {
+                x: paint
+                    .src
+                    .x
+                    .saturating_add(i64::from(dx))
+                    .saturating_sub(corner.x),
+                y: paint
+                    .src
+                    .y
+                    .saturating_add(i64::from(dy))
+                    .saturating_sub(corner.y),
+            },
+        }
     }
 
     /// The steps that have their chunk.
     fn steps(&self) -> impl Iterator<Item = u32> + '_ {
         (0u32..)
-            .zip(&self.0)
+            .zip(&self.chunks)
             .filter_map(|(step, c)| c.as_ref().map(|_| step))
     }
 }
@@ -3255,7 +3583,17 @@ impl Got {
 fn harvest(items: &mut Vec<Item>, out: &mut Got) {
     items.retain_mut(|item| match item.ready.take() {
         Some(c) => {
-            out.insert(item.step, c);
+            match item.part {
+                Some(part) => out.insert_part(
+                    item.step,
+                    c,
+                    Point {
+                        x: part.x,
+                        y: part.y,
+                    },
+                ),
+                None => out.insert(item.step, c),
+            }
             false
         }
         None => true,
@@ -3360,7 +3698,7 @@ fn paint_band(canvas: &mut Canvas<'_>, planned: &Plan, chunks: &Got) -> Result<(
         let Some(chunk) = chunks.get(paint.step) else {
             continue;
         };
-        blit(canvas, paint, chunk)?;
+        blit(canvas, &chunks.placed(paint), chunk)?;
     }
     Ok(())
 }
@@ -3387,7 +3725,7 @@ fn band_paints<'c>(
             Chunk::U16 { .. } => converted.next().map(Vec::as_slice),
             _ => None,
         };
-        if let Some(p) = chunk_paint(paint, chunk, bytes)? {
+        if let Some(p) = chunk_paint(&chunks.placed(paint), chunk, bytes)? {
             out.push(p);
         }
     }

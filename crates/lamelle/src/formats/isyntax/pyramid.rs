@@ -694,6 +694,7 @@ mod tests {
             limits: &limits,
         };
         let req = DecodeReq {
+            region: None,
             reduce: 0,
             expect: Size {
                 w: B as u32,

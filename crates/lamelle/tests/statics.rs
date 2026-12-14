@@ -23,8 +23,14 @@ const ALLOWED: &[(&str, &str)] = &[
     ("formats/isyntax/hulsken.rs", "BYTE"),
     ("formats/registry.rs", "DEFAULT"),
     ("formats/registry.rs", "TWO"),
+    // per-thread decode memory: the codestreams whose region decode failed (bounded)
+    ("codecs/j2k/codestream.rs", "REFUSED"),
     // a per-thread test switch of the store's tuning
     ("store/tuning.rs", "WHOLE_OFF"),
+    // per-thread test switches and counters of the part decodes (`#[cfg(test)]`)
+    ("codecs/j2k/codestream.rs", "FAIL_NATIVE"),
+    ("codecs/j2k/codestream.rs", "NATIVE_TRIES"),
+    ("core/exec/read.rs", "PART_BOX_RUNS"),
 ];
 
 /// The names of the statics declared in `text`, outside line comments: the word after

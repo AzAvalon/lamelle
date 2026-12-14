@@ -410,15 +410,16 @@ impl DecodePool {
         caught(|| self.inner.exec.run(job))
     }
 
-    /// Runs `job` on this thread when a slot is free now; gives it back otherwise. Never
-    /// waits: a [`Mode::Here`](super::Mode::Here) read submits a job given back and awaits it.
+    /// Runs `job` on this thread when a slot is free now; gives it back otherwise (boxed: a
+    /// job is larger than a result). Never waits: a [`Mode::Here`](super::Mode::Here) read
+    /// submits a job given back and awaits it.
     pub(crate) fn try_run_now(
         &self,
         job: DecodeJob,
-    ) -> std::result::Result<Result<Chunk>, DecodeJob> {
+    ) -> std::result::Result<Result<Chunk>, Box<DecodeJob>> {
         match self.inner.exec.slots.try_acquire() {
             Some(_hold) => Ok(caught(|| self.inner.exec.run(job))),
-            None => Err(job),
+            None => Err(Box::new(job)),
         }
     }
 }
@@ -833,6 +834,7 @@ mod tests {
             codec: Codec::Png,
             parts: Vec::<Bytes>::new(),
             req: DecodeReq {
+                region: None,
                 reduce: 0,
                 expect: Size { w: 1, h: 1 },
                 at: ChunkAt {

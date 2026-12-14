@@ -72,7 +72,9 @@ pub struct CacheStats {
     pub budget: u64,
     pub entries: u64,
     pub hits: u64,
-    /// Claims given out: chunks that had to be produced.
+    /// Claims given out: chunks that had to be produced. A read that decodes only the part of
+    /// a large chunk it paints takes no claim and caches nothing: that decode is neither a hit
+    /// nor a miss.
     pub misses: u64,
     /// Regions produced that could not be cached: their rectangle does not pack into a key.
     pub uncached_regions: u64,
@@ -227,6 +229,11 @@ impl ChunkCache {
             slot,
             open: true,
         })
+    }
+
+    /// True while a read holds the claim on `key`: the chunk is being produced now.
+    pub(crate) fn in_flight(&self, key: &ChunkKey) -> bool {
+        lock(self.inner.table(key)).contains_key(key)
     }
 
     /// Changes the budget; chunks past the new one are dropped.

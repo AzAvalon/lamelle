@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 
-use lamelle_j2k::{ColorConversion, Decoder, Limits};
+use lamelle_j2k::{ColorConversion, Decoder, Limits, Region};
 
 use crate::core::error::{CodecName, Error, Result, decode_err};
 
@@ -40,6 +40,20 @@ pub(super) fn decode(
     reduce: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
+    decode_part(env, data, ycbcr, reduce, declared, None)
+}
+
+/// [`decode`] of `region` only, in full-resolution pixels (`lamelle_j2k::Region`): the decoder
+/// reads and decodes only the code-blocks it needs. At a reduced resolution the picture covers
+/// the reduced pixels the region touches; each pixel is the whole decode's.
+pub(super) fn decode_part(
+    env: Env<'_>,
+    data: &[u8],
+    ycbcr: bool,
+    reduce: u32,
+    declared: Option<(u32, u32)>,
+    region: Option<Region>,
+) -> Result<Tile> {
     let header = lamelle_j2k::read_header(data).map_err(failed)?;
     let comps = header.components;
     // what the decoder will allocate for, checked again on its own reading of the header
@@ -72,16 +86,18 @@ pub(super) fn decode(
         } else {
             ColorConversion::None
         });
-        let size = dec.output_size(data, reduce, None).map_err(failed)?;
+        let size = dec.output_size(data, reduce, region).map_err(failed)?;
         let (rw, rh) = (size.width, size.height);
         if rw == 0 || rh == 0 {
             return Err(decode_err(CodecName::J2k, "JPEG 2000: empty image"));
         }
         let stride = rw as usize * channels;
         let mut px = vec![0u8; stride * rh as usize];
-        let done = dec
-            .decode_into(data, reduce, &mut px, stride)
-            .map_err(failed)?;
+        let done = match region {
+            None => dec.decode_into(data, reduce, &mut px, stride),
+            Some(region) => dec.decode_region_into(data, reduce, region, &mut px, stride),
+        }
+        .map_err(failed)?;
         if (done.width, done.height) != (rw, rh) {
             return Err(decode_err(
                 CodecName::J2k,
