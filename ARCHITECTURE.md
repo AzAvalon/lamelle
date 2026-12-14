@@ -390,7 +390,7 @@ runs one engine per Web Worker and routes each read to the worker that holds its
 | I9 | A warm local read creates no task and no hand-off. | `local_warm_read_spawns_nothing` |
 | I10 | A cache never exceeds its budget by more than one entry. | `cache_budget_holds` |
 | I11 | `target_arch` appears only in `browser.rs` / `native.rs` pairs. | `tools/ci/invariants.py` (a gate on a module declaration aside) |
-| I12 | `unsafe` only in the file map, the disk tier's reads and the run-time choice of AVX2 loops, each block with a `SAFETY` comment. | `#![deny(unsafe_code)]` in the library, the test kit and the bindings; `tools/ci/invariants.py` allows `unsafe` in three files: the file map, the disk tier's `pread` and `core/simd/native.rs` |
+| I12 | `unsafe` only in the file map, the disk tier's reads, the run-time choice of AVX2 loops and the NEON loads and stores of the pixel loops, each block with a `SAFETY` comment. | `#![deny(unsafe_code)]` in the library, the test kit and the bindings; `tools/ci/invariants.py` allows `unsafe` in three files: the file map, the disk tier's `pread` and `core/simd/native.rs` |
 
 ## Tests
 

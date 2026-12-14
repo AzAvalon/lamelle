@@ -7,12 +7,14 @@ use crate::core::{
     cursor::to_usize,
     error::{CodecName, Feature, Result, decode_err, unsupported},
     limits::Limits,
+    simd::{rgba8_to_rgb8, undo_predictor2_u8, undo_predictor2_u16},
     source::{Container, Samples, Ycbcr},
 };
 
 use super::{
     check::check_size,
     env::{Env, Tile},
+    expand::gray_to_rgb,
     ycbcr::{TIFF_COEFFICIENTS, TIFF_REFERENCE, TiffYcbcr},
     zstandard,
 };
@@ -310,9 +312,7 @@ fn to_rgb(
     if s.predictor == 2 && s.bits == 8 {
         // YCbCr: not subsampled, so laid out as RGB
         for row in raw.chunks_exact_mut(w * spp) {
-            for i in spp..row.len() {
-                row[i] = row[i].wrapping_add(row[i - spp]);
-            }
+            undo_predictor2_u8(row, spp);
         }
     }
     if s.photometric == 6 {
@@ -322,23 +322,12 @@ fn to_rgb(
     let data = match spp {
         3 => raw,
         1 => {
-            let inv = s.photometric == 0;
-            PoolBuf::detached(
-                raw.iter()
-                    .flat_map(|&v| {
-                        let v = if inv { 255 - v } else { v };
-                        [v, v, v]
-                    })
-                    .collect(),
-            )
-        }
-        n if n >= 4 => {
-            let mut out = Vec::with_capacity(w * h * 3);
-            for p in raw.chunks_exact(n) {
-                out.extend_from_slice(&p[..3]);
-            }
+            let flip = if s.photometric == 0 { 255 } else { 0 };
+            let mut out = vec![0u8; raw.len() * 3];
+            gray_to_rgb(&raw, flip, &mut out);
             PoolBuf::detached(out)
         }
+        n if n >= 4 => PoolBuf::detached(drop_extra_samples(&raw, n)),
         n => {
             return Err(unsupported(
                 Container::Tiff,
@@ -349,33 +338,81 @@ fn to_rgb(
     Ok(Tile::new(width, height, data))
 }
 
+/// The first three of every `n` (4 or more) samples: RGB of RGBA and of what follows it.
+pub(super) fn drop_extra_samples(raw: &[u8], n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; raw.len() / n * 3];
+    if n == 4 {
+        rgba8_to_rgb8(raw, &mut out);
+    } else {
+        for (o, p) in out
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(raw.chunks_exact(n))
+        {
+            o.copy_from_slice(&p[..3]);
+        }
+    }
+    out
+}
+
 /// 16-bit samples (rows of `row_len` samples) to 8 bits as libtiff's `TIFFReadRGBATile`, which
 /// OpenSlide reads these images with: RGB rounds, `(v + 128) / 257`; grey keeps the high byte,
 /// `v >> 8`. Predictor 2 is undone on the 16-bit values first.
 fn to_8_bits(raw: &[u8], row_len: usize, s: Samples) -> Vec<u8> {
     let spp = s.per_pixel as usize;
-    let mut out = Vec::with_capacity(raw.len() / 2);
+    let rows = raw.chunks_exact(row_len * 2);
+    let mut out = vec![0u8; rows.len() * row_len];
+    let rgb = s.photometric == 2;
     let mut row = vec![0u16; row_len];
-    for bytes in raw.chunks_exact(row_len * 2) {
-        for (v, &b) in row.iter_mut().zip(bytes.as_chunks::<2>().0) {
+    for (bytes, o) in rows.zip(out.chunks_exact_mut(row_len)) {
+        let words = bytes.as_chunks::<2>().0;
+        if s.predictor != 2 {
+            match (s.big_endian, rgb) {
+                (false, false) => narrow_row(words, o, u16::from_le_bytes, |v| (v >> 8) as u8),
+                (false, true) => narrow_row(words, o, u16::from_le_bytes, round_to_8),
+                (true, false) => narrow_row(words, o, u16::from_be_bytes, |v| (v >> 8) as u8),
+                (true, true) => narrow_row(words, o, u16::from_be_bytes, round_to_8),
+            }
+            continue;
+        }
+        for (v, &b) in row.iter_mut().zip(words) {
             *v = if s.big_endian {
                 u16::from_be_bytes(b)
             } else {
                 u16::from_le_bytes(b)
             };
         }
-        if s.predictor == 2 {
-            for i in spp..row_len {
-                row[i] = row[i].wrapping_add(row[i - spp]);
-            }
-        }
-        if s.photometric == 2 {
-            out.extend(row.iter().map(|&v| ((u32::from(v) + 128) / 257) as u8));
-        } else {
-            out.extend(row.iter().map(|&v| (v >> 8) as u8));
+        undo_predictor2_u16(&mut row, spp);
+        for (o, &v) in o.iter_mut().zip(&row) {
+            *o = if rgb { round_to_8(v) } else { (v >> 8) as u8 };
         }
     }
     out
+}
+
+/// A row of 16-bit samples read with `load`, each reduced to 8 bits by `reduce`.
+#[inline(always)]
+fn narrow_row(
+    words: &[[u8; 2]],
+    out: &mut [u8],
+    load: impl Fn([u8; 2]) -> u16,
+    reduce: impl Fn(u16) -> u8,
+) {
+    for (o, &b) in out.iter_mut().zip(words) {
+        *o = reduce(load(b));
+    }
+}
+
+/// `(v + 128) / 257` in 16 bits: with `x = v + 128`, `x / 257` is `(x - (x >> 8)) >> 8`, and
+/// past 65407 (where `x` leaves 16 bits) the quotient is 255, which the saturated `x` (65535)
+/// gives too. Tested for all 65536 values. In 16-bit lanes the loop takes 16 samples a 256-bit
+/// vector without a multiplication: a 32-bit multiply took the big-endian loop on x86-64 (its
+/// byte swap then a widening) past the former two-pass one.
+#[inline(always)]
+fn round_to_8(v: u16) -> u8 {
+    let x = v.saturating_add(128);
+    ((x - (x >> 8)) >> 8) as u8
 }
 
 /// YCbCr data units to RGB: each unit's chroma covers its `H x V` pixels; the padding of units
@@ -412,8 +449,168 @@ mod tests {
     use super::*;
     use crate::codecs::{
         env::{TestEnv, TestTile},
+        expand::best_us,
         ycbcr::Tables,
     };
+
+    fn old_to_8_bits(raw: &[u8], row_len: usize, s: Samples) -> Vec<u8> {
+        let spp = s.per_pixel as usize;
+        let mut out = Vec::with_capacity(raw.len() / 2);
+        let mut row = vec![0u16; row_len];
+        for bytes in raw.chunks_exact(row_len * 2) {
+            for (v, &b) in row.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *v = if s.big_endian {
+                    u16::from_be_bytes(b)
+                } else {
+                    u16::from_le_bytes(b)
+                };
+            }
+            if s.predictor == 2 {
+                for i in spp..row_len {
+                    row[i] = row[i].wrapping_add(row[i - spp]);
+                }
+            }
+            if s.photometric == 2 {
+                out.extend(row.iter().map(|&v| ((u32::from(v) + 128) / 257) as u8));
+            } else {
+                out.extend(row.iter().map(|&v| (v >> 8) as u8));
+            }
+        }
+        out
+    }
+
+    fn noise(n: usize) -> Vec<u8> {
+        let mut x = 0x2545_f491u32;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 8) as u8
+            })
+            .collect()
+    }
+
+    /// The 16-bit form is the division for all 65536 samples.
+    #[test]
+    fn round_to_8_is_exact() {
+        for v in 0..=u16::MAX {
+            assert_eq!(u32::from(round_to_8(v)), (u32::from(v) + 128) / 257, "{v}");
+        }
+    }
+
+    /// Rows of every width up to 64 and odd ones, both byte orders, grey and RGB, with and
+    /// without the predictor, a trailing partial row: the former loop's bytes.
+    #[test]
+    fn to_8_bits_matches_the_former_loop() {
+        let raw = noise(64 * 3 * 2 * 3 + 5);
+        for row_len in (1..=64).chain([127, 255, 301]) {
+            for (big_endian, photometric, predictor, per_pixel) in [
+                (false, 2, 1, 3),
+                (true, 2, 1, 3),
+                (false, 1, 1, 1),
+                (true, 0, 1, 1),
+                (false, 2, 2, 3),
+                (true, 1, 2, 1),
+            ] {
+                let s = Samples {
+                    big_endian,
+                    photometric,
+                    predictor,
+                    per_pixel,
+                    bits: 16,
+                    ..RGB
+                };
+                let n = (raw.len() / 2 / row_len * row_len * 2 + 3).min(raw.len());
+                let n = n.min(row_len * 2 * 7 + 1);
+                assert_eq!(
+                    to_8_bits(&raw[..n], row_len, s),
+                    old_to_8_bits(&raw[..n], row_len, s),
+                    "row {row_len} {big_endian} {photometric} {predictor}"
+                );
+            }
+        }
+        // the extremes, around the saturation (65407 + 128 = 65535) too, in both byte orders
+        let edges = [
+            0u16, 1, 127, 128, 129, 255, 256, 32767, 32768, 65406, 65407, 65408, 65534, 65535,
+        ];
+        for big_endian in [false, true] {
+            let edge: Vec<u8> = edges
+                .iter()
+                .flat_map(|v| {
+                    if big_endian {
+                        v.to_be_bytes()
+                    } else {
+                        v.to_le_bytes()
+                    }
+                })
+                .collect();
+            for photometric in [1, 2] {
+                let s = Samples {
+                    photometric,
+                    big_endian,
+                    ..RGB
+                };
+                let n = edges.len();
+                assert_eq!(to_8_bits(&edge, n, s), old_to_8_bits(&edge, n, s));
+            }
+        }
+    }
+
+    /// Grey expanded, and the alpha (or extra samples) dropped, for pixel counts 0 to 64.
+    #[test]
+    fn drop_extra_samples_matches_chunks() {
+        let raw = noise(70 * 7);
+        for n in 4..=7 {
+            for px in (0..=64).chain([127, 255]) {
+                let r = &raw[..(px * n + 2).min(raw.len())];
+                let want: Vec<u8> = r.chunks_exact(n).flat_map(|p| p[..3].to_vec()).collect();
+                assert_eq!(drop_extra_samples(r, n), want, "{px} pixels of {n}");
+            }
+        }
+    }
+
+    /// The old loops against the new on a 512 x 512 tile. Run, not asserted.
+    #[test]
+    #[ignore = "timing"]
+    fn timing() {
+        let n = 512 * 512;
+        let raw = noise(n * 6);
+        for (name, big_endian, photometric, per_pixel) in [
+            ("16-bit rgb LE", false, 2u16, 3u16),
+            ("16-bit rgb BE", true, 2, 3),
+            ("16-bit grey LE", false, 1, 1),
+        ] {
+            let s = Samples {
+                big_endian,
+                photometric,
+                per_pixel,
+                bits: 16,
+                ..RGB
+            };
+            let r = &raw[..n * 2 * usize::from(per_pixel)];
+            let row = 512 * usize::from(per_pixel);
+            let t = best_us(|| {
+                std::hint::black_box(old_to_8_bits(std::hint::black_box(r), row, s));
+            });
+            let u = best_us(|| {
+                std::hint::black_box(to_8_bits(std::hint::black_box(r), row, s));
+            });
+            println!("{name} old {t:.1} new {u:.1} us");
+        }
+        let r = &raw[..n * 4];
+        let t = best_us(|| {
+            let mut out = Vec::with_capacity(n * 3);
+            for p in std::hint::black_box(r).as_chunks::<4>().0 {
+                out.extend_from_slice(&p[..3]);
+            }
+            std::hint::black_box(out);
+        });
+        let u = best_us(|| {
+            std::hint::black_box(drop_extra_samples(std::hint::black_box(r), 4));
+        });
+        println!("drop alpha old {t:.1} new {u:.1} us");
+    }
 
     /// The decode with the codec tests' arguments, on buffers and limits of its own.
     fn decode_tiff_samples(

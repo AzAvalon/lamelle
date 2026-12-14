@@ -13,6 +13,8 @@ use super::{
     super::{
         check::check_frame,
         env::{Env, Tile},
+        expand::gray_to_rgb,
+        samples::drop_extra_samples,
     },
     codestream::MAX_COMPONENTS,
 };
@@ -93,6 +95,16 @@ pub(super) fn decode(
             return Ok(Tile::vec(rw, rh, px));
         }
         let n = rw as usize * rh as usize * 3;
+        // grey, and RGB with alpha or more, in the TIFF samples' loops
+        if channels == 1 {
+            let mut out = env.bufs.empty::<u8>(n);
+            out.resize(n, 0);
+            gray_to_rgb(&px, 0, &mut out);
+            return Ok(Tile::new(rw, rh, out));
+        }
+        if channels >= 4 && !ycbcr {
+            return Ok(Tile::vec(rw, rh, drop_extra_samples(&px, channels)));
+        }
         let mut out = env.bufs.empty::<u8>(n);
         let t = &env.tables.jpeg2000;
         for p in px.chunks_exact(channels) {

@@ -14,7 +14,7 @@
 use std::{borrow::Cow, collections::BinaryHeap, ops::Range};
 
 use crate::core::{
-    buf::append_filled,
+    buf::{append_filled, fill_pattern},
     cursor::{saturating_usize, to_usize, wide},
     error::{CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, exceeded},
     geom::{Point, Size},
@@ -618,7 +618,8 @@ fn write_pixels(
     Ok(())
 }
 
-/// Appends `src` converted to `format`, a stack chunk at a time.
+/// Appends `src` converted to `format`: its whole pixels written in place, in one call of the
+/// conversion; nothing appended on an error.
 fn append_pixels(
     out: &mut Vec<u8>,
     format: PixelFormat,
@@ -629,24 +630,18 @@ fn append_pixels(
         out.extend_from_slice(src);
         return Ok(());
     }
-    const PIXELS: usize = 32;
     let sb = layout.bytes_per_pixel();
-    let bpp = format.bytes_per_pixel();
     if sb == 0 {
         return Ok(());
     }
-    let mut buf = [0u8; PIXELS * 6];
-    let mut i = 0;
     let count = src.len() / sb;
-    while i < count {
-        let n = (count - i).min(PIXELS);
-        let s = &src[i * sb..(i + n) * sb];
-        let d = &mut buf[..n * bpp];
-        write_pixels(format, layout, s, d)?;
-        out.extend_from_slice(&buf[..n * bpp]);
-        i += n;
+    let at = out.len();
+    out.resize(at + count * format.bytes_per_pixel(), 0);
+    let done = write_pixels(format, layout, &src[..count * sb], &mut out[at..]);
+    if done.is_err() {
+        out.truncate(at);
     }
-    Ok(())
+    done
 }
 
 fn shade(dst: &mut [u8], px: &[u8]) {
@@ -657,9 +652,7 @@ fn shade(dst: &mut [u8], px: &[u8]) {
         dst.fill(px[0]);
         return;
     }
-    for p in dst.chunks_exact_mut(px.len()) {
-        p.copy_from_slice(px);
-    }
+    fill_pattern(dst, px);
 }
 
 /// One span of a band's rows, worked out once for the band: a paint's bytes from `off` in its

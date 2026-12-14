@@ -19,7 +19,7 @@ use lamelle::core::{
     chunk::{Chunk, ChunkKey, ChunkKind, SlideId},
     exec::{Canvas, OutLayout, Paint as Blit, SampleView, Sink},
     geom::{Point, Size},
-    pixel::{PixelFormat, SampleLayout},
+    pixel::{PixelFormat, SampleLayout, rgb8_to},
 };
 
 fn tune(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
@@ -146,6 +146,22 @@ fn paint_convert(c: &mut Criterion) {
     group.finish();
 }
 
+/// `rgb8_to` alone on one 512-pixel row and on a 512 x 512 tile.
+fn rgb8_to_loop(c: &mut Criterion) {
+    let mut group = c.benchmark_group("rgb8_to");
+    tune(&mut group);
+    for (name, px) in [("row", 512usize), ("tile", 512 * 512)] {
+        let src: Vec<u8> = (0..px * 3).map(|i| (i * 7) as u8).collect();
+        for (fname, format) in [("Rgba8", PixelFormat::Rgba8), ("Bgra8", PixelFormat::Bgra8)] {
+            let mut dst = vec![0u8; px * 4];
+            group.bench_function(format!("{name}/{fname}"), |b| {
+                b.iter(|| black_box(rgb8_to(format, black_box(&src), &mut dst)));
+            });
+        }
+    }
+    group.finish();
+}
+
 fn paint(src: &[u8], dst: &mut [u8], format: PixelFormat) {
     let mut sink = Window { format, data: dst };
     let mut canvas = Canvas::on_sink(Point::default(), &mut sink, false);
@@ -187,6 +203,7 @@ criterion_group!(
     plan_placed,
     claim_hit,
     warm_read_512,
-    paint_convert
+    paint_convert,
+    rgb8_to_loop
 );
 criterion_main!(hot);

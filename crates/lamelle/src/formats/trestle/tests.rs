@@ -570,7 +570,9 @@ fn the_spatial_index_is_charged_before_it_is_built(#[case] n: u32, #[case] opens
     let grew = (peak_kib().saturating_sub(before)) << 10;
     if opens {
         assert_eq!(got.unwrap().info().flavor, "trestle");
-        #[cfg(target_os = "linux")]
+        // Not under AddressSanitizer: its shadow memory, redzones and quarantine of freed
+        // blocks grow the peak by over half (93 MiB natively, 147 MiB under it, the same code)
+        #[cfg(all(target_os = "linux", not(lamelle_asan)))]
         assert!(grew <= charged, "{grew} bytes > {charged} charged");
     } else {
         let e = got.err().unwrap();

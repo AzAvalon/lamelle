@@ -16,6 +16,7 @@ use super::{
     super::{
         check::check_frame,
         env::{Env, Tile},
+        expand::{gray_to_rgb, wide_gray_to_rgb8},
     },
     decode::box_downscale,
 };
@@ -123,7 +124,8 @@ pub(super) fn decode_deep(
                 return Ok(Tile::new(w, ht, px));
             }
             let mut out = env.bufs.empty::<u8>(n * 3);
-            out.extend(px.iter().flat_map(|&v| [v; 3]));
+            out.resize(n * 3, 0);
+            gray_to_rgb(&px, 0, &mut out);
             return Ok(Tile::new(w, ht, out));
         }
         // the samples take twice the bytes of the output: the same byte bound as 8-bit streams
@@ -139,12 +141,12 @@ pub(super) fn decode_deep(
         d.decode_into_u16(stream, &opts, &mut wide, stride)
             .map_err(failed)?;
         let shift = stored.clamp(8, u32::from(h.precision)) - 8;
-        let reduce = |v: u16| (v >> shift).min(255) as u8;
         let mut out = env.bufs.empty::<u8>(n * 3);
         if grey {
-            out.extend(wide.iter().flat_map(|&v| [reduce(v); 3]));
+            out.resize(n * 3, 0);
+            wide_gray_to_rgb8(&wide, shift, &mut out);
         } else {
-            out.extend(wide.iter().map(|&v| reduce(v)));
+            out.extend(wide.iter().map(|&v| (v >> shift).min(255) as u8));
         }
         Ok(Tile::new(w, ht, out))
     })
