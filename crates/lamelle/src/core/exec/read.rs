@@ -2009,6 +2009,7 @@ fn claim_part(
     waiting: &mut Vec<Pending>,
     out: &mut Got,
 ) {
+    // a part takes no claim: a concurrent read near it may decode the chunk whole alongside
     if (job.cache && core.cache(CacheClass::Chunks).in_flight(&key))
         || (core.tuning().region_decode == RegionDecode::Large && !core.first_part(key))
     {

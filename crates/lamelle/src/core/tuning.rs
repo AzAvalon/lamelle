@@ -18,14 +18,20 @@ pub enum DecodeOn {
 }
 
 /// When a read decodes only the part of a chunk it paints, with the codecs that decode a part
-/// with the pixels of the whole decode (JPEG 2000, JPEG XR). A part is never cached: a read
+/// with the pixels of the whole decode (JPEG 2000, JPEG XR, the restart-marker JPEG blocks of
+/// NDPI and VMS). The JPEG blocks are cropped in lamelle-jpeg's strict mode: restart intervals
+/// holding no MCU of the part, and the data after its last row, are not decoded, so not
+/// checked, and a corrupt block can succeed as a part where its whole decode fails (as with
+/// damage a JPEG 2000 or JPEG XR region does not reach). A part is never cached: a read
 /// painting from a chunk the cache holds paints from it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RegionDecode {
     /// Never: every chunk is decoded whole and cached.
     Off,
     /// A chunk of at least [`LARGE_CHUNK_PIXELS`] at the read's resolution, of which the read
-    /// paints a quarter or less, the first time a read needs it: its part is decoded. A read
+    /// paints a quarter or less (a codec's own `RegionWorth` may say otherwise: a restart JPEG
+    /// block from 2^15 pixels, half or less), the first time a read needs it, unless the read
+    /// is near the last ones of its level (a viewer or a scan): its part is decoded. A read
     /// that needs it again decodes it whole and caches it. A small read of a large JPEG XR
     /// subblock (a CZI camera tile of 2056 x 2464) decodes the stream tiles under the window
     /// only; the 256 x 256 tiles of JPEG 2000 slides are decoded whole, as a part of one saves

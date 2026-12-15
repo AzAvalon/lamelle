@@ -23,6 +23,35 @@ Rust; there is one per codec, so no setting or Cargo feature changes the pixels.
 | `set.rs` | `CodecSet`, the `Decoders` implementation, `HEAVY_PIXELS` | | the frame size rules each format asks for (`FrameRule`) |
 | `check.rs`, `env.rs`, `fields.rs` | size checks before allocation, what one decode works with, header field readers | | |
 
+JPEG 2000 and JPEG XR decode a part of a chunk (`DecodeReq::region`, in the chunk's pixels at
+the read's resolution) with the pixels of the whole decode cut to it: lamelle-j2k reads and
+decodes the code-blocks the region needs when the codestream has the wavelet levels of the
+reduction and the image starts on a multiple of it (else the picture is decoded whole and cut),
+and lamelle-jxr decodes the macroblocks the region and its filters reach, in the stream's tiles
+it touches. A region decode that fails falls back to the whole decode cut, in both decoders,
+so a fault of it costs time, never a read, and an error is the whole decode's; lamelle-j2k's
+failures are remembered per codestream on each thread (a bounded list), so a codestream it
+refuses is not tried again. The other way round, damage in a part of a stream that a region
+does not reach lets that region decode while the whole decode fails: the first read of a
+large chunk may succeed and the next one, which decodes the chunk whole, fail. A region that
+misses the picture is the whole decode cut, so the stream is checked as for any region. A part
+saves nothing on the 256 x 256 tiles of JPEG 2000 slides (every region needs
+most of their code-blocks), and most of the decode of a 2056 x 2464 CZI camera tile for a
+512 x 512 window (its stream is tiled by about 240 pixels). lamelle-jxr's reduced scales (1/4
+from the DC and low-pass bands, 1/16 from the DC band) are not used: their pixels are not the box
+average of the whole decode (on the CZI test slide's tiles, 1/4 differs from it in 74 % of the
+samples, by 3.7 levels on average and 72 at most).
+
+The restart-marker JPEG blocks of NDPI and VMS (`Codec::RestartJpeg`) decode a part too, with
+lamelle-jpeg's crop (`DecodeOptions::with_crop`), from blocks of 2^15 pixels of which the read
+paints half or less (`Decoders::region_worth`): the inverse DCT, upsampling and colour
+conversion of the blocks outside the part, and the MCUs after its last row, are skipped. The
+part's left edge is widened to a whole iMCU inside the decoder, its columns dropped in place
+(`jpeg/rust.rs`). The crop decodes in strict mode, which passes over the restart intervals
+holding no MCU of the part to the next marker without decoding them, and decodes nothing after
+the part's last row: that data is not checked, so a corrupt NDPI or VMS block can be read as a
+part where its whole decode fails (the block's marker count is still checked before either).
+
 What each codec stream decodes to is recorded in the test kit's codec table (`streams.rs`,
 `golden/codecs/pure-rust.json`); `LAMELLE_GOLDEN_UPDATE=1` records it again. j2k is at most 1
 level from OpenJPEG, where its 9/7 wavelet rounds with fused multiply-adds.
