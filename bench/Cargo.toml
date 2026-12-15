@@ -1,6 +1,6 @@
 [package]
 name = "lamelle-bench"
-version = "0.0.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -18,7 +18,7 @@ fastslide = []
 
 [dependencies]
 # the library, with S3
-lamelle = { path = "../crates/lamelle", default-features = false, features = ["s3"] }
+lamelle = { path = "../crates/lamelle", default-features = false, features = ["s3"] , version = "0.2.0" }
 # image: read_image_rgb (RGB over the background colour, as the other backends return)
 openslide-rs = { version = "3", default-features = false, features = ["openslide4", "image"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
@@ -32,7 +32,7 @@ libc = { version = "0.2", default-features = false }
 tikv-jemallocator = { version = "0.8", default-features = false, features = ["default", "override_allocator_on_supported_platforms"] }
 
 # verify --against: the hashes and build of the stored reads, as in the golden tables
-lamelle-testkit = { path = "../crates/lamelle-testkit" }
+lamelle-testkit = { path = "../crates/lamelle-testkit" , version = "0.2.0" }
 
 [dev-dependencies]
 # parity: CMU-1 read from an object store (in memory)

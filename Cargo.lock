@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "bytes",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-bench"
-version = "0.0.0"
+version = "0.2.0"
 dependencies = [
  "lamelle",
  "lamelle-testkit",
@@ -1183,7 +1183,7 @@ checksum = "c747bc4781200e65ece8e83fc86639adc71664f9a505e1ced573c8110a813bd5"
 
 [[package]]
 name = "lamelle-py"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lamelle",
  "numpy",
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-testkit"
-version = "0.0.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "flate2",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "futures-timer",

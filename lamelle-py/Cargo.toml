@@ -1,6 +1,6 @@
 [package]
 name = "lamelle-py"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Python bindings of lamelle: the lamelle package"
@@ -16,7 +16,7 @@ crate-type = ["cdylib"]
 [dependencies]
 # The library: object stores; `deepzoom` for `DeepZoom` and thumbnails;
 # `tracing` so that its events reach Python's `logging` (src/logs.rs).
-lamelle = { path = "../crates/lamelle", features = ["s3", "gcs", "azure", "http", "deepzoom", "tracing"] }
+lamelle = { path = "../crates/lamelle", features = ["s3", "gcs", "azure", "http", "deepzoom", "tracing"] , version = "0.2.0" }
 # abi3: one wheel per platform for every CPython from 3.11. maturin adds
 # `pyo3/extension-module` when it builds the wheel.
 pyo3 = { version = "0.30", default-features = false, features = ["macros", "abi3-py311"] }

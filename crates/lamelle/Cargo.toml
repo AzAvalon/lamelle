@@ -1,6 +1,6 @@
 [package]
 name = "lamelle"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Fast, thread-safe whole-slide image reader for digital pathology, from local files or object storage"
