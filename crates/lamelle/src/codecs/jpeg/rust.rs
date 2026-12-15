@@ -5,7 +5,9 @@
 
 use std::cell::RefCell;
 
-use lamelle_jpeg::{Coding, ColorCoding, DecodeOptions, Decoder, Header, Limits, PixelFormat};
+use lamelle_jpeg::{
+    Coding, ColorCoding, DecodeOptions, Decoder, Header, Limits, PixelFormat, Rect as JpegRect,
+};
 
 use crate::core::{
     buf::PoolBuf,
@@ -76,6 +78,59 @@ pub(super) fn decode_scaled(
         let opts = options(env, PixelFormat::Rgb).with_scale(eighths);
         let out = decode8(env, d, stream, &opts, w, ht, 3)?;
         Ok(Tile::new(w, ht, out))
+    })
+}
+
+/// [`decode_scaled`] of `region` of the scaled frame only: the tile of the region cut to the
+/// frame, with the scaled frame's size. The decoder's crop widens the region's left edge to a
+/// whole iMCU ([`Header::cropped_rect`]) and writes the whole image's pixels there, its rows
+/// and height those of the region: the columns left of the region are dropped in place, each
+/// row moved down the one buffer. `None` for a stream that does not crop (lossless) or a region
+/// outside the frame: the caller decodes it whole.
+pub(super) fn decode_scaled_region(
+    env: Env<'_>,
+    stream: &[u8],
+    denom: u32,
+    (x, y, w, h): (u32, u32, u32, u32),
+) -> Result<Option<(Tile, (u32, u32))>> {
+    DECODER.with_borrow_mut(|d| {
+        let hd = header(env, d, stream, None)?;
+        if hd.coding == Coding::Lossless {
+            return Ok(None);
+        }
+        let eighths = u8::try_from(8 / denom.clamp(1, 8)).unwrap_or(8);
+        let (fw, fh) = hd.scaled_size(eighths);
+        let (x1, y1) = (x.saturating_add(w).min(fw), y.saturating_add(h).min(fh));
+        if x >= x1 || y >= y1 {
+            return Ok(None);
+        }
+        let (cw, ch) = (x1 - x, y1 - y);
+        let Some(r) = hd.cropped_rect(eighths, JpegRect::new(x, y, cw, ch)) else {
+            return Ok(None);
+        };
+        // the widening is to the left only: anything else, the decode is not cut here
+        if r.y != y || r.height != ch || r.x > x || r.x + r.width != x1 {
+            return Ok(None);
+        }
+        let opts = options(env, PixelFormat::Rgb)
+            .with_scale(eighths)
+            .with_crop(r.x, r.y, r.width, r.height);
+        let mut out = decode8(env, d, stream, &opts, r.width, r.height, 3)?;
+        let (wide, row, skip) = (
+            r.width as usize * 3,
+            cw as usize * 3,
+            (x - r.x) as usize * 3,
+        );
+        if skip > 0 {
+            // row `i` goes from `i * wide + skip` to `i * row`, never past where it was: in order,
+            // no row is overwritten before it moved
+            for i in 0..ch as usize {
+                let from = i * wide + skip;
+                out.copy_within(from..from + row, i * row);
+            }
+            out.truncate(row * ch as usize);
+        }
+        Ok(Some((Tile::new(cw, ch, out), (fw, fh))))
     })
 }
 

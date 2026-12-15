@@ -69,7 +69,7 @@ weezl = { version = "0.2", default-features = false, features = ["alloc"] }
 # The decoders, published on crates.io, one repository each (pure Rust; vector kernels chosen at
 # run time)
 # JPEG: byte-exact with libjpeg-turbo, DCT-scaled decodes, 12-bit and lossless streams
-lamelle-jpeg = "0.1.0"
+lamelle-jpeg = "0.2.0"
 # JPEG 2000 and HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203), reduced resolutions by wavelet level
 lamelle-j2k = "0.1.0"
 # JPEG XR (Zeiss CZI): jxrlib's pixels

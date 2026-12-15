@@ -43,10 +43,10 @@ use crate::core::{
     plan::{self, Plan, PlanError, Resolved, StepKind, Tables},
     source::{
         BlobId, CacheClass, ChunkIndex, DecodeCx, DecodeReq, DerivedKey, Input, Layout,
-        LevelSource, Loc, Missing, Synthesize,
+        LevelSource, Loc, Missing, RegionWorth, Synthesize,
     },
     sync::lock,
-    tuning::{LARGE_CHUNK_PIXELS, RegionDecode},
+    tuning::RegionDecode,
 };
 
 /// The limits of `slide`'s reads: its own when its open tightened them, else the core's.
@@ -2049,11 +2049,18 @@ fn part_boxes(
     }
     // a level whose chunks are all smaller than a large one (JPEG 2000 slides' tiles): no step
     // looked at
+    let worth = src
+        .codecs
+        .iter()
+        .filter(|codec| core.decoders().decodes_regions(codec))
+        .map(|codec| core.decoders().region_worth(codec))
+        .min_by_key(|w| w.min_pixels)
+        .unwrap_or(RegionWorth::LARGE);
     let largest = match &src.layout {
         Layout::Grid { .. } => grid.map(|g| g.tile),
         _ => Some(src.tile_hint),
     };
-    if mode == RegionDecode::Large && largest.is_some_and(|t| t.pixels() < LARGE_CHUNK_PIXELS) {
+    if mode == RegionDecode::Large && largest.is_some_and(|t| t.pixels() < worth.min_pixels) {
         return none;
     }
     // the size of each chunk the read paints from a placed level, as its items show it
@@ -2140,8 +2147,8 @@ fn part_boxes(
         let decoded = match mode {
             RegionDecode::Off => false,
             RegionDecode::Large => {
-                size.pixels() >= LARGE_CHUNK_PIXELS
-                    && part.size().pixels().saturating_mul(4) <= size.pixels()
+                size.pixels() >= worth.min_pixels
+                    && part.size().pixels().saturating_mul(worth.share) <= size.pixels()
             }
             RegionDecode::Always => part.size().pixels() < size.pixels(),
         };

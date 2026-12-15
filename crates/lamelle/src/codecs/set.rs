@@ -11,7 +11,8 @@ use crate::core::{
     log,
     pixel::SampleLayout,
     source::{
-        Codec, DecodeCx, DecodeReq, Decoders, FrameInfo, FrameRule, J2kColor, RawLayout, SampleSpec,
+        Codec, DecodeCx, DecodeReq, Decoders, FrameInfo, FrameRule, J2kColor, RawLayout,
+        RegionWorth, SampleSpec,
     },
 };
 
@@ -126,8 +127,10 @@ impl CodecSet {
                     at: req.at,
                 };
                 let denom = 1 << rj.shift;
-                let t = jpeg::decode_block(env, rj, parts, expect, denom, rj.ends_marked)?;
-                fits(FrameRule::Exact, (t.width, t.height), &at, name)?;
+                // the whole frame's size is checked, the part returned
+                let (t, whole) =
+                    jpeg::decode_block(env, rj, parts, expect, denom, rj.ends_marked, req.region)?;
+                fits(FrameRule::Exact, whole, &at, name)?;
                 t
             }
             Codec::J2k { color, frame } => {
@@ -468,11 +471,25 @@ impl Decoders for CodecSet {
         shift == 0 || (shift <= 3 && matches!(codec, Codec::Jpeg { .. } | Codec::J2k { .. }))
     }
 
+    fn region_worth(&self, codec: &Codec) -> RegionWorth {
+        match codec {
+            Codec::Items(inner) => self.region_worth(inner),
+            Codec::Custom(d) => d.region_worth(),
+            // blocks of about 256 x 256 pixels: the decode of a part skips the inverse transform
+            // of the blocks outside it, which pays from half a block
+            Codec::RestartJpeg(_) => RegionWorth {
+                min_pixels: 1 << 15,
+                share: 2,
+            },
+            _ => RegionWorth::LARGE,
+        }
+    }
+
     fn decodes_regions(&self, codec: &Codec) -> bool {
         match codec {
             Codec::Items(inner) => self.decodes_regions(inner),
             Codec::Custom(d) => d.decodes_regions(),
-            Codec::J2k { .. } | Codec::JpegXr { .. } => true,
+            Codec::J2k { .. } | Codec::JpegXr { .. } | Codec::RestartJpeg(_) => true,
             _ => false,
         }
     }

@@ -16,7 +16,7 @@ use crate::{
         plan::{PlanError, Tables},
         source::{
             BlobId, ChunkDecoder, ChunkIndex, Codec, DataRegions, DecodeCx, DecodeReq, Decoders,
-            FrameInfo, Loc,
+            FrameInfo, Loc, RegionWorth,
         },
     },
 };
@@ -122,6 +122,11 @@ impl ChunkDecoder for CziDecoder {
     /// As the codec of the subblock's data: JPEG XR decodes regions.
     fn decodes_regions(&self) -> bool {
         self.set.decodes_regions(&self.inner)
+    }
+
+    /// As the codec of the subblock's data.
+    fn region_worth(&self) -> RegionWorth {
+        self.set.region_worth(&self.inner)
     }
 }
 

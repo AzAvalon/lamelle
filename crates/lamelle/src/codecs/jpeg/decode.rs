@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 use crate::core::{
     error::{CodecName, Error, Result, decode_err},
+    geom::Rect,
     pixel::box_downscale_rgb8,
     source::JpegColor as Coding,
 };
@@ -150,6 +151,32 @@ pub(crate) fn decode_scaled(
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
     rust::decode_scaled(env, stream, denom, declared)
+}
+
+/// [`decode_scaled`] of `region` (in the scaled frame's pixels) only: the tile holds the region
+/// cut to the frame, each pixel as the whole decode has it, with the frame's size. A stream
+/// that does not crop is decoded whole and cut.
+pub(crate) fn decode_scaled_region(
+    env: Env<'_>,
+    stream: &[u8],
+    denom: u32,
+    region: Rect,
+) -> Result<(Tile, (u32, u32))> {
+    let cut = |t: Tile| {
+        let full = (t.width, t.height);
+        (t.crop(env, region), full)
+    };
+    let (x, y) = (u32::try_from(region.x), u32::try_from(region.y));
+    let (Ok(x), Ok(y)) = (x, y) else {
+        return Ok(cut(decode_scaled(env, stream, denom, None)?));
+    };
+    // a failed crop goes to the read, with no whole decode to fall back on (unlike J2K and JPEG
+    // XR): lamelle-jpeg's whole and crop decodes are both strict, and its fuzz harness treats
+    // "the whole decodes, the crop fails" as a bug
+    match rust::decode_scaled_region(env, stream, denom, (x, y, region.w, region.h))? {
+        Some(part) => Ok(part),
+        None => Ok(cut(decode_scaled(env, stream, denom, None)?)),
+    }
 }
 
 /// The tile shrunk by `d` on each side, each pixel its box's mean ([`box_downscale_rgb8`]).
@@ -665,5 +692,44 @@ mod decode_tests {
             other => panic!("{:?}", other.map(|t| (t.width, t.height))),
         }
         assert!(decode_stream(&j[..20], None).is_err());
+    }
+
+    /// A part of a decode holds the pixels the whole decode has there, whatever the stream's
+    /// sampling (4:4:4, 4:2:0, grey), the scale or the part's place (its left edge is widened
+    /// to a whole iMCU inside the decoder), with the frame's size; a part past the frame is the
+    /// part of it inside.
+    #[test]
+    fn a_region_is_the_whole_decodes_pixels() {
+        let t = TestEnv::new();
+        let (j444, _) = jpeg444();
+        // a grey MCU of its own in each 8 x 8 square
+        let grey = lamelle_testkit::restart::grey_jpeg(72, 40, |x, y| (x * 29 + y * 53) as u8);
+        for (name, j) in [("444", j444), ("420", jpeg420()), ("grey", grey)] {
+            for denom in [1, 2, 4, 8] {
+                let whole = decode_scaled(&j, denom, None).unwrap();
+                for (x, y, w, h) in [
+                    (0, 0, 5, 5),
+                    (3, 7, 9, 4),
+                    (17, 1, 1, 30),
+                    (9, 9, 100, 100),
+                    (0, 0, whole.width, whole.height),
+                    (whole.width - 1, whole.height - 1, 1, 1),
+                ] {
+                    let r = Rect::new(i64::from(x), i64::from(y), w, h);
+                    let (part, full) = decode_scaled_region(t.env(), &j, denom, r).unwrap();
+                    let (cx, cy) = (x.min(whole.width), y.min(whole.height));
+                    let (cw, ch) = (w.min(whole.width - cx), h.min(whole.height - cy));
+                    let case = format!("{name} 1/{denom} {r:?}");
+                    assert_eq!(full, (whole.width, whole.height), "{case}");
+                    assert_eq!((part.width, part.height), (cw, ch), "{case}");
+                    let mut want = Vec::new();
+                    for row in cy..cy + ch {
+                        let at = (row * whole.width + cx) as usize * 3;
+                        want.extend_from_slice(&whole.data[at..at + cw as usize * 3]);
+                    }
+                    assert!(part.data[..] == want[..], "{case}: pixels differ");
+                }
+            }
+        }
     }
 }
