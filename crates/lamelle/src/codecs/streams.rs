@@ -55,6 +55,7 @@ pub(super) fn new_side(set: &CodecSet, case: &Case) -> Outcome {
         limits: &limits,
     };
     let req = DecodeReq {
+        region: None,
         reduce: 0,
         expect: case.expect,
         at: ChunkAt {

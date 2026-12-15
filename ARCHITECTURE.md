@@ -187,6 +187,31 @@ request has a deadline, a wait needs no timeout.
 A read never waits while it holds a claim it could publish. It first runs every step it can
 (expand derived pieces, resolve, fetch, decode, compose) and only then awaits other reads.
 
+A read may decode only the part of a chunk it paints, with the codecs that decode a region with
+the pixels of the whole decode (`Decoders::decodes_regions`: JPEG 2000, JPEG XR, and the
+restart JPEG of NDPI and VMS). The part is the box of the step's paints cut to the window
+(`DecodeReq::region`, in the chunk's pixels at the read's resolution), and the decoded part is
+painted from its corner. A part takes no claim and is never cached: the cache holds whole
+chunks only, and a read painting from a chunk the cache holds paints from it.
+`Tuning::region_decode` says when: `Large`, the default, decodes a part of a chunk worth it by
+its codec's `Decoders::region_worth` (by default a chunk of at least 1 Mpx at the read's
+resolution of which the read paints a quarter or less; a restart JPEG block from 2^15 pixels,
+half or less), the first time a read needs it (`Core::first_part`), unless the read is near the
+last ones: a read within one of its own sizes of a window of the last 16 reads of the same
+slide, image, level and reduction (`Core::near_recent`: a viewer panning or a scan) decodes its
+chunks whole and caches them, as the reads after it will want the chunks around it, and a read
+far from them all (a random access) decodes a part. A chunk a read decoded a part of is decoded
+whole and cached the next time a read needs it. `Always` (the tests) decodes a part every time;
+`Off` never. The boxes are worked out only when
+a step misses the cache, so a read the cache serves pays nothing for them. A read that would
+decode a part of a chunk another read is decoding whole waits for that decode instead. A chunk
+of a level's codec that decodes no region (a level of several codecs) is claimed and decoded
+whole, and a chunk with a paint from before its corner (a placed item's negative source, which
+no format makes) is decoded whole, as a part would paint pixels the whole decode does not. A
+part is neither a hit nor a miss in `CacheStats` (it never meets the cache), so `misses` counts
+the whole decodes only; `CacheStats` is a public struct of named fields, and the parts are not
+counted there to keep it as it is.
+
 There are three caches per engine, each with its own budget: decoded chunks (stored tiles and
 the pieces a format synthesises), Deep Zoom composed levels (`CacheClass::Derived`, so a pyramid
 never evicts stored tiles), and the metadata cache for parsed tables (`MetaCache` in

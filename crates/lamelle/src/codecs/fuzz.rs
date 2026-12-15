@@ -50,7 +50,7 @@ pub(crate) fn j2k(data: &[u8], ycbcr: bool, shift: u32) {
 }
 
 pub(crate) fn jpegxr(data: &[u8], w: u32, h: u32, wide: bool) {
-    run(|e| jpegxr::decode_rgb(e, data, w, h, wide));
+    run(|e| jpegxr::decode_rgb(e, data, w, h, wide, None));
 }
 
 pub(crate) fn tiff_samples(

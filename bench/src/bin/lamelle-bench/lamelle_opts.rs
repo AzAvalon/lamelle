@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 
 use lamelle::{
     DiskCache, EngineBuilder, LocalOptions, StoreOptions,
-    tuning::{DecodeOn, Tuning},
+    tuning::{DecodeOn, RegionDecode, Tuning},
 };
 
 /// The settings of lamelle's engine a run asks for.
@@ -74,6 +74,14 @@ impl LamelleSettings {
                         _ => return Err(format!("--tuning {kv}: auto, pool or caller")),
                     }
                 }
+                "region_decode" => {
+                    s.tuning.region_decode = match v {
+                        "off" => RegionDecode::Off,
+                        "large" => RegionDecode::Large,
+                        "always" => RegionDecode::Always,
+                        _ => return Err(format!("--tuning {kv}: off, large or always")),
+                    }
+                }
                 _ => return Err(format!("--tuning {k}: not a switch of lamelle")),
             }
         }
@@ -134,6 +142,7 @@ mod tests {
             "recycle=0",
             "band_bytes=65536",
             "decode_on=pool",
+            "region_decode=off",
         ]);
         let s = LamelleSettings::parse(&os, &tuning, Some(Path::new("/x/dc"))).unwrap();
         let st = &s.store;
@@ -159,6 +168,7 @@ mod tests {
                 decode_on: DecodeOn::Pool,
                 band_bytes: 65536,
                 recycle: false,
+                region_decode: RegionDecode::Off,
             }
         );
     }
@@ -183,5 +193,6 @@ mod tests {
         }
         assert!(LamelleSettings::parse(&strings(&["disk_cache_bytes=1"]), &[], None).is_err());
         assert!(LamelleSettings::parse(&[], &strings(&["decode_on=gpu"]), None).is_err());
+        assert!(LamelleSettings::parse(&[], &strings(&["region_decode=some"]), None).is_err());
     }
 }

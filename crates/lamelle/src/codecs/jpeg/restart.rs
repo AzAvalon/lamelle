@@ -5,12 +5,13 @@ use bytes::Bytes;
 
 use crate::core::{
     error::{CodecName, CorruptKind, Result, corrupt, decode_err},
+    geom::Rect,
     source::RestartJpeg,
 };
 
 use super::{
     super::env::{Env, Tile},
-    decode::decode_scaled,
+    decode::{decode_scaled, decode_scaled_region},
     header::{markers, patch_size},
 };
 
@@ -18,7 +19,9 @@ use super::{
 /// may be one part), as one frame of `width` x `height` pixels at 1/`denom` scale. The header is
 /// copied with that frame size; with more than one segment the segment ends become RST0, RST1,
 /// ... in block order and the last one EOI. A block of one segment is decoded as it is, unless
-/// `ends_marked` (VMS), which wants every segment to end with a marker.
+/// `ends_marked` (VMS), which wants every segment to end with a marker. With a `region` (in
+/// the pixels at `denom`) only that part is decoded: the tile is the part, and the frame's size
+/// comes with it.
 pub(crate) fn decode_block(
     env: Env<'_>,
     rj: &RestartJpeg,
@@ -26,7 +29,8 @@ pub(crate) fn decode_block(
     (width, height): (u32, u32),
     denom: u32,
     ends_marked: bool,
-) -> Result<Tile> {
+    region: Option<Rect>,
+) -> Result<(Tile, (u32, u32))> {
     let (sw, sh) = (rj.segment.w, rj.segment.h);
     if sw == 0 || sh == 0 {
         return Err(decode_err(
@@ -72,5 +76,12 @@ pub(crate) fn decode_block(
         }
     }
     // the frame size is the one written into the header above
-    decode_scaled(env, &buf, denom, None)
+    match region {
+        Some(r) => decode_scaled_region(env, &buf, denom, r),
+        None => {
+            let t = decode_scaled(env, &buf, denom, None)?;
+            let full = (t.width, t.height);
+            Ok((t, full))
+        }
+    }
 }

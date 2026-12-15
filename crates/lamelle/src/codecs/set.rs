@@ -6,12 +6,13 @@ use bytes::Bytes;
 
 use crate::core::{
     chunk::Chunk,
-    error::{CodecName, Error, InvalidRequest, Result, decode_err},
+    error::{CodecName, CorruptKind, Error, InvalidRequest, Result, corrupt, decode_err},
     geom::Size,
     log,
     pixel::SampleLayout,
     source::{
-        Codec, DecodeCx, DecodeReq, Decoders, FrameInfo, FrameRule, J2kColor, RawLayout, SampleSpec,
+        Codec, DecodeCx, DecodeReq, Decoders, FrameInfo, FrameRule, J2kColor, RawLayout,
+        RegionWorth, SampleSpec,
     },
 };
 
@@ -98,7 +99,7 @@ impl CodecSet {
                     // white is zero
                     t.data.iter_mut().for_each(|v| *v = 255 - *v);
                 }
-                fits(*frame, &t, req, name)?;
+                fits(*frame, (t.width, t.height), req, name)?;
                 t
             }
             Codec::JpegDeep {
@@ -108,7 +109,7 @@ impl CodecSet {
             } => {
                 let declared = Some(declared(*frame, expect));
                 let t = jpeg::decode_deep(env, data, *color, u32::from(*stored), declared)?;
-                fits(*frame, &t, req, name)?;
+                fits(*frame, (t.width, t.height), req, name)?;
                 t
             }
             Codec::RestartJpeg(rj) => {
@@ -120,13 +121,16 @@ impl CodecSet {
                     ));
                 }
                 let at = DecodeReq {
+                    region: None,
                     reduce: rj.shift,
                     expect: req.expect,
                     at: req.at,
                 };
                 let denom = 1 << rj.shift;
-                let t = jpeg::decode_block(env, rj, parts, expect, denom, rj.ends_marked)?;
-                fits(FrameRule::Exact, &t, &at, name)?;
+                // the whole frame's size is checked, the part returned
+                let (t, whole) =
+                    jpeg::decode_block(env, rj, parts, expect, denom, rj.ends_marked, req.region)?;
+                fits(FrameRule::Exact, whole, &at, name)?;
                 t
             }
             Codec::J2k { color, frame } => {
@@ -139,15 +143,21 @@ impl CodecSet {
                     J2kColor::YCbCrUnlessTransformed => j2k::codestream_mct(data) == Some(false),
                 };
                 let declared = Some(declared(*frame, expect));
+                if let Some(region) = req.region {
+                    // the whole picture's size is checked, the part returned
+                    let (t, whole) = j2k::decode_region(env, data, ycbcr, shift, declared, region)?;
+                    fits(*frame, whole, req, name)?;
+                    return Ok(t);
+                }
                 let t = if shift == 0 {
                     j2k::decode(env, data, ycbcr, declared)?
                 } else {
                     j2k::decode_reduced(env, data, ycbcr, shift, declared)?
                 };
-                fits(*frame, &t, req, name)?;
+                fits(*frame, (t.width, t.height), req, name)?;
                 t
             }
-            Codec::JpegXr { wide } => jpegxr::decode_rgb(env, data, w, h, *wide)?,
+            Codec::JpegXr { wide } => jpegxr::decode_rgb(env, data, w, h, *wide, req.region)?,
             Codec::Samples(spec) => {
                 let SampleSpec {
                     compression,
@@ -243,25 +253,22 @@ fn declared(rule: FrameRule, expect: (u32, u32)) -> (u32, u32) {
 /// The decoded size against the request, as the format requires: at least the
 /// expected size (rounded down at a reduced decode), or for [`FrameRule::AtMost`] (VSI) not
 /// empty. A frame larger than allowed was refused before decoding.
-fn fits(rule: FrameRule, t: &Tile, req: &DecodeReq, codec: CodecName) -> Result<()> {
+fn fits(rule: FrameRule, (tw, th): (u32, u32), req: &DecodeReq, codec: CodecName) -> Result<()> {
     let d = 1u32 << req.reduce.min(3);
     let (w, h) = (req.expect.w / d, req.expect.h / d);
     let short = match rule {
-        FrameRule::Exact | FrameRule::Within(_) => t.width < w || t.height < h,
+        FrameRule::Exact | FrameRule::Within(_) => tw < w || th < h,
         // not reached today, kept as the rule: the codecs that take a frame rule (`Jpeg`,
         // `JpegDeep`, `J2k`) refuse an empty frame in their decoders first (tests
         // `empty_frames_are_errors` in jpeg/decode.rs, `images_of_no_pixel_are_refused` in
         // j2k/codestream.rs), and VSI's `Sniff` does not come here: sniff.rs refuses its empty
         // tiles itself
-        FrameRule::AtMost => t.width == 0 || t.height == 0,
+        FrameRule::AtMost => tw == 0 || th == 0,
     };
     if short {
         return Err(decode_err(
             codec,
-            format!(
-                "frame {}x{} at 1/{d} smaller than {w}x{h}",
-                t.width, t.height
-            ),
+            format!("frame {tw}x{th} at 1/{d} smaller than {w}x{h}"),
         ));
     }
     Ok(())
@@ -433,6 +440,12 @@ impl Decoders for CodecSet {
             );
             return Ok(Chunk::Absent);
         }
+        if req.region.is_some() && !self.decodes_regions(codec) {
+            return Err(corrupt(
+                CorruptKind::Inconsistent,
+                format!("a part of a {} chunk asked for", self.name(codec)),
+            ));
+        }
         if !self.can_reduce(codec, req.reduce) {
             return Err(Error::InvalidRequest(InvalidRequest::Reduce {
                 shift: req.reduce,
@@ -456,6 +469,29 @@ impl Decoders for CodecSet {
         // restart blocks (NDPI, VMS) are not reduced: no reduced read is planned
         // for them
         shift == 0 || (shift <= 3 && matches!(codec, Codec::Jpeg { .. } | Codec::J2k { .. }))
+    }
+
+    fn region_worth(&self, codec: &Codec) -> RegionWorth {
+        match codec {
+            Codec::Items(inner) => self.region_worth(inner),
+            Codec::Custom(d) => d.region_worth(),
+            // blocks of about 256 x 256 pixels: the decode of a part skips the inverse transform
+            // of the blocks outside it, which pays from half a block
+            Codec::RestartJpeg(_) => RegionWorth {
+                min_pixels: 1 << 15,
+                share: 2,
+            },
+            _ => RegionWorth::LARGE,
+        }
+    }
+
+    fn decodes_regions(&self, codec: &Codec) -> bool {
+        match codec {
+            Codec::Items(inner) => self.decodes_regions(inner),
+            Codec::Custom(d) => d.decodes_regions(),
+            Codec::J2k { .. } | Codec::JpegXr { .. } | Codec::RestartJpeg(_) => true,
+            _ => false,
+        }
     }
 
     fn heavy_pixels(&self, codec: &Codec) -> u64 {
@@ -529,6 +565,7 @@ mod tests {
 
     fn req(w: u32, h: u32, reduce: u8) -> DecodeReq {
         DecodeReq {
+            region: None,
             reduce,
             expect: Size { w, h },
             at: ChunkAt {

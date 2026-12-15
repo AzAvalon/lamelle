@@ -271,6 +271,36 @@ pub trait Decoders: Send + Sync {
     /// Pixel count from which one chunk is worth a pool hand-off: 256K, 64K for JPEG 2000.
     fn heavy_pixels(&self, codec: &Codec) -> u64;
     fn name(&self, codec: &Codec) -> CodecName;
+    /// True when the codec decodes a part of a chunk ([`DecodeReq::region`]) with the pixels of
+    /// the whole decode (JPEG 2000, JPEG XR, restart-marker JPEG blocks). No other codec is
+    /// given a region.
+    fn decodes_regions(&self, codec: &Codec) -> bool {
+        let _ = codec;
+        false
+    }
+
+    /// What [`RegionDecode::Large`](super::tuning::RegionDecode::Large) takes as worth a part
+    /// decode of a chunk of `codec` that [`Self::decodes_regions`].
+    fn region_worth(&self, codec: &Codec) -> RegionWorth {
+        let _ = codec;
+        RegionWorth::LARGE
+    }
+}
+
+/// The chunks a part decode pays for: from `min_pixels`, of which the read paints at most
+/// `1 / share` (the part's pixels times `share` at most the chunk's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionWorth {
+    pub min_pixels: u64,
+    pub share: u64,
+}
+
+impl RegionWorth {
+    /// A chunk of at least 1 Mpx (a JPEG XR subblock), a quarter or less of it.
+    pub const LARGE: RegionWorth = RegionWorth {
+        min_pixels: super::tuning::LARGE_CHUNK_PIXELS,
+        share: 4,
+    };
 }
 
 /// A decoder owned by a format, for [`Codec::Custom`].
@@ -284,6 +314,15 @@ pub trait ChunkDecoder: Send + Sync {
     }
     /// The codec of its chunks, for errors and statistics ([`Decoders::name`]).
     fn name(&self) -> CodecName;
+    /// [`Decoders::decodes_regions`] for its chunks.
+    fn decodes_regions(&self) -> bool {
+        false
+    }
+
+    /// [`Decoders::region_worth`] for its chunks.
+    fn region_worth(&self) -> RegionWorth {
+        RegionWorth::LARGE
+    }
 }
 
 /// One decode: at 1/2^`reduce` of the resolution, of a chunk expected to be `expect` pixels at
@@ -293,6 +332,11 @@ pub struct DecodeReq {
     pub reduce: u8,
     pub expect: Size,
     pub at: ChunkAt,
+    /// Only this part of the decoded chunk, in its pixels at 1/2^`reduce`, for a codec that
+    /// [`Decoders::decodes_regions`]: the chunk returned holds the region cut to the decoded
+    /// picture, the region's corner its pixel (0, 0), each pixel as the whole decode gives it.
+    /// `None`: the whole chunk. A part is never cached under the chunk's key.
+    pub region: Option<Rect>,
 }
 
 /// What a decode borrows from the core: the buffers it fills and the limits it checks.

@@ -1171,9 +1171,9 @@ dependencies = [
 
 [[package]]
 name = "lamelle-jpeg"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26463780168efb9a6f97d34f8dd7efc783325cee178676f4352ad825b05a6bf6"
+checksum = "a6810ae98da2385101fd97631c057ffb6e48adc222e0f0d424d0269726434ad8"
 
 [[package]]
 name = "lamelle-jxr"

@@ -711,7 +711,9 @@ mod recorded {
         if !at_hand {
             assert_eq!(got.len(), 1, "one round of tables: {got:?}");
         }
-        // the same block again: cached, nothing read
+        // the same block again: the first read decoded a part of it, uncached, so this one
+        // decodes it whole and caches it; the next one reads nothing
+        s.read(Region::level(0, 130, 520, 16, 16)).unwrap();
         file.ranges.lock().unwrap().clear();
         s.read(Region::level(0, 130, 520, 16, 16)).unwrap();
         assert!(file.ranges.lock().unwrap().is_empty());

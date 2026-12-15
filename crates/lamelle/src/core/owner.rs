@@ -2,13 +2,18 @@
 //!
 //! Two values share nothing. The facade's engine adds drivers and files on top of this.
 
-use std::thread::available_parallelism;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    thread::available_parallelism,
+};
 
 use super::{
     buf::BufPool,
     cache::{CacheStats, ChunkCache},
+    chunk::{ChunkKey, SlideId},
     error::Result,
     exec::{DecodePool, PoolStats},
+    geom::Rect,
     io::BoxFut,
     limits::Limits,
     plan::{MetaCache, SharedTables},
@@ -34,7 +39,39 @@ struct Inner {
     spawner: std::sync::Arc<dyn Spawn>,
     tuning: Tuning,
     variants: std::sync::Mutex<Variants>,
+    /// Chunks a read decoded a part of ([`Core::first_part`]).
+    parts: std::sync::Mutex<Parts>,
+    /// The windows of the last reads that could decode a part, by slide, image, level and
+    /// reduction: each in its own pixels ([`Core::near_recent`]).
+    windows: std::sync::Mutex<Windows>,
 }
+
+/// The windows [`Core::near_recent`] compares: of one slide, image, level and reduction.
+pub(crate) type WindowKey = (SlideId, u16, u16, u8);
+
+/// The chunks [`Core::first_part`] remembers, in two generations: when `now` holds half of
+/// [`PART_KEYS`], `old` is dropped and `now` becomes `old`. A chunk is forgotten after at
+/// least half of [`PART_KEYS`] others, and never all at once.
+#[derive(Default)]
+struct Parts {
+    now: HashSet<ChunkKey>,
+    old: HashSet<ChunkKey>,
+}
+
+/// The windows [`Core::near_recent`] remembers, by level, and the levels from the least to
+/// the most recently read: past [`RECENT_LEVELS`], the least recent one is forgotten.
+#[derive(Default)]
+struct Windows {
+    by_level: HashMap<WindowKey, VecDeque<Rect>>,
+    order: VecDeque<WindowKey>,
+}
+
+/// Chunks [`Core::first_part`] remembers at most ([`Parts`]).
+pub(crate) const PART_KEYS: usize = 4096;
+
+/// Windows [`Core::near_recent`] remembers a level, and levels it remembers.
+const RECENT_WINDOWS: usize = 16;
+pub(crate) const RECENT_LEVELS: usize = 64;
 
 /// Numbers of the option sets that change derived pixels ([`Core::variant_of`]).
 struct Variants {
@@ -115,6 +152,8 @@ impl Core {
                     known: Vec::new(),
                     next: 1,
                 }),
+                parts: std::sync::Mutex::new(Parts::default()),
+                windows: std::sync::Mutex::new(Windows::default()),
             }),
         })
     }
@@ -178,6 +217,68 @@ impl Core {
         self.inner.chunks.clear();
         self.inner.derived.clear();
         self.inner.meta.clear();
+        *super::sync::lock(&self.inner.parts) = Parts::default();
+        *super::sync::lock(&self.inner.windows) = Windows::default();
+    }
+
+    /// True when `window`, a read of `level` (slide, image, level, reduction), lies within one
+    /// of its own sizes of a window of the last [`RECENT_WINDOWS`] reads of that level: a
+    /// viewer panning or a scan, which will ask for the chunks around it next, and so reads
+    /// them whole. A read far from all of them (a random access) is not near. The window is
+    /// remembered either way, once: the same window again right after (the next band of one
+    /// read) is checked against the windows before it, and gets the answer its first band got.
+    /// It remembers [`RECENT_LEVELS`] levels: a new one past them forgets the least recently
+    /// read one only.
+    pub(crate) fn near_recent(&self, level: WindowKey, window: Rect) -> bool {
+        let grown = Rect::new(
+            window.x.saturating_sub(i64::from(window.w)),
+            window.y.saturating_sub(i64::from(window.h)),
+            window.w.saturating_mul(3),
+            window.h.saturating_mul(3),
+        );
+        let mut all = super::sync::lock(&self.inner.windows);
+        let all = &mut *all;
+        if let Some(at) = all.order.iter().position(|l| *l == level) {
+            all.order.remove(at);
+        } else if all.order.len() >= RECENT_LEVELS
+            && let Some(least) = all.order.pop_front()
+        {
+            all.by_level.remove(&least);
+        }
+        all.order.push_back(level);
+        let seen = all.by_level.entry(level).or_default();
+        let again = seen.back() == Some(&window);
+        let before = seen.len() - usize::from(again);
+        let near = seen
+            .iter()
+            .take(before)
+            .any(|w| grown.intersect(w).is_some());
+        if again {
+            return near;
+        }
+        if seen.len() >= RECENT_WINDOWS {
+            seen.pop_front();
+        }
+        seen.push_back(window);
+        near
+    }
+
+    /// True the first time a read asks to decode a part of chunk `key` (and the core
+    /// remembers the chunk), false once a read did: [`RegionDecode::Large`] decodes a part
+    /// of a chunk once, and the chunk whole, cached, when a read needs it again. It remembers
+    /// up to [`PART_KEYS`] chunks: a chunk is forgotten after at least half as many others,
+    /// and is then decoded in part once more.
+    ///
+    /// [`RegionDecode::Large`]: super::tuning::RegionDecode::Large
+    pub(crate) fn first_part(&self, key: ChunkKey) -> bool {
+        let mut parts = super::sync::lock(&self.inner.parts);
+        if parts.now.contains(&key) || parts.old.contains(&key) {
+            return false;
+        }
+        if parts.now.len() >= PART_KEYS / 2 {
+            parts.old = std::mem::take(&mut parts.now);
+        }
+        parts.now.insert(key)
     }
 
     /// The metadata cache of [`Tables`](super::plan::Tables).
