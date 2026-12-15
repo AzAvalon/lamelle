@@ -1640,17 +1640,30 @@ async fn produce_in(
     let mut refused = false;
     // the boxes of the parts the read may decode ([`part_boxes`]), worked out at the first
     // stored step the cache does not hold: a read the cache serves pays nothing for them
-    let regions = core.tuning().region_decode != RegionDecode::Off;
-    let mut parts: Option<PartBoxes> = None;
+    let worth = part_worth(core, job, grid);
+    // a read near the last ones is a viewer or a scan: it reads the chunks around it next, so
+    // it decodes them whole, to be cached (`Always` takes every read through the parts). Every
+    // read of a level that can take parts is remembered, those the cache serves too: a scan
+    // entering the next chunk is near the reads the cache served before it.
+    let near = worth.is_some()
+        && core.tuning().region_decode == RegionDecode::Large
+        && core.near_recent((job.slide.id, job.image, job.level, job.reduce), job.rect);
+    // a read that may decode parts looks in the cache first, a step the cache holds needing no
+    // box; any other read claims its steps at once, the claim looking in the cache itself
+    let may_part = worth.is_some() && !near;
+    let mut parts: Option<PartBoxes> = (!may_part).then(|| PartBoxes(Vec::new()));
     for &step_i in steps {
         let Some(step) = planned.steps.get(saturating_usize(u64::from(step_i))) else {
             continue;
         };
         match step.what {
             StepKind::Stored { .. }
-                if regions && job.cache && cache_hit(core, step.key, step_i, &mut out) => {}
+                if may_part && job.cache && cache_hit(core, step.key, step_i, &mut out) => {}
             StepKind::Stored { chunk } => match parts
-                .get_or_insert_with(|| part_boxes(core, job, planned, steps, grid))
+                .get_or_insert_with(|| match worth {
+                    Some(worth) => part_boxes(core, job, planned, steps, grid, worth),
+                    None => PartBoxes(Vec::new()),
+                })
                 .get(step_i)
             {
                 Some(part) => claim_part(
@@ -1953,8 +1966,22 @@ fn claim_stored(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`cache_hit`] on this thread.
+    static CACHE_HIT_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The calls of [`cache_hit`] on this thread: a read in [`Mode::Caller`] makes them on it.
+#[cfg(test)]
+pub(super) fn cache_hit_runs() -> u64 {
+    CACHE_HIT_RUNS.get()
+}
+
 /// Step `step`'s chunk from the cache into `out`: false when the cache does not hold it.
 fn cache_hit(core: &Core, key: ChunkKey, step: u32, out: &mut Got) -> bool {
+    #[cfg(test)]
+    CACHE_HIT_RUNS.set(CACHE_HIT_RUNS.get() + 1);
     match core.cache(CacheClass::Chunks).get(&key) {
         Some(c) => {
             out.insert(step, c);
@@ -2015,11 +2042,42 @@ impl PartBoxes {
     }
 }
 
-/// The stored steps of `steps` whose chunk the read decodes in part ([`RegionDecode`]): on a
-/// level with a codec that decodes regions with the pixels of the whole decode, a chunk of which
-/// the read paints a part, a quarter or less of a chunk of at least [`LARGE_CHUNK_PIXELS`] under
-/// [`RegionDecode::Large`]. A chunk's size is its grid cell, or on a placed level the part of it
-/// its items show (at full resolution only). A chunk with a paint from before its corner is
+/// What a part decode of a chunk of the read's level is worth ([`RegionWorth`]), when the level
+/// can take parts at all: region decode on, a codec of the level that decodes regions, a grid
+/// or a placed level read at full resolution, and under [`RegionDecode::Large`] chunks at least
+/// as large as the worth asks. Otherwise `None`: every chunk is decoded whole. A few lookups.
+fn part_worth(core: &Core, job: &ReadJob<'_>, grid: Option<Grid>) -> Option<RegionWorth> {
+    let mode = core.tuning().region_decode;
+    if mode == RegionDecode::Off {
+        return None;
+    }
+    let src = level_src(job, job.level)?;
+    // a chunk of a codec that decodes no region is decoded whole when its location names it
+    // (`decode`)
+    let worth = src
+        .codecs
+        .iter()
+        .filter(|codec| core.decoders().decodes_regions(codec))
+        .map(|codec| core.decoders().region_worth(codec))
+        .min_by_key(|w| w.min_pixels)?;
+    let largest = match &src.layout {
+        Layout::Grid { .. } => grid?.tile,
+        Layout::Placed { .. } if job.reduce == 0 => src.tile_hint,
+        _ => return None,
+    };
+    // a level whose chunks are all smaller than a large one (JPEG 2000 slides' tiles): no step
+    // looked at
+    if mode == RegionDecode::Large && largest.pixels() < worth.min_pixels {
+        return None;
+    }
+    Some(worth)
+}
+
+/// The stored steps of `steps` whose chunk the read decodes in part ([`RegionDecode`]), on a
+/// level that can take parts ([`part_worth`], which gives `worth`): a chunk of which the read
+/// paints a part, under [`RegionDecode::Large`] at most `1 / worth.share` of a chunk of at
+/// least `worth.min_pixels`. A chunk's size is its grid cell, or on a placed level the part of
+/// it its items show (at full resolution only). A chunk with a paint from before its corner is
 /// decoded whole.
 fn part_boxes(
     core: &Core,
@@ -2027,6 +2085,7 @@ fn part_boxes(
     planned: &Plan,
     steps: &[u32],
     grid: Option<Grid>,
+    worth: RegionWorth,
 ) -> PartBoxes {
     #[cfg(test)]
     PART_BOX_RUNS.set(PART_BOX_RUNS.get() + 1);
@@ -2038,31 +2097,6 @@ fn part_boxes(
     let Some(src) = level_src(job, job.level) else {
         return none;
     };
-    // a chunk of a codec that decodes no region is decoded whole when its location names it
-    // (`decode`)
-    if !src
-        .codecs
-        .iter()
-        .any(|codec| core.decoders().decodes_regions(codec))
-    {
-        return none;
-    }
-    // a level whose chunks are all smaller than a large one (JPEG 2000 slides' tiles): no step
-    // looked at
-    let worth = src
-        .codecs
-        .iter()
-        .filter(|codec| core.decoders().decodes_regions(codec))
-        .map(|codec| core.decoders().region_worth(codec))
-        .min_by_key(|w| w.min_pixels)
-        .unwrap_or(RegionWorth::LARGE);
-    let largest = match &src.layout {
-        Layout::Grid { .. } => grid.map(|g| g.tile),
-        _ => Some(src.tile_hint),
-    };
-    if mode == RegionDecode::Large && largest.is_some_and(|t| t.pixels() < worth.min_pixels) {
-        return none;
-    }
     // the size of each chunk the read paints from a placed level, as its items show it
     let shown: Option<HashMap<u64, Size>> = match &src.layout {
         Layout::Grid { .. } if grid.is_some() => None,
@@ -2157,7 +2191,10 @@ fn part_boxes(
             any = true;
         }
     }
-    if any { PartBoxes(out) } else { none }
+    if !any {
+        return none;
+    }
+    PartBoxes(out)
 }
 
 fn fresh_stored(step: u32, index: u64, hold: Option<Claim>) -> Item {

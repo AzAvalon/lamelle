@@ -779,6 +779,163 @@ fn part_decodes_read_the_whole_decodes_pixels() {
     assert!(parts_seen > 100, "{parts_seen} parts decoded");
 }
 
+/// A read near the last ones (a viewer's pan, a scan) is decoded whole and cached, as the
+/// chunks around it are read next; a read far from all of them (a random access) decodes a part.
+#[test]
+fn reads_near_a_recent_one_decode_whole() {
+    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    let (desc, _) = grid_slide(2, 2, 1024);
+    let slide = state(desc);
+    let run = |core: &Core, rect: Rect| {
+        let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect,
+            reduce: 0,
+            cache: true,
+        };
+        block_on(read(core, job, &mut w, Mode::Caller)).unwrap();
+    };
+    let cached = |core: &Core, index| {
+        let key = ChunkKey {
+            slide: SlideId(1),
+            image: 0,
+            level: 0,
+            kind: ChunkKind::Pixels { reduce: 0 },
+            index,
+        };
+        core.cache(CacheClass::Chunks).get(&key).is_some()
+    };
+    let spawn = CountSpawn::new();
+    let dec = PartPattern::new();
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+    // the first read of a level: a part of chunk 0
+    run(&core, Rect::new(800, 200, 200, 300));
+    assert_eq!(dec.parts.lock().unwrap().len(), 1);
+    assert!(!cached(&core, 0));
+    // the next one, beside it, in chunk 1: whole, cached
+    run(&core, Rect::new(1030, 250, 200, 300));
+    assert_eq!(dec.parts.lock().unwrap().len(), 1);
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 1);
+    assert!(cached(&core, 1));
+    // a read far from both: a part of chunk 3
+    run(&core, Rect::new(1700, 1700, 200, 300));
+    assert_eq!(dec.parts.lock().unwrap().len(), 2);
+    assert!(!cached(&core, 3));
+    spawn.join();
+}
+
+/// The reads the cache serves are remembered too: a scan through a cached chunk entering the
+/// next one is near them, and decodes that chunk whole, once, cached; it does not decode a part
+/// of it first and the whole chunk at the next read. The bands of one read are one read.
+#[test]
+fn reads_the_cache_serves_are_near_the_next() {
+    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    let (desc, _) = grid_slide(2, 2, 1024);
+    let slide = state(desc);
+    let run = |core: &Core, rect: Rect| {
+        let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect,
+            reduce: 0,
+            cache: true,
+        };
+        block_on(read(core, job, &mut w, Mode::Caller)).unwrap();
+    };
+    let spawn = CountSpawn::new();
+    let dec = PartPattern::new();
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+    // chunk 0 whole, cached: no part asked
+    run(&core, Rect::new(0, 0, 1024, 1024));
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 1);
+    // a scan through it, from the cache, into chunk 1
+    for x in [400, 600, 800] {
+        run(&core, Rect::new(x, 0, 200, 200));
+    }
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 1);
+    run(&core, Rect::new(1000, 0, 200, 200));
+    run(&core, Rect::new(1200, 0, 200, 200));
+    assert!(dec.parts.lock().unwrap().is_empty(), "no part of chunk 1");
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 2, "chunk 1 decoded once");
+    let key = ChunkKey {
+        slide: SlideId(1),
+        image: 0,
+        level: 0,
+        kind: ChunkKind::Pixels { reduce: 0 },
+        index: 1,
+    };
+    assert!(core.cache(CacheClass::Chunks).get(&key).is_some());
+    // the same window twice in a row (the bands of one read) is remembered once: a read far
+    // from the others is far each time
+    let far = (SlideId(9), 0, 0, 0);
+    assert!(!core.near_recent(far, Rect::new(0, 0, 10, 10)));
+    assert!(!core.near_recent(far, Rect::new(0, 0, 10, 10)));
+    assert!(core.near_recent(far, Rect::new(10, 0, 10, 10)));
+    spawn.join();
+}
+
+/// Past [`RECENT_LEVELS`](crate::core::owner::RECENT_LEVELS) levels, a new level forgets the
+/// least recently read one only: the windows of the others stay near.
+#[test]
+fn a_new_level_forgets_the_least_recent_one_only() {
+    use crate::core::owner::RECENT_LEVELS;
+    let core = part_core(PartPattern::new(), CountSpawn::new(), RegionDecode::Large);
+    let level = |n: usize| (SlideId(1), 0, u16::try_from(n).unwrap(), 0);
+    for n in 0..RECENT_LEVELS {
+        assert!(!core.near_recent(level(n), Rect::new(0, 0, 10, 10)));
+    }
+    // level 0 read again: level 1 is now the least recent
+    assert!(core.near_recent(level(0), Rect::new(10, 0, 10, 10)));
+    assert!(!core.near_recent(level(RECENT_LEVELS), Rect::new(0, 0, 10, 10)));
+    assert!(
+        core.near_recent(level(0), Rect::new(20, 0, 10, 10)),
+        "level 0 kept"
+    );
+    assert!(
+        core.near_recent(level(2), Rect::new(10, 0, 10, 10)),
+        "level 2 kept"
+    );
+    assert!(
+        !core.near_recent(level(1), Rect::new(10, 0, 10, 10)),
+        "level 1 forgotten"
+    );
+}
+
+/// A read at another resolution of a level is not near the windows read at the first: each is
+/// in its own pixels.
+#[test]
+fn reads_at_another_resolution_are_not_near() {
+    let (desc, _) = grid_slide(2, 2, 2048);
+    let slide = state(desc);
+    let run = |core: &Core, rect: Rect, reduce: u8| {
+        let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect,
+            reduce,
+            cache: true,
+        };
+        block_on(read(core, job, &mut w, Mode::Caller)).unwrap();
+    };
+    let spawn = CountSpawn::new();
+    let dec = PartPattern::new();
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+    run(&core, Rect::new(100, 100, 200, 200), 0);
+    assert_eq!(dec.parts.lock().unwrap().len(), 1);
+    // the same window at 1/2: chunks of 1024 x 1024 there, far from every read at 1/2
+    run(&core, Rect::new(150, 150, 200, 200), 1);
+    assert_eq!(dec.parts.lock().unwrap().len(), 2);
+    assert_eq!(dec.whole.load(Ordering::SeqCst), 0);
+    spawn.join();
+}
+
 /// The cache and the parts: under `Large`, a read painting a quarter or less of a large chunk
 /// the cache does not hold decodes that part, uncached; the next read needing the chunk decodes
 /// it whole and caches it, and the reads after it paint from the cache. A chunk no read touched
@@ -1370,6 +1527,48 @@ fn cached_reads_work_out_no_part() {
     assert_eq!(read::part_box_runs(), before + 1);
     assert_eq!(dec.parts.lock().unwrap().len(), 4);
     spawn.join();
+}
+
+/// Only a read that may decode a part looks in the cache before it claims its chunks: a read of
+/// a level of small chunks under `Large`, or a read near the last ones, claims them at once,
+/// one cache lookup a chunk.
+#[test]
+fn reads_that_take_no_part_look_in_the_cache_once() {
+    for (tile, rects, looks) in [
+        // small chunks: never a part
+        (
+            256,
+            [Rect::new(10, 10, 20, 20), Rect::new(300, 10, 20, 20)],
+            0,
+        ),
+        // large chunks: the first read is far, the second near
+        (
+            1024,
+            [Rect::new(10, 10, 20, 20), Rect::new(40, 10, 20, 20)],
+            1,
+        ),
+    ] {
+        let (desc, _) = grid_slide(2, 2, tile);
+        let slide = state(desc);
+        let spawn = CountSpawn::new();
+        let dec = PartPattern::new();
+        let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+        let before = read::cache_hit_runs();
+        for rect in rects {
+            let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+            let job = ReadJob {
+                slide: &slide,
+                image: 0,
+                level: 0,
+                rect,
+                reduce: 0,
+                cache: true,
+            };
+            block_on(read(&core, job, &mut w, Mode::Caller)).unwrap();
+        }
+        assert_eq!(read::cache_hit_runs() - before, looks, "{tile}");
+        spawn.join();
+    }
 }
 
 /// A read that would decode a part of a chunk another read is decoding whole now waits for

@@ -33,6 +33,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("codecs/jpegxr.rs", "FAIL_REGIONS"),
     ("codecs/jpegxr.rs", "FALLBACKS"),
     ("core/exec/read.rs", "PART_BOX_RUNS"),
+    ("core/exec/read.rs", "CACHE_HIT_RUNS"),
 ];
 
 /// The names of the statics declared in `text`, outside line comments: the word after
