@@ -57,6 +57,7 @@ mod remotes {
         },
         store::{
             Backend, ObjectMeta, Opened, Store, StoreOptions, StoreStats, UrlDir, object_version,
+            stats::Meter,
         },
     };
 
@@ -96,9 +97,14 @@ mod remotes {
             }
         }
 
-        /// The counters of the engine's store, once it is made.
+        /// The counters of the engine's store, once it is made, with its I/O runtime's busy
+        /// time.
         pub(crate) fn stats(&self) -> Option<StoreStats> {
-            self.base.stats()
+            let mut s = self.base.stats()?;
+            if let Some(live) = lock(&self.live).as_ref() {
+                s.io_busy_ns = live.runtime.busy_ns();
+            }
+            Some(s)
         }
 
         /// Empties the caches of the engine's store (the clients' store is the same one); the
@@ -248,7 +254,7 @@ mod remotes {
                 return Ok(Arc::clone(c));
             }
             // built without the lock: a client reads the environment and credentials files
-            let store = build(&u.scheme, &key, url, &self.opts)?;
+            let store = build(&u.scheme, &key, url, &self.opts, self.store.meter())?;
             let backend = self.backend(store, redact(&key).into_owned());
             let mut clients = lock(&self.clients);
             if clients.len() >= self.opts.max_clients {
@@ -307,6 +313,16 @@ mod remotes {
 
         fn handle(&self) -> tokio::runtime::Handle {
             self.handle.clone()
+        }
+
+        /// The time its threads have been busy so far (nanoseconds): tokio's own count, from
+        /// waking to parking.
+        fn busy_ns(&self) -> u64 {
+            let m = self.handle.metrics();
+            (0..m.num_workers()).fold(0u64, |n, w| {
+                let busy = m.worker_total_busy_duration(w).as_nanos();
+                n.saturating_add(u64::try_from(busy).unwrap_or(u64::MAX))
+            })
         }
     }
 
@@ -443,11 +459,17 @@ mod remotes {
         if_match: Option<String>,
         range: Range<u64>,
     ) -> Result<Bytes> {
-        let opts = GetOptions {
+        #[cfg_attr(
+            not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")),
+            allow(unused_mut, reason = "no client of this build counts attempts")
+        )]
+        let mut opts = GetOptions {
             range: Some(range.clone().into()),
             if_match,
             ..Default::default()
         };
+        #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+        opts.extensions.insert(counted::Attempts::default());
         let got = store
             .get_opts(&path, opts)
             .await
@@ -469,11 +491,17 @@ mod remotes {
         unless: Option<String>,
     ) -> Result<Opened> {
         log::trace!("get open {} 0 {first}", redact(&location));
-        let opts = GetOptions {
+        #[cfg_attr(
+            not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")),
+            allow(unused_mut, reason = "no client of this build counts attempts")
+        )]
+        let mut opts = GetOptions {
             range: Some((0..first).into()),
             if_none_match: unless,
             ..Default::default()
         };
+        #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+        opts.extensions.insert(counted::Attempts::default());
         let r = match store.get_opts(&path, opts).await {
             Ok(r) => r,
             Err(object_store::Error::NotModified { .. }) => return Ok(Opened::Unchanged),
@@ -691,6 +719,112 @@ mod remotes {
         }
     }
 
+    /// The HTTP attempts of the clients built here, on the store's meter: retries (an attempt
+    /// after a failure, of a GET carrying its [`Attempts`](counted::Attempts)), throttling,
+    /// server errors and attempts without an answer, the credential requests included.
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+    pub(super) mod counted {
+        use std::{
+            fmt,
+            pin::Pin,
+            sync::{
+                Arc,
+                atomic::{AtomicU32, Ordering},
+            },
+        };
+
+        use object_store::client::{
+            ClientOptions, HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse,
+            HttpService, ReqwestConnector,
+        };
+
+        use crate::store::stats::Meter;
+
+        /// The attempts of one GET so far, in its request's extensions, which object_store
+        /// copies into every attempt: the second and later are retries.
+        #[derive(Clone, Default)]
+        pub(crate) struct Attempts(Arc<AtomicU32>);
+
+        /// A connector whose clients count their attempts on `meter`.
+        pub(crate) struct Counted {
+            inner: Arc<dyn HttpConnector>,
+            meter: Arc<Meter>,
+        }
+
+        impl Counted {
+            /// reqwest's clients (object_store's), counted.
+            pub(crate) fn new(meter: Arc<Meter>) -> Counted {
+                Counted::over(Arc::new(ReqwestConnector::default()), meter)
+            }
+
+            /// `inner`'s clients, counted.
+            pub(crate) fn over(inner: Arc<dyn HttpConnector>, meter: Arc<Meter>) -> Counted {
+                Counted { inner, meter }
+            }
+        }
+
+        impl fmt::Debug for Counted {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct("Counted")
+                    .field("inner", &self.inner)
+                    .finish_non_exhaustive()
+            }
+        }
+
+        impl HttpConnector for Counted {
+            fn connect(&self, options: &ClientOptions) -> object_store::Result<HttpClient> {
+                let inner = self.inner.connect(options)?;
+                Ok(HttpClient::new(Service {
+                    inner,
+                    meter: Arc::clone(&self.meter),
+                }))
+            }
+        }
+
+        /// A client whose attempts are counted.
+        struct Service {
+            inner: HttpClient,
+            meter: Arc<Meter>,
+        }
+
+        impl fmt::Debug for Service {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct("Service")
+                    .field("inner", &self.inner)
+                    .finish_non_exhaustive()
+            }
+        }
+
+        /// Written out by hand: object_store's trait is `async_trait`, which this crate does
+        /// not depend on.
+        impl HttpService for Service {
+            fn call<'life0, 'async_trait>(
+                &'life0 self,
+                req: HttpRequest,
+            ) -> Pin<Box<dyn Future<Output = Result<HttpResponse, HttpError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async move {
+                    if req
+                        .extensions()
+                        .get::<Attempts>()
+                        .is_some_and(|a| a.0.fetch_add(1, Ordering::Relaxed) > 0)
+                    {
+                        self.meter.retried();
+                    }
+                    let got = self.inner.execute(req).await;
+                    match &got {
+                        Ok(r) => self.meter.answered(r.status().as_u16()),
+                        Err(_) => self.meter.transport_error(),
+                    }
+                    got
+                })
+            }
+        }
+    }
+
     /// The request deadline as a client option, set key by key: the options the environment
     /// gave stay.
     #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
@@ -702,7 +836,7 @@ mod remotes {
     }
 
     /// A client for `key` (`scheme://bucket`), when the scheme's feature is enabled. Its
-    /// requests time out and are retried as `opts` says.
+    /// requests time out and are retried as `opts` says, their attempts counted on `meter`.
     #[cfg_attr(
         not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")),
         allow(unused_variables, unreachable_code)
@@ -712,6 +846,7 @@ mod remotes {
         key: &str,
         url: &str,
         opts: &StoreOptions,
+        meter: &Arc<Meter>,
     ) -> Result<Arc<dyn ObjectStore>> {
         let err = |e: object_store::Error| -> Error {
             // the builder's message may quote the URL with its credentials: none of it then
@@ -733,6 +868,7 @@ mod remotes {
                         .with_url(key)
                         .with_config(AmazonS3ConfigKey::Client(k), v)
                         .with_retry(retry(opts))
+                        .with_http_connector(counted::Counted::new(Arc::clone(meter)))
                         .build()
                         .map_err(err)?,
                 )
@@ -746,6 +882,7 @@ mod remotes {
                         .with_url(key)
                         .with_config(GoogleConfigKey::Client(k), v)
                         .with_retry(retry(opts))
+                        .with_http_connector(counted::Counted::new(Arc::clone(meter)))
                         .build()
                         .map_err(err)?,
                 )
@@ -759,6 +896,7 @@ mod remotes {
                         .with_url(key)
                         .with_config(AzureConfigKey::Client(k), v)
                         .with_retry(retry(opts))
+                        .with_http_connector(counted::Counted::new(Arc::clone(meter)))
                         .build()
                         .map_err(err)?,
                 )
@@ -777,6 +915,7 @@ mod remotes {
                             (scheme == "http").to_string(),
                         )
                         .with_retry(retry(opts))
+                        .with_http_connector(counted::Counted::new(Arc::clone(meter)))
                         .build()
                         .map_err(err)?,
                 )

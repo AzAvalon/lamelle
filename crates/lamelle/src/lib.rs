@@ -74,7 +74,9 @@ pub mod config {
 
 /// Engine resource snapshots.
 pub mod stats {
-    pub use lamelle_core::{CacheStats, PoolStats, Stats, StoreStats};
+    pub use lamelle_core::{
+        CacheStats, Histogram, PoolStats, ReadStats, SlideStats, Stats, StoreStats,
+    };
 }
 
 /// Details for classifying and inspecting errors.

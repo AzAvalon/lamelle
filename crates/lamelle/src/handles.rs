@@ -15,6 +15,11 @@ use crate::{DeepZoomOptions, deepzoom::TileRegion};
 pub struct Slide(pub(crate) lamelle_core::Slide);
 
 impl Slide {
+    /// Detached totals for this open and its clones. Opening the same path again starts at zero.
+    pub fn stats(&self) -> crate::stats::SlideStats {
+        self.0.stats()
+    }
+
     /// A handle to this slide's engine.
     pub fn engine(&self) -> Engine {
         Engine(self.0.engine().clone())

@@ -12,7 +12,7 @@ use super::{
     limiter::Limiter,
     options::StoreOptions,
     policy::{MERGE_GAP, PolicyTable},
-    stats::StoreStats,
+    stats::{Meter, StoreStats},
     sync::Semaphore,
     trace::{Session, TraceFiles, Traces},
     tuning::StoreTuning,
@@ -52,11 +52,12 @@ impl Store {
     /// that nobody waits for (bytes a read announced it will need).
     pub fn new(opts: StoreOptions, limits: Limits, spawner: Arc<dyn Spawn>) -> Result<Store> {
         opts.check()?;
+        let limiter = Limiter::new(opts.max_requests, opts.max_requests_per_backend, MERGE_GAP);
         Ok(Store {
             inner: Arc::new(Inner {
-                blocks: BlockCache::new(opts.block_cache_bytes),
+                blocks: BlockCache::with_meter(opts.block_cache_bytes, Arc::clone(limiter.meter())),
                 flights: Flights::new(),
-                limiter: Limiter::new(opts.max_requests, opts.max_requests_per_backend, MERGE_GAP),
+                limiter,
                 // the rows of the formats whose fetches change with the disk tier
                 policy: PolicyTable::new(opts.disk_cache.is_some(), opts.max_block_bytes),
                 versions: Versions::new(),
@@ -115,12 +116,13 @@ impl Store {
         let _ = self.inner.disk.set(disk);
     }
 
-    /// The requests sent so far, and what the block cache holds.
+    /// The requests sent so far, their timing and sizes, what the reads made of their bytes,
+    /// and what the block cache holds.
     pub fn stats(&self) -> StoreStats {
         let (requests, bytes_requested, merged) = self.inner.limiter.counts();
         let (block_cache_bytes, block_cache_budget, blocks) = self.inner.blocks.usage();
         let disk = self.inner.disk.get().map(|d| d.stats()).unwrap_or_default();
-        StoreStats {
+        let mut s = StoreStats {
             requests,
             bytes_requested,
             merged,
@@ -133,7 +135,15 @@ impl Store {
             disk_hit_bytes: disk.hit_bytes,
             disk_bytes: disk.bytes,
             disk_skipped_bytes: disk.skipped,
-        }
+            ..StoreStats::default()
+        };
+        self.inner.limiter.meter().fill(&mut s);
+        s
+    }
+
+    /// The store's meter, for the adapter's clients (their HTTP attempts).
+    pub(super) fn meter(&self) -> &Arc<Meter> {
+        self.inner.limiter.meter()
     }
 
     /// Empties the memory caches of object bytes.

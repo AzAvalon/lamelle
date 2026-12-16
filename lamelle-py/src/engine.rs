@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use lamelle::{DiskCache, Limits, LocalOptions, Location, OpenOptions, StoreOptions};
+use lamelle::{DiskCache, Histogram, Limits, LocalOptions, Location, OpenOptions, StoreOptions};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
@@ -287,11 +287,17 @@ impl Engine {
         Ok(Slide::new(inner, shown, local, self.born))
     }
 
-    /// What the caches, the decode threads and the store hold and have done, as a dict.
+    /// Detached snapshot of reads, caches, decode jobs and storage across all opens.
+    /// Durations are in seconds, sizes in bytes. Concurrent updates may span fields.
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         self.born.check(py)?;
         let s = self.inner.stats();
         let out = PyDict::new(py);
+        out.set_item("pixel_bytes", s.pixel_bytes)?;
+        out.set_item("peak_pixel_bytes", s.peak_pixel_bytes)?;
+        out.set_item("idle_pixel_bytes", s.idle_pixel_bytes)?;
+        out.set_item("pinned_slide_ids", s.pinned_slide_ids)?;
+        out.set_item("retained_slide_ids", s.retained_slide_ids)?;
         for (name, c) in [
             ("tiles", s.tiles),
             ("metadata", s.metadata),
@@ -303,13 +309,26 @@ impl Engine {
             d.set_item("entries", c.entries)?;
             d.set_item("hits", c.hits)?;
             d.set_item("misses", c.misses)?;
+            d.set_item("uncached_regions", c.uncached_regions)?;
             out.set_item(name, d)?;
         }
         let pool = PyDict::new(py);
         pool.set_item("threads", s.pool.threads)?;
         pool.set_item("queued", s.pool.queued)?;
         pool.set_item("reads", s.pool.reads)?;
+        pool.set_item("decode", histogram(py, &s.pool.decode, Unit::Seconds)?)?;
+        pool.set_item("busy_seconds", ns_as_seconds(s.pool.decode.sum()))?;
+        pool.set_item("caller_jobs", s.pool.caller_jobs)?;
+        pool.set_item("caller_seconds", ns_as_seconds(s.pool.caller_ns))?;
+        pool.set_item("wait", histogram(py, &s.pool.wait, Unit::Seconds)?)?;
         out.set_item("pool", pool)?;
+        let reads = PyDict::new(py);
+        reads.set_item("reads", s.reads.latency.count())?;
+        reads.set_item("pixels", s.reads.pixels)?;
+        reads.set_item("failed", s.reads.failed)?;
+        reads.set_item("cancelled", s.reads.cancelled)?;
+        reads.set_item("latency", histogram(py, &s.reads.latency, Unit::Seconds)?)?;
+        out.set_item("reads", reads)?;
         match s.store {
             Some(st) => {
                 let d = PyDict::new(py);
@@ -324,6 +343,28 @@ impl Engine {
                 d.set_item("disk_hit_bytes", st.disk_hit_bytes)?;
                 d.set_item("disk_bytes", st.disk_bytes)?;
                 d.set_item("disk_skipped_bytes", st.disk_skipped_bytes)?;
+                d.set_item("prefetches", st.prefetches)?;
+                d.set_item("in_flight", st.in_flight)?;
+                d.set_item("peak_in_flight", st.peak_in_flight)?;
+                d.set_item("in_flight_bytes", st.in_flight_bytes)?;
+                d.set_item("peak_in_flight_bytes", st.peak_in_flight_bytes)?;
+                d.set_item("io_busy_seconds", ns_as_seconds(st.io_busy_ns))?;
+                d.set_item("waiting", st.waiting)?;
+                d.set_item("service", histogram(py, &st.service, Unit::Seconds)?)?;
+                d.set_item("slot_wait", histogram(py, &st.slot_wait, Unit::Seconds)?)?;
+                d.set_item("sizes", histogram(py, &st.sizes, Unit::Bytes)?)?;
+                d.set_item("bytes_asked", st.bytes_asked)?;
+                d.set_item("bytes_refetched", st.bytes_refetched)?;
+                d.set_item("prefetched_bytes", st.prefetched_bytes)?;
+                d.set_item("prefetch_used_bytes", st.prefetch_used_bytes)?;
+                d.set_item("prefetch_unused_bytes", st.prefetch_unused_bytes)?;
+                d.set_item("hedges_won", st.hedges_won)?;
+                d.set_item("failed", st.failed)?;
+                d.set_item("cancelled", st.cancelled)?;
+                d.set_item("retries", st.retries)?;
+                d.set_item("throttled", st.throttled)?;
+                d.set_item("server_errors", st.server_errors)?;
+                d.set_item("transport_errors", st.transport_errors)?;
                 out.set_item("store", d)?;
             }
             None => out.set_item("store", py.None())?,
@@ -394,6 +435,64 @@ impl Engine {
             s.tiles.budget, s.pool.threads
         )
     }
+}
+
+/// Nanoseconds as seconds.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "durations of a process's life, as seconds"
+)]
+pub(crate) fn ns_as_seconds(ns: u64) -> f64 {
+    ns as f64 * 1e-9
+}
+
+/// What the values of a histogram are.
+#[derive(Clone, Copy)]
+enum Unit {
+    /// Nanoseconds, given as seconds.
+    Seconds,
+    Bytes,
+}
+
+/// Sparse buckets and estimated percentiles, with the observed maximum.
+fn histogram<'py>(py: Python<'py>, h: &Histogram, unit: Unit) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("count", h.count())?;
+    let buckets: Vec<(u64, u64)> = h
+        .counts()
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c > 0)
+        .map(|(i, c)| (Histogram::bounds(i).0, *c))
+        .collect();
+    let values = [
+        ("sum", h.sum()),
+        ("mean", h.mean()),
+        ("p50", h.quantile(0.5)),
+        ("p90", h.quantile(0.9)),
+        ("p95", h.quantile(0.95)),
+        ("p99", h.quantile(0.99)),
+        ("max", h.max()),
+    ];
+    match unit {
+        Unit::Seconds => {
+            for (k, v) in values {
+                d.set_item(k, ns_as_seconds(v))?;
+            }
+            let b: Vec<(f64, u64)> = buckets
+                .into_iter()
+                .map(|(l, c)| (ns_as_seconds(l), c))
+                .collect();
+            d.set_item("buckets", b)?;
+        }
+        Unit::Bytes => {
+            for (k, v) in values {
+                d.set_item(k, v)?;
+            }
+            d.set_item("buckets", buckets)?;
+        }
+    }
+    Ok(d)
 }
 
 /// The engine's limits: the defaults, each key of `d` (a field of the library's `Limits`, such

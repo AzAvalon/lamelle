@@ -34,7 +34,7 @@ use futures_util::future::join_all;
 
 use super::{
     blob::RemoteBlob,
-    blocks::{Blocks, MAX_RUN_BYTES, block_size, block_span, chunk_key},
+    blocks::{Blocks, MAX_RUN_BYTES, Spec, block_size, block_span, chunk_key},
     flights::{Flight, Part},
 };
 use crate::core::{log, sync::lock};
@@ -544,7 +544,13 @@ impl RemoteBlob {
             if missing.iter().all(|&c| is_own(c)) {
                 return;
             }
-            let (requests, bytes) = self.start_runs(at, &missing, max_run, &mut air, &mut started);
+            // the read's own blocks are a read's, not speculation's
+            let spec = own.map_or(Spec::AHEAD, |m| Spec::Ahead {
+                first: m.start / at.block,
+                last: (m.end - 1) / at.block,
+            });
+            let (requests, bytes) =
+                self.start_runs(at, &missing, max_run, &mut air, &mut started, spec);
             (requests, bytes, missing)
         };
         let own_bytes: u64 = missing

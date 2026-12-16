@@ -13,7 +13,7 @@ use futures_util::future::{join_all, try_join, try_join_all};
 
 use super::{
     blob::RemoteBlob,
-    blocks::{Blocks, MAX_RUN_BYTES, block_span, runs_of, uncached_blocks},
+    blocks::{Blocks, MAX_RUN_BYTES, Spec, block_span, runs_of, uncached_blocks},
     disk::OnDisk,
     flights::{Flight, FlightKey, Part, assemble, flight},
     request::{Batch, reply_of, short, spread, within},
@@ -89,6 +89,10 @@ impl RemoteBlob {
         ranges: &[Range<u64>],
         why: Access,
     ) -> Result<Vec<Bytes>> {
+        let asked = ranges
+            .iter()
+            .fold(0u64, |n, r| n.saturating_add(r.end.saturating_sub(r.start)));
+        self.store.limiter.meter().asked(asked);
         let key = &self.target.key;
         // a range past the end of the object (offsets from a file's tables, not bounded by
         // its reader) fails the fetch, as it fails a local read: nothing is fetched for it
@@ -159,7 +163,7 @@ impl RemoteBlob {
             self.ahead_of(at)
         };
         let disk = self.target.disk.as_deref();
-        let chunked: Vec<Option<(u64, Vec<Part>)>> = batch
+        let chunked: Vec<Option<(Blocks, Vec<Part>)>> = batch
             .merged
             .iter()
             .map(|q| {
@@ -183,7 +187,7 @@ impl RemoteBlob {
                     parts.is_none() && !on_disk,
                     why == Access::Scan,
                 );
-                parts.map(|p| (a.chunks.block, p))
+                parts.map(|p| (a.chunks, p))
             })
             .collect();
         // with the disk tier: bytes on disk and in memory (the page cache) are read here,
@@ -224,13 +228,12 @@ impl RemoteBlob {
             .map(|(q, _)| q.range.clone())
             .collect();
         let mut found = self.blocks_of(at, &need, why).into_iter();
-        let block = at.block;
-        let from: Vec<Option<(u64, Vec<Part>)>> = as_blocks
+        let from: Vec<Option<(Blocks, Vec<Part>)>> = as_blocks
             .iter()
             .zip(chunked)
             .map(|(&b, c)| {
                 if b {
-                    found.next().flatten().map(|p| (block, p))
+                    found.next().flatten().map(|p| (at, p))
                 } else {
                     c
                 }
@@ -253,11 +256,13 @@ impl RemoteBlob {
                     // header), which a cut per range would copy again for each
                     let members = &order[q.members.clone()];
                     if why == Access::Metadata
-                        && let Some((chunk, parts)) = &parts
+                        && let Some((chunks, parts)) = &parts
                         && members.len() > 1
                         && parts.len() > 1
-                        && let Some(each) = apart(ranges, members, &q.range, *chunk, parts).await
+                        && let Some(each) =
+                            apart(ranges, members, &q.range, chunks.block, parts).await
                     {
+                        self.taken(*chunks, &q.range);
                         return Ok(Served::Apart(each));
                     }
                     self.request(q.range.clone(), parts)
@@ -284,23 +289,35 @@ impl RemoteBlob {
         Ok(out)
     }
 
-    /// The bytes of one request of a batch: from its blocks or chunks (of the size given) when
-    /// it has them, else exactly.
-    async fn request(&self, m: Range<u64>, parts: Option<(u64, Vec<Part>)>) -> Result<Bytes> {
+    /// The bytes of one request of a batch: from its blocks or chunks (cut as given) when it
+    /// has them, else exactly.
+    async fn request(&self, m: Range<u64>, parts: Option<(Blocks, Vec<Part>)>) -> Result<Bytes> {
         // nothing to ask for: stores refuse empty GETs
         if m.is_empty() {
             return Ok(Bytes::new());
         }
-        if let Some((chunk, parts)) = parts {
+        if let Some((chunks, parts)) = parts {
             // the flights of a request are awaited together: each sends its request when it
             // is first polled, and a request must not wait for the reply of another
             join_all(parts.iter().filter_map(|p| p.as_ref().err().cloned())).await;
-            if let Some(b) = assemble(&m, chunk, parts).await {
+            if let Some(b) = assemble(&m, chunks.block, parts).await {
+                self.taken(chunks, &m);
                 return Ok(b);
             }
         }
         // not in blocks, or their request failed
         self.exact(m).await
+    }
+
+    /// A read took the blocks or chunks (cut as `at`) holding `m`: those speculation brought
+    /// count as used ([`StoreStats::prefetch_used_bytes`](super::StoreStats)).
+    fn taken(&self, at: Blocks, m: &Range<u64>) {
+        if m.is_empty() {
+            return;
+        }
+        for k in m.start / at.block..=(m.end - 1) / at.block {
+            self.store.blocks.taken(at.id, k);
+        }
     }
 
     /// Exactly the bytes of `m`: from the flight that is bringing them when there is one,
@@ -404,8 +421,7 @@ impl RemoteBlob {
                 Run::Blocks(parts) => {
                     vec![(
                         start,
-                        self.request(q.range.clone(), Some((at.block, parts)))
-                            .await?,
+                        self.request(q.range.clone(), Some((at, parts))).await?,
                     )]
                 }
                 Run::Pieces { head, pieces, tail } => {
@@ -506,7 +522,7 @@ impl RemoteBlob {
                     ..block_span(b.saturating_sub(1), block, self.len).end
             })
             .collect();
-        let (parts, requests) = self.blocks_started(at, &wanted, Access::Tiles);
+        let (parts, requests) = self.blocks_started(at, &wanted, Access::Tiles, Spec::AHEAD);
         self.store.limiter.count_prefetches(requests);
         let flights: Vec<Flight> = parts
             .into_iter()
@@ -743,6 +759,41 @@ mod tests {
                 assert_eq!(&b[..], &cut(&data, r)[..], "{r:?}");
             }
         }
+    }
+
+    #[test]
+    fn merged_bytes_and_cached_repeats() {
+        // Only the explicit WillNeed below should speculate, not the access-pattern detector.
+        let opts = StoreOptions::default().readahead(false);
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
+        rig.mem.put("f", pattern(saturating_usize(4 * BLOCK)));
+        let f = rig.open("f");
+        let ranges = [BLOCK..BLOCK + 4096, BLOCK + 8192..BLOCK + 12288];
+        let before = rig.store.stats();
+        drop(f.get(&ranges, Access::Tiles));
+        assert_eq!(rig.store.stats().bytes_asked, before.bytes_asked);
+        let cold = fetch(&f, &ranges);
+        let after = rig.store.stats();
+        assert_eq!(after.requests - before.requests, 1);
+        assert_eq!(after.bytes_requested - before.bytes_requested, 12288);
+        assert_eq!(after.bytes_asked - before.bytes_asked, 8192);
+
+        // Exact tile GETs do not populate the cache. Warm two blocks explicitly.
+        f.advise(Advice::WillNeed(vec![BLOCK..3 * BLOCK]));
+        let warm = rig.store.stats();
+        assert_eq!(warm.prefetched_bytes - after.prefetched_bytes, 2 * BLOCK);
+        for _ in 0..2 {
+            assert_eq!(fetch(&f, &ranges), cold);
+        }
+        rig.store.clear();
+        let end = rig.store.stats();
+        assert_eq!(end.requests, warm.requests);
+        assert_eq!(end.bytes_asked - warm.bytes_asked, 2 * 8192);
+        assert_eq!(end.prefetch_used_bytes - warm.prefetch_used_bytes, BLOCK);
+        assert_eq!(
+            end.prefetch_unused_bytes - warm.prefetch_unused_bytes,
+            BLOCK
+        );
     }
 
     /// Every GET counts in the statistics with the bytes it asked for.

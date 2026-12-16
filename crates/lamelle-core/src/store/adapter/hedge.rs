@@ -148,9 +148,14 @@ impl Hedger {
                     match slot {
                         Some((store, _slot)) if self.latencies.take() => {
                             store.limiter.count_hedge(len);
+                            let meter = Arc::clone(store.limiter.meter());
                             drop(store);
                             match select(first, pin!(get())).await {
-                                Either::Left((got, _)) | Either::Right((got, _)) => got,
+                                Either::Left((got, _)) => got,
+                                Either::Right((got, _)) => {
+                                    meter.hedge_won();
+                                    got
+                                }
                             }
                         }
                         _ => first.await,

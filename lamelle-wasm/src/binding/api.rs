@@ -6,7 +6,7 @@ use std::{rc::Rc, sync::Arc};
 use bytes::Bytes;
 
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
-use lamelle::{Engine, Location, ReadRequest, Slide};
+use lamelle::{Engine, Histogram, Location, ReadRequest, Slide};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use tracing_web::MakeWebConsoleWriter;
@@ -195,14 +195,46 @@ impl JsEngine {
         })
     }
 
-    /// What the engine's caches and store hold and did: `{ tiles, metadata, store, requests,
-    /// disk }` (`requests.hedges`: twins of slow requests sent),
-    /// each an object of counters (`disk`: ranges read from the disk cache, their bytes, and
-    /// ranges written to it; with the disk cache only).
+    /// Worker-local snapshot. The page merges histogram buckets before estimating quantiles.
     pub fn stats(&self) -> Object {
         let s = self.engine.stats();
         let o = Object::new();
-        for (k, c) in [("tiles", s.tiles), ("metadata", s.metadata)] {
+        let reads = Object::new();
+        for (f, n) in [
+            ("reads", s.reads.latency.count()),
+            ("pixels", s.reads.pixels),
+            ("failed", s.reads.failed),
+            ("cancelled", s.reads.cancelled),
+        ] {
+            set(&reads, f, &(n as f64).into());
+        }
+        set(&reads, "latency", &histogram(&s.reads.latency, true));
+        set(&o, "reads", &reads);
+        let pool = Object::new();
+        set(&pool, "threads", &(s.pool.threads as f64).into());
+        set(&pool, "queued", &(s.pool.queued as f64).into());
+        set(&pool, "reads", &(s.pool.reads as f64).into());
+        set(&pool, "callerJobs", &(s.pool.caller_jobs as f64).into());
+        set(&pool, "callerMs", &(s.pool.caller_ns as f64 / 1e6).into());
+        set(&pool, "decode", &histogram(&s.pool.decode, true));
+        set(&pool, "wait", &histogram(&s.pool.wait, true));
+        set(&o, "pool", &pool);
+        let pixels = Object::new();
+        set(&pixels, "bytes", &(s.pixel_bytes as f64).into());
+        set(&pixels, "peakBytes", &(s.peak_pixel_bytes as f64).into());
+        set(&pixels, "idleBytes", &(s.idle_pixel_bytes as f64).into());
+        set(&o, "pixels", &pixels);
+        set(&o, "pinnedSlideIds", &(s.pinned_slide_ids as f64).into());
+        set(
+            &o,
+            "retainedSlideIds",
+            &(s.retained_slide_ids as f64).into(),
+        );
+        for (k, c) in [
+            ("tiles", s.tiles),
+            ("metadata", s.metadata),
+            ("deepzoom", s.deepzoom),
+        ] {
             let v = Object::new();
             for (f, n) in [
                 ("bytes", c.bytes),
@@ -210,6 +242,7 @@ impl JsEngine {
                 ("entries", c.entries),
                 ("hits", c.hits),
                 ("misses", c.misses),
+                ("uncachedRegions", c.uncached_regions),
             ] {
                 set(&v, f, &(n as f64).into());
             }
@@ -222,17 +255,39 @@ impl JsEngine {
                 ("bytesRequested", st.bytes_requested),
                 ("merged", st.merged),
                 ("blockCacheBytes", st.block_cache_bytes),
+                ("blockCacheBudget", st.block_cache_budget),
                 ("blocks", st.blocks),
                 ("hedges", st.hedges),
+                ("prefetches", st.prefetches),
+                ("inFlight", st.in_flight),
+                ("peakInFlight", st.peak_in_flight),
+                ("inFlightBytes", st.in_flight_bytes),
+                ("peakInFlightBytes", st.peak_in_flight_bytes),
+                ("waiting", st.waiting),
+                ("bytesAsked", st.bytes_asked),
+                ("bytesRefetched", st.bytes_refetched),
+                ("prefetchedBytes", st.prefetched_bytes),
+                ("prefetchUsedBytes", st.prefetch_used_bytes),
+                ("prefetchUnusedBytes", st.prefetch_unused_bytes),
+                ("hedgesWon", st.hedges_won),
+                ("failed", st.failed),
+                ("cancelled", st.cancelled),
             ] {
                 set(&v, f, &(n as f64).into());
             }
+            set(&v, "service", &histogram(&st.service, true));
+            set(&v, "slotWait", &histogram(&st.slot_wait, true));
+            set(&v, "sizes", &histogram(&st.sizes, false));
             set(&o, "store", &v);
+        } else {
+            set(&o, "store", &JsValue::NULL);
         }
         if let Some(h) = &self.how.hedge {
             let v = Object::new();
             set(&v, "hedges", &(h.hedged() as f64).into());
             set(&o, "requests", &v);
+        } else {
+            set(&o, "requests", &JsValue::NULL);
         }
         if let Some(d) = &self.disk {
             let (hits, bytes, writes) = d.counts();
@@ -241,6 +296,8 @@ impl JsEngine {
                 set(&v, f, &(n as f64).into());
             }
             set(&o, "disk", &v);
+        } else {
+            set(&o, "disk", &JsValue::NULL);
         }
         o
     }
@@ -249,6 +306,29 @@ impl JsEngine {
     pub fn clear(&self) {
         self.engine.clear();
     }
+}
+
+/// Raw buckets and exact sample maximum; durations in milliseconds, sizes in bytes.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts and sums as JavaScript numbers"
+)]
+fn histogram(h: &Histogram, ms: bool) -> Object {
+    let o = Object::new();
+    set(&o, "count", &(h.count() as f64).into());
+    if ms {
+        set(&o, "sumMs", &(h.sum() as f64 / 1e6).into());
+        set(&o, "maxMs", &(h.max() as f64 / 1e6).into());
+    } else {
+        set(&o, "sum", &(h.sum() as f64).into());
+        set(&o, "max", &(h.max() as f64).into());
+    }
+    let buckets = Array::new();
+    for &c in h.counts() {
+        buckets.push(&(c as f64).into());
+    }
+    set(&o, "buckets", &buckets);
+    o
 }
 
 /// An open slide.
@@ -276,6 +356,18 @@ impl JsSlide {
 
 #[wasm_bindgen(js_class = Slide)]
 impl JsSlide {
+    /// Read outcomes for this worker's replica of the open slide.
+    pub fn stats(&self) -> Object {
+        let s = self.slide.stats();
+        let o = Object::new();
+        set(&o, "reads", &(s.reads as f64).into());
+        set(&o, "readMs", &(s.read_ns as f64 / 1e6).into());
+        set(&o, "pixels", &(s.pixels as f64).into());
+        set(&o, "failed", &(s.failed as f64).into());
+        set(&o, "cancelled", &(s.cancelled as f64).into());
+        o
+    }
+
     /// What the open learnt: `{ container, vendor, flavor, mpp, objectivePower, bounds,
     /// background, levels, properties, associated }`.
     pub fn info(&self) -> Object {

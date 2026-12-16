@@ -98,6 +98,24 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 An engine is a JavaScript object: a page may have several, and each has its own workers and
 caches.
 
+`await slide.stats()` sums successful `reads` (including Deep Zoom tiles), `readMs`, `pixels`,
+`failed` and `cancelled` for one open across its current worker replicas. Call before closing.
+`await engine.stats()` includes closed slides, cache activity (`tiles`, `metadata`, `deepzoom`),
+`pool` jobs and `store` work. `store`, browser hedge counters (`requests`) and `disk` are
+`null` when absent. Browser fetch retries are not reported. Snapshots are detached but not
+atomic; a restarted worker loses its history. Subtract cumulative counts and buckets only
+between snapshots of the same workers, not gauges, percentiles or peaks. `store.peakInFlight`
+and `peakInFlightBytes`, like `pixels.peakBytes`, are the highest individual worker peaks,
+not simultaneous pool peaks. `pixels.bytes` includes cached tiles; `pixels.idleBytes` counts
+reusable idle capacity separately. `pinnedSlideIds` and `retainedSlideIds` sum worker-local
+identity counts, so the same slide can count once per replica.
+
+`reads.latency`, `pool.decode`, `pool.wait`, `store.service` and `store.slotWait` report
+`count`, `sumMs`, `meanMs`, `p50Ms`, `p90Ms`, `p95Ms`, `p99Ms`, `maxMs` and `buckets`.
+`store.sizes` uses bytes without the `Ms` suffix. Maxima come from actual samples; percentile
+estimates interpolate within merged buckets (below 1024 ns or bytes, four per power of two,
+then capped at 2^40). Browser clock precision may be coarser than a bucket.
+
 ## How it works
 
 - Each worker runs the module with an engine of its own: its caches, its store over `fetch`,

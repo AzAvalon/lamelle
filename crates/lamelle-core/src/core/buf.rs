@@ -57,11 +57,8 @@ struct Inner {
     /// Bytes the pool may keep.
     limit: usize,
     free: Mutex<Free>,
-    /// Bytes of this pool's buffers alive now, and the most at once: tests read how much a read
-    /// held. Per pool, so tests that run together do not count each other's buffers.
-    #[cfg(test)]
+    /// Capacity checked out of this pool now and at its high-water mark.
     live: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
     peak: std::sync::atomic::AtomicUsize,
 }
 
@@ -103,9 +100,7 @@ impl BufPool {
             inner: Arc::new(Inner {
                 limit,
                 free: Mutex::new(Free::default()),
-                #[cfg(test)]
                 live: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
                 peak: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
@@ -136,29 +131,28 @@ impl BufPool {
         });
         // plain values: clearing drops nothing, it only resets the length
         v.clear();
-        #[cfg(test)]
         let counted = {
             use std::sync::atomic::Ordering;
             let n = bytes_of::<T>(v.capacity());
-            let now = self.inner.live.fetch_add(n, Ordering::SeqCst) + n;
-            self.inner.peak.fetch_max(now, Ordering::SeqCst);
+            let now = self.inner.live.fetch_add(n, Ordering::Relaxed) + n;
+            if now > self.inner.peak.load(Ordering::Relaxed) {
+                self.inner.peak.fetch_max(now, Ordering::Relaxed);
+            }
             n
         };
         PoolBuf {
             data: v,
             pool: Arc::downgrade(&self.inner),
-            #[cfg(test)]
             counted,
         }
     }
 
     /// Bytes of this pool's buffers alive now, and the most alive at once.
-    #[cfg(test)]
     pub(crate) fn live_and_peak(&self) -> (usize, usize) {
         use std::sync::atomic::Ordering;
         (
-            self.inner.live.load(Ordering::SeqCst),
-            self.inner.peak.load(Ordering::SeqCst),
+            self.inner.live.load(Ordering::Relaxed),
+            self.inner.peak.load(Ordering::Relaxed),
         )
     }
 
@@ -220,7 +214,6 @@ pub struct PoolBuf<T: Pooled> {
     data: Vec<T>,
     pool: Weak<Inner>,
     /// Bytes counted in the pool's `live` when this buffer was handed out.
-    #[cfg(test)]
     counted: usize,
 }
 
@@ -230,7 +223,6 @@ impl<T: Pooled> PoolBuf<T> {
         PoolBuf {
             data,
             pool: Weak::new(),
-            #[cfg(test)]
             counted: 0,
         }
     }
@@ -244,9 +236,8 @@ impl<T: Pooled> PoolBuf<T> {
 impl<T: Pooled> Drop for PoolBuf<T> {
     fn drop(&mut self) {
         if let Some(pool) = self.pool.upgrade() {
-            #[cfg(test)]
             pool.live
-                .fetch_sub(self.counted, std::sync::atomic::Ordering::SeqCst);
+                .fetch_sub(self.counted, std::sync::atomic::Ordering::Relaxed);
             give(&pool, std::mem::take(&mut self.data));
         }
     }

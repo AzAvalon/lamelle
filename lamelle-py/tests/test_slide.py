@@ -184,6 +184,47 @@ def test_engines_are_separate(grid: Path) -> None:
     assert lamelle.default_engine() is lamelle.default_engine()
 
 
+def test_reads_are_measured(grid: Path) -> None:
+    engine = lamelle.Engine(threads=2)
+    s = engine.open(grid)
+    before = engine.stats()
+    s.read(level=0, location=(0, 0), size=(16, 8))
+    one = engine.stats()["reads"]["latency"]
+    assert one["max"] == one["sum"] > 0
+    out = np.empty((8, 16, 3), dtype=np.uint8)
+    s.read(level=0, location=(0, 0), size=(16, 8), out=out)
+    with pytest.raises(IndexError):
+        s.read(level=3, location=(0, 0), size=(16, 8))
+    reads = engine.stats()["reads"]
+    assert before["reads"]["latency"]["buckets"] == []
+    assert (reads["reads"], reads["pixels"], reads["failed"]) == (2, 256, 1)
+    latency = reads["latency"]
+    assert latency["count"] == 2 and latency["sum"] > 0
+    assert latency["p50"] <= latency["p90"] <= latency["p95"] <= latency["p99"]
+    assert one["max"] <= latency["max"] <= latency["sum"]
+    assert sum(c for _, c in latency["buckets"]) == 2
+    pool = engine.stats()["pool"]
+    assert pool["decode"]["count"] >= 1 and pool["busy_seconds"] > 0
+    assert pool["wait"]["count"] <= pool["decode"]["count"]
+    mine = s.stats()
+    assert (mine["reads"], mine["pixels"], mine["failed"], mine["cancelled"]) == (
+        2,
+        256,
+        1,
+        0,
+    )
+    assert mine["read_seconds"] == pytest.approx(latency["sum"])
+    with engine.open(grid) as other:
+        assert other.stats()["reads"] == 0
+        other.read(level=1, location=(0, 0), size=8)
+    assert s.stats() == mine
+    s.close()
+    with pytest.raises(ValueError):
+        s.stats()
+    engine.clear()
+    assert engine.stats()["reads"]["reads"] == 3
+
+
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [

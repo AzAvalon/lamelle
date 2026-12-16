@@ -9,6 +9,7 @@
 
 use std::{
     collections::HashMap,
+    future::poll_fn,
     ops::Range,
     pin::pin,
     sync::{
@@ -24,10 +25,17 @@ use super::{
     backend::Backend,
     disk::DiskObject,
     request::{exact, joins},
+    stats::{Meter, Seen},
     sync::{Permit, Semaphore, Sender, oneshot},
     version::address,
 };
-use crate::core::{cursor::saturating_usize, error::Result, io::Version, sync::lock};
+use crate::core::{
+    cursor::{saturating_usize, wide},
+    error::Result,
+    io::Version,
+    sync::lock,
+    telemetry::Stamp,
+};
 
 /// What ranged GETs ask for: a version of an object. With its version, every GET requires it
 /// (`If-Match`): an object replaced while open fails its reads instead of mixing bytes of two
@@ -41,6 +49,8 @@ pub(super) struct Target {
     pub slots: Option<Arc<Semaphore>>,
     /// Its bytes on disk, with the disk tier.
     pub disk: Option<Arc<dyn DiskObject>>,
+    /// What its open's GETs fetched, for the bytes fetched again.
+    pub seen: Option<Arc<Seen>>,
 }
 
 /// A version of an object: its back-end (by address), key and version (only requests for the
@@ -88,6 +98,8 @@ pub(super) struct Limiter {
     hedges: AtomicU64,
     /// Fetches started ahead of the reads, which nobody waits for.
     prefetches: AtomicU64,
+    /// The timing, sizes and outcomes of the requests, and what the reads made of their bytes.
+    meter: Arc<Meter>,
 }
 
 /// A request in the queue, removed from it when its caller gives up.
@@ -126,7 +138,13 @@ impl Limiter {
             taken_along: AtomicU64::new(0),
             hedges: AtomicU64::new(0),
             prefetches: AtomicU64::new(0),
+            meter: Arc::default(),
         }
+    }
+
+    /// The store's meter: what its requests took and what the reads made of their bytes.
+    pub(super) fn meter(&self) -> &Arc<Meter> {
+        &self.meter
     }
 
     /// Requests one back-end may have in flight: its own cap, else the store's.
@@ -151,8 +169,27 @@ impl Limiter {
         Some(slots.clone())
     }
 
-    /// A request slot, for a back-end of slots `own` ([`Limiter::backend_slots`]).
+    /// A request slot, for a back-end of slots `own` ([`Limiter::backend_slots`]). A request
+    /// that finds none free is counted as waiting, and its wait timed, from that look on.
     pub(super) async fn slot(&self, own: Option<&Arc<Semaphore>>) -> Slot {
+        let mut acquire = pin!(self.acquire(own));
+        let mut wait = None;
+        let slot = poll_fn(|cx| {
+            let got = acquire.as_mut().poll(cx);
+            if got.is_pending() && wait.is_none() {
+                wait = Some(self.meter.wait());
+            }
+            got
+        })
+        .await;
+        if let Some(w) = wait {
+            w.got();
+        }
+        slot
+    }
+
+    /// [`Limiter::slot`], not measured.
+    async fn acquire(&self, own: Option<&Arc<Semaphore>>) -> Slot {
         // the back-end's first: a request waiting for its back-end holds none of the store's
         let own = match own {
             Some(s) => Some(s.acquire().await),
@@ -221,6 +258,7 @@ impl Limiter {
         }
         let key: Key = (address(&t.backend), t.key.clone(), t.version.clone());
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let since = Stamp::now();
         let (tx, rx) = oneshot();
         lock(&self.queued)
             .entry(key.clone())
@@ -240,8 +278,11 @@ impl Limiter {
             let wait = pin!(self.slot(t.slots.as_ref()));
             match select(wait, rx.as_mut()).await {
                 Either::Left((p, _)) => Some(p),
-                // another request took this one along
-                Either::Right((Some(Some(b)), _)) => return Ok(b),
+                // another request took this one along: it waited for that one's GET
+                Either::Right((Some(Some(b)), _)) => {
+                    self.meter.waited(since.elapsed_ns());
+                    return Ok(b);
+                }
                 // it failed, or was dropped: alone, below
                 Either::Right(_) => None,
             }
@@ -263,15 +304,26 @@ impl Limiter {
         self.send(t, r).await
     }
 
-    /// One ranged GET of the version `t`, counted; the caller holds a request slot. The reply
-    /// must be the range asked, whole: another one is never cached nor sliced.
+    /// One ranged GET of the version `t`, counted and timed; the caller holds a request slot.
+    /// The reply must be the range asked, whole: another one is never cached nor sliced.
     pub(super) async fn send(&self, t: &Target, r: Range<u64>) -> Result<Bytes> {
         self.count(r.end - r.start);
-        let reply = t
+        let get = self.meter.get(r.end - r.start);
+        let got = t
             .backend
             .get_ranges(&t.key, t.version.as_ref(), std::slice::from_ref(&r))
-            .await?;
-        exact(reply, &r, &t.key)
+            .await
+            .and_then(|reply| exact(reply, &r, &t.key));
+        match &got {
+            Ok(b) => {
+                get.answered(wide(b.len()));
+                if let Some(seen) = &t.seen {
+                    self.meter.refetched(seen.fetched(&r));
+                }
+            }
+            Err(_) => get.failed(),
+        }
+        got
     }
 
     /// Removes request `id` from the queue of `key`, with the queued requests that merge with
@@ -384,6 +436,7 @@ mod tests {
             version: None,
             slots: None,
             disk: None,
+            seen: None,
         }
     }
 
@@ -652,6 +705,40 @@ mod tests {
         assert_eq!(
             &block_on(l.get(&t, 990..1000)).unwrap()[..],
             &data(1000)[990..]
+        );
+    }
+
+    /// A GET is in the air until its reply, timed and sized once answered, counted failed when
+    /// it fails, and cancelled when its caller gives up before its reply.
+    #[test]
+    fn gets_answered_failed_and_given_up() {
+        use crate::store::StoreStats;
+
+        let stats = |l: &Limiter| {
+            let mut s = StoreStats::default();
+            l.meter().fill(&mut s);
+            s
+        };
+        let mem = Arc::new(MemBackend::default());
+        mem.put("q", data(1000));
+        let l = limiter();
+        let t = target(&mem, "q");
+        block_on(l.get(&t, 0..10)).unwrap();
+        mem.fail_next(1);
+        assert!(block_on(l.get(&t, 0..10)).is_err());
+        mem.hold();
+        {
+            let mut task = Box::pin(l.get(&t, 10..30));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(stats(&l).in_flight, 1);
+        }
+        mem.release();
+        let s = stats(&l);
+        assert_eq!((s.in_flight, s.peak_in_flight), (0, 1));
+        assert_eq!(
+            (s.service.count(), s.sizes.sum(), s.failed, s.cancelled),
+            (1, 10, 1, 1)
         );
     }
 

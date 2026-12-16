@@ -19,6 +19,7 @@ use super::{
     plan::{MetaCache, SharedTables},
     source::{CacheClass, Decoders},
     task::Spawn,
+    telemetry::{EngineReads, Sharded},
     tuning::Tuning,
 };
 
@@ -29,6 +30,7 @@ pub struct Core {
 }
 
 struct Inner {
+    reads: Sharded<EngineReads>,
     limits: Limits,
     chunks: ChunkCache,
     derived: ChunkCache,
@@ -139,6 +141,7 @@ impl Core {
         let pool = DecodePool::new(threads, parts.decoders.clone(), bufs.clone(), parts.limits)?;
         Ok(Core {
             inner: std::sync::Arc::new(Inner {
+                reads: Sharded::default(),
                 limits: parts.limits,
                 chunks: ChunkCache::new(parts.chunk_cache),
                 derived: ChunkCache::new(parts.derived_cache),
@@ -329,6 +332,10 @@ impl Core {
             metadata: self.inner.meta.stats(),
             pool: self.inner.pool.stats(),
         }
+    }
+
+    pub(crate) fn reads(&self) -> &Sharded<EngineReads> {
+        &self.inner.reads
     }
 }
 

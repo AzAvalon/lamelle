@@ -138,7 +138,7 @@ impl Engine {
         self.0.stats()
     }
 
-    /// Clear caches and release idle buffers.
+    /// Evict eligible cache entries without resetting counters or lifetime peaks.
     pub fn clear(&self) {
         self.0.clear();
     }

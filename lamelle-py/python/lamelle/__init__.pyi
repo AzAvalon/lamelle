@@ -48,7 +48,7 @@ Credentials and endpoints come from the usual environment variables (``AWS_ACCES
 """
 
 import os
-from typing import Any, Literal, Self, overload
+from typing import Any, Generic, Literal, Self, TypedDict, TypeVar, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -106,6 +106,97 @@ class StoreOptions:
         open_traces_dir: os.PathLike[str] | str | None = None,
     ) -> None: ...
 
+_Unit = TypeVar("_Unit", int, float)
+
+class _Histogram(TypedDict, Generic[_Unit]):
+    count: int
+    sum: _Unit
+    mean: _Unit
+    p50: _Unit
+    p90: _Unit
+    p95: _Unit
+    p99: _Unit
+    max: _Unit
+    buckets: list[tuple[_Unit, int]]
+
+class _ReadTotals(TypedDict):
+    reads: int
+    pixels: int
+    failed: int
+    cancelled: int
+
+class _SlideStats(_ReadTotals):
+    read_seconds: float
+
+class _ReadStats(_ReadTotals):
+    latency: _Histogram[float]
+
+class _CacheStats(TypedDict):
+    bytes: int
+    budget: int
+    entries: int
+    hits: int
+    misses: int
+    uncached_regions: int
+
+class _PoolStats(TypedDict):
+    threads: int
+    queued: int
+    reads: int
+    decode: _Histogram[float]
+    busy_seconds: float
+    caller_jobs: int
+    caller_seconds: float
+    wait: _Histogram[float]
+
+class _StoreStats(TypedDict):
+    requests: int
+    bytes_requested: int
+    merged: int
+    block_cache_bytes: int
+    block_cache_budget: int
+    blocks: int
+    hedges: int
+    disk_hits: int
+    disk_hit_bytes: int
+    disk_bytes: int
+    disk_skipped_bytes: int
+    prefetches: int
+    in_flight: int
+    peak_in_flight: int
+    in_flight_bytes: int
+    peak_in_flight_bytes: int
+    io_busy_seconds: float
+    waiting: int
+    service: _Histogram[float]
+    slot_wait: _Histogram[float]
+    sizes: _Histogram[int]
+    bytes_asked: int
+    bytes_refetched: int
+    prefetched_bytes: int
+    prefetch_used_bytes: int
+    prefetch_unused_bytes: int
+    hedges_won: int
+    failed: int
+    cancelled: int
+    retries: int
+    throttled: int
+    server_errors: int
+    transport_errors: int
+
+class _EngineStats(TypedDict):
+    pixel_bytes: int
+    peak_pixel_bytes: int
+    idle_pixel_bytes: int
+    pinned_slide_ids: int
+    retained_slide_ids: int
+    reads: _ReadStats
+    tiles: _CacheStats
+    metadata: _CacheStats
+    deepzoom: _CacheStats
+    pool: _PoolStats
+    store: _StoreStats | None
+
 class Engine:
     """Caches, decode threads, limits and storage settings. Two engines share nothing: each
     has its own threads and budgets. Sizes are bytes or strings such as ``"1GiB"``."""
@@ -133,12 +224,9 @@ class Engine:
         reads are random."""
 
     def open(self, location: Location, *, mmap: bool | None = None) -> Slide: ...
-    def stats(self) -> dict[str, dict[str, int] | None]:
-        """``tiles``, ``metadata``, ``deepzoom`` (bytes, budget, entries, hits, misses),
-        ``pool`` (threads, queued, reads) and ``store`` (requests, bytes_requested, merged,
-        block_cache_bytes, block_cache_budget, blocks, hedges, and the disk cache: disk_hits,
-        disk_hit_bytes, disk_bytes, disk_skipped_bytes; ``None`` before the first slide of a
-        store)."""
+    def stats(self) -> _EngineStats:
+        """Detached snapshot across all opens, including closed slides. Times are seconds,
+        sizes are bytes. ``store`` is None until the engine creates a remote store."""
     def config(self) -> dict[str, Any]:
         """The settings in force, as a flat diagnostic snapshot: sizes in bytes,
         durations in seconds, ``limits`` as a dict of every limit."""
@@ -232,6 +320,10 @@ class Slide:
     def icc_profile(self) -> bytes | None: ...
     def data_regions(self, level: int) -> list[Rect]:
         """The areas of ``level`` that hold data, in its pixels."""
+    def stats(self) -> _SlideStats:
+        """This slide's reads (region reads and Deep Zoom tiles): reads (those that returned
+        pixels), read_seconds (their time, call to result), pixels, failed, cancelled.
+        Counters only grow."""
     def close(self) -> None:
         """Releases the slide; using it after this raises ``ValueError``."""
     def __enter__(self) -> Self: ...

@@ -327,6 +327,60 @@ while it is open, a read of the missing part ends the process with `SIGBUS`. Tur
 (`OpenOptions::mmap(false)`, or `LocalOptions::map(false)` for an engine) when files may
 change while they are open.
 
+## Statistics
+
+`engine.stats()` includes every slide opened on the engine, even after close.
+`slide.stats()` covers one open and its clones. Reopening the same path starts fresh
+slide counters even when it reuses cached data. Both return detached values without
+I/O. Fields can change independently while workers run. `clear()` evicts cache entries,
+not counters, lifetime peaks or active claims.
+
+```rust no_run
+use lamelle::{Engine, ReadRequest};
+
+fn main() -> lamelle::Result<()> {
+    let engine = Engine::builder().build()?;
+    let slide = engine.open_blocking("slide.svs")?;
+    let before = engine.stats();
+    let request = ReadRequest::builder().level(0).location(0, 0).size(512, 512).build();
+    let image = slide.read(request)?;
+    let after = engine.stats();
+    let latency = after.reads.latency.since(&before.reads.latency);
+    println!("{} reads, estimated p95 {} ns", latency.count(), latency.quantile(0.95));
+    assert_eq!(slide.stats().pixels, u64::from(image.width()) * u64::from(image.height()));
+    Ok(())
+}
+```
+
+- `reads.latency` counts successful region reads (including `read_into`) and Deep Zoom
+  tiles once, from entry or first poll to result. `pixels` counts returned pixels.
+  Returned errors increment `failed`; dropping a pending read increments `cancelled`.
+  An unpolled future does nothing. Internal jobs, thumbnails and associated images
+  are not separate reads. `slide.stats()` reports the same outcomes with `reads` and
+  `read_ns` instead of a histogram.
+- `tiles`, `metadata` and `deepzoom` distinguish ready hits from new producer claims
+  (misses). Joining work or bypassing the cache for a partial decode isn't a ready hit
+  or a new claim. `pixel_bytes` includes checked-out pooled capacity in cached tiles:
+  don't add it to cache bytes. `idle_pixel_bytes` is reusable capacity, not live pixels.
+  `pinned_slide_ids` and `retained_slide_ids` count versioned identities, not handles.
+- `pool.decode` measures job wall time, including the `caller_jobs` run inline
+  (`caller_ns`). `pool.wait` measures submission to start for queued work.
+  Concurrent jobs overlap; summed time is not process CPU time.
+- `store` is absent until the engine creates a store. For read amplification divide
+  the change in `bytes_requested` (GETs including opens, prefetch and hedges) by the
+  change in `bytes_asked` (logical ranges including cache hits). A zero denominator
+  means unavailable. `bytes_refetched` estimates overlap per open object using at most
+  32 KiB of bits and granules of at least 4 KiB. Prefetched blocks count once as used
+  or evicted unread; resident unread blocks have neither outcome. A hedge shares a
+  request slot with its original. HTTP attempt counters cover native clients built
+  from URLs, not caller-provided clients or browser retries.
+
+Rust durations are nanoseconds and sizes are bytes. Subtract cumulative counters from
+the same instance, not gauges, peaks or percentiles. Use `Histogram::since` for bucket
+deltas; `max()` remains the lifetime maximum. Quantiles interpolate within 122 buckets:
+below 1,024, four per doubling up to 2^40, then a tail reported as 2^40. Counts and
+sums wrap at 2^64. Python converts durations to seconds and JavaScript to milliseconds.
+
 ## Logs
 
 With the feature `tracing` (on by default), lamelle sends its events to the
