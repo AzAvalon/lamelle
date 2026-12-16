@@ -238,6 +238,9 @@ on it, so a stalled future never blocks another read.
 
 ### The decode pool
 
+For the pre-admission queue and cancellation audit, see the
+[5A execution baseline](EXECUTION-BASELINE.md).
+
 The decode pool (`core/exec/pool.rs`) takes only `DecodeJob` values: a stored chunk to decode,
 or a piece to compose. A job is pure CPU. It cannot fetch, wait, or touch a cache. The pool has
 no `install` and no `scope`, and never runs a whole read. Natively it is a private rayon pool
