@@ -1,78 +1,197 @@
-# Lamelle engine V2 — implementation specification and pull request plan
+# Lamelle engine V2 — independent implementation guide
 
-Split the integration work into independently reviewable PRs. Keep structural
-changes separate from execution changes so a regression can be traced to the
-PR that introduced it. This document is self-contained. The experimental
-`refactor/engine-v2` checkout has a separate `ENGINE-V2.md` audit; neither
-that checkout nor its uncommitted changes are included on this docs branch.
-Numbers below are planning labels, not GitHub IDs.
+Build a shared whole-slide image engine for Rust, Python and browser WASM.
+Preserve correct pixels, make resource use observable and bounded, and use
+knowledge of future reads to improve throughput without sacrificing viewer
+latency. Deliver one independently testable change at a time.
 
-**How to read this spec:** the numbered sections define the target, not what
-0.2.0 ships. Implement each contract at its owning step. “Prototype” describes
-evidence from the experimental checkout, not a dependency or a requirement to
-copy its internals. “Candidate” means measure before adopting. Keep the static
-engine in scope: no adaptive controller, automatic memory probing, public
-planner knobs or separate `Optimization` enum in this series.
+**Start from the supported parent, not from the WIP.** This document and the
+repository at the parent revision are sufficient. No previous conversation,
+private notes, experimental checkout or already-running service is required.
+The numbered steps are proposed PR boundaries, not GitHub issue numbers.
 
-| If implementing… | Start here |
+## Start here
+
+| Input | Decision |
 |---|---|
-| Rust surface and bindings | [Facade contract](#facade-contract), [request contract](#request-contract) |
-| Instrumentation | [Snapshot contract](#snapshot-contract), [metric dictionary](#metric-dictionary), [stats tests](#stats-tests) |
-| Resource limits | [Memory ownership](#memory-ownership), [scheduler rules](#scheduler-rules) |
-| Many requests | [Delivery contract](#delivery-contract), [planning algorithm](#planning-algorithm) |
-| Workload hints | [Policy selection](#policy-selection), [policy tests](#policy-tests) |
-| Performance evidence | [Benchmark protocol](#benchmark-protocol) |
+| Repository | `AzAvalon/lamelle`, integration target `develop` |
+| Historical control | Lamelle 0.2.0, `b1352d827108987216a619eb432031e5b2f12e15` |
+| Implementation parent | Current `origin/develop` for the first PR; agreed parent head for a stacked PR |
+| Optional research | `refactor/engine-v2` (local WIP; not assumed published). See [research notes](#research-notes) |
+| First deliverable | Verify the harness. If adequate, implement step 1 only. Otherwise submit step 0 separately |
+| Completion | [Validation](#validation-and-release-gates) and [handoff](#handoff-template) for the assigned step, then review |
 
-## Instructions for the next agent
+**Requirements** are observable behavior, architecture boundaries, safety and
+validation gates. **Examples** illustrate calls, not mandated internals.
+**Prototype** describes a past experiment. **Candidate** is a hypothesis to
+test. **Pending** means do not change that policy without confirmation. If a
+simpler design meets the same contracts, use it and explain the evidence.
+If it changes a public contract, ask first. Do not port the WIP line by line.
 
-1. Read `CONTRIBUTING.md`, `ARCHITECTURE.md`, `BENCH.md` and applicable
-   directory instructions. Check `git status --short --branch`, `git remote -v`
-   and `git log -1 --oneline`. The pinned 0.2.0 reference is
-   `b1352d827108987216a619eb432031e5b2f12e15`. Fetch `origin/develop` and
-   record any drift; do not silently substitute a newer performance baseline.
-2. Check existing PRs and the latest handoff before choosing work. If starting
-   fresh, assess step 0 first, then implement **only step 1** on a new branch
-   from `origin/develop`, not this docs branch or the experimental branch.
-   For stacked work use the agreed parent PR head and target that branch.
-3. If reusing the experimental implementation, ask the owner to attach its
-   worktree or provide a snapshot. Do not assume a branch name captures
-   uncommitted files. If unavailable, implement from the pinned sources and
-   this plan, noting what could not be compared. Never reset or clean another
-   checkout to extract a change.
-4. For step 1, inventory Rust exports, feature flags and binding imports first.
-   Move the implementation mechanically, then wire the thin facades and migrate
-   callers. Keep request construction and execution behavior unchanged.
-   Use separate commits for mechanical moves and API wiring to ease review.
-5. Inspect the parent revision's `Makefile` and CI workflows before running
-   checks. Use the validation gates below, respect CPU limits for builds and
-   tests too, and never commit credentials or private slide data. If a gate
-   fails, reproduce it on the parent before attributing it to the PR.
-6. End each PR with a handoff in its description: step, parent and candidate
-   SHAs, scope, public migration examples, exact checks and skips, benchmark
-   artifacts and deltas, unresolved risks, and next unblocked step. Stop for
-   review; do not merge or publish a release without explicit approval.
+### Clean-start procedure
 
-## Prepare the stack
+1. Read `CONTRIBUTING.md`, `ARCHITECTURE.md`, `BENCH.md`, the parent
+   `Makefile`, CI workflows and applicable directory instructions. Inspect
+   open PRs and handoffs. Do not repeat a delivered step.
+2. Check the repository and record the base before editing. Example for a
+   clean clone with the verified GitHub remote named `origin`:
 
-1. Verify the pinned 0.2.0 baseline above and record the actual parent SHA.
-2. Preserve `refactor/engine-v2` and its uncommitted changes as the integration
-   reference. Inventory changes by PR, including bindings, tests and docs.
-   Split mixed commits by responsibility rather than replaying them wholesale.
-3. Start from the pinned base. Each PR must build, pass its own tests and be
-   usable without any later PR. Include migration notes with each breaking
-   change. Compare the completed stack against the integration reference.
+   ```sh
+   git status --short --branch
+   git remote -v
+   git fetch origin develop
+   base=b1352d827108987216a619eb432031e5b2f12e15
+   git show -s --oneline "$base"
+   git rev-parse origin/develop
+   git diff --stat "$base" origin/develop
+   ```
 
-## Delivery order
+   Preserve unrelated edits. In a clean worktree create a **new** feature
+   branch from the selected parent (`git switch -c refactor/core-facade origin/develop`).
+   Do not branch from `docs/engine-v2-plan`. Fetch this guide
+   separately if necessary: `git fetch origin docs/engine-v2-plan` then
+   `git show FETCH_HEAD:ENGINE-V2-PLAN.md`. Record the guide SHA too.
+3. Map the assigned contract to existing symbols, tests and consumers. Before
+   writing code, identify the unchanged reference path and a test that would
+   detect an incorrect implementation. For performance work name the metric,
+   counter-metric and experiment that could disprove the proposed benefit.
+4. Implement only the assigned step. Include tests, docs, examples and
+   migration notes in that step. Keep unrelated fixes in separate changes.
+   A PR must build and be useful without any later step.
+5. Reproduce failures on the parent, record blockers honestly and leave a
+   handoff. Never rewrite another checkout, publish artifacts externally,
+   merge or release without authorization.
 
-### 0. Reproducible benchmarks (if needed)
+### Non-negotiable boundaries
 
-Reuse `bench/sandbox` from the experimental work if available. Before extracting
-engine changes, verify that the harness can replay identical request traces against the baseline and candidate,
-record build and machine settings, compare pixel fingerprints and report
-results per format and workload. Submit missing harness support separately.
-Do not require V2-only telemetry to run the baseline.
+- One implementation of planning, storage, decoding, composition and accounting.
+  Facades change how callers wait, not which engine serves them.
+- One engine owns shared resources. No per-facade runtime, per-viewer cache,
+  per-read thread pool, public `Reader` or copying pixels to wrap a handle.
+- Formats supply facts about geometry, dependencies and placement. Generic
+  scheduling must not become a switch on file extensions or slide vendors.
+- Preserve pixel, coordinate, ordering and error contracts. Hints cannot
+  relax validation. A wrong hint may cost time, not correctness.
+- Bound queued work **and** retained bytes. Demand takes precedence over
+  speculation. Do not hold a resource while waiting for work that needs it.
+- The user chooses `Unbounded` or `Fixed`, never automatic host-memory sizing.
+  No public tuning panel, separate `Optimization` axis or self-training
+  controller in this series.
+- Do not hide retuning in structural PRs. Compare parent and 0.2.0 separately;
+  an aggregate speedup does not excuse a per-format regression.
+
+### Work map
+
+| Step | Requires | Deliverable and primary gate |
+|---|---|---|
+| 0 | Baseline | [Reproducible traces](#benchmark-protocol); compare two equivalent builds first |
+| 1 | Usable harness | [Facade](#facade-contract); preserve execution and pixels |
+| 2 | 1 | [Named requests](#request-contract); compile-time correctness, no extra allocation |
+| 3 | 2 | [Snapshots](#snapshot-contract), [fields](#metric-dictionary), [tests](#stats-tests); measure overhead |
+| 4 | 3 | [Managed memory](#memory-ownership); bounded peaks, neutral unbounded path |
+| 5 | 4 | [Admission](#scheduler-rules); progress under pressure |
+| 6 | 5 | [Batch and stream](#delivery-contract); ordered bounded delivery |
+| 7 | 6 | [Planner](#planning-algorithm); physical reuse with identical results |
+| 8 | 7 | [Policies](#policy-selection) and [tests](#policy-tests); measure correct and incorrect hints |
+| 9 | 5 | [Pixel paths](#pixel-paths); reduce CPU or copies without breaking layout |
+| 10 | 5 | [Remote I/O](#remote-io); latency and bytes, not GET count alone |
+| 11 | 8 | [Fairness](#fairness); viewer latency and sustained scan progress |
+
+Steps 9 and 10 can proceed separately after 5 only when they do not depend on
+later functionality. Revalidate the combined result. For proposed changes to
+heuristics consult the [policy register](#policy-register) before implementation.
+
+## Policy register
+
+**Rule: no hidden, universal performance thresholds.** A Rust `const` is not
+itself a problem. A numeric literal, `Default` implementation or table that
+quietly fixes a performance decision for all storage backends and workloads
+is the problem. Moving the same values to a global `static`, environment
+variables or a bag of public setters does not solve it.
+
+Separate four things:
+
+1. **Correctness and safety bounds** (format sizes, arithmetic limits, maximum
+   allocation guards, bounded queues, user budgets) stay enforced. Never
+   delete a guard to make an implementation "dynamic".
+2. **User configuration** is authoritative. A configured maximum is a ceiling,
+   not a target. Preserve existing overrides and document any proposed removal.
+3. **Policy decisions** should use the request, known future consumers, physical
+   placement, available permits, remaining bytes and applicable workload hint.
+   Use one internal rule per decision across equivalent execution paths.
+4. **Fallback estimates** are permitted when evidence is missing. Give each
+   a named owner, units, rationale, override for experiments, boundary tests
+   and a recorded comparison. Keep state scoped to the engine, backend or
+   session; do not share timing history globally. Existing latency sampling
+   is not a mandate to build a new online learning system.
+
+### Decisions awaiting owner confirmation
+
+The entries below are an audit, **not approved replacements or new defaults**.
+Preserve parent behavior for steps 1–3. For later changes apply the confirmed
+scope only. A pending decision must not block unrelated structural work.
+Paths refer to `crates/lamelle/src` at 0.2.0 and `crates/lamelle-core/src`
+after extraction, except for the WASM binding. Values describe observed code,
+not targets for a fresh implementation.
+
+| ID / owner | Existing behavior to challenge | Candidate decision and evidence |
+|---|---|---|
+| H1 · 10 · `store/adapter/hedge.rs` | Native hedge delay already follows per-size p95. Fixed: 9 classes, 256 observations/class, 64 before use, 10 ms minimum, at most 1 duplicate per 20 requests | Compare estimated tail saved with duplicate bytes, free slots, waiting demand and headroom. Measure wins, failures, extra GETs and viewport p99; never queue a speculative duplicate |
+| H2 · 10 · `lamelle-wasm/src/binding/hedge.rs` | Browser estimator: 40 classes, 24 samples before use, 256-window, p95, 10 ms minimum, 1 in 20 budget | Share semantics; justify timing differences by clock precision and traffic per worker. Do not blindly force native thresholds on browser workloads |
+| M1 · 7/10 · `store/request.rs`, `store/limiter.rs` | Default permitted gap is `max(32 KiB, min(useful_bytes, 1 MiB))`, not a flat 32 KiB. Merged span capped at 8 MiB. WIP adds an optional fixed gap | Use one decision for planned and queued ranges. Compare saved request latency with transfer of unused bytes, cache overlap, deadline and available memory. Test exact boundary and one byte past it |
+| M2 · 10 · `store/request.rs`, `store/blocks.rs` | Large metadata runs spread into pieces of at least 2 MiB, up to 32 requests subject to slots; block runs capped at 8 MiB | Size independent pieces from known range ends, free slots, copy avoidance and transfer cost. Preserve bounded spans and validate reassembly |
+| I1 · 10 · `store/options.rs` | Defaults: 4 I/O threads, 64 request slots, 30 s request and retry timeouts, 3 retries, 256 clients, hedging and readahead enabled | Separate configured limits and failure semantics from how much work to issue now. Do not silently change retry or timeout contracts. Measure slot wait, occupancy, CPU and throttling |
+| I2 · 7/10 · `store/policy.rs` | Profile table fixes exact vs block reads, block sizes, chunk sizes and lookahead. Generic defaults: 1 MiB blocks, 512 KiB chunks, 2 MiB ahead; some profiles disable readahead | Let offsets, density, useful coverage, known reuse and disk presence drive the choice. Compare sparse vs dense and row vs column walks on the same format |
+| I3 · 7/10 · `store/readahead.rs`, `store/blocks.rs` | 1 MiB proximity, 256 history entries, 4 MiB max prefetch request, 64 MiB prefetch cap | Separate history capacity from whether to speculate. Bound by demand slack, expected use and retained bytes. Measure useful, unused and refetched bytes |
+| I4 · 10 · `store/tuning.rs`, `store/disk.rs` | Disk tier: whole objects up to 64 MiB, 2 MiB chunks, 8 parallel per object, minimum chunk/ahead 2/8 MiB; disk span bridge 64 KiB | Compare whole vs sparse transfer with actual planned coverage, outstanding writes, disk space and competing demand |
+| D1 · 7/9 · `core/tuning.rs` | 128 MiB decode bands, generic partial decode from 1,048,576 pixels at ≤¼ coverage; restart JPEG special case from 32,768 pixels at ≤½ | Use legal codec boundaries, actual decode work saved, reuse count, output size and working room. Never infer partial support from size alone |
+| C1 · 4/8 · `api/engine.rs`, `core/cache.rs` | WIP 64-bit tile/metadata/Deep Zoom budgets 256/64/64 MiB; 16 MiB shard sizing, 50% hot allocation, 4 large chunks. Store block cache defaults to 1 GiB on 64-bit | Respect explicit capacities. Separate capacity from entry admission; compare reuse and eviction under constrained and unbounded engines. No RAM probing |
+| Q1 · 5 · `core/owner.rs`, `core/exec/pool.rs` | WIP 4,096 retained tasks, ready jobs `max(64, 4 × threads)`, submissions in half-queue windows | Keep hard ceilings; vary the active window with runnable work, queue pressure and task cost. Test cancellation and saturation |
+| Q2 · 4/5 · `core/memory.rs` | WIP speculation stops at 48/64 of budget, 8 idle rechecks, one overtake when the smaller read needs ≤1/16 of head's bytes | Prefer explicit completion signals to timing guesses. Preserve bounded overtaking; compare fairness, refusals, demand waits and p99 |
+| S1 · 6/7 · `core/tuning.rs`, `api/batch.rs` | WIP 4 active reads/thread, 1,024 announced descriptors, groups of 16, 64 MiB ahead, 4 held images/active read and 64 MiB extra held bytes | Bound descriptors, I/O, decoded work and completed output separately. Derive actual depth from downstream consumption, geometry, working set and slots |
+| V1 · 8 · `core/owner.rs` | WIP 256 sessions, 8 levels/session, 16 recent windows/level, expiry after 65,536 session reads | Keep history bounded, distinguish capacity from relevance. Reset on jumps/zoom and compare independent viewers, stale predictions and eviction |
+
+For each confirmed ID, put the experiment in its owning PR. First capture
+the unchanged decision in a test or trace. Compare baseline, alternative and
+fallback on the same traces. Report the inputs and outcome in the benchmark
+record, not logs containing file contents or raw session IDs. Keep the simpler
+rule when the alternate cannot show a benefit. Never turn these IDs into
+required public configuration fields.
+
+**Concrete decision examples.** For two ranges of the same version, compute
+additional bytes of the union span not already needed or cached. Merging is
+plausible only if avoiding a request on the critical path saves more time
+than transferring the gap and delaying earlier demand. Parallel GETs may
+save no latency by merging. With no reliable cost signal, use the tested
+fallback. With a fixed user gap, honor its documented semantics. For a slow
+GET, a free slot alone does not justify a hedge: require eligible demand,
+room for duplicate bytes and no pending demand displaced. The first valid
+reply wins; a failed duplicate cannot invalidate a successful original.
+Test both with a controlled fake backend, not sleeps.
+
+## Implementation steps
+
+### 0. Reproducible benchmarks
+
+**Deliverable:** enough harness support to compare the parent with the
+candidate without requiring any V2 API. At 0.2.0 start with `bench/README.md`,
+`bench/slides.toml`, `bench/reference`, `bench/src` and `bench/ci`.
+`bench/sandbox` is experimental, not a prerequisite. Use the
+[benchmark protocol](#benchmark-protocol) and [sandbox runbook](#sandbox-runbook).
+
+**Gate:** replay one trace twice on equivalent builds. Verify matching
+coordinates, output fingerprints, feature flags and fixture versions; record
+normal run-to-run variability. Submit missing infrastructure separately.
+If the harness already suffices, record that evidence and skip this PR.
 
 ### 1. Workspace and public API isolation
+
+**Starting point:** 0.2.0 has `crates/lamelle` and `crates/lamelle-testkit`,
+not `crates/lamelle-core`. Inventory root exports, `[features]`, public error
+paths, examples, `lamelle-py`, `lamelle-wasm`, `bench`, fuzz manifests,
+packaging and CI path checks. Move implementation files mechanically in a
+separate commit from wrapper and caller changes. Keep request construction,
+core dispatch, cache defaults and tuning identical to the parent.
 
 - Move shared implementation into `lamelle-core`. Make `lamelle` the curated
   Rust facade; have `lamelle-py` and `lamelle-wasm` consume core directly.
@@ -126,7 +245,9 @@ and error variants. Test no-default-features and feature-enabled builds.
 
 ### 2. Idiomatic Rust API and Bon
 
-Use Bon for `ReadRequest`, keeping the finished request a plain value:
+**Deliverable:** replace ambiguous positional request construction with a
+Bon builder. Keep the finished request a plain value. Do not change how a
+validated request is planned, scheduled, cached or decoded.
 
 ```rust
 let request = ReadRequest::builder()
@@ -198,6 +319,10 @@ level: 2, pixelFormat: "rgb8"`). These are binding design targets, not a
 requirement to expose Rust builders or break existing binding calls in step 2.
 
 ### 3. Stats and observability
+
+**Deliverable:** observe the existing execution paths before optimizing them.
+Retain parent behavior when nobody takes a snapshot. This PR measures; it
+does not feed metrics back into scheduling, hedging or admission.
 
 - Expose `engine.stats()` for shared resources and `slide.stats()` for
   slide-specific activity. Document units, scope, snapshot semantics and
@@ -289,7 +414,9 @@ approximate, not exact wire accounting. Reopening resets overlap history.
 Count a prefetched block as used only once, not on every subsequent hit.
 Do not claim browser retry coverage when the backend hides attempts.
 
-**Additional decision counters required for steps 7–8.** The prototype's
+#### Planner instrumentation for steps 7 and 8
+
+The prototype's
 `SlideStats` only contains the five read totals above; it does **not** provide
 per-slide physical I/O or detailed decode attribution. Add the following
 when instrumenting the planner, with identical definitions at both scopes:
@@ -307,7 +434,9 @@ is engine-only. If a backend cannot attribute physical work, expose the group
 as unavailable, not zero or a copy of global totals. Never divide an engine
 delta between concurrent viewers and call it per-slide measurement.
 
-**Histograms and bindings.** Use fixed-size buckets, no per-event allocation
+#### Histograms and bindings
+
+Use fixed-size buckets, no per-event allocation
 or lock. The prototype uses thread-selected shards, relaxed atomic increments
 and snapshot-time reduction. Keep exact count/sum, expose `mean()`,
 `quantile(q)`, `counts()`, `bounds(i)` and `since()`. Document bucket error
@@ -344,6 +473,10 @@ record schema in sync.
    contention. Do not infer overhead solely from an I/O-bound run.
 
 ### 4. Explicit memory budgeting
+
+**Deliverable:** a testable memory ownership contract. Include only the
+admission necessary to enforce the ceiling. Do not roll new queue fairness,
+cache replacement or speculative throughput policies into this PR.
 
 - Support `MemoryBudget::Unbounded` (default) and `MemoryBudget::Fixed(bytes)`
   only. Unbounded removes the global ceiling, not individual cache policies.
@@ -396,7 +529,8 @@ fairly and make the wait cancellable. Skip speculation rather than delaying
 demand. `clear()` is not a cancellation barrier; verify resource release
 after deterministic worker completion, not a sleep.
 
-**Open regression observed in the experimental checkout:**
+#### Regression fixture from the WIP
+
 `images_the_caller_keeps_hold_no_reservation`
 observed 65,536 managed bytes instead of zero after `engine.clear()`. Determine
 whether a worker still owns a reservation or accounting is incorrect. Verify
@@ -412,7 +546,7 @@ must stay within the fixed ceiling even if sampling misses a short excursion.
 
 ### 5. Resource admission and bounded scheduling
 
-Bound retained async demand, prefetch and ready decode jobs. Window large reads,
+**Deliverable:** bound retained async demand, prefetch and ready decode jobs. Window large reads,
 apply backpressure, release cancelled work and avoid charging shared work twice.
 Test head-of-line blocking, starvation and forward progress under contention.
 Measure queue depth, latency and throughput under normal and saturated loads.
@@ -433,14 +567,14 @@ Measure queue depth, latency and throughput under normal and saturated loads.
    one waiter without cancelling a producer still needed by others. Wake
    waiters on success, error and cancellation, including non-cacheable results.
 
-Test with barriers: fill the prefetch lane, submit demand and prove it runs;
+**Gate:** test with barriers. Fill the prefetch lane, submit demand and prove it runs;
 hold a large grant while issuing small reads and prove eventual large-read
 progress; cancel a queued read, a running read and a joined waiter. Drain and
 assert all active, waiting and queued gauges return to their starting values.
 
 ### 6. Batch and streaming primitives
 
-Introduce `read_batch`, `read_stream` and their `_with` variants. Preserve
+**Deliverable:** introduce `read_batch`, `read_stream` and their `_with` variants. Preserve
 request order, define error delivery, consume streams lazily and bound work in
 flight. Support async consumption, blocking `Iterator` and binding equivalents.
 Test slow consumers, drop cancellation and tight budgets including retained
@@ -482,13 +616,17 @@ for result in blocking_slide.read_stream(requests_again) {
   Deliver the held result before admitting the next read; do not deadlock,
   fail a feasible sequence or raise the budget.
 
-Test empty, singleton, duplicates, reversed completion, `[good, bad, good]`,
+**Gate:** test empty, singleton, duplicates, reversed completion, `[good, bad, good]`,
 an infinite counted iterator consumed for three items, an intentionally slow
 consumer, a blocked first item and drop during storage. Reproduce the 256 KiB
 case over 35 requests repeatedly. Compare each output to individual reads.
 Use explicit started/cancelled signals in the fake backend before releasing it.
 
 ### 7. Format-aware planning and smart lookahead
+
+**Deliverable:** exploit known future work, independently of user hints.
+Keep a way to compare the new planner with the ordered step 6 implementation
+on identical input. Do not require the caller to sort requests.
 
 Formats describe native chunks, dependencies, physical ranges and estimated
 costs. The shared planner uses that information to deduplicate work, merge
@@ -537,7 +675,7 @@ demand reads rather than guessing physical adjacency.
 | DICOM WSI | Frame identifiers, fragments and placement | Sparse or fragmented frames invalidate simple stride arithmetic |
 | VMU | Raw row stride and contiguous runs | Respect padding and image boundaries |
 
-Only enable paths supported by the parent decoder. Acceptance fixture: four
+**Gate:** only enable paths supported by the parent decoder. Acceptance fixture: four
 256 × 256 quadrants of a single cold 512 × 512 native tile in one window,
 in shuffled order. For the full-tile path require one payload fetch, one
 decode, four correct crops and no dangling pin after delivery. Count metadata
@@ -547,7 +685,8 @@ input. Compare planned results byte-for-byte with single-read results.
 
 ### 8. Workload-aware execution
 
-Allow a slide default via `OpenOptions` and per-operation overrides via
+**Deliverable:** choose among safe strategies already supported by the
+planner. Allow a slide default via `OpenOptions` and per-operation overrides via
 `ReadOptions`. Keep sessions independent while sharing slide resources.
 Treat hints as preferences, never changes to pixel semantics or resource limits.
 
@@ -558,7 +697,7 @@ Treat hints as preferences, never changes to pixel semantics or resource limits.
 | `Interactive` | Prioritize visible work, short directional prefetch, session locality | Viewport p95/p99, cancellation |
 | `Random` | Limit speculation, prefer economical partial reads, exploit known batches | CPU, GETs and bytes per patch |
 
-Compare Auto, correct hints and deliberately incorrect hints on the same
+**Gate:** compare Auto, correct hints and deliberately incorrect hints on the same
 traces. Keep policies only where measurements justify them. Do not weaken
 Auto to manufacture a hint advantage. Defer separate optimization objectives.
 
@@ -621,10 +760,11 @@ No public session lifecycle, dedicated per-viewer cache or public `Reader`.
 
 ### 9. Decode, composition and buffer reuse
 
-Isolate direct-to-canvas decode, recycled buffers, redundant initialization,
+**Deliverable:** isolate direct-to-canvas decode, recycled buffers, redundant initialization,
 color conversion and Deep Zoom composition changes. Split by optimization
-where practical. Require pixel equivalence and evidence of lower CPU,
-allocation count or copying without a memory-budget regression.
+where practical.
+
+#### Pixel paths
 
 Start with a direct path only when destination layout, format, stride and
 ownership are compatible. Retain a reference fallback for transforms, overlap,
@@ -632,15 +772,20 @@ partial edges and codec restrictions. Recycled storage must be fully written
 before exposure, including padding and sparse regions. Poison reused buffers
 in tests; exercise odd widths, 16-bit samples, channel order, alpha, clipped
 edges, decode errors and cancellation. Compare composed Deep Zoom tiles with
-overlap against the existing path. Report allocations, copied bytes, CPU per
-output and peak charged memory for each optimization separately.
+overlap against the existing path.
+
+**Gate:** require equivalent pixels and lower CPU, allocation count or copied
+bytes without a memory-budget regression. Report all three metrics and peak
+charged memory for each optimization separately.
 
 ### 10. Storage and remote I/O
 
-Evaluate range coalescing, local read-ahead, bounded GET concurrency, latency
+**Deliverable:** evaluate range coalescing, local read-ahead, bounded GET concurrency, latency
 hiding and cancellation separately from planner changes. Compare local and S3
 results independently. Track useful versus transferred bytes, GET utilization,
 request count, throughput and tail latency.
+
+#### Remote I/O
 
 Measure queue depth and slot wait before raising concurrency. Distinguish an
 empty planner queue from full GET slots, retry throttling and decoder pressure.
@@ -649,31 +794,149 @@ several changed defaults at once. Test adjacent, gapped, overlapping and
 different-object ranges, short responses, delayed and failed requests, retry,
 hedge wins/losses and cancellation. One failed speculative request must not
 poison later demand. Check object version and range boundaries on every reuse.
-For local runs separate mapping from read-ahead advice; for remote runs include
-GET count and transferred bytes even when throughput improves.
+**Gate:** for local runs separate mapping from read-ahead advice; for remote
+runs include GET count and transferred bytes even when throughput improves.
+Do not accept a cheaper scan that makes viewer tail latency unacceptable.
 
 ### 11. Mixed-workload fairness
 
-Run scans and interactive sessions on the same slide and engine. Compare
+**Deliverable:** run scans and interactive sessions on the same slide and engine. Compare
 isolated and mixed workloads, including 32 viewers. Measure per-session
 p95/p99, scan progress, cancellation and global memory use. Protect viewer
 latency without starving scans or duplicating caches.
+
+#### Fairness
 
 Start a sustained scan, then introduce paced pan/zoom traces; repeat in the
 opposite order. Measure each session from viewport submission until the last
 visible tile completes. Record scan progress in time windows during contention,
 not just final completion. Compare one viewer, 32 viewers, scan alone and
 scan plus viewers under generous and tight budgets. Include simultaneous reads
-of the same tile and unrelated slides. Require bounded queues, progress for
+of the same tile and unrelated slides.
+
+**Gate:** require bounded queues, progress for
 each active class, no leaked permits after disconnect and unchanged pixels.
 Report viewer p95/p99 alongside scan throughput loss. Reject prioritization
 that achieves low latency by indefinitely postponing scan work.
+
+## Research notes
+
+Use this section to avoid repeating dead ends, **not** to choose the design
+in advance. `refactor/engine-v2` contains much of an experimental implementation.
+At the time of this guide its local HEAD was `b07044f` and some work existed
+only in the working tree. The branch was not listed on GitHub. Never assume
+the owner has published it or that HEAD contains the newest work.
+
+If available, inspect `ENGINE-V2.md`, `bench/sandbox` and individual changes
+with `git show <sha>`. Do not switch the implementation worktree to the WIP,
+merge it wholesale or make its presence a build/test requirement. If absent,
+continue from the supported parent. Implement the contract in the simplest
+way that meets the gates. Record why a materially different approach is
+better (less state, stronger invariant, fewer copies or matched measurements).
+
+| Step | Optional local landmarks, not dependencies |
+|---|---|
+| 1–2 | WIP `crates/lamelle/src/{asynchronous,blocking}.rs` and `crates/lamelle-core/src/api/request.rs`; facade and Bon changes may be uncommitted |
+| 3 | `9871048` read/decode/store telemetry; `80980e1` bench records |
+| 4–5 | `569a1eb` initial ledger (discard historical automatic mode), `ff5cdbe` shared claims, `1297768` overtaking, `113f3fc` retained tasks, `aac7fcb` decode windows |
+| 6–8 | WIP `api/batch.rs`, `api/streams.rs`, `core/exec/read.rs`; `2d31a66` hints. The integrated stream and Scan changes may be uncommitted |
+| 9–10 | `057377d` recycled decoder buffers, `55b83fb` VMS sharing, `381df6f` merge overrides, `48af69d` hedge tests |
+| Validation | `b07044f` historical gate for `08be92e`, **not** a clean result for the later WIP |
+
+### What the experiments suggest
+
+Historical observations below are scoped to their fixtures and environment.
+Do not encode their numbers as policy or promise them as improvements.
+
+| Observation | Consequence for the next experiment |
+|---|---|
+| A four-core S3 scan sweep saw 1–13 busy GET slots out of 64, median first byte 23.7 ms. More known in-flight reads helped 10 of 12 cells | Check starvation upstream of the limiter before raising concurrency. Compare lookahead against more decode threads |
+| SVS and VMS random/viewer were CPU-bound in that sweep. CZI random approached network capacity with repeated ranges | Separate decode CPU from physical I/O; measure refetches before adding prefetch |
+| iSyntax 256 KiB or 1 MiB merge gaps cut GETs 45–64%, but scans lost 5–15% and viewer p99 rose up to 19% | Do not install a format-wide gap just because it reduces request count |
+| CZI 256 KiB cached blocks improved viewer throughput 24–33% but slowed random reads 11–17% | Compare the same format under multiple hints and budgets |
+| VMS high concurrency held many separate copies of scan pieces even though chunks decoded once | Track compressed input ownership as well as decode counts and output buffers |
+| A sequential whole-decode hint barely changed NDPI scan throughput; Auto recognized locality by the second read. Removing repeat promotion hurt NDPI random substantially | Measure first-use, reuse and bypass separately. A spatial walk need not be a physical file walk |
+| The native hedge estimator once rounded sub-microsecond samples to the “unknown” sentinel. Timing-dependent tests missed it | Represent missing samples distinctly. Test cold start, fast samples, failing duplicate, slot starvation and cancellation deterministically |
+| Earlier single-core warm SVS/NDPI telemetry comparisons ranged from −0.72% to +0.41% paired throughput change | Recheck hot cache hits and multi-core contention. This is not a blanket overhead guarantee |
 
 ## Validation and release gates
 
 PRs 1–8 form the main stack. PRs 9 and 10 can branch after PR 5 if independent;
 retest against the integrated planner and hints. PR 11 follows PR 8. Run the
 final gate with all changes combined.
+
+### Local checks
+
+Identify performance cores on the actual host. Pin the **whole process tree**
+on Linux and cap total concurrent local work to four performance cores across
+all agents, never efficiency cores. If placement cannot be verified, do not
+guess CPU IDs; use the sandbox for heavy work. Keep fixtures synthetic or
+small. These are example checks, not permission to run a large benchmark.
+
+```sh
+# Set P_CORES to verified performance CPU IDs and JOBS to their count (1–4).
+export CARGO_BUILD_JOBS="${JOBS:?set the local job limit}"
+export RUST_TEST_THREADS="$JOBS"
+run_local() { taskset -c "${P_CORES:?verify CPU IDs first}" "$@"; }
+run_local cargo fmt --all -- --check
+run_local make rules
+run_local cargo check --locked -p lamelle --no-default-features
+run_local cargo check --locked -p lamelle-wasm --target wasm32-unknown-unknown
+# After step 1; omit -p lamelle-core when testing the 0.2.0 control.
+run_local cargo clippy --locked -p lamelle-core -p lamelle --all-features --all-targets -- -D warnings
+run_local cargo test --locked -p lamelle-core -p lamelle --all-features --doc
+run_local cargo nextest run --locked --cargo-profile ci -p lamelle-core -p lamelle -p lamelle-testkit --all-features --no-fail-fast -j "$JOBS"
+```
+
+Check the selected revision's CI filters, fixtures and prerequisites. Report
+skipped golden tests separately. Verify the Python extension was rebuilt from
+the candidate before running `lamelle-py/tests`; run binding and browser tests
+as applicable. A wasm32 compile is not a browser test. A missing fixture or
+toolchain is a blocker to report, not a passing result.
+
+### Sandbox runbook
+
+1. Use the approved AWS sandbox only: `waiv-sandbox-dev` profile, `eu-west-3`,
+   `waiv-sandbox-euw3-main` cluster, namespace `dev`. Obtain the expected
+   sandbox account ID, approved bucket, CPU node pool and read-only service
+   account independently from the owner or approved environment. Do not infer
+   the expected account from the credentials being checked.
+2. Preflight without creating resources. If SSO expired, ask the owner to
+   enable it. Stop on any mismatch. Never use the default context implicitly.
+
+   ```sh
+   export AWS_PROFILE=waiv-sandbox-dev AWS_REGION=eu-west-3
+   export SANDBOX_PROFILE="$AWS_PROFILE" SANDBOX_CLUSTER=waiv-sandbox-euw3-main
+   : "${SANDBOX_ACCOUNT:?obtain approved sandbox account ID first}"
+   actual=$(aws sts get-caller-identity --query Account --output text) || exit 1
+   test "$actual" = "$SANDBOX_ACCOUNT" || exit 1
+   ctx="arn:aws:eks:$AWS_REGION:$SANDBOX_ACCOUNT:cluster/$SANDBOX_CLUSTER"
+   k() { kubectl --context "$ctx" -n dev "$@"; }
+   k auth can-i create jobs.batch
+   k auth can-i delete jobs.batch
+   k get jobs -o name
+   ```
+
+3. Check `AzAvalon/base-images` for an approved Lamelle image. Pin its digest,
+   resource requests/limits, architecture, flags and fixture manifest. Build
+   parent and candidate independently once per configuration; record exact
+   source and binary hashes. Do not send private sources to unapproved services.
+4. Use an approved read-only fixture path. Include sidecars for multi-file
+   slides. Do not grant additional IAM rights or copy data to a laptop to
+   bypass a missing reader. If `bench/sandbox/gate.py` is available, inspect
+   its pinned revisions, options and `--help` before reuse; historical scripts
+   may compare the wrong SHAs. Otherwise run the parent benchmark CLI in
+   sandbox Jobs with the manifest described below. No WIP-only flag may be
+   required of the baseline.
+5. Set an owner/run label, finite deadline, resource limits and cleanup policy
+   per Job. Build independent matrix shards in parallel within quota. Run
+   matched sides sequentially in each shard. Keep job names and logs in a
+   private run directory; verify outputs before deleting exact owned Jobs.
+   Do not delete by shared prefix or clean up another agent's resources.
+6. Save sanitized results, checksums and missing-cell diagnostics. Never put
+   credentials, presigned URLs, raw private slide data or cluster identifiers
+   into published benchmark artifacts. A blocked sandbox run stays pending;
+   only quick local smoke checks are a fallback.
 
 ### Benchmark protocol
 
@@ -719,24 +982,49 @@ for this run. Compare OpenSlide and FastSlide where pixel semantics match.
 No AWS credentials in manifests or Git. For local smoke tests identify
 performance cores on that machine rather than hardcoding CPU numbers.
 
-### Per-PR checklist
+### Minimum comparison matrix
 
-- **Every PR:** compare with its immediate parent for attribution and the
-  pinned 0.2.0 baseline for cumulative regressions. Check formatting, architecture
-  rules, Clippy, Rust tests and doctests, feature combinations, affected bindings
-  and pixel equivalence. Record failures and skips explicitly.
-- **Performance:** use repeated paired runs, alternate candidate order and
-  separate cold and warm results. Report variability per format, storage and
-  workload. Neutrality is a goal to verify, not an assumption. Include
-  OpenSlide and FastSlide where supported for external context.
-- **Traces:** scan and random 224/512, overlapping patches, viewer pan/zoom,
-  bounded-memory streams and concurrent scan plus viewers. Reuse identical
-  datasets, coordinates, thread counts and budgets for matched comparisons.
-- **Execution:** quick checks only on the laptop, at most four performance
-  cores and no efficiency cores. Run medium and large benchmarks in the AWS
-  sandbox `dev` namespace. Shard by format, storage, workload and repeat,
-  keeping matched pairs on equivalent hardware without competing jobs.
-  Request SSO renewal if needed; do not move large runs to the laptop.
-- **Final gate:** rerun the full correctness suite and cross-format local/S3
-  matrix, reconcile the integration inventory and publish the migration guide
-  and measured results alongside the proposed breaking release.
+| Axis | Required comparisons where supported |
+|---|---|
+| Versions | Immediate parent vs candidate; pinned 0.2.0 vs candidate. Use equivalent single reads for historical controls lacking batch API; label the adapter |
+| Work | Row and column scans at 224/512, overlapping crops, random 224/512, pan/zoom, slow consumers, mixed scan/viewer |
+| Sources | Same fixture versions on pod-local filesystem and native S3; include multi-file, sparse and large-chunk cases |
+| Resources | Single and multiple decode threads, `Unbounded` and representative fixed budgets, including one tight case |
+| Viewers | Single session, 8 × 6 and 32 × 2 (sessions × in-flight reads), shared slide and separate slides |
+| Hints | Auto vs appropriate and deliberately inappropriate hint on identical traces. A/A control when attributing small differences |
+
+For each PR run the relevant subset and explain exclusions. For final
+integration run the whole applicable matrix and full correctness suite.
+Compare OpenSlide and FastSlide where available; report unsupported cells
+explicitly. Tolerances for external decoder comparisons are not permission
+to loosen Lamelle-to-Lamelle equivalence.
+
+### Definition of done
+
+- [ ] One assigned change; no unrelated tuning or dependency on later PRs.
+- [ ] Public examples and migration notes compile on the supported features.
+- [ ] Architecture rules, formatting, lints, tests, doctests and affected
+      bindings checked. Failures, unavailable checks and skips itemized.
+- [ ] Pixel, error and cancellation behavior checked against the reference.
+- [ ] Ownership, peak charge and progress tested where applicable.
+- [ ] Matched evidence against parent and 0.2.0 attached, or explicitly
+      pending. No unverified performance claim or hidden per-cell regression.
+- [ ] Policy changes identify approved IDs, alternatives and rollback criteria.
+- [ ] Next agent can reproduce the result without the WIP or this conversation.
+
+### Handoff template
+
+Copy this into each PR description or the project handoff if no PR was opened.
+Do not mark a step complete with unresolved required gates.
+
+```text
+Step / scope / non-goals:
+Guide revision / branch / parent SHA / candidate SHA / historical baseline:
+Public migration example and affected consumers:
+Implementation choice, rejected alternatives and evidence:
+Policy IDs changed or still pending:
+Exact checks, environment, pass/fail/skip counts and blockers:
+Trace IDs, sanitized artifact locations, repeats and per-cell deltas:
+Unresolved correctness or performance risks and rollback plan:
+Next unblocked step and its parent:
+```
