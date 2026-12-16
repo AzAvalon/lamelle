@@ -5,7 +5,7 @@
 | Format | `.mrxs` stub + directory: INI metadata, binary index, data files of concatenated JPEG / PNG / BMP images; overlapping camera photos at measured positions |
 | File extensions | `.mrxs` (plus `<name>/Slidedat.ini`, `<name>/Index.dat`, `<name>/Data*.dat`) |
 | Vendor / scanners | 3DHISTECH Pannoramic scanners; "Saved 1:N" downscaled exports |
-| lamelle | `Container::Mirax` (vendor `Vendor::ThreeDHistech`), reader in [`crates/lamelle/src/formats/mrxs/`](../crates/lamelle/src/formats/mrxs/) |
+| lamelle | `Container::Mirax` (vendor `Vendor::ThreeDHistech`), reader in [`crates/lamelle-core/src/formats/mrxs/`](../crates/lamelle-core/src/formats/mrxs/) |
 | Support | Pyramid (`Slide zoom level` hierarchy) with JPEG, PNG and BMP24 images; camera positions from `VIMSLIDE_POSITION_BUFFER`, `StitchingIntensityLayer` or synthesized; `macro`, `label`, `thumbnail`. Other `IMAGE_FORMAT` values are refused (`Error::Unsupported`). Not read: filter and focus hierarchies, per-position gains. |
 
 ## Overview
@@ -395,11 +395,11 @@ None.
 
 ## How lamelle reads it
 
-- `crates/lamelle/src/formats/mrxs/ini.rs`: INI parser (BOM stripped, lines trimmed, `#` and `;` comments,
-  empty keys ignored, last duplicate wins). `crates/lamelle/src/formats/mrxs/open.rs`: parameters, positions,
-  pieces of every level, properties. `crates/lamelle/src/formats/mrxs/reader.rs`: the index of the
+- `crates/lamelle-core/src/formats/mrxs/ini.rs`: INI parser (BOM stripped, lines trimmed, `#` and `;` comments,
+  empty keys ignored, last duplicate wins). `crates/lamelle-core/src/formats/mrxs/open.rs`: parameters, positions,
+  pieces of every level, properties. `crates/lamelle-core/src/formats/mrxs/reader.rs`: the index of the
   stored images, paint order, data regions.
-  `crates/lamelle/src/codecs/png.rs`, `bmp.rs`: PNG and BMP.
+  `crates/lamelle-core/src/codecs/png.rs`, `bmp.rs`: PNG and BMP.
 - Pieces are computed at open (charged against `Limits::tile_table_bytes`), deduplicated by
   `(col, row)` (last wins), sorted by `(row, col)` and held as placed items in the core's
   spatial index (512 px buckets). A read paints the pieces meeting the region in that order;

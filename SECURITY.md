@@ -26,5 +26,5 @@ lamelle reads slides that may be untrusted. In scope:
 
 Out of scope: the caller passing untrusted URLs or locations to `Slide::open` (it fetches what
 it is given), and limits the caller sets (`Limits`, cache budgets; see "Slides you do not trust"
-in [GUIDE.md](crates/lamelle/GUIDE.md)). The fuzz targets (`crates/lamelle/fuzz/`) are the
+in [GUIDE.md](crates/lamelle/GUIDE.md)). The fuzz targets (`crates/lamelle-core/fuzz/`) are the
 place to start reproducing a parser issue.

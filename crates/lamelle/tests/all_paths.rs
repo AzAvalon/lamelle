@@ -9,7 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use lamelle::{Engine, PixelFormat, Region, Slide};
+use lamelle::{
+    PixelFormat, Region,
+    blocking::{Engine, Slide},
+};
 use lamelle_testkit::{
     golden::{Build, DzSet, DzSource, Failure, LevelGeom, Outcome, Pixels, Read, Source},
     probe::{describe, header, parse, resolve},

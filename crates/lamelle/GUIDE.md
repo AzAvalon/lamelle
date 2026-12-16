@@ -8,7 +8,7 @@ This guide shows how to use lamelle from Rust. The API docs (`cargo doc --open -
 ## Open a slide and read a window
 
 ```rust no_run
-use lamelle::{PixelFormat, Region, Slide};
+use lamelle::{PixelFormat, Region, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -39,7 +39,7 @@ picks a level as OpenSlide does.
 ## What the slide is
 
 ```rust no_run
-use lamelle::{PixelFormat, Slide};
+use lamelle::{PixelFormat, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -75,7 +75,7 @@ limits and the storage settings. `Slide::open` uses the global engine, made on f
 the defaults. Build your own to choose the settings:
 
 ```rust no_run
-use lamelle::{Engine, Limits, LocalOptions};
+use lamelle::{blocking::Engine, Limits, LocalOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
@@ -110,7 +110,7 @@ open: `Engine::set_global(engine)`. It fails once the global engine exists.
 the rows the read writes.
 
 ```rust no_run
-use lamelle::{OutLayout, PixelFormat, Region, Sink, Slide};
+use lamelle::{OutLayout, PixelFormat, Region, Sink, blocking::Slide};
 
 /// Packed RGB rows in a caller's buffer.
 struct Rows<'a> {
@@ -142,15 +142,20 @@ fn main() -> lamelle::Result<()> {
 
 ## Async
 
-Each call that may wait has an async form. It never blocks the caller's executor: a local
+Migrating from 0.2.0: import synchronous `Engine`, `Slide` and `DeepZoom` from
+`lamelle::blocking` on native targets. For async code import those handles from
+`lamelle`, drop the `_async` suffix and keep `.await`. Both APIs use the same
+request, image and error types. Browser WASM exposes only the async handles.
+
+The async API never blocks the caller's executor: a local
 slide is read on the engine's own threads.
 
 ```rust no_run
 use lamelle::{Region, Slide};
 
 async fn first_tile() -> lamelle::Result<Vec<u8>> {
-    let slide = Slide::open_async("slide.svs").await?;
-    let image = slide.read_async(Region::level(0, 0, 0, 256, 256)).await?;
+    let slide = Slide::open("slide.svs").await?;
+    let image = slide.read(Region::level(0, 0, 0, 256, 256)).await?;
     Ok(image.into_bytes())
 }
 ```
@@ -165,7 +170,7 @@ bytes a read needs are fetched.
 ```rust no_run
 use std::time::Duration;
 
-use lamelle::{DiskCache, Engine, StoreOptions};
+use lamelle::{DiskCache, blocking::Engine, StoreOptions};
 
 fn main() -> lamelle::Result<()> {
     let store = StoreOptions::default()
@@ -197,7 +202,7 @@ each file by its `/`-separated path, the companion files of MIRAX, VMS, VSI and 
 ```rust no_run
 use std::sync::Arc;
 
-use lamelle::{Engine, Location, MemDir};
+use lamelle::{blocking::Engine, Location, MemDir};
 
 fn main() -> lamelle::Result<()> {
     let dir = MemDir::new()
@@ -225,7 +230,7 @@ Other ways in:
 ## Tiles
 
 ```rust no_run
-use lamelle::{Region, Slide};
+use lamelle::{Region, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -251,8 +256,8 @@ With the feature `deepzoom`, `lamelle::deepzoom` makes the tiles a Deep Zoom vie
 OpenSeadragon asks for. The geometry is OpenSlide's `deepzoom.py`.
 
 ```rust no_run
-use lamelle::Slide;
-use lamelle::deepzoom::{DeepZoom, DeepZoomOptions};
+use lamelle::blocking::Slide;
+use lamelle::{blocking::DeepZoom, deepzoom::DeepZoomOptions};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -273,14 +278,14 @@ A tile is read from the coarsest native level that is not coarser than its Deep 
 (within 1 % by default) and resized (Lanczos3 by default).
 `DeepZoomOptions` chooses the tile size, the overlap, `limit_bounds`, how a level is chosen,
 the resize filter, RGB or RGBA, and two opt-ins that change pixels: `reduced_decode` and
-`composed_levels`. `tile_async` and `thumbnail_async` resize on the engine's decode threads.
+`composed_levels`. `tile` and `thumbnail` resize on the engine's decode threads.
 
 ## Errors
 
 Every call returns `lamelle::Result`. `Error::kind` says what a caller can do about it:
 
 ```rust no_run
-use lamelle::{ErrorKind, Region, Slide};
+use lamelle::{ErrorKind, Region, blocking::Slide};
 
 fn main() {
     let read = Slide::open("slide.svs").and_then(|s| s.read(Region::level(0, 0, 0, 256, 256)));
@@ -310,7 +315,7 @@ again for one slide with `OpenOptions::limits`. A limit is never raised past its
 (`Limits::CEILING`).
 
 ```rust no_run
-use lamelle::{Engine, Limits, OpenOptions};
+use lamelle::{blocking::Engine, Limits, OpenOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;

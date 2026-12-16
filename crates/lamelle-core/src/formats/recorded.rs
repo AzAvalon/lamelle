@@ -365,7 +365,7 @@ fn now(path: &Path, light: bool) -> BTreeMap<String, String> {
 /// `<module>::<test>`.
 pub(crate) fn test_name(item: &str) -> String {
     let s = item.strip_suffix("::f").unwrap_or(item);
-    let s = s.strip_prefix("lamelle::formats::").unwrap_or(s);
+    let s = s.strip_prefix("lamelle_core::formats::").unwrap_or(s);
     s.to_string()
 }
 

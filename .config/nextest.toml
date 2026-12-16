@@ -18,5 +18,5 @@ retries = 2
 # Tests that compare wall-clock times: run with no other test beside them, or the tests running
 # in parallel skew the ratio they check (8x the work under 14x the time).
 [[profile.default.overrides]]
-filter = "package(lamelle) & test(/scale_linearly/)"
+filter = "package(lamelle-core) & test(/scale_linearly/)"
 threads-required = "num-cpus"

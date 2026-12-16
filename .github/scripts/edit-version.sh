@@ -9,7 +9,6 @@ set -euo pipefail
 echo "Editing files with given version: $1"
 
 semantic-release-cargo prepare "$1"
-cargo update --workspace
 
 python3 - "$1" <<'PY'
 import re, sys
@@ -17,10 +16,19 @@ import re, sys
 def set_version(path, pattern, line):
     text = open(path).read()
     text, n = re.subn(pattern, line, text, count=1)
-    assert n == 1, f"no version line in {path}"
+    if n != 1:
+        sys.exit(f"no version line in {path}")
     open(path, "w").write(text)
 
 semver = sys.argv[1]
+
+# semantic-release-cargo writes a compatible requirement for path dependencies. The facade
+# must use exactly the core it shipped with, including on prereleases.
+set_version(
+    "crates/lamelle/Cargo.toml",
+    r'(?m)^(lamelle-core\s*=\s*\{[^}\n]*\bversion\s*=\s*")[^"]*"',
+    rf'\g<1>={semver}"',
+)
 
 # a PEP 440 version: 1.2.0-dev.3 (semantic-release prerelease) is 1.2.0.dev3
 pep440 = re.sub(r"-(dev|rc|exp)\.?(\d+)", lambda m: {"dev": ".dev", "rc": "rc", "exp": ".dev"}[m[1]] + m[2], semver)
@@ -31,3 +39,5 @@ print(f"pyproject.toml: {pep440}")
 set_version("lamelle-wasm/npm/package.json", r'(?m)^  "version": ".*",$', f'  "version": "{semver}",')
 print(f"lamelle-wasm/npm/package.json: {semver}")
 PY
+
+cargo update --workspace

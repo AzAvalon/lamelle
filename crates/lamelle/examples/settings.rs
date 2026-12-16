@@ -10,7 +10,10 @@
 
 use std::error::Error;
 
-use lamelle::{Engine, Limits, Region, Slide};
+use lamelle::{
+    Limits, Region,
+    blocking::{Engine, Slide},
+};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let path = std::env::args().nth(1).ok_or("usage: settings SLIDE")?;

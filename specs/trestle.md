@@ -5,7 +5,7 @@
 | Format | classic TIFF, one tiled JPEG (YCbCr) directory per level; tiles overlap their neighbours by per-level amounts given in the description; side files beside the `.tif` |
 | File extensions | `.tif` (plus `.Full`, `.Safe`, `.ROI`, `.FocalPlane*`, `.tif-Nb`, ... beside it) |
 | Vendor / scanners | Trestle Corporation MedScan (later Clarient), circa 2005-2010 |
-| lamelle | `Container::Tiff`, `Vendor::Trestle`, flavor `trestle`; reader in [`crates/lamelle/src/formats/trestle/`](../crates/lamelle/src/formats/trestle/); container in [tiff.md](tiff.md) |
+| lamelle | `Container::Tiff`, `Vendor::Trestle`, flavor `trestle`; reader in [`crates/lamelle-core/src/formats/trestle/`](../crates/lamelle-core/src/formats/trestle/); container in [tiff.md](tiff.md) |
 | Support | every level with its overlaps, placed as OpenSlide places them; the macro image (`.Full`); `trestle.*` and `tiff.*` properties. Not read, as in OpenSlide: the other side files |
 
 Samples: OpenSlide test data `Trestle/CMU-1.zip` and `CMU-3.zip` (MedScan v3.4.2.1, 2010).

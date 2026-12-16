@@ -5,7 +5,7 @@
 | Format | XML header + binary codeblock stream; wavelet pyramid (LeGall 5/3, one level per scale) of 128x128 codeblocks, Hulsken entropy coding (Huffman-coded bitplanes with zero runs), YCoCg-R colour; 256x256 tiles |
 | File extensions | `.isyntax` (iSyntax v1), `.i2syntax` (iSyntax v2) |
 | Vendor / scanners | Philips IntelliSite Ultra Fast Scanner (UFS) and its successors |
-| lamelle | `Container::Isyntax` (vendor `Vendor::Philips`), reader in [`crates/lamelle/src/formats/isyntax/`](../crates/lamelle/src/formats/isyntax/) |
+| lamelle | `Container::Isyntax` (vendor `Vendor::Philips`), reader in [`crates/lamelle-core/src/formats/isyntax/`](../crates/lamelle-core/src/formats/isyntax/) |
 | Support | v1 (block header table, partial and full forms, with seektable) and v2 (cluster table); Hulsken v1 (compressor 16) and v2 (compressor 19); all scales as levels; label and macro JPEGs; valid-data envelopes as data regions. Refused with `Error::Unsupported`: codeblock size other than 128, compressor other than 16/19. Not read: ICC profile |
 
 ## Overview
@@ -923,7 +923,7 @@ pipeline, and lamelle does not expose it.
 
 ## How lamelle reads it
 
-- **Open** ([`crates/lamelle/src/formats/isyntax/header.rs`](../crates/lamelle/src/formats/isyntax/header.rs)): reads the file in
+- **Open** ([`crates/lamelle-core/src/formats/isyntax/header.rs`](../crates/lamelle-core/src/formats/isyntax/header.rs)): reads the file in
   4 MiB windows up to the first `0x04` (one window at a time from a local file or bytes already held, four at a time
   from other blobs such as object stores; error if the header exceeds 256 MiB or the file ends first), trims trailing CR/LF/NUL, checks
   the nesting (64 levels at most, the samples nest 11 deep; roxmltree parses recursively), parses
@@ -949,7 +949,7 @@ pipeline, and lamelle does not expose it.
     `cluster_size` is not used; a cluster with an unknown template id is skipped.
 - **Levels**: the SDK valid range per level, downsample `2^s`, tile 256x256; API -> grid offset
   `offset(s) + start(s)`.
-- **Read** ([`pyramid.rs`](../crates/lamelle/src/formats/isyntax/pyramid.rs)): each level is a
+- **Read** ([`pyramid.rs`](../crates/lamelle-core/src/formats/isyntax/pyramid.rs)): each level is a
   derived level (`IsyntaxLevel`, a `Synthesize`): the core plans its pieces and the codeblocks
   they need ([ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)). The
   requested rectangle, clipped to the level's valid range, is cut into pieces of at most
@@ -970,9 +970,9 @@ pipeline, and lamelle does not expose it.
   Every codeblock decode is handed to the decode pool. On object stores, the missing codeblocks
   of a read are fetched in one batch of merged requests. Codeblocks larger than 64 MiB (or than
   the `tile_bytes` limit) are refused (damaged index).
-- **Codecs**: Hulsken in [`hulsken.rs`](../crates/lamelle/src/formats/isyntax/hulsken.rs) (12-bit fast Huffman
+- **Codecs**: Hulsken in [`hulsken.rs`](../crates/lamelle-core/src/formats/isyntax/hulsken.rs) (12-bit fast Huffman
   table plus a search of longer codes, code lengths up to 32 accepted); 5/3 in
-  [`wavelet.rs`](../crates/lamelle/src/formats/isyntax/wavelet.rs) (i32 arithmetic, i16 storage). A damaged
+  [`wavelet.rs`](../crates/lamelle-core/src/formats/isyntax/wavelet.rs) (i32 arithmetic, i16 storage). A damaged
   codeblock (oversized `serialized_length`, `zero_counter_size > 32`, tree past the end, unknown
   symbol, missing v1 bitmasks, bitplane count mismatch) fails the read with a decode error.
 - **Associated images**: the base64 text is kept from the header read (its size counts against

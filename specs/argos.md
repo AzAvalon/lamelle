@@ -5,7 +5,7 @@
 | Format | BigTIFF whose first directory is tiled and holds the `Argos.Scan.Metadata` XML in tag 65000; one pyramid per Z plane, then the thumbnail and macro as stripped directories |
 | File extensions | `.avs` |
 | Writers | ARGOS scanners (Scanner 1, Olympus UPlanXApo 20x objective in the samples) |
-| lamelle | `Container::Tiff`, `Vendor::Argos`, flavor `argos`; reader in [`crates/lamelle/src/formats/argos/`](../crates/lamelle/src/formats/argos/); container in [tiff.md](tiff.md) |
+| lamelle | `Container::Tiff`, `Vendor::Argos`, flavor `argos`; reader in [`crates/lamelle-core/src/formats/argos/`](../crates/lamelle-core/src/formats/argos/); container in [tiff.md](tiff.md) |
 | Support | brightfield, JPEG tiles; the middle Z plane of a stack (the one OpenSlide shows); thumbnail and macro; `argos.*` properties. Refused: metadata without integer `MinZ` / `MaxZ`, `MaxZ` below `MinZ`, a middle plane the file does not hold |
 
 ## Overview

@@ -12,8 +12,9 @@ use std::{
 };
 
 use lamelle::{
-    Engine, Error, Limits, Region, Slide,
-    deepzoom::{DeepZoom, DeepZoomOptions},
+    Error, Limits, Region,
+    blocking::{DeepZoom, Engine, Slide},
+    deepzoom::DeepZoomOptions,
 };
 use lamelle_testkit::slides::{TempDir, tiled_tiff};
 

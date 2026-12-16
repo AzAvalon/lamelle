@@ -5,7 +5,7 @@
 | Format | BigTIFF; a collection of images, each a tiled pyramid of TIFF directories, placed on the slide in nanometres by an XML document in the first `ImageDescription` |
 | File extensions | `.scn` |
 | Vendor / scanners | Leica Biosystems SCN400 (brightfield), SCN400 F (fluorescence) |
-| lamelle | `Container::Tiff`, `Vendor::Leica`, flavor `leica`; reader in [`crates/lamelle/src/formats/leica/`](../crates/lamelle/src/formats/leica/); container in [tiff.md](tiff.md) |
+| lamelle | `Container::Tiff`, `Vendor::Leica`, flavor `leica`; reader in [`crates/lamelle-core/src/formats/leica/`](../crates/lamelle-core/src/formats/leica/); container in [tiff.md](tiff.md) |
 | Support | brightfield main images, z-plane 0, composed on levels spanning the whole collection; the brightfield macro; `leica.*` properties and regions. Refused: main images with different objectives or level counts (`Error::Unsupported`), inconsistent resolutions, several macro images, no brightfield main image (open error) |
 
 ## Overview
@@ -188,11 +188,11 @@ Tag 34675 of the level-0 directory of the first main image, when present.
 
 ## How lamelle reads it
 
-- `crates/lamelle/src/formats/leica/open.rs`: XML parsed with the rules above, after a nesting check (64 levels
+- `crates/lamelle-core/src/formats/leica/open.rs`: XML parsed with the rules above, after a nesting check (64 levels
   at most, the samples nest 6 deep; roxmltree parses recursively): a deeper description is not
   Leica SCN, detection falls through to generic TIFF; each level is a list of areas (a
   main image's directory and its position).
-- `crates/lamelle/src/formats/leica/reader.rs`: each level is a list of placed items, every
+- `crates/lamelle-core/src/formats/leica/reader.rs`: each level is a list of placed items, every
   tile of each area at the area's position, cut at the area's edges, areas in collection order
   (a later area paints over an earlier one), held in the core's spatial index; nothing is
   painted between areas ([ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)).

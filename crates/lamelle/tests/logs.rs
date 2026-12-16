@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use lamelle::{Engine, MemDir};
+use lamelle::{MemDir, blocking::Engine};
 use tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},

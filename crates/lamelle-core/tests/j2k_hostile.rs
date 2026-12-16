@@ -121,7 +121,7 @@ fn hostile_codestreams_hold_little_memory() {
         v.insert(0, 0);
     }
     for (name, data) in &inputs {
-        let peak = peak_of(|| lamelle::fuzzing::j2k(data));
+        let peak = peak_of(|| lamelle_core::fuzzing::j2k(data));
         assert!(peak < BOUND, "{name}: {} MiB held at once", peak >> 20);
     }
 }

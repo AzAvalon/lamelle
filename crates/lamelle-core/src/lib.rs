@@ -1,8 +1,5 @@
-//! lamelle reads whole-slide images, the large image pyramids of digital pathology, from local
-//! files and from object storage.
-//!
-//! Open a slide with [`Slide::open`] (on the global engine) or [`Engine::open`], read windows
-//! with [`Slide::read`]. `README.md` and `GUIDE.md` beside this crate show the rest.
+//! Implementation shared by the `lamelle` facade, bindings and development tools.
+//! Applications should use `lamelle`, not this version-locked implementation.
 //!
 //! The module named `core` shadows the `core` crate inside this crate. Code that needs the
 //! language's `core` crate writes `::core`.
@@ -26,7 +23,6 @@ pub mod fuzzing;
 mod local;
 mod store;
 
-pub use crate::store::{DiskCache, StoreOptions, StoreStats};
 pub use crate::{
     api::{
         AssociatedInfo, Engine, EngineBuilder, Image, ImageInfo, Level, Location, OpenOptions,
@@ -49,31 +45,19 @@ pub use crate::{
         source::{Container, Metadata, Plane, Vendor},
     },
     local::LocalOptions,
+    store::{DiskCache, StoreOptions, StoreStats},
 };
 /// What a binding plugs in: the requests of a store over its own client (a browser's `fetch`),
 /// where the futures nobody awaits run (its event loop), and parsed tables shared with other
 /// engines (a browser page's workers). Not for applications.
-#[doc(hidden)]
 pub use crate::{
     core::{plan::SharedTables, task::Spawn},
     store::{Backend, ObjectMeta, Opened},
 };
 /// Switches and numbers the benchmarks change between runs: where reads decode, fan-out, band
 /// size, buffer recycling. Unstable and exempt from semver: not for applications.
-#[doc(hidden)]
 pub mod tuning {
     pub use crate::core::tuning::{DecodeOn, RegionDecode, Tuning};
 }
 /// The bytes every blob hands out: the one dependency type of the public API.
 pub use bytes::Bytes;
-
-/// The examples of the README, compiled by the doc tests.
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct Readme;
-
-/// The examples of the guide, compiled by the doc tests. They use Deep Zoom and S3: built with
-/// those features only.
-#[cfg(all(doctest, feature = "deepzoom", feature = "s3"))]
-#[doc = include_str!("../GUIDE.md")]
-struct Guide;

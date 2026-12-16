@@ -8,7 +8,7 @@
 
 use std::{error::Error, time::Instant};
 
-use lamelle::{Region, Slide};
+use lamelle::{Region, blocking::Slide};
 
 const PATCH: u32 = 224;
 const TARGET_MPP: f64 = 0.5;

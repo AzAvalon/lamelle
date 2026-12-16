@@ -20,22 +20,6 @@ mod calls {
         },
     };
 
-    /// Whether the `w` x `h` window at (`x`, `y`) meets one of `regions`. An empty window meets
-    /// none.
-    fn meets(regions: &[Region], x: i64, y: i64, w: u64, h: u64) -> bool {
-        if w == 0 || h == 0 {
-            return false;
-        }
-        let x1 = x.saturating_add_unsigned(w);
-        let y1 = y.saturating_add_unsigned(h);
-        regions.iter().any(|r| {
-            r.x < x1
-                && x < r.x.saturating_add_unsigned(r.width)
-                && r.y < y1
-                && y < r.y.saturating_add_unsigned(r.height)
-        })
-    }
-
     impl Engine {
         /// Opens the slide at `loc` on the calling thread.
         ///
@@ -76,9 +60,9 @@ mod calls {
         /// ```no_run
         /// use std::sync::Arc;
         ///
-        /// # fn main() -> lamelle::Result<()> {
+        /// # fn main() -> lamelle_core::Result<()> {
         /// let store = Arc::new(object_store::memory::InMemory::new());
-        /// let slide = lamelle::Slide::open_store(store, "slides/slide.svs")?;
+        /// let slide = lamelle_core::Slide::open_store(store, "slides/slide.svs")?;
         /// # let _ = slide;
         /// # Ok(()) }
         /// ```
@@ -91,6 +75,17 @@ mod calls {
             let engine = Engine::global();
             let (dir, name) = engine.remotes().store_dir(store, path)?;
             engine.open(Location::Dir(dir, name))
+        }
+
+        /// Open a caller-supplied object store through the asynchronous engine path.
+        #[cfg(feature = "object-store")]
+        pub async fn open_store_async(
+            store: Arc<dyn object_store::ObjectStore>,
+            path: &str,
+        ) -> Result<Slide> {
+            let engine = Engine::global();
+            let (dir, name) = engine.remotes().store_dir(store, path)?;
+            engine.open_async(Location::Dir(dir, name)).await
         }
 
         /// Reads on the calling thread, which decodes and fetches; pixels outside the level
@@ -134,7 +129,7 @@ mod calls {
         /// As [`Slide::data_regions`].
         pub fn has_data(&self, level: usize, x: i64, y: i64, w: u64, h: u64) -> Result<bool> {
             let regions = self.data_regions(level)?;
-            Ok(meets(&regions, x, y, w, h))
+            Ok(crate::api::slide::meets(&regions, x, y, w, h))
         }
 
         /// The pixels of the associated image `name` (a label, a macro), RGB.

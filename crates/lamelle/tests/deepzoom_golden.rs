@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lamelle::{Engine, deepzoom as dz};
+use lamelle::{blocking::Engine, deepzoom as dz};
 use lamelle_testkit::{
     corpus::synthetic,
     deepzoom17::{REAL, Set, THUMBNAILS, rebuilt_aperio, set, sets},
@@ -70,7 +70,7 @@ fn replay(engine: &Engine, path: &Path, expected: &Table) -> BTreeMap<String, St
     let mut got = BTreeMap::new();
     for x in sets() {
         let s = x.name;
-        let Ok(d) = dz::DeepZoom::new(&slide, options(x)) else {
+        let Ok(d) = lamelle::blocking::DeepZoom::new(&slide, options(x)) else {
             got.insert(format!("{s}/new"), error(None));
             continue;
         };
@@ -182,8 +182,8 @@ fn rebuilt_aperio_matches_the_recording(#[case] name: &str) {
             .unwrap()
             .open(path.as_path())
             .unwrap();
-        let full = dz::DeepZoom::new(&s, options(set("default"))).unwrap();
-        let reduced = dz::DeepZoom::new(
+        let full = lamelle::blocking::DeepZoom::new(&s, options(set("default"))).unwrap();
+        let reduced = lamelle::blocking::DeepZoom::new(
             &s,
             options(Set {
                 reduced: true,

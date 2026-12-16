@@ -5,7 +5,7 @@
 | Format | Classic TIFF or BigTIFF; tiled pyramid levels (JPEG); level-0 tiles are overlapping camera fields described by XML stitching data |
 | File extensions | `.bif`; `.tif` / `.tiff` (Ventana TIFF) |
 | Vendor / scanners | Roche / Ventana: iScan Coreo, iScan HT, VENTANA DP 200 |
-| lamelle | `Container::Tiff`, `Vendor::Ventana`, flavor `ventana`; reader in [`crates/lamelle/src/formats/bif/`](../crates/lamelle/src/formats/bif/) |
+| lamelle | `Container::Tiff`, `Vendor::Ventana`, flavor `ventana`; reader in [`crates/lamelle-core/src/formats/bif/`](../crates/lamelle-core/src/formats/bif/) |
 | Support | Stitched BIF (scanned areas placed at their stage positions, overlapping tiles), Ventana TIFF (plain grids), `macro` and `thumbnail` associated images, ICC profile. Not read: focal planes other than the first, the DP 200 tissue mask. Compressions the TIFF layer does not decode are refused at open (`Error::Unsupported`). |
 
 ## Overview
@@ -353,16 +353,16 @@ Tag 34675 (`InterColorProfile`) of the level-0 directory, if present.
 
 ## How lamelle reads it
 
-- `crates/lamelle/src/formats/bif/open.rs`: IFD classification, levels (level 0 is the lowest
+- `crates/lamelle-core/src/formats/bif/open.rs`: IFD classification, levels (level 0 is the lowest
   `level=`; levels in order of decreasing width), level sizes from the areas, properties.
-  `crates/lamelle/src/formats/bif/stitching.rs`: `<EncodeInfo>` (pairing, joints, advances,
-  Y flip). `crates/lamelle/src/formats/bif/reader.rs`: the placed tiles of each level.
+  `crates/lamelle-core/src/formats/bif/stitching.rs`: `<EncodeInfo>` (pairing, joints, advances,
+  Y flip). `crates/lamelle-core/src/formats/bif/reader.rs`: the placed tiles of each level.
 - Both XMP documents (the `iScan` properties of IFD 0, the level-0 `<EncodeInfo>`) are checked
   for nesting (64 levels at most, the samples nest 5 deep) before roxmltree, which parses
   recursively: a deeper `<EncodeInfo>` fails the open, a deeper `iScan` gives no `ventana.*`
   properties.
 - If the level-0 directory has no tag 700, or no area is scanned, levels are plain TIFF grids
-  (`crates/lamelle/src/formats/tiff/image.rs`).
+  (`crates/lamelle-core/src/formats/tiff/image.rs`).
 - Not checked: level numbering and `mag` order, `Width/Height`; a missing `AOIScanned` counts
   as scanned; `Confidence` is read as a decimal and truncated. Errors: a level description
   without a parsable `level=` and `mag=`, a downsample (`mag` of level 0 over `mag`) outside
@@ -394,7 +394,7 @@ Target: OpenSlide 4.0.1 behaviour.
 - **Geometry differs** (level sizes, tile positions): lamelle places tiles by their joints,
   OpenSlide on their mean advance (above; OpenSlide issue #132). `OS-2.bif`: 115,055 x 76,369 at
   level 0 against OpenSlide's 114,943 x 76,349. No pixel parity test for BIF; the sample tests
-  in `crates/lamelle/src/formats/bif/tests.rs` check the seams.
+  in `crates/lamelle-core/src/formats/bif/tests.rs` check the seams.
 - Where OpenSlide draws a tile at a fractional position it resamples bilinearly, lamelle copies
   at the rounded position. Seam pixels can be partially transparent in OpenSlide's output.
 - **Accepted by lamelle, refused by OpenSlide**: `LEFT` joints in a single area (OpenSlide fails

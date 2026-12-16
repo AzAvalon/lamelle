@@ -1,11 +1,12 @@
 [workspace]
-# crates/: the library (lamelle) and its test kit; the bindings, the benchmark. The fuzz targets
-# (crates/lamelle/fuzz, nightly) are a workspace of their own.
+# The public API, implementation, test kit, bindings and benchmark. The fuzz targets
+# (crates/lamelle-core/fuzz, nightly) are a workspace of their own.
 members = [
     "bench",
     "lamelle-py",
     "lamelle-wasm",
     "crates/lamelle",
+    "crates/lamelle-core",
     "crates/lamelle-testkit",
 ]
 resolver = "3"

@@ -18,7 +18,7 @@ fastslide = []
 
 [dependencies]
 # the library, with S3
-lamelle = { path = "../crates/lamelle", default-features = false, features = ["s3"] , version = "0.2.0" }
+lamelle = { package = "lamelle-core", path = "../crates/lamelle-core", default-features = false, features = ["s3"], version = "0.2.0" }
 # image: read_image_rgb (RGB over the background colour, as the other backends return)
 openslide-rs = { version = "3", default-features = false, features = ["openslide4", "image"] }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }

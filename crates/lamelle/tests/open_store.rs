@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use lamelle::{Error, Region, Slide};
+use lamelle::{Error, Region, blocking::Slide};
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 fn scratch(name: &str) -> PathBuf {
@@ -94,7 +94,7 @@ fn opens_of_one_client_share_its_back_end() {
         .unwrap();
     let store = store_of("b", &s.files);
     let requests = || {
-        lamelle::Engine::global()
+        lamelle::blocking::Engine::global()
             .stats()
             .store
             .map_or((0, 0), |st| (st.requests, st.bytes_requested))

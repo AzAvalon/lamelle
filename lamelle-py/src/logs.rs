@@ -1,4 +1,4 @@
-//! The library's events in Python's `logging`: an event of target `lamelle::store::fetch` is a
+//! The library's events in Python's `logging`: an event of target `lamelle_core::store::fetch` is a
 //! record of the logger `lamelle.store.fetch`, with the event's message, file and line.
 //!
 //! Python decides what is shown: each record is checked with the logger's `isEnabledFor`. The
@@ -82,7 +82,7 @@ fn python_level(level: Level) -> u8 {
 
 /// Whether `target` is lamelle's.
 fn own(target: &str) -> bool {
-    target == "lamelle" || target.starts_with("lamelle::")
+    target == "lamelle_core" || target.starts_with("lamelle_core::")
 }
 
 /// The library's own events from DEBUG, the others from WARN.
@@ -97,7 +97,14 @@ fn wanted(meta: &Metadata<'_>) -> bool {
 
 /// Hands one record to the logger of `target`, when that logger takes `level`.
 fn handle(py: Python<'_>, meta: &Metadata<'_>, message: String) -> PyResult<()> {
-    let name = meta.target().replace("::", ".");
+    // The implementation crate changed names; Python logging filters did not.
+    let target = meta.target();
+    let name = if own(target) {
+        target.replacen("lamelle_core", "lamelle", 1)
+    } else {
+        target.to_owned()
+    }
+    .replace("::", ".");
     let level = python_level(*meta.level());
     let logger = py.import("logging")?.call_method1("getLogger", (&name,))?;
     // `handle` does not check the logger's level, and the check saves the record

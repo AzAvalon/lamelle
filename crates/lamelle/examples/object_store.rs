@@ -10,7 +10,7 @@
 
 use std::{error::Error, time::Instant};
 
-use lamelle::{Region, Slide};
+use lamelle::{Region, blocking::Slide};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let url = std::env::args().nth(1).ok_or("usage: object_store URL")?;

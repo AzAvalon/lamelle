@@ -2,8 +2,9 @@
 //! feature `deepzoom`): blocks made again for every tile, the same pixels.
 
 use lamelle::{
-    Engine, Region,
-    deepzoom::{DeepZoom, DeepZoomOptions},
+    Region,
+    blocking::{DeepZoom, Engine},
+    deepzoom::DeepZoomOptions,
 };
 use lamelle_testkit::slides::write_tiff;
 

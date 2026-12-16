@@ -51,10 +51,10 @@ jobs:
         with:
           filters: |
             unsafe:
-              - "crates/lamelle/src/codecs/**"
-              - "crates/lamelle/src/core/simd/**"
-              - "crates/lamelle/src/local/native.rs"
-              - "crates/lamelle/src/store/adapter/disk/pread.rs"
+              - "crates/lamelle-core/src/codecs/**"
+              - "crates/lamelle-core/src/core/simd/**"
+              - "crates/lamelle-core/src/local/native.rs"
+              - "crates/lamelle-core/src/store/adapter/disk/pread.rs"
               - "Cargo.lock"
               - "Makefile"
               - ".github/workflows/sanitizers.yml"

@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-use lamelle::{Image, Slide};
+use lamelle::{Image, blocking::Slide};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
