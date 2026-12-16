@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lamelle::{blocking::Engine, deepzoom as dz};
+use lamelle::{Engine, deepzoom as dz};
 use lamelle_testkit::{
     corpus::synthetic,
     deepzoom17::{REAL, Set, THUMBNAILS, rebuilt_aperio, set, sets},
@@ -66,7 +66,7 @@ fn tiles_of(t: &Table, s: &str) -> Vec<(usize, u64, u64)> {
 
 /// What the new module answers to the requests of `expected` on the slide at `path`.
 fn replay(engine: &Engine, path: &Path, expected: &Table) -> BTreeMap<String, String> {
-    let slide = engine.open(path).unwrap();
+    let slide = engine.open_blocking(path).unwrap();
     let mut got = BTreeMap::new();
     for x in sets() {
         let s = x.name;
@@ -180,7 +180,7 @@ fn rebuilt_aperio_matches_the_recording(#[case] name: &str) {
         let s = Engine::builder()
             .build()
             .unwrap()
-            .open(path.as_path())
+            .open_blocking(path.as_path())
             .unwrap();
         let full = lamelle::blocking::DeepZoom::new(&s, options(set("default"))).unwrap();
         let reduced = lamelle::blocking::DeepZoom::new(

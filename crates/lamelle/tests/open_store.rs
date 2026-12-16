@@ -29,6 +29,31 @@ fn store_of(prefix: &str, files: &[(String, Vec<u8>)]) -> Arc<dyn ObjectStore> {
 }
 
 #[test]
+fn custom_engine_opens_the_same_store_in_both_modes() -> lamelle::Result<()> {
+    let files = vec![(
+        "slide.tif".into(),
+        lamelle_testkit::slides::tiff_bytes(64, 64, 16),
+    )];
+    let store = store_of("b", &files);
+    let engine = lamelle::Engine::builder().threads(1).build()?;
+    let path = "b/slide.tif";
+    let slide = engine.open_store_blocking(store.clone(), path)?;
+    let region = || Region::level(0, 0, 0, 32, 32);
+    let expected = slide.read(region())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let other = engine.open_store(store, path).await?;
+        assert_eq!(other.read(region()).await?, expected);
+        assert_eq!(other.engine().stats().pool.threads, 1);
+        Ok::<_, Error>(())
+    })?;
+    assert!(engine.stats().store.unwrap().requests > 0);
+    Ok(())
+}
+
+#[test]
 fn slides_of_a_callers_store_read_as_on_disk() {
     let mut compared = 0;
     let mut several = 0;
@@ -93,28 +118,37 @@ fn opens_of_one_client_share_its_back_end() {
         .find(|s| s.name == "tiff-aperio")
         .unwrap();
     let store = store_of("b", &s.files);
+    // Keep counters local: unrelated parallel tests also open stores on the global engine.
+    let engine = lamelle::Engine::builder().threads(1).build().unwrap();
     let requests = || {
-        lamelle::blocking::Engine::global()
+        engine
             .stats()
             .store
             .map_or((0, 0), |st| (st.requests, st.bytes_requested))
     };
     let path = format!("b/{}", s.open);
     let r = || Region::level(0, 0, 0, 64, 64);
-    let first = Slide::open_store(Arc::clone(&store), &path).unwrap();
+    let first = engine
+        .open_store_blocking(Arc::clone(&store), &path)
+        .unwrap();
     let want = first.read(r()).unwrap();
     let (n0, b0) = requests();
     assert!(n0 > 0 && b0 > 0);
     drop(first);
-    let again = Slide::open_store(Arc::clone(&store), &path).unwrap();
-    assert_eq!(again.read(r()).unwrap(), want);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let again = engine.open_store(Arc::clone(&store), &path).await.unwrap();
+        assert_eq!(again.read(r()).await.unwrap(), want);
+    });
     let (n1, b1) = requests();
     // one conditional request for the open, answered "not modified": no byte fetched
     assert!(n1 - n0 <= 1, "{} requests", n1 - n0);
     assert_eq!(b1, b0, "bytes fetched again");
     // another client of the same bytes: its own back-end, the bytes fetched again
     let other = store_of("b", &s.files);
-    let third = Slide::open_store(other, &path).unwrap();
+    let third = engine.open_store_blocking(other, &path).unwrap();
     assert_eq!(third.read(r()).unwrap(), want);
     assert!(requests().1 > b1);
 }

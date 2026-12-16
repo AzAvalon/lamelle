@@ -1,25 +1,9 @@
 include!("handles.rs");
 
-impl Engine {
-    /// Open a slide with default preferences.
-    pub async fn open(&self, location: impl Into<Location>) -> Result<Slide> {
-        self.0.open_async(location).await.map(Slide)
-    }
-
-    /// Open a slide with its own preferences, without changing other handles.
-    pub async fn open_with(
-        &self,
-        location: impl Into<Location>,
-        options: OpenOptions,
-    ) -> Result<Slide> {
-        self.0.open_with_async(location, options).await.map(Slide)
-    }
-}
-
 impl Slide {
     /// Open with the default engine.
     pub async fn open(location: impl Into<Location>) -> Result<Self> {
-        lamelle_core::Slide::open_async(location).await.map(Self)
+        Engine::global().open(location).await
     }
 
     /// Read an associated image by name.
@@ -75,7 +59,3 @@ impl DeepZoom {
         self.0.thumbnail_async(width, height).await
     }
 }
-
-#[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
-#[path = "native.rs"]
-mod native;

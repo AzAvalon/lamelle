@@ -3,7 +3,8 @@
 //! Open a [`Slide`] on the default engine with [`Slide::open`] or share an
 //! [`Engine`] across slides. Use [`Region::level`] or [`Region::level0`] to
 //! construct a [`ReadRequest`]; [`Slide::read`] returns an owned [`Image`].
-//! Await I/O on these handles. Native callers can instead use [`blocking`] for synchronous I/O.
+//! One engine supports both `engine.open(path).await` and, on native targets,
+//! `engine.open_blocking(path)` for synchronous I/O.
 //!
 //! Binding and benchmark hooks are not part of this API, even when another
 //! dependency enables internal features.
@@ -25,9 +26,13 @@
 #![deny(unsafe_code)]
 
 mod asynchronous;
+mod engine;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
 #[cfg(feature = "deepzoom")]
 pub use asynchronous::DeepZoom;
-pub use asynchronous::{Engine, EngineBuilder, Slide};
+pub use asynchronous::Slide;
+pub use engine::{Engine, EngineBuilder};
 
 /// Native handles that perform I/O on the calling thread.
 #[cfg(not(target_arch = "wasm32"))]

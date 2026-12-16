@@ -5,10 +5,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use lamelle::{
-    DiskCache, Region, StoreOptions,
-    blocking::{Engine, Slide},
-};
+use lamelle::{DiskCache, Engine, Region, StoreOptions, blocking::Slide};
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 /// A 64 x 64 RGB slide of 16-pixel tiles whose pixels `px` gives: the same length for any

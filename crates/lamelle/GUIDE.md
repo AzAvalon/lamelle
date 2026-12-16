@@ -75,7 +75,7 @@ limits and the storage settings. `Slide::open` uses the global engine, made on f
 the defaults. Build your own to choose the settings:
 
 ```rust no_run
-use lamelle::{blocking::Engine, Limits, LocalOptions};
+use lamelle::{Engine, Limits, LocalOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
@@ -88,7 +88,7 @@ fn main() -> lamelle::Result<()> {
         .local(LocalOptions::default().map(true)) // map local files
         .build()?;
 
-    let slide = engine.open("slide.svs")?;
+    let slide = engine.open_blocking("slide.svs")?;
     let _ = slide.levels();
 
     let stats = engine.stats();
@@ -142,10 +142,12 @@ fn main() -> lamelle::Result<()> {
 
 ## Async
 
-Migrating from 0.2.0: import synchronous `Engine`, `Slide` and `DeepZoom` from
-`lamelle::blocking` on native targets. For async code import those handles from
-`lamelle`, drop the `_async` suffix and keep `.await`. Both APIs use the same
-request, image and error types. Browser WASM exposes only the async handles.
+Migrating from 0.2.0: use `lamelle::Engine` for both calling conventions.
+For async code import `Slide` and `DeepZoom` from `lamelle`, drop the `_async`
+suffix and keep `.await`. On native targets, import synchronous `Slide` and
+`DeepZoom` from `lamelle::blocking` and use `engine.open_blocking(path)` or
+`engine.open_with_blocking(path, options)`. Both modes share the engine's
+resources, requests, images and errors. Browser WASM exposes only async I/O.
 
 The async API never blocks the caller's executor: a local
 slide is read on the engine's own threads.
@@ -170,7 +172,7 @@ bytes a read needs are fetched.
 ```rust no_run
 use std::time::Duration;
 
-use lamelle::{DiskCache, blocking::Engine, StoreOptions};
+use lamelle::{DiskCache, Engine, StoreOptions};
 
 fn main() -> lamelle::Result<()> {
     let store = StoreOptions::default()
@@ -180,7 +182,7 @@ fn main() -> lamelle::Result<()> {
         .retries(3, Duration::from_secs(30))
         .disk_cache(Some(DiskCache::new("/var/cache/lamelle").max_bytes(50 << 30)));
     let engine = Engine::builder().store(store).build()?;
-    let slide = engine.open("s3://bucket/slides/CMU-1.svs")?;
+    let slide = engine.open_blocking("s3://bucket/slides/CMU-1.svs")?;
     let _ = slide.levels();
     Ok(())
 }
@@ -192,7 +194,8 @@ A build without the feature returns `Error::FeatureDisabled` for such a URL.
 
 `Slide::open_store(store, path)` (feature `object-store`) opens a slide in an `object_store`
 client you built yourself, with its own credentials, endpoint or middleware. It uses the global
-engine.
+engine. To use your own engine, call `engine.open_store(store, path).await`
+or `engine.open_store_blocking(store, path)`.
 
 ## Files you provide
 
@@ -202,7 +205,7 @@ each file by its `/`-separated path, the companion files of MIRAX, VMS, VSI and 
 ```rust no_run
 use std::sync::Arc;
 
-use lamelle::{blocking::Engine, Location, MemDir};
+use lamelle::{Engine, Location, MemDir};
 
 fn main() -> lamelle::Result<()> {
     let dir = MemDir::new()
@@ -210,7 +213,7 @@ fn main() -> lamelle::Result<()> {
         .with("slide/Slidedat.ini", std::fs::read("slide/Slidedat.ini").unwrap())?
         .with("slide/Data0000.dat", std::fs::read("slide/Data0000.dat").unwrap())?;
     let path = dir.slide_path().expect("one slide among the files");
-    let slide = Engine::global().open(Location::Dir(Arc::new(dir), path))?;
+    let slide = Engine::global().open_blocking(Location::Dir(Arc::new(dir), path))?;
     let _ = slide.levels();
     Ok(())
 }
@@ -315,13 +318,13 @@ again for one slide with `OpenOptions::limits`. A limit is never raised past its
 (`Limits::CEILING`).
 
 ```rust no_run
-use lamelle::{blocking::Engine, Limits, OpenOptions};
+use lamelle::{Engine, Limits, OpenOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
     limits.read_bytes = 64 << 20; // this slide: no read larger than 64 MiB
     let opts = OpenOptions::default().limits(limits).mmap(false);
-    let slide = Engine::global().open_with("upload.svs", opts)?;
+    let slide = Engine::global().open_with_blocking("upload.svs", opts)?;
     let _ = slide.levels();
     Ok(())
 }

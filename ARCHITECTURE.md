@@ -23,9 +23,12 @@ of `lamelle-testkit`, which the tests replay.
 ## Crate layout
 
 `crates/lamelle` exports shared values explicitly and wraps the handles of exactly
-one version of `lamelle-core`. Root handles await core I/O. Native `blocking`
-handles use the existing calling-thread path. Both share the core's global engine
-and return its images directly. The bindings and benchmarks depend on core
+one version of `lamelle-core`. A single `Engine` opens async slides with `open`
+and native blocking slides with `open_blocking`. The same distinction applies
+to `open_with` and `open_store`. Only `Slide` and `DeepZoom` have separate
+`blocking` handles. They use the existing calling-thread path and share the
+selected engine's resources with async handles, whether that engine is global
+or application-owned. The bindings and benchmarks depend on core
 directly so their configuration hooks stay out of the Rust application API.
 The table describes the implementation crate.
 

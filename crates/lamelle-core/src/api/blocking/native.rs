@@ -38,6 +38,17 @@ mod calls {
         pub fn open_with(&self, loc: impl Into<Location>, opts: OpenOptions) -> Result<Slide> {
             block_on(self.open_here(loc.into(), opts))
         }
+
+        /// Resolve a caller's store using this engine's remote clients and caches.
+        #[cfg(feature = "object-store")]
+        pub fn store_location(
+            &self,
+            store: Arc<dyn object_store::ObjectStore>,
+            path: &str,
+        ) -> Result<Location> {
+            let (dir, name) = self.remotes().store_dir(store, path)?;
+            Ok(Location::Dir(dir, name))
+        }
     }
 
     impl Slide {
@@ -73,8 +84,7 @@ mod calls {
         #[cfg(feature = "object-store")]
         pub fn open_store(store: Arc<dyn object_store::ObjectStore>, path: &str) -> Result<Slide> {
             let engine = Engine::global();
-            let (dir, name) = engine.remotes().store_dir(store, path)?;
-            engine.open(Location::Dir(dir, name))
+            engine.open(engine.store_location(store, path)?)
         }
 
         /// Open a caller-supplied object store through the asynchronous engine path.
@@ -84,8 +94,7 @@ mod calls {
             path: &str,
         ) -> Result<Slide> {
             let engine = Engine::global();
-            let (dir, name) = engine.remotes().store_dir(store, path)?;
-            engine.open_async(Location::Dir(dir, name)).await
+            engine.open_async(engine.store_location(store, path)?).await
         }
 
         /// Reads on the calling thread, which decodes and fetches; pixels outside the level

@@ -1,21 +1,9 @@
 include!("handles.rs");
 
-impl Engine {
-    /// Open a slide with default preferences.
-    pub fn open(&self, location: impl Into<Location>) -> Result<Slide> {
-        self.0.open(location).map(Slide)
-    }
-
-    /// Open a slide with its own preferences, without changing other handles.
-    pub fn open_with(&self, location: impl Into<Location>, options: OpenOptions) -> Result<Slide> {
-        self.0.open_with(location, options).map(Slide)
-    }
-}
-
 impl Slide {
     /// Open with the default engine.
     pub fn open(location: impl Into<Location>) -> Result<Self> {
-        lamelle_core::Slide::open(location).map(Self)
+        Engine::global().open_blocking(location)
     }
 
     /// Read an associated image by name.
@@ -75,6 +63,6 @@ impl Slide {
         store: std::sync::Arc<dyn object_store::ObjectStore>,
         path: &str,
     ) -> Result<Self> {
-        lamelle_core::Slide::open_store(store, path).map(Self)
+        Engine::global().open_store_blocking(store, path)
     }
 }

@@ -7,8 +7,7 @@ use lamelle::{Engine, Error, Location, MemBlob, MemDir, Region, Slide, blocking}
 async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lamelle::Result<()> {
     let engine = Engine::builder().threads(2).build()?;
     assert!(Engine::set_global(engine).is_ok());
-    assert!(blocking::Engine::set_global(blocking::Engine::builder().threads(1).build()?).is_err());
-    assert_eq!(blocking::Engine::default().stats().pool.threads, 2);
+    assert!(Engine::set_global(Engine::builder().threads(1).build()?).is_err());
 
     let fixture = lamelle_testkit::corpus::synthetic()
         .into_iter()
@@ -22,6 +21,18 @@ async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lame
     let location = || Location::Dir(dir.clone(), fixture.open.clone());
     let a = Slide::open(location()).await?;
     let b = blocking::Slide::open(location())?;
+    assert_eq!(a.engine().stats().pool.threads, 2);
+    assert_eq!(b.engine().stats().pool.threads, 2);
+
+    let custom = Engine::builder().threads(1).build()?;
+    let sync = custom.open_with_blocking(location(), Default::default())?;
+    let asynchronous = sync
+        .engine()
+        .open_with(location(), Default::default())
+        .await?;
+    assert_eq!(asynchronous.engine().stats().pool.threads, 1);
+    let reopened = asynchronous.engine().open_blocking(location())?;
+    assert_eq!(reopened.engine().stats().pool.threads, 1);
     assert_eq!(a.levels(), b.levels());
     let region = || Region::level(0, 7, 9, 32, 24);
     assert_eq!(a.read(region()).await?, b.read(region())?);

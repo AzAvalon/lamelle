@@ -12,8 +12,8 @@ use std::{
 };
 
 use lamelle::{
-    Error, Limits, Region,
-    blocking::{DeepZoom, Engine, Slide},
+    Engine, Error, Limits, Region,
+    blocking::{DeepZoom, Slide},
     deepzoom::DeepZoomOptions,
 };
 use lamelle_testkit::slides::{TempDir, tiled_tiff};
@@ -153,7 +153,7 @@ fn blocks_stay_out_of_the_tile_cache() {
     let block_cache_usage = || engine.stats().deepzoom.bytes;
     let cache_usage = || engine.stats().tiles.bytes;
     let (p, _dir) = single_level("dz-isolation", 1024);
-    let s = engine.open(&p).unwrap();
+    let s = engine.open_blocking(&p).unwrap();
     let off = DeepZoom::new(&s, DeepZoomOptions::default()).unwrap();
     let on = DeepZoom::new(&s, DeepZoomOptions::default().with_composed_levels(true)).unwrap();
     assert!(every_tile(&off, |_| true).unwrap() > 10);
@@ -171,7 +171,7 @@ fn blocks_stay_out_of_the_tile_cache() {
     let blocks = block_cache_usage();
     assert!(blocks > 0 && blocks <= BLOCKS, "{blocks}");
     // the same blocks for a reopened slide and another tile size
-    let again: Slide = engine.open(&p).unwrap();
+    let again: Slide = engine.open_blocking(&p).unwrap();
     let other = DeepZoom::new(
         &again,
         DeepZoomOptions::default()
@@ -194,7 +194,7 @@ fn blocks_stay_out_of_the_tile_cache() {
 fn direct_reads_are_refused_not_allocated() {
     let engine = engine();
     let (p, _dir) = single_level("dz-direct", 4096);
-    let s = engine.open(&p).unwrap();
+    let s = engine.open_blocking(&p).unwrap();
     assert_eq!(s.levels().len(), 1);
     assert!(over_the_limit(&s.read(Region::level(0, 0, 0, 4096, 4096))));
     let off = DeepZoom::new(&s, DeepZoomOptions::default().with_overlap(1)).unwrap();
@@ -231,7 +231,7 @@ fn composed_reads_are_bounded() {
     let engine = engine();
     let block_cache_usage = || engine.stats().deepzoom.bytes;
     let (p, _dir) = single_level("dz-bounded", 4096);
-    let s = engine.open(&p).unwrap();
+    let s = engine.open_blocking(&p).unwrap();
     let options = DeepZoomOptions::default().with_composed_levels(true);
     let dz = DeepZoom::new(&s, options.with_overlap(1)).unwrap();
     let r = dz.tile_region(0, 0, 0).unwrap();

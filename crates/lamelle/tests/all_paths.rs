@@ -9,10 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lamelle::{
-    PixelFormat, Region,
-    blocking::{Engine, Slide},
-};
+use lamelle::{Engine, PixelFormat, Region, blocking::Slide};
 use lamelle_testkit::{
     golden::{Build, DzSet, DzSource, Failure, LevelGeom, Outcome, Pixels, Read, Source},
     probe::{describe, header, parse, resolve},
@@ -139,7 +136,7 @@ fn every_path_reads_as_the_probe_recorded() {
             recorded.push_str(&want);
             continue;
         };
-        let opened = engine.open(path.as_path()).ok().map(New);
+        let opened = engine.open_blocking(path.as_path()).ok().map(New);
         let got = describe(&entry, opened.as_ref().map(|s| s as &dyn Source));
         if got != want {
             bad.push(format!("recorded:\n{want}now:\n{got}"));
