@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lamelle::Region as Window;
+use lamelle::ReadRequest;
 use lamelle_bench::{Backend, Region};
 
 /// What a run of a workload measured.
@@ -395,7 +395,13 @@ pub fn run_async(
                             let t = Instant::now();
                             let res = match &slides[slide] {
                                 Some(s) => s
-                                    .read_async(Window::level(r.level as usize, r.x, r.y, r.w, r.h))
+                                    .read_async(ReadRequest::level(
+                                        r.level as usize,
+                                        r.x,
+                                        r.y,
+                                        r.w,
+                                        r.h,
+                                    ))
                                     .await
                                     .map(|i| i.as_bytes().len())
                                     .map_err(|e| e.to_string()),

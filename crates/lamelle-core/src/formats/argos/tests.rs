@@ -10,7 +10,7 @@ use rstest::rstest;
 
 use crate::{
     api::{Engine, Slide},
-    core::{geom::Region, source::Vendor},
+    core::source::Vendor,
     formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
 };
 
@@ -53,7 +53,9 @@ fn open_ok(name: &str, bytes: &[u8]) -> (Slide, TempDir) {
 
 /// Every pixel of a level region against the pattern sampled every `scale` pixels.
 fn check_region(s: &Slide, level: usize, scale: i64, (x, y, w, h): (i64, i64, u32, u32)) {
-    let img = s.read(Region::level(level, x, y, w, h)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(level, x, y, w, h))
+        .unwrap();
     let data = img.as_bytes();
     for yy in 0..i64::from(h) {
         for xx in 0..i64::from(w) {
@@ -256,7 +258,9 @@ fn bounds_come_from_level_0() {
     let p = s.properties();
     assert_eq!(p["openslide.bounds-x"], "16");
     assert_eq!(p["openslide.bounds-height"], "16");
-    let img = s.read(Region::level(0, 16, 16, 32, 16)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(0, 16, 16, 32, 16))
+        .unwrap();
     for (i, got) in img.as_bytes().chunks(3).enumerate() {
         let (x, y) = (16 + i as u32 % 32, 16 + i as u32 / 32);
         assert_eq!(got, px(x, y), "pixel {x},{y}");
@@ -332,18 +336,22 @@ fn openslide_samples(#[case] rel: &str, #[case] planes: (&str, &str)) {
     let gold = golden!("argos", &p).unwrap();
     assert_eq!(s.properties(), gold.properties(), "{rel}");
     // tissue at the centre, a missing tile (background) at the corner
-    let img = s.read(Region::level(0, 65123, 28619, 301, 203)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(0, 65123, 28619, 301, 203))
+        .unwrap();
     assert!(
         img.as_bytes().iter().filter(|&&v| v < 230).count() > 5000,
         "{rel}"
     );
     let want = gold.read_region(0, 65123, 28619, 301, 203).unwrap();
     assert_eq!(img.as_bytes(), &want.data[..], "{rel}");
-    let img = s.read(Region::level(0, 0, 0, 301, 203)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(0, 0, 0, 301, 203))
+        .unwrap();
     assert!(img.as_bytes().iter().all(|&v| v == 255), "{rel}");
     assert!(!s.data_regions(0).unwrap().is_empty());
     for (i, l) in s.levels().iter().enumerate().skip(1) {
-        s.read(Region::level(
+        s.read(crate::ReadRequest::level(
             i,
             l.width as i64 / 2,
             l.height as i64 / 2,

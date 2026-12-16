@@ -8,7 +8,7 @@
 
 use std::error::Error;
 
-use lamelle::{Engine, Region, config::DiskCache, config::StoreOptions};
+use lamelle::{Engine, ReadRequest, config::DiskCache, config::StoreOptions};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -29,7 +29,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let before = engine.stats().store.map_or(0, |s| s.requests);
         let slide = engine.open_blocking(args[1].as_str())?;
         let level = slide.levels().len() / 2;
-        slide.read(Region::level(level, 0, 0, 2048, 2048))?;
+        slide.read(
+            ReadRequest::builder()
+                .location(0, 0)
+                .level(level)
+                .size(2048, 2048)
+                .build(),
+        )?;
         // decoded tiles and the block cache too, so that the second pass reads the bytes again
         engine.clear();
         let stats = engine.stats().store.unwrap_or_default();

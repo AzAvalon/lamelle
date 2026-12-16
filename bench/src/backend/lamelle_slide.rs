@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lamelle::{Location, PixelFormat, ReadRequest, Region as Window, Slide};
+use lamelle::{Location, PixelFormat, ReadRequest, Slide};
 
 use super::{Backend, Library};
 use crate::{
@@ -40,7 +40,7 @@ impl LamelleSlide {
     }
 
     fn window(r: &Region) -> ReadRequest {
-        Window::level(r.level as usize, r.x, r.y, r.w, r.h)
+        ReadRequest::level(r.level as usize, r.x, r.y, r.w, r.h)
     }
 }
 

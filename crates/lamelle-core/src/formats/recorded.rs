@@ -27,7 +27,7 @@ use lamelle_testkit::golden::{
 
 use crate::{
     api::{Engine, Slide},
-    core::{geom::Region, pixel::PixelFormat},
+    core::pixel::PixelFormat,
 };
 
 /// Largest slide file (or directory) hashed for a key, in bytes (read in pieces).
@@ -346,7 +346,7 @@ impl Answers for Slide {
         };
         Slide::read(
             self,
-            Region::level(r.level, r.x, r.y, r.w, r.h).format(format),
+            crate::ReadRequest::level(r.level, r.x, r.y, r.w, r.h).format(format),
         )
         .ok()
         .map(crate::api::Image::into_bytes)

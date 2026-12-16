@@ -6,7 +6,7 @@ use std::{
     sync::{PoisonError, RwLock},
 };
 
-use lamelle::{Container, PixelFormat, ReadRequest, Region, Vendor};
+use lamelle::{Container, PixelFormat, ReadRequest, Vendor};
 use numpy::{PyArrayDyn, PyArrayMethods, PyReadwriteArrayDyn, PyUntypedArrayMethods};
 use pyo3::{
     exceptions::PyValueError,
@@ -109,8 +109,8 @@ fn request(
     format: PixelFormat,
 ) -> PyResult<ReadRequest> {
     let r = match coords {
-        "level" => Region::level(level, x, y, w, h),
-        "level0" => Region::level0(level, x, y, w, h),
+        "level" => ReadRequest::level(level, x, y, w, h),
+        "level0" => ReadRequest::level0(level, x, y, w, h),
         _ => {
             return Err(PyValueError::new_err(format!(
                 "coords must be \"level\" or \"level0\", not {coords:?}"

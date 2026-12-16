@@ -22,13 +22,13 @@ impl Slide {
     }
 
     /// Read a window. Missing pixels are background in RGB and transparent in RGBA.
-    pub fn read(&self, request: impl Into<ReadRequest>) -> Result<Image> {
-        self.0.read(request)
+    pub fn read(&self, request: ReadRequest) -> Result<Image> {
+        self.0.read(request.0)
     }
 
     /// Write pixels directly into the caller's sink.
-    pub fn read_into(&self, request: impl Into<ReadRequest>, out: &mut dyn Sink) -> Result<()> {
-        self.0.read_into(request, out)
+    pub fn read_into(&self, request: ReadRequest, out: &mut dyn Sink) -> Result<()> {
+        self.0.read_into(request.0, out)
     }
 
     /// Does this window intersect any data on the level?

@@ -8,7 +8,7 @@
 
 use std::{error::Error, time::Instant};
 
-use lamelle::{Region, blocking::Slide};
+use lamelle::{ReadRequest, blocking::Slide};
 
 const PATCH: u32 = 224;
 const TARGET_MPP: f64 = 0.5;
@@ -44,7 +44,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         for y in (y0..y1).step_by(PATCH as usize) {
             for x in (x0..x1).step_by(PATCH as usize) {
-                let image = slide.read(Region::level(level, x, y, PATCH, PATCH))?;
+                let image = slide.read(
+                    ReadRequest::builder()
+                        .location(x, y)
+                        .level(level)
+                        .size(PATCH, PATCH)
+                        .build(),
+                )?;
                 std::hint::black_box(image);
                 patches = patches.checked_add(1).ok_or("too many patches")?;
             }

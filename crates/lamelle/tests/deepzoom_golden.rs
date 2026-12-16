@@ -22,28 +22,30 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 fn options(x: Set) -> lamelle::DeepZoomOptions {
-    let mut o = lamelle::DeepZoomOptions::default()
-        .with_tile_size(x.tile)
-        .with_overlap(x.overlap)
-        .with_limit_bounds(x.bounds)
-        .with_reduced_decode(x.reduced)
-        .with_composed_levels(x.composed);
-    o = match x.selection {
-        1 => o.with_level_selection(dz::LevelSelection::Finer),
-        2 => o.with_level_selection(dz::LevelSelection::Closest),
-        3 => o.with_level_selection(dz::LevelSelection::FinerWithin(0.5)),
-        _ => o,
-    };
-    o = match x.filter {
-        1 => o.with_resize_filter(dz::ResizeFilter::Nearest),
-        2 => o.with_resize_filter(dz::ResizeFilter::Bilinear),
-        3 => o.with_resize_filter(dz::ResizeFilter::Box),
-        _ => o,
-    };
-    if x.rgba {
-        o = o.with_pixel_format(lamelle::PixelFormat::Rgba8);
-    }
-    o
+    lamelle::DeepZoomOptions::builder()
+        .tile_size(x.tile)
+        .overlap(x.overlap)
+        .limit_bounds(x.bounds)
+        .reduced_decode(x.reduced)
+        .composed_levels(x.composed)
+        .level_selection(match x.selection {
+            1 => dz::LevelSelection::Finer,
+            2 => dz::LevelSelection::Closest,
+            3 => dz::LevelSelection::FinerWithin(0.5),
+            _ => Default::default(),
+        })
+        .resize_filter(match x.filter {
+            1 => dz::ResizeFilter::Nearest,
+            2 => dz::ResizeFilter::Bilinear,
+            3 => dz::ResizeFilter::Box,
+            _ => Default::default(),
+        })
+        .pixel_format(if x.rgba {
+            lamelle::PixelFormat::Rgba8
+        } else {
+            lamelle::PixelFormat::Rgb8
+        })
+        .build()
 }
 
 fn kit() -> PathBuf {

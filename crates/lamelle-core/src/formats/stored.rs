@@ -31,7 +31,7 @@ use lamelle_testkit::golden::{
 use super::recorded::{slide_id, table, table_path, update};
 use crate::{
     api::{Engine, Slide},
-    core::{error::Error, geom::Region, pixel::PixelFormat},
+    core::{error::Error, pixel::PixelFormat},
 };
 
 /// The prefix of the entries of a [`Stored`] under its test and slide.
@@ -234,8 +234,11 @@ impl Side for Slide {
             StoredPixels::Rgb8 => PixelFormat::Rgb8,
             StoredPixels::Rgba8 => PixelFormat::Rgba8,
         };
-        let i = Slide::read(self, Region::level(level, x, y, w, h).format(format))
-            .map_err(|e| new_error(&e))?;
+        let i = Slide::read(
+            self,
+            crate::ReadRequest::level(level, x, y, w, h).format(format),
+        )
+        .map_err(|e| new_error(&e))?;
         Ok(StoredImage {
             width: i.width(),
             height: i.height(),

@@ -13,7 +13,7 @@ use std::{
     io::{BufWriter, Write},
 };
 
-use lamelle::{Image, Region, blocking::Slide};
+use lamelle::{Image, ReadRequest, blocking::Slide};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -32,7 +32,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     // RGB by default
-    let image = slide.read(Region::level(level, x, y, width, height))?;
+    let image = slide.read(
+        ReadRequest::builder()
+            .location(x, y)
+            .level(level)
+            .size(width, height)
+            .build(),
+    )?;
     save_ppm(&image, &args[7])?;
     println!(
         "saved {}×{} pixels to {}",

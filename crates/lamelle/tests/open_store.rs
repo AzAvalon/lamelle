@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use lamelle::{Error, Region, blocking::Slide};
+use lamelle::{Error, ReadRequest, blocking::Slide};
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 fn scratch(name: &str) -> PathBuf {
@@ -38,7 +38,13 @@ fn custom_engine_opens_the_same_store_in_both_modes() -> lamelle::Result<()> {
     let engine = lamelle::Engine::builder().threads(1).build()?;
     let path = "b/slide.tif";
     let slide = engine.open_store_blocking(store.clone(), path)?;
-    let region = || Region::level(0, 0, 0, 32, 32);
+    let region = || {
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(0)
+            .size(32, 32)
+            .build()
+    };
     let expected = slide.read(region())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -76,7 +82,13 @@ fn slides_of_a_callers_store_read_as_on_disk() {
         for (level, l) in on_disk.levels().iter().enumerate() {
             let w = u32::try_from(l.width.min(300)).unwrap();
             let h = u32::try_from(l.height.min(200)).unwrap();
-            let r = || Region::level(level, 1, 1, w, h);
+            let r = || {
+                ReadRequest::builder()
+                    .location(1, 1)
+                    .level(level)
+                    .size(w, h)
+                    .build()
+            };
             match (on_disk.read(r()), slide.read(r())) {
                 (Ok(want), Ok(got)) => {
                     assert!(got == want, "{} level {level}", s.name);
@@ -127,7 +139,13 @@ fn opens_of_one_client_share_its_back_end() {
             .map_or((0, 0), |st| (st.requests, st.bytes_requested))
     };
     let path = format!("b/{}", s.open);
-    let r = || Region::level(0, 0, 0, 64, 64);
+    let r = || {
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(0)
+            .size(64, 64)
+            .build()
+    };
     let first = engine
         .open_store_blocking(Arc::clone(&store), &path)
         .unwrap();

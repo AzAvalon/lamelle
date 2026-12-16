@@ -1,7 +1,7 @@
 //! Read whole-slide images from local files, URLs or a caller-configured object store.
 //!
 //! Open a [`Slide`] on the default engine with [`Slide::open`] or share an
-//! [`Engine`] across slides. Use [`Region::level`] or [`Region::level0`] to
+//! [`Engine`] across slides. Use [`ReadRequest::builder`] to
 //! construct a [`ReadRequest`]; [`Slide::read`] returns an owned [`Image`].
 //! One engine supports both `engine.open(path).await` and, on native targets,
 //! `engine.open_blocking(path)` for synchronous I/O.
@@ -33,19 +33,23 @@
 
 mod asynchronous;
 mod engine;
+mod request;
+pub use request::ReadRequest;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(feature = "deepzoom")]
 pub use asynchronous::DeepZoom;
 pub use asynchronous::Slide;
-pub use engine::{Engine, EngineBuilder};
+pub use engine::{ByteSize, Engine, EngineBuilder};
 
 /// Native handles that perform I/O on the calling thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blocking;
 
 #[cfg(feature = "deepzoom")]
-pub use lamelle_core::deepzoom::DeepZoomOptions;
+mod pyramid;
+#[cfg(feature = "deepzoom")]
+pub use pyramid::DeepZoomOptions;
 
 /// Geometry and rendering choices for Deep Zoom pyramids.
 #[cfg(feature = "deepzoom")]
@@ -86,9 +90,7 @@ pub mod output {
     pub use lamelle_core::{OutLayout, Sink};
 }
 
-pub use lamelle_core::{
-    Bytes, Error, Image, OpenOptions, PixelFormat, ReadRequest, Region, Result,
-};
+pub use lamelle_core::{Bytes, Error, Image, OpenOptions, PixelFormat, Region, Result};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

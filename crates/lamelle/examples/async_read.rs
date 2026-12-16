@@ -18,7 +18,7 @@ use std::{
     time::Instant,
 };
 
-use lamelle::{Region, Slide};
+use lamelle::{ReadRequest, Slide};
 
 const TILE: u32 = 512;
 
@@ -41,7 +41,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     for row in -2..3 {
         for col in -4..4 {
             let (x, y) = (cx.saturating_add(col * step), cy.saturating_add(row * step));
-            reads.push(slide.read(Region::level(0, x, y, TILE, TILE)));
+            reads.push(
+                slide.read(
+                    ReadRequest::builder()
+                        .location(x, y)
+                        .level(0)
+                        .size(TILE, TILE)
+                        .build(),
+                ),
+            );
         }
     }
 

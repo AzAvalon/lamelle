@@ -31,7 +31,7 @@ This example is copied from [crates/lamelle/README.md](crates/lamelle/README.md)
 doc tests compile it.
 
 ```rust no_run
-use lamelle::{Region, blocking::Slide};
+use lamelle::{ReadRequest, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("CMU-1.svs")?; // or "s3://bucket/CMU-1.svs" with the feature `s3`
@@ -39,7 +39,12 @@ fn main() -> lamelle::Result<()> {
 
     // 512 x 512 RGB pixels of the level closest to a 4x downsample, in that level's pixels
     let level = slide.best_level(4.0);
-    let image = slide.read(Region::level(level, 1024, 2048, 512, 512))?;
+    let request = ReadRequest::builder()
+        .location(1024, 2048)
+        .level(level)
+        .size(512, 512)
+        .build();
+    let image = slide.read(request)?;
     assert_eq!(image.as_bytes().len(), 512 * 512 * 3);
     Ok(())
 }

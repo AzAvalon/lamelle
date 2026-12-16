@@ -13,7 +13,6 @@ use crate::{
     api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind, Limit},
-        geom::Region,
         limits::Limits,
         source::Vendor,
     },
@@ -102,7 +101,9 @@ fn same_as_recorded(
 ) {
     golden_summary!("bif", p);
     let gold = golden!("bif", p).unwrap();
-    let got = s.read(Region::level(level, x, y, w, h)).unwrap();
+    let got = s
+        .read(crate::ReadRequest::level(level, x, y, w, h))
+        .unwrap();
     let want = gold.read_region(level, x, y, w, h).unwrap();
     assert_eq!(got.as_bytes(), &want.data[..], "level {level} at {x},{y}");
 }
@@ -225,7 +226,7 @@ fn levels_in_any_directory_order() {
     let (s, dir) = open_ok("order.bif", &w.finish());
     assert_eq!(s.info().flavor, "ventana");
     assert_eq!(sizes(&s), [(64, 48), (32, 24)]);
-    let img = s.read(Region::level(1, 0, 0, 32, 24)).unwrap();
+    let img = s.read(crate::ReadRequest::level(1, 0, 0, 32, 24)).unwrap();
     for (i, got) in img.as_bytes().chunks(3).enumerate() {
         let (x, y) = (i as u32 % 32, i as u32 / 32);
         assert_eq!(got, px(2 * x, 2 * y), "pixel {x},{y}");
@@ -720,7 +721,7 @@ fn samples_read_as_recorded(
             (-20, -20, 600, 400),
             (l.width as i64 - 300, l.height as i64 - 200, 400, 300),
         ] {
-            let got = s.read(Region::level(i, x, y, w, h)).unwrap();
+            let got = s.read(crate::ReadRequest::level(i, x, y, w, h)).unwrap();
             let want = gold.read_region(i, x, y, w, h).unwrap();
             assert!(
                 got.as_bytes() == &want.data[..],

@@ -167,13 +167,18 @@ fn a_local_slide_reads_blocking_and_async_alike() {
         (15, 15, 2, 2),
     ] {
         let want = expected(x, y, w, h, false);
-        let got = slide.read(Region::level(0, x, y, w, h)).unwrap();
+        let got = slide
+            .read(crate::ReadRequest::level(0, x, y, w, h))
+            .unwrap();
         assert_eq!((got.width(), got.height()), (w, h));
         assert_eq!(got.as_bytes(), want.as_slice(), "blocking {x},{y} {w}x{h}");
-        let got = block_on(async_slide.read_async(Region::level(0, x, y, w, h))).unwrap();
+        let got =
+            block_on(async_slide.read_async(crate::ReadRequest::level(0, x, y, w, h))).unwrap();
         assert_eq!(got.into_bytes(), want, "async {x},{y} {w}x{h}");
     }
-    let empty = slide.read(Region::level(0, 3, 3, 0, 5)).unwrap();
+    let empty = slide
+        .read(crate::ReadRequest::level(0, 3, 3, 0, 5))
+        .unwrap();
     assert!(empty.as_bytes().is_empty());
 }
 
@@ -196,7 +201,7 @@ fn a_dropped_local_async_read_leaves_no_claim() {
         let handles = slide.handles();
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         for _ in 0..50 {
-            let mut read = Box::pin(slide.read_async(Region::level(0, 0, 0, 40, 24)));
+            let mut read = Box::pin(slide.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24)));
             let _ = read.as_mut().poll(&mut cx);
             drop(read);
             engine.clear();
@@ -217,7 +222,7 @@ fn a_dropped_local_async_read_leaves_no_claim() {
         fence(Ordering::Acquire);
         let claimed = engine.core().cache(CacheClass::Chunks).claimed();
         assert_eq!(claimed, 0, "{}", path.display());
-        let got = block_on(slide.read_async(Region::level(0, 0, 0, 40, 24))).unwrap();
+        let got = block_on(slide.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24))).unwrap();
         assert_eq!(got.into_bytes(), expected(0, 0, 40, 24, false));
     }
 }
@@ -249,7 +254,7 @@ fn a_dropped_caller_read_waiting_on_a_claim_leaves_no_claim() {
     let Claimed::Mine(other) = chunks.claim(key) else {
         panic!("the cache starts empty");
     };
-    let r = || Region::level(0, 0, 0, 40, 24);
+    let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     let mut read = Box::pin(slide.read_async(r()));
     assert!(
@@ -284,7 +289,7 @@ fn a_cleared_engine_reads_cold() {
     let path = write_slide(&dir, false);
     let engine = engine();
     let slide = engine.open(&path).unwrap();
-    let r = || Region::level(0, 0, 0, 40, 24);
+    let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     let first = slide.read(r()).unwrap();
     let warm_misses = {
         slide.read(r()).unwrap();
@@ -321,7 +326,7 @@ fn a_cleared_engine_empties_every_cache() {
         .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(false)))))
         .unwrap();
     let id = slide.state().id;
-    let r = || Region::level(0, 0, 0, 40, 24);
+    let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     let first = slide.read(r()).unwrap();
     let parsed = engine.core().stats().metadata.bytes;
     assert!(parsed > 0, "the read keeps its parsed tile table");
@@ -378,7 +383,7 @@ fn rgba_is_transparent_where_there_is_no_data() {
     let dir = scratch("rgba");
     let slide = engine().open(write_slide(&dir, true)).unwrap();
     let got = slide
-        .read(Region::level(0, 30, 10, 20, 4).format(PixelFormat::Rgba8))
+        .read(crate::ReadRequest::level(0, 30, 10, 20, 4).format(PixelFormat::Rgba8))
         .unwrap();
     assert_eq!(got.format(), PixelFormat::Rgba8);
     let px = got.as_bytes();
@@ -389,7 +394,9 @@ fn rgba_is_transparent_where_there_is_no_data() {
         assert_eq!(p[3], want_alpha, "pixel {i}");
     }
     // the missing tile 4 (x 16..32, y 16..24) reads as background in RGB
-    let got = slide.read(Region::level(0, 16, 16, 16, 8)).unwrap();
+    let got = slide
+        .read(crate::ReadRequest::level(0, 16, 16, 16, 8))
+        .unwrap();
     assert!(got.as_bytes().iter().all(|&b| b == 255));
 }
 
@@ -515,19 +522,23 @@ fn bad_requests_are_refused() {
         .build()
         .unwrap();
     let slide = engine.open(&path).unwrap();
-    let e = slide.read(Region::level(3, 0, 0, 4, 4)).unwrap_err();
+    let e = slide
+        .read(crate::ReadRequest::level(3, 0, 0, 4, 4))
+        .unwrap_err();
     assert!(matches!(
         e,
         Error::InvalidRequest(InvalidRequest::Level { level: 3, .. })
     ));
     let e = slide
-        .read(Region::level(0, 0, 0, 4, 4).image(1))
+        .read(crate::ReadRequest::level(0, 0, 0, 4, 4).image(1))
         .unwrap_err();
     assert!(matches!(
         e,
         Error::InvalidRequest(InvalidRequest::Image { image: 1, .. })
     ));
-    let e = slide.read(Region::level(0, 0, 0, 20, 20)).unwrap_err();
+    let e = slide
+        .read(crate::ReadRequest::level(0, 0, 0, 20, 20))
+        .unwrap_err();
     assert!(matches!(
         e,
         Error::LimitExceeded {
@@ -535,7 +546,11 @@ fn bad_requests_are_refused() {
             ..
         }
     ));
-    assert!(slide.read(Region::level(0, 0, 0, 18, 18)).is_ok());
+    assert!(
+        slide
+            .read(crate::ReadRequest::level(0, 0, 0, 18, 18))
+            .is_ok()
+    );
 }
 
 /// A caller's blob opens as a slide of one file; a URL needs the store; a path without a file
@@ -545,7 +560,9 @@ fn other_locations() {
     let engine = engine();
     let blob: Arc<dyn Blob> = Arc::new(MemBlob::new(slide_bytes(false)));
     let slide = engine.open(Location::Blob(blob)).unwrap();
-    let got = slide.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+    let got = slide
+        .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+        .unwrap();
     assert_eq!(got.into_bytes(), expected(0, 0, 40, 24, false));
     // a scheme no feature reads, in every build (a store's own URL would need a network)
     assert!(matches!(
@@ -640,7 +657,7 @@ fn one_file_opened_by_two_drivers_has_two_ids() {
     );
     assert_ne!(a.state().id, b.state().id, "two drivers");
     assert_eq!(a.state().id, c.state().id, "a hard link, one driver");
-    let r = || Region::level(0, 0, 0, 40, 24);
+    let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     assert_eq!(
         a.read(r()).unwrap().into_bytes(),
         expected(0, 0, 40, 24, false)
@@ -689,7 +706,7 @@ fn ids_are_released_when_their_last_slide_drops() {
     let a4 = engine.open(&a_path).unwrap();
     assert_ne!(a4.state().id, id, "released: a fresh id");
     assert_eq!(
-        a4.read(Region::level(0, 0, 0, 40, 24))
+        a4.read(crate::ReadRequest::level(0, 0, 0, 40, 24))
             .unwrap()
             .into_bytes(),
         expected(0, 0, 40, 24, false)
@@ -711,7 +728,7 @@ fn a_replaced_file_is_another_slide() {
     let dir = scratch("replaced");
     let path = write_slide(&dir, false);
     let engine = engine();
-    let r = || Region::level(0, 0, 0, 40, 24);
+    let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     let a = engine.open(&path).unwrap();
     assert_eq!(
         a.read(r()).unwrap().into_bytes(),
@@ -784,7 +801,7 @@ fn handles_and_futures_cross_threads() {
     let engine = engine();
     send(&engine.open_async(&path));
     let slide = engine.open(&path).unwrap();
-    send(&slide.read_async(Region::level(0, 0, 0, 4, 4)));
+    send(&slide.read_async(crate::ReadRequest::level(0, 0, 0, 4, 4)));
 }
 
 /// A blob of the caller's that answers nothing at once: every read awaits its `get`. Armed,
@@ -868,7 +885,7 @@ fn the_last_reference_released_by_a_producer_task() {
         .unwrap();
     let watch = engine.core().watch();
     gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut read = Box::pin(slide.read_async(Region::level(0, 0, 0, 40, 24)));
+    let mut read = Box::pin(slide.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24)));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     // the first poll starts the producer, which waits at the gate for the tile table
     assert!(read.as_mut().poll(&mut cx).is_pending());
@@ -915,7 +932,6 @@ mod runtimes {
         api::Location,
         core::{
             error::Result,
-            geom::Region,
             io::{Access, Blob, BoxFut, MemBlob, MemDir, Version},
             task::block_on,
         },
@@ -980,7 +996,7 @@ mod runtimes {
             let start = Instant::now();
             let before = ticks.load(Ordering::Relaxed);
             let img = slide
-                .read_async(Region::level(0, 0, 0, 40, 24))
+                .read_async(crate::ReadRequest::level(0, 0, 0, 40, 24))
                 .await
                 .unwrap();
             let took = start.elapsed();
@@ -1011,9 +1027,13 @@ mod runtimes {
             .unwrap();
         let opened = engine.stats().store.unwrap().requests;
         assert!(opened >= 1, "{opened}");
-        slide.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+        slide
+            .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+            .unwrap();
         let cold = engine.stats().store.unwrap().requests;
-        slide.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+        slide
+            .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+            .unwrap();
         let warm = engine.stats().store.unwrap().requests;
         assert!(cold >= opened, "{opened} {cold}");
         assert_eq!(warm, cold);
@@ -1061,7 +1081,7 @@ mod runtimes {
             .unwrap();
         let plain = counting.plain.load(Ordering::SeqCst);
         let blocking = counting.blocking.load(Ordering::SeqCst);
-        let img = block_on(slide.read_async(Region::level(0, 0, 0, 40, 24))).unwrap();
+        let img = block_on(slide.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24))).unwrap();
         assert_eq!(img.into_bytes(), expected(0, 0, 40, 24, false));
         assert!(
             counting.plain.load(Ordering::SeqCst) > plain,
@@ -1088,11 +1108,15 @@ mod runtimes {
         let slide = engine
             .open(Location::Url("mem://c/s/slide.tif".into()))
             .unwrap();
-        let first = slide.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+        let first = slide
+            .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+            .unwrap();
         let cold = engine.stats().store.unwrap().requests;
         engine.clear();
         assert_eq!(engine.stats().store.unwrap().block_cache_bytes, 0);
-        let again = slide.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+        let again = slide
+            .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+            .unwrap();
         assert_eq!(again.as_bytes(), first.as_bytes());
         assert!(engine.stats().store.unwrap().requests > cold);
     }
@@ -1111,7 +1135,7 @@ mod runtimes {
         let store: Arc<dyn ObjectStore> = mem;
         engine.remotes().with_client("mem://v", store).unwrap();
         let url = || Location::Url("mem://v/s/slide.tif".into());
-        let region = || Region::level(0, 0, 0, 40, 24);
+        let region = || crate::ReadRequest::level(0, 0, 0, 40, 24);
         let a = engine.open(url()).unwrap();
         assert_eq!(
             a.read(region()).unwrap().into_bytes(),
@@ -1154,7 +1178,7 @@ mod runtimes {
         let slide = engine
             .open(Location::Url("mem://b/s/slide.tif".into()))
             .unwrap();
-        assert!(slide.read(Region::level(0, 0, 0, 8, 8)).is_ok());
+        assert!(slide.read(crate::ReadRequest::level(0, 0, 0, 8, 8)).is_ok());
         drop(engine);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1163,7 +1187,9 @@ mod runtimes {
         let done = rt.block_on(async move {
             tokio::spawn(async move {
                 // the read awaited here, then the last handle dropped in this task
-                let img = slide.read_async(Region::level(0, 8, 8, 8, 8)).await;
+                let img = slide
+                    .read_async(crate::ReadRequest::level(0, 8, 8, 8, 8))
+                    .await;
                 drop(slide);
                 img.map(|i| i.width())
             })
@@ -1200,7 +1226,11 @@ mod runtimes {
         let slide = engine
             .open(Location::Url("mem://t/s/slide.tif".into()))
             .unwrap();
-        assert!(slide.read(Region::level(0, 0, 0, 40, 24)).is_ok());
+        assert!(
+            slide
+                .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+                .is_ok()
+        );
         assert!(io_threads() >= 1, "the runtime runs on threads of its own");
         drop(slide);
         drop(engine);
@@ -1257,11 +1287,11 @@ fn a_panicking_blob_does_not_wedge_the_engine() {
         .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(true)))))
         .unwrap();
     boom.armed.store(true, Ordering::SeqCst);
-    let first = block_on(a.read_async(Region::level(0, 0, 0, 40, 24)));
+    let first = block_on(a.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24)));
     assert!(first.is_err(), "the blob panicked");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(block_on(b.read_async(Region::level(0, 0, 0, 40, 24))).is_ok());
+        let _ = tx.send(block_on(b.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24))).is_ok());
     });
     let got = rx.recv_timeout(std::time::Duration::from_secs(10));
     assert_eq!(got, Ok(true), "the second read never finished");
@@ -1276,12 +1306,16 @@ fn two_unversioned_blobs_do_not_share_tiles() {
         .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(false)))))
         .unwrap();
     // warm the cache with the full slide, tile 4 included
-    let got = full.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+    let got = full
+        .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+        .unwrap();
     assert_eq!(got.into_bytes(), expected(0, 0, 40, 24, false));
     let sparse = engine
         .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(true)))))
         .unwrap();
-    let got = sparse.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+    let got = sparse
+        .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+        .unwrap();
     assert_eq!(
         got.into_bytes(),
         expected(0, 0, 40, 24, true),
@@ -1315,11 +1349,11 @@ fn same_name_same_mtime_in_two_dirs_do_not_share_tiles() {
     let sa = engine.open(&pa).unwrap();
     let sb = engine.open(&pb).unwrap();
     let ra = sa
-        .read(Region::level(0, 0, 0, 40, 24))
+        .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
         .unwrap()
         .into_bytes();
     let rb = sb
-        .read(Region::level(0, 0, 0, 40, 24))
+        .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
         .unwrap()
         .into_bytes();
     assert_ne!(ra, rb, "two different files read the same pixels");
@@ -1357,7 +1391,7 @@ fn an_unversioned_file_changed_in_place_is_read_again() {
         .open(Location::Dir(Arc::clone(&dir), "slide.tif".into()))
         .unwrap();
     assert_eq!(
-        full.read(Region::level(0, 0, 0, 40, 24))
+        full.read(crate::ReadRequest::level(0, 0, 0, 40, 24))
             .unwrap()
             .into_bytes(),
         expected(0, 0, 40, 24, false)
@@ -1366,7 +1400,7 @@ fn an_unversioned_file_changed_in_place_is_read_again() {
     let sparse = engine.open(Location::Dir(dir, "slide.tif".into())).unwrap();
     assert_eq!(
         sparse
-            .read(Region::level(0, 0, 0, 40, 24))
+            .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
             .unwrap()
             .into_bytes(),
         expected(0, 0, 40, 24, true)
@@ -1418,14 +1452,14 @@ fn local_paths_use_the_local_lane() {
     std::fs::write(&path, packed_slide_bytes()).unwrap();
     let slide = block_on(engine.open_async(&path)).unwrap();
     assert_eq!(counts(), (0, 1), "the open of a local path");
-    block_on(slide.read_async(Region::level(0, 0, 0, 40, 24))).unwrap();
+    block_on(slide.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24))).unwrap();
     let (plain, blocking) = counts();
     assert_eq!(plain, 0, "a local slide's producer");
     assert!(blocking >= 2, "{blocking}");
     let blob = engine
         .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(true)))))
         .unwrap();
-    block_on(blob.read_async(Region::level(0, 0, 0, 40, 24))).unwrap();
+    block_on(blob.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24))).unwrap();
     assert!(counts().0 >= 1, "a caller's blob's producer");
     assert_eq!(counts().1, blocking);
 }
@@ -1467,7 +1501,7 @@ fn a_cached_local_async_read_takes_no_lane() {
     let path = dir.join("packed.tif");
     std::fs::write(&path, packed_slide_bytes()).unwrap();
     let slide = engine.open(&path).unwrap();
-    let r = || Region::level(0, 0, 0, 40, 24);
+    let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     let want = expected(0, 0, 40, 24, false);
     let before = lane_tasks();
     let cold = block_on(slide.read_async(r())).unwrap();
@@ -1478,16 +1512,16 @@ fn a_cached_local_async_read_takes_no_lane() {
     assert_eq!(warm.into_bytes(), want);
     assert_eq!(lane_tasks(), after_cold, "a cached read takes no lane");
     // a window with no stored chunk under it: its background, here
-    let past = Region::level(0, 64, 64, 16, 16);
-    let bg = block_on(slide.read_async(past.clone())).unwrap();
+    let past = crate::ReadRequest::level(0, 64, 64, 16, 16);
+    let bg = block_on(slide.read_async(past)).unwrap();
     assert_eq!(bg.into_bytes(), slide.read(past).unwrap().into_bytes());
     assert_eq!(lane_tasks(), after_cold, "an empty window takes no lane");
     // 600 x 600 RGB is past 1 MiB: a lane, cached or not
-    let big = Region::level(0, 0, 0, 600, 600);
-    let want_big = slide.read(big.clone()).unwrap().into_bytes();
+    let big = crate::ReadRequest::level(0, 0, 0, 600, 600);
+    let want_big = slide.read(big).unwrap().into_bytes();
     for _ in 0..2 {
         let n = lane_tasks();
-        let got = block_on(slide.read_async(big.clone())).unwrap();
+        let got = block_on(slide.read_async(big)).unwrap();
         assert_eq!(got.into_bytes(), want_big);
         assert_eq!(lane_tasks(), n + 1, "a large window runs on a lane");
     }
@@ -1545,7 +1579,7 @@ fn only_small_uncompressed_local_reads_skip_the_lane() {
     let lane_tasks = || counting.blocking.load(Ordering::SeqCst);
     let plain_tasks = || counting.plain.load(Ordering::SeqCst);
     let dir = scratch("caller-async");
-    let r = || Region::level(0, 0, 0, 40, 24);
+    let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     let want = expected(0, 0, 40, 24, false);
     // uncompressed samples, cold: on the caller
     let raw = engine.open(write_slide(&dir, false)).unwrap();
@@ -1554,8 +1588,8 @@ fn only_small_uncompressed_local_reads_skip_the_lane() {
     assert_eq!(lane_tasks(), n, "a small uncompressed window takes no lane");
     // past 512 x 512 pixels: a lane
     engine.clear();
-    let big = Region::level(0, 0, 0, 600, 600);
-    let want_big = raw.read(big.clone()).unwrap().into_bytes();
+    let big = crate::ReadRequest::level(0, 0, 0, 600, 600);
+    let want_big = raw.read(big).unwrap().into_bytes();
     engine.clear();
     let n = lane_tasks();
     assert_eq!(
@@ -1644,13 +1678,17 @@ fn tile_stats_count_the_reads() {
     let slide = engine
         .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(false)))))
         .unwrap();
-    slide.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+    slide
+        .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+        .unwrap();
     let cold = engine.stats().tiles;
     assert!(cold.misses >= 6, "6 tiles decoded: {cold:?}");
     assert_eq!(cold.entries, 6, "{cold:?}");
     // six RGB tiles of 16 x 16 at least
     assert!(cold.bytes >= 6 * u64::from(TB), "{cold:?}");
-    slide.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+    slide
+        .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
+        .unwrap();
     let warm = engine.stats().tiles;
     assert!(warm.hits > cold.hits, "{cold:?} then {warm:?}");
     assert_eq!(warm.misses, cold.misses, "{cold:?} then {warm:?}");
@@ -1706,7 +1744,7 @@ fn a_reused_blob_address_is_another_slide() {
     let slide = engine.open(Location::Blob(full)).unwrap();
     assert_eq!(
         slide
-            .read(Region::level(0, 0, 0, 40, 24))
+            .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
             .unwrap()
             .into_bytes(),
         expected(0, 0, 40, 24, false)
@@ -1716,7 +1754,7 @@ fn a_reused_blob_address_is_another_slide() {
     let slide = engine.open(Location::Blob(sparse)).unwrap();
     assert_eq!(
         slide
-            .read(Region::level(0, 0, 0, 40, 24))
+            .read(crate::ReadRequest::level(0, 0, 0, 40, 24))
             .unwrap()
             .into_bytes(),
         expected(0, 0, 40, 24, true),
@@ -1743,7 +1781,7 @@ fn opens_of_a_callers_blob_or_directory_share_no_tiles() {
     ];
     for s in &opens {
         let before = engine.stats().tiles.misses;
-        s.read(Region::level(0, 0, 0, 40, 24)).unwrap();
+        s.read(crate::ReadRequest::level(0, 0, 0, 40, 24)).unwrap();
         assert!(
             engine.stats().tiles.misses > before,
             "a read of a new open hit another open's tiles"
@@ -1808,7 +1846,7 @@ fn read_into_writes_what_read_returns() {
     let slide = engine().open(&path).unwrap();
     for format in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
         for (level, x, y, w, h) in [(0, 0, 0, 64, 48), (0, -5, 40, 30, 20), (1, 20, 10, 20, 20)] {
-            let r = || Region::level(level, x, y, w, h).format(format);
+            let r = || crate::ReadRequest::level(level, x, y, w, h).format(format);
             let want = slide.read(r()).unwrap().into_bytes();
             let mut b = buf(w, h, format);
             slide.read_into(r(), &mut b).unwrap();
@@ -1821,18 +1859,18 @@ fn read_into_writes_what_read_returns() {
     let mut small = buf(4, 4, PixelFormat::Rgb8);
     assert!(
         slide
-            .read_into(Region::level(0, 0, 0, 8, 8), &mut small)
+            .read_into(crate::ReadRequest::level(0, 0, 0, 8, 8), &mut small)
             .is_err()
     );
     let mut rgba = buf(8, 8, PixelFormat::Rgba8);
     assert!(
         slide
-            .read_into(Region::level(0, 0, 0, 8, 8), &mut rgba)
+            .read_into(crate::ReadRequest::level(0, 0, 0, 8, 8), &mut rgba)
             .is_err()
     );
 }
 
-/// `Region::level0` takes the origin in level-0 pixels and divides it by the level's
+/// `crate::ReadRequest::level0` takes the origin in level-0 pixels and divides it by the level's
 /// downsample, truncated toward zero, as `openslide_read_region`; the size stays in the
 /// level's pixels.
 #[test]
@@ -1842,16 +1880,28 @@ fn level0_origins_are_divided_by_the_downsample() {
     let slide = engine().open(&path).unwrap();
     for (x0, y0, x, y) in [(10, 7, 5, 3), (11, 9, 5, 4), (-3, -1, -1, 0), (0, 0, 0, 0)] {
         assert_eq!(
-            slide.read(Region::level0(1, x0, y0, 9, 5)).unwrap(),
-            slide.read(Region::level(1, x, y, 9, 5)).unwrap(),
+            slide
+                .read(crate::ReadRequest::level0(1, x0, y0, 9, 5))
+                .unwrap(),
+            slide
+                .read(crate::ReadRequest::level(1, x, y, 9, 5))
+                .unwrap(),
             "{x0},{y0}"
         );
     }
     assert_eq!(
-        slide.read(Region::level0(0, 13, 4, 9, 5)).unwrap(),
-        slide.read(Region::level(0, 13, 4, 9, 5)).unwrap()
+        slide
+            .read(crate::ReadRequest::level0(0, 13, 4, 9, 5))
+            .unwrap(),
+        slide
+            .read(crate::ReadRequest::level(0, 13, 4, 9, 5))
+            .unwrap()
     );
-    assert!(slide.read(Region::level0(2, 0, 0, 1, 1)).is_err());
+    assert!(
+        slide
+            .read(crate::ReadRequest::level0(2, 0, 0, 1, 1))
+            .is_err()
+    );
 }
 
 /// `open_with`: limits of one slide are the engine's lowered, never raised (a read past the
@@ -1871,14 +1921,18 @@ fn open_options_tighten_limits_and_choose_the_map() {
         .unwrap();
     let plain = engine.open(&path).unwrap();
     assert!(matches!(
-        tight.read(Region::level(0, 0, 0, 10, 10)),
+        tight.read(crate::ReadRequest::level(0, 0, 0, 10, 10)),
         Err(Error::LimitExceeded {
             limit: Limit::ReadBytes,
             ..
         })
     ));
-    assert!(tight.read(Region::level(0, 0, 0, 5, 5)).is_ok());
-    assert!(plain.read(Region::level(0, 0, 0, 10, 10)).is_ok());
+    assert!(tight.read(crate::ReadRequest::level(0, 0, 0, 5, 5)).is_ok());
+    assert!(
+        plain
+            .read(crate::ReadRequest::level(0, 0, 0, 10, 10))
+            .is_ok()
+    );
     // raising a limit past the engine's keeps the engine's
     let low = Engine::builder().threads(2).limits(small).build().unwrap();
     let raised = low
@@ -1887,7 +1941,11 @@ fn open_options_tighten_limits_and_choose_the_map() {
             super::OpenOptions::default().limits(Limits::default()),
         )
         .unwrap();
-    assert!(raised.read(Region::level(0, 0, 0, 10, 10)).is_err());
+    assert!(
+        raised
+            .read(crate::ReadRequest::level(0, 0, 0, 10, 10))
+            .is_err()
+    );
     let one = Limits {
         open_requests: 1,
         ..Limits::default()
@@ -1913,7 +1971,7 @@ fn open_options_tighten_limits_and_choose_the_map() {
     let mapped = engine
         .open_with(&path, super::OpenOptions::default().mmap(true))
         .unwrap();
-    let r = || Region::level(1, -3, 2, 40, 30);
+    let r = || crate::ReadRequest::level(1, -3, 2, 40, 30);
     assert_eq!(unmapped.read(r()).unwrap(), mapped.read(r()).unwrap());
     assert_eq!(
         block_on(
@@ -2015,7 +2073,7 @@ fn an_opens_limits_hold_for_its_decodes_and_its_icc() {
         j2k_decoder_bytes: 1000,
         ..Limits::default()
     });
-    let r = || Region::level(0, 0, 0, 64, 64);
+    let r = || crate::ReadRequest::level(0, 0, 0, 64, 64);
     let small = engine.open_with(&path, tight).unwrap();
     for got in [small.read(r()), block_on(small.read_async(r()))] {
         let e = got.unwrap_err();
@@ -2068,7 +2126,9 @@ fn stats_name_the_metadata_deepzoom_and_pool() {
     assert!(s.store.is_none());
     let dir = scratch("stats");
     let slide = engine.open(write_slide(&dir, false)).unwrap();
-    slide.read(Region::level(0, 0, 0, 16, 16)).unwrap();
+    slide
+        .read(crate::ReadRequest::level(0, 0, 0, 16, 16))
+        .unwrap();
     let s = engine.stats();
     // the tile cache and the Deep Zoom cache are two caches: a read fills the first only
     assert!(s.tiles.bytes > 0);
@@ -2224,7 +2284,7 @@ mod shared_between_engines {
                 .unwrap();
             let slide = engine.open(Location::Dir(dir, "a.dcm".into())).unwrap();
             slide
-                .read(Region::level(0, 0, 0, 8, 8))
+                .read(crate::ReadRequest::level(0, 0, 0, 8, 8))
                 .unwrap()
                 .into_bytes()
         };
@@ -2272,7 +2332,7 @@ fn reads_under_drops_and_clears(path: &Path) {
                 let y = rng.range_i64(-4, 20);
                 let w = 1 + u32::try_from(rng.below(40)).unwrap();
                 let h = 1 + u32::try_from(rng.below(24)).unwrap();
-                let r = Region::level(0, x, y, w, h);
+                let r = crate::ReadRequest::level(0, x, y, w, h);
                 match rng.below(4) {
                     0 => {
                         let mut read = Box::pin(slide.read_async(r));

@@ -29,6 +29,7 @@ tracing = ["lamelle-core/tracing"]
 testing = ["lamelle-core/testing"]
 
 [dependencies]
+bon = { version = "3.10", default-features = false }
 lamelle-core = { path = "../lamelle-core", version = "=0.2.0", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

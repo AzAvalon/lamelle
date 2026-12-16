@@ -169,17 +169,19 @@ fn main_images_are_placed_on_shared_levels() {
     assert_eq!(s.properties(), gold.properties());
     for (level, (w, h)) in [(0, (256u32, 192u32)), (1, (128, 96))] {
         for (x, y, rw, rh) in [(0, 0, w, h), (-7, 5, 40, 30), (150, 70, 40, 40)] {
-            let got = s.read(Region::level(level, x, y, rw, rh)).unwrap();
+            let got = s
+                .read(crate::ReadRequest::level(level, x, y, rw, rh))
+                .unwrap();
             let want = gold.read_region(level, x, y, rw, rh).unwrap();
             assert_eq!(got.as_bytes(), &want.data[..], "level {level} at {x},{y}");
         }
     }
-    let img = s.read(Region::level(0, 16, 8, 1, 1)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 16, 8, 1, 1)).unwrap();
     assert_eq!(img.as_bytes(), [0, 0, 1]);
-    let img = s.read(Region::level(0, 175, 95, 1, 1)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 175, 95, 1, 1)).unwrap();
     assert_eq!(img.as_bytes(), [15, 15, 2]);
     // between the areas: the background
-    let img = s.read(Region::level(0, 100, 50, 1, 1)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 100, 50, 1, 1)).unwrap();
     assert_eq!(img.as_bytes(), [255; 3]);
     let names: Vec<&str> = s.associated().iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["macro"]);
@@ -205,7 +207,7 @@ fn areas_are_placed() {
     let bytes = two_tile_file([5, 6, 7], vec![w.ascii(270, &xml)], vec![]);
     let (s, _dir) = open_ok("two.scn", &bytes);
     assert_eq!(sizes(&s), [(40, 12)]);
-    let img = s.read(Region::level(0, 0, 0, 40, 12)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 0, 0, 40, 12)).unwrap();
     let px = |x: usize, y: usize| &img.as_bytes()[(y * 40 + x) * 3..][..3];
     assert_eq!(px(0, 0), [5, 6, 7]);
     assert_eq!(px(8, 0), [255; 3], "the absent tile");
@@ -241,11 +243,11 @@ fn a_later_main_image_paints_over_an_earlier_one() {
     let (s, dir) = open_ok("over.scn", &bytes);
     golden_summary!("leica", dir.0.join("over.scn"));
     let gold = golden!("leica", dir.0.join("over.scn")).unwrap();
-    let got = s.read(Region::level(0, 0, 0, 80, 60)).unwrap();
+    let got = s.read(crate::ReadRequest::level(0, 0, 0, 80, 60)).unwrap();
     let want = gold.read_region(0, 0, 0, 80, 60).unwrap();
     assert_eq!(got.as_bytes(), &want.data[..]);
     // area 2 at (32, 16) over area 1
-    let img = s.read(Region::level(0, 32, 16, 1, 1)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 32, 16, 1, 1)).unwrap();
     assert_eq!(img.as_bytes(), [0, 0, 2]);
 }
 
@@ -523,7 +525,9 @@ fn scn0_reads_as_recorded() {
                 (r.x - 37, r.y - 21),
                 (r.x + r.width as i64 / 2, r.y + r.height as i64 / 2),
             ] {
-                let got = s.read(Region::level(i, x, y, 500, 300)).unwrap();
+                let got = s
+                    .read(crate::ReadRequest::level(i, x, y, 500, 300))
+                    .unwrap();
                 let want = gold.read_region(i, x, y, 500, 300).unwrap();
                 assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
             }
