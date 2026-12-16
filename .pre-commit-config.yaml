@@ -11,11 +11,11 @@ repos:
     -   id: check-toml
     -   id: check-yaml
     -   id: end-of-file-fixer
-        exclude: ^(crates/lamelle/fuzz/seeds/|bench/results/|licenses/)
+        exclude: ^(crates/lamelle-core/fuzz/seeds/|bench/results/|licenses/)
     -   id: mixed-line-ending
-        exclude: ^(crates/lamelle/fuzz/seeds/|bench/results/|licenses/)
+        exclude: ^(crates/lamelle-core/fuzz/seeds/|bench/results/|licenses/)
     -   id: trailing-whitespace
-        exclude: ^(crates/lamelle/fuzz/seeds/|bench/results/|licenses/)
+        exclude: ^(crates/lamelle-core/fuzz/seeds/|bench/results/|licenses/)
 -   repo: https://github.com/pre-commit/pre-commit
     rev: v4.7.0
     hooks:

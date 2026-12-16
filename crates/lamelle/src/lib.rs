@@ -1,79 +1,64 @@
-//! lamelle reads whole-slide images, the large image pyramids of digital pathology, from local
-//! files and from object storage.
+//! Read whole-slide images from local files, object storage or your own source.
 //!
-//! Open a slide with [`Slide::open`] (on the global engine) or [`Engine::open`], read windows
-//! with [`Slide::read`]. `README.md` and `GUIDE.md` beside this crate show the rest.
+//! Open a [`Slide`] on the default engine with [`Slide::open`] or share an
+//! [`Engine`] across slides. Use [`Region::level`] or [`Region::level0`] to
+//! construct a [`ReadRequest`]; [`Slide::read`] returns an owned [`Image`].
+//! One engine supports both `engine.open(path).await` and, on native targets,
+//! `engine.open_blocking(path)` for synchronous I/O.
 //!
-//! The module named `core` shadows the `core` crate inside this crate. Code that needs the
-//! language's `core` crate writes `::core`.
+//! Binding and benchmark hooks are not part of this API, even when another
+//! dependency enables internal features.
+//!
+//! ```compile_fail
+//! use lamelle::tuning::Tuning;
+//! ```
+//! ```compile_fail
+//! use lamelle::Backend;
+//! ```
+//! ```compile_fail
+//! let _ = lamelle::Engine::builder().tuning(Default::default());
+//! ```
+//! ```compile_fail
+//! let _ = lamelle::Engine::backend_dir;
+//! ```
 
 #![doc(html_logo_url = "https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/logo.svg")]
 #![deny(unsafe_code)]
 
-mod api;
-mod codecs;
-#[cfg(not(feature = "testing"))]
-mod core;
-#[cfg(feature = "testing")]
-#[doc(hidden)]
-pub mod core;
+mod asynchronous;
+mod engine;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
 #[cfg(feature = "deepzoom")]
-pub mod deepzoom;
-mod formats;
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub mod fuzzing;
-mod local;
-mod store;
+pub use asynchronous::DeepZoom;
+pub use asynchronous::Slide;
+pub use engine::{Engine, EngineBuilder};
 
-pub use crate::store::{DiskCache, StoreOptions, StoreStats};
-pub use crate::{
-    api::{
-        AssociatedInfo, Engine, EngineBuilder, Image, ImageInfo, Level, Location, OpenOptions,
-        ReadRequest, Slide, Stats, TileGrid,
-    },
-    core::{
-        cache::CacheStats,
-        error::{
-            ChunkAt, CodecName, Corrupt, CorruptKind, Error, ErrorKind, Feature, InvalidRequest,
-            Limit, Result, StorageClass, StorageError,
-        },
-        exec::{OutLayout, PoolStats, Sink},
-        geom::Region,
-        io::{
-            Access, Advice, Blob, BoxFut, Dir, Entry, MaybeSend, MaybeSync, MemBlob, MemDir,
-            ReadAt, ReadAtBlob, Version, slide_path,
-        },
-        limits::Limits,
-        pixel::{Color, PixelFormat, SampleLayout, SampleType},
-        source::{Container, Metadata, Plane, Vendor},
-    },
-    local::LocalOptions,
-};
-/// What a binding plugs in: the requests of a store over its own client (a browser's `fetch`),
-/// where the futures nobody awaits run (its event loop), and parsed tables shared with other
-/// engines (a browser page's workers). Not for applications.
-#[doc(hidden)]
-pub use crate::{
-    core::{plan::SharedTables, task::Spawn},
-    store::{Backend, ObjectMeta, Opened},
-};
-/// Switches and numbers the benchmarks change between runs: where reads decode, fan-out, band
-/// size, buffer recycling. Unstable and exempt from semver: not for applications.
-#[doc(hidden)]
-pub mod tuning {
-    pub use crate::core::tuning::{DecodeOn, RegionDecode, Tuning};
+/// Native handles that perform I/O on the calling thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod blocking;
+
+/// Shared Deep Zoom geometry and settings.
+#[cfg(feature = "deepzoom")]
+pub mod deepzoom {
+    pub use crate::DeepZoom;
+    pub use lamelle_core::deepzoom::{
+        DeepZoomOptions, LevelSelection, MAX_THUMBNAIL_PIXELS, ResizeFilter, TileRegion,
+    };
 }
-/// The bytes every blob hands out: the one dependency type of the public API.
-pub use bytes::Bytes;
+pub use lamelle_core::{
+    Access, Advice, AssociatedInfo, Blob, BoxFut, Bytes, CacheStats, ChunkAt, CodecName, Color,
+    Container, Corrupt, CorruptKind, Dir, DiskCache, Entry, Error, ErrorKind, Feature, Image,
+    ImageInfo, InvalidRequest, Level, Limit, Limits, LocalOptions, Location, MaybeSend, MaybeSync,
+    MemBlob, MemDir, Metadata, OpenOptions, OutLayout, PixelFormat, Plane, PoolStats, ReadAt,
+    ReadAtBlob, ReadRequest, Region, Result, SampleLayout, SampleType, Sink, Stats, StorageClass,
+    StorageError, StoreOptions, StoreStats, TileGrid, Vendor, Version, slide_path,
+};
 
-/// The examples of the README, compiled by the doc tests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
 
-/// The examples of the guide, compiled by the doc tests. They use Deep Zoom and S3: built with
-/// those features only.
 #[cfg(all(doctest, feature = "deepzoom", feature = "s3"))]
 #[doc = include_str!("../GUIDE.md")]
 struct Guide;

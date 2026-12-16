@@ -1,6 +1,6 @@
 # lamelle architecture
 
-This document explains how the library in `crates/lamelle` is built, for someone who wants
+This document explains how the implementation in `crates/lamelle-core` is built, for someone who wants
 to change it. It describes the design as it is in the code. The reasons behind the main
 choices are in `specs/design-notes.md`; each file format is described in `specs/<format>.md`.
 
@@ -22,8 +22,15 @@ of `lamelle-testkit`, which the tests replay.
 
 ## Crate layout
 
-One library crate, with strict rules between its modules. Interfaces between modules are
-`pub(crate)`; only `api` decides what is public.
+`crates/lamelle` exports shared values explicitly and wraps the handles of exactly
+one version of `lamelle-core`. A single `Engine` opens async slides with `open`
+and native blocking slides with `open_blocking`. The same distinction applies
+to `open_with` and `open_store`. Only `Slide` and `DeepZoom` have separate
+`blocking` handles. They use the existing calling-thread path and share the
+selected engine's resources with async handles, whether that engine is global
+or application-owned. The bindings and benchmarks depend on core
+directly so their configuration hooks stay out of the Rust application API.
+The table describes the implementation crate.
 
 | Module | Holds |
 | --- | --- |
@@ -33,7 +40,7 @@ One library crate, with strict rules between its modules. Interfaces between mod
 | `store` | The store logic, with no runtime and no HTTP client: flights, the limiter, the fetch policy, the block cache, readahead, open traces. |
 | `store::adapter` | Feature `object-store`: `object_store` clients, a private tokio runtime, the disk tier, hedging. |
 | `local` | Local files: one descriptor per file, positional reads, a read-only file map. |
-| `api` | `Engine`, `Slide`, `ReadRequest`, `Location`, the default engine, the blocking wrappers. The only public surface. |
+| `api` | `Engine`, `Slide`, `ReadRequest`, `Location`, the default engine, the blocking wrappers and binding hooks. |
 
 The `deepzoom` module (feature `deepzoom`, public as `lamelle::deepzoom`) builds Deep Zoom
 pyramids over a slide with the geometry of OpenSlide's `deepzoom.py`. Its handle reads native
@@ -41,8 +48,8 @@ windows through the public `Slide` and resizes them (`fast_image_resize`); with 
 levels, the overview levels are made from the next finer level through cached blocks.
 
 Next to the library, `crates/lamelle-testkit` (not published) builds synthetic slides byte by
-byte, damages them on purpose, and holds the golden corpus format and its checker. It reaches
-the core through the hidden feature `testing`.
+byte, damages them on purpose, and holds the golden corpus format and its checker.
+The internal benchmarks and some integration tests use the core's `testing` feature.
 
 ### Module rules
 
@@ -394,8 +401,8 @@ contain file content, credentials, or a URL query (`core/io/redact.rs`).
 
 ## Bindings
 
-The Python and WebAssembly bindings are plain users of the public API. They use the hidden
-binding hooks listed above and no other private item, and the core has no code for them.
+The Python and WebAssembly bindings use the core API and its binding hooks,
+not the Rust facade or the internal testing and fuzzing features.
 `lamelle-py` wraps `Engine` and `Slide`: a local read runs on the calling thread with the GIL
 released, a read of a store waits interruptibly (Ctrl-C), and an engine used after a `fork` raises `ForkError`. `lamelle-wasm`
 runs one engine per Web Worker and routes each read to the worker that holds its tiles.
@@ -427,6 +434,6 @@ runs one engine per Web Worker and routes each read to the worker that holds its
 | Golden corpus | `api/golden.rs` replays the stored requests and their expected answers (`crates/lamelle-testkit/golden/`: `pure-rust/` for native builds, `wasm32/` for the browser build), from local files and from a store, blocking and async. Approved differences go in `EXCEPTIONS.toml`. |
 | Real slides | Ignored by default (`make test-slides`, `make non-regression-pixels`): every real slide read and compared with its stored answers in `crates/lamelle-testkit/golden-real/`. |
 | Hostile input | In each driver's tests: truncated files, offsets and counts at their maximum, self-referencing structures, sizes just over each limit. |
-| Fuzz | `crates/lamelle/fuzz/`, through `lamelle::fuzzing` (feature `fuzzing`): one target per driver (`open_and_read` opens files in memory on an engine with low limits, then reads), and one per codec and for XML. A panic, a hang, a large allocation or an `Internal` error is a bug. |
+| Fuzz | `crates/lamelle-core/fuzz/`, through `lamelle_core::fuzzing` (feature `fuzzing`): one target per driver (`open_and_read` opens files in memory on an engine with low limits, then reads), and one per codec and for XML. A panic, a hang, a large allocation or an `Internal` error is a bug. |
 
 A test that needs an engine builds its own. There is no shared global state between tests.

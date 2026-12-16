@@ -5,7 +5,7 @@
 | Format | TIFF dialect (classic TIFF with 64-bit offset extensions); each image is one strip holding one baseline JPEG, virtually tiled by restart markers |
 | File extensions | `.ndpi` |
 | Vendor / scanners | Hamamatsu NanoZoomer family |
-| lamelle | `Container::Tiff`, `Vendor::Hamamatsu`, flavor `hamamatsu`; reader in [`crates/lamelle/src/formats/ndpi/`](../crates/lamelle/src/formats/ndpi/), container parser in [`crates/lamelle/src/formats/tiff/`](../crates/lamelle/src/formats/tiff/) |
+| lamelle | `Container::Tiff`, `Vendor::Hamamatsu`, flavor `hamamatsu`; reader in [`crates/lamelle-core/src/formats/ndpi/`](../crates/lamelle-core/src/formats/ndpi/), container parser in [`crates/lamelle-core/src/formats/tiff/`](../crates/lamelle-core/src/formats/tiff/) |
 | Support | Pyramid levels of focal plane 0, with derived 1/2, 1/4, 1/8 levels; associated image `macro`; `hamamatsu.*` properties. Not read: other focal planes, the `map` image, JPEG XR pages. Malformed files fail with `Error::Corrupt` (the reader never returns `Error::Unsupported`). |
 
 ## Overview
@@ -338,17 +338,17 @@ None.
 
 ## How lamelle reads it
 
-- **Container** ([`crates/lamelle/src/formats/tiff/parser.rs`](../crates/lamelle/src/formats/tiff/parser.rs)): one read per
+- **Container** ([`crates/lamelle-core/src/formats/tiff/parser.rs`](../crates/lamelle-core/src/formats/tiff/parser.rs)): one read per
   directory (`2 + 16N + 8` bytes, a second read if more than 2 KiB); entry rules above;
   out-of-line values loaded lazily. Directory chains are capped at 4096 directories.
-- **Open** ([`crates/lamelle/src/formats/ndpi/open.rs`](../crates/lamelle/src/formats/ndpi/open.rs)): per level, StripOffsets and
+- **Open** ([`crates/lamelle-core/src/formats/ndpi/open.rs`](../crates/lamelle-core/src/formats/ndpi/open.rs)): per level, StripOffsets and
   StripByteCounts must each have exactly one value; the JPEG header is read from the strip start
   (64 KiB, growing ×4 up to 16 MiB until SOS is reached). Sizes: SOF size if `Ri == 0` and both
   are non-zero, else TIFF size. `Ri == 0` with more than `Limits::decode_pixels` pixels (2^27 by
   default) is an error; `Ri > 0` must satisfy the restart constraints. More segments than
   `strip length / 2 + 1`, or than 2^26, is an error. Directories with a non-zero focal plane
   (65424) are skipped.
-- **Segment offsets** ([`crates/lamelle/src/formats/ndpi/strip.rs`](../crates/lamelle/src/formats/ndpi/strip.rs)): with usable
+- **Segment offsets** ([`crates/lamelle-core/src/formats/ndpi/strip.rs`](../crates/lamelle-core/src/formats/ndpi/strip.rs)): with usable
   tags, each block reads only the McuStarts / McuStartsHigh entries of its own segments (one small
   read), so no read waits for a table of millions of entries. The resulting offsets must be
   strictly increasing and inside `[scan_start, strip_end]`; otherwise the strip is scanned. The
@@ -363,7 +363,7 @@ None.
   range over `Limits::tile_bytes` is an error. Decode: header + segments, markers rewritten as
   above (a block of `k > 1` segments must hold exactly `k` segment-end markers, the last at its
   end, else `Error::Corrupt`; a block of one segment is decoded as stored), then one JPEG call at `1/denom`
-  ([`crates/lamelle/src/codecs/jpeg/restart.rs`](../crates/lamelle/src/codecs/jpeg/restart.rs)).
+  ([`crates/lamelle-core/src/codecs/jpeg/restart.rs`](../crates/lamelle-core/src/codecs/jpeg/restart.rs)).
 - **Decoder**: lamelle-jpeg scales in the IDCT for 1/2..1/8, to libjpeg-turbo's bytes.
 - **Macro**: read of its strip (at most 256 MiB), decoded as a whole JPEG. A damaged macro
   (no strip, too large, a bad JPEG header) does not fail the open: it is listed and each read of

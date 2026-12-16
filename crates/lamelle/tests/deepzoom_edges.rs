@@ -11,12 +11,11 @@ use std::{
     },
 };
 
-use lamelle::{
-    BoxFut, Bytes, Engine, Entry, Error, Image, Limits, Location, Slide, StorageClass,
-    StorageError, StoreOptions, Version,
+use lamelle_core::{
+    Backend, BoxFut, Bytes, Engine, Entry, Error, Image, Limits, Location, ObjectMeta, Opened,
+    Slide, StorageClass, StorageError, StoreOptions, Version,
     core::{error::InvalidRequest, task::block_on},
     deepzoom::{DeepZoom, DeepZoomOptions},
-    {Backend, ObjectMeta, Opened},
 };
 use lamelle_testkit::slides::{TempDir, pixel, tiff_bytes, tiled_tiff, write_tiff};
 use rstest::{fixture, rstest};
@@ -55,7 +54,7 @@ fn slide(engine: &Engine, w: u32, h: u32) -> (Slide, TempDir) {
 }
 
 /// `got` is the read limit refusing `width` x `height` RGB pixels.
-fn refused(got: &lamelle::Result<Image>, width: u64, height: u64) {
+fn refused(got: &lamelle_core::Result<Image>, width: u64, height: u64) {
     match got {
         Err(Error::LimitExceeded { value, max, .. }) => {
             assert_eq!((*value, *max), (width * height * 3, MAX_REGION));
@@ -394,7 +393,7 @@ fn version(len: usize) -> Version {
 }
 
 impl Faulty {
-    fn fault(&self, key: &str) -> lamelle::Result<()> {
+    fn fault(&self, key: &str) -> lamelle_core::Result<()> {
         if self.failing.load(Ordering::SeqCst) {
             return Err(Error::Storage(StorageError::new(
                 StorageClass::Other,
@@ -407,7 +406,7 @@ impl Faulty {
 }
 
 impl Backend for Faulty {
-    fn head<'a>(&'a self, _: &'a str) -> BoxFut<'a, lamelle::Result<ObjectMeta>> {
+    fn head<'a>(&'a self, _: &'a str) -> BoxFut<'a, lamelle_core::Result<ObjectMeta>> {
         let meta = ObjectMeta {
             len: u64::try_from(self.data.len()).unwrap(),
             version: Some(version(self.data.len())),
@@ -420,7 +419,7 @@ impl Backend for Faulty {
         _: &'a str,
         first: u64,
         _: Option<&'a Version>,
-    ) -> BoxFut<'a, lamelle::Result<Opened>> {
+    ) -> BoxFut<'a, lamelle_core::Result<Opened>> {
         let n = usize::try_from(first).unwrap().min(self.data.len());
         let opened = Opened::Fresh {
             meta: ObjectMeta {
@@ -437,7 +436,7 @@ impl Backend for Faulty {
         key: &'a str,
         _: Option<&'a Version>,
         ranges: &'a [Range<u64>],
-    ) -> BoxFut<'a, lamelle::Result<Vec<Bytes>>> {
+    ) -> BoxFut<'a, lamelle_core::Result<Vec<Bytes>>> {
         Box::pin(async move {
             self.fault(key)?;
             Ok(ranges
@@ -451,7 +450,7 @@ impl Backend for Faulty {
         })
     }
 
-    fn list<'a>(&'a self, _: &'a str, _: usize) -> BoxFut<'a, lamelle::Result<Vec<Entry>>> {
+    fn list<'a>(&'a self, _: &'a str, _: usize) -> BoxFut<'a, lamelle_core::Result<Vec<Entry>>> {
         Box::pin(async move { Ok(Vec::new()) })
     }
 }

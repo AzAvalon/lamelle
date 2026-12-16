@@ -5,7 +5,7 @@
 | Format | TIFF or BigTIFF; tiled pyramid levels (JPEG or JPEG 2000), stripped thumbnail, label and macro |
 | File extensions | `.svs`, also `.tif` |
 | Vendor / scanners | Aperio / Leica Biosystems: ScanScope (CS, AT, AT2, XT), GT450, and software writing the same layout |
-| lamelle | `Container::Tiff`, `Vendor::Aperio`, flavor `aperio`; reader in [`crates/lamelle/src/formats/aperio/`](../crates/lamelle/src/formats/aperio/); container in [tiff.md](tiff.md) |
+| lamelle | `Container::Tiff`, `Vendor::Aperio`, flavor `aperio`; reader in [`crates/lamelle-core/src/formats/aperio/`](../crates/lamelle-core/src/formats/aperio/); container in [tiff.md](tiff.md) |
 | Support | all tiled levels; thumbnail, label, macro; JPEG (7), JPEG 2000 (33003, 33005) and the sample codecs of [tiff.md](tiff.md); missing and corrupt tiles rebuilt from the finer level. Refused (`Error::Unsupported`): compressions and sample layouts the TIFF layer refuses, in any level |
 
 ## Overview
@@ -225,10 +225,10 @@ trimmed strings unchanged (see Compatibility).
 
 ## How lamelle reads it
 
-- `crates/lamelle/src/formats/aperio/open.rs`: levels = tiled directories in file order (a level the TIFF layer
+- `crates/lamelle-core/src/formats/aperio/open.rs`: levels = tiled directories in file order (a level the TIFF layer
   refuses fails the open); associated images by the rules above; description parsed into
   `aperio.*` (Rust `trim`, later duplicates win).
-- `crates/lamelle/src/formats/aperio/reader.rs`: the missing-tile set of a level (zero byte
+- `crates/lamelle-core/src/formats/aperio/reader.rs`: the missing-tile set of a level (zero byte
   counts plus the propagation from the next finer level) is built on first use and kept in the
   slide's metadata cache with the tile tables (`Chain::missing`). The level's index
   (`AperioIndex`) reports those tiles as not stored. The propagation maps by pixels, not by

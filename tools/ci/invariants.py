@@ -2,14 +2,14 @@
 """The invariant greps of lamelle (ARCHITECTURE.md, Invariants).
 
 - I1: no `claim(`, `submit(` or `Sink` in the production code of `src/formats/`.
-- I6: `static` only as `crates/lamelle/tests/statics.rs` allows (its `ALLOWED` table is
+- I6: `static` only as `crates/lamelle-core/tests/statics.rs` allows (its `ALLOWED` table is
   the allow-list; that test checks the same with a word scan, this check runs without a build).
 - I7: `set_len` on a buffer only in the disk tier's `pread`.
 - I11: `target_arch`, `target_family` or `wasm` only in files named `browser.rs` or `native.rs`; a `#[cfg]` on a module
   declaration (the module is built or not, no logic branches on it) and test code are allowed.
 - I12: `unsafe` only in the allow-listed modules, each block or function with a `SAFETY`
   comment in the comment block right above it; every crate of the workspace denies `unsafe_code`.
-- Bindings: `lamelle-py` and `lamelle-wasm` do not enable lamelle's `testing` or `fuzzing`.
+- Bindings: `lamelle-py` and `lamelle-wasm` do not enable `testing` or `fuzzing` on either crate.
 
 Comments are not code: a word in a comment does not count. Test code (a `#[cfg(test)] mod
 tests` block to the end of its file, inline `#[cfg(test)] mod x { .. }` blocks, files named
@@ -24,7 +24,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-# I12: the modules that may hold `unsafe` (under crates/lamelle/src): the file map, the disk
+# I12: the modules that may hold `unsafe` (under crates/lamelle-core/src): the file map, the disk
 # tier's reads and the call of a loop's AVX2 build once the CPU is checked
 UNSAFE_ALLOWED = {
     "core/simd/native.rs",
@@ -37,6 +37,7 @@ SET_LEN_ALLOWED = {
 }
 # I12: the crates whose root must deny `unsafe_code`
 CRATE_ROOTS = [
+    "crates/lamelle-core/src/lib.rs",
     "crates/lamelle/src/lib.rs",
     "crates/lamelle-testkit/src/lib.rs",
     "lamelle-py/src/lib.rs",
@@ -47,6 +48,7 @@ CRATE_ROOT_EXCEPTIONS: dict[str, str] = {}
 # the bindings use the public API (and the hidden binding hooks) only: never the features that
 # expose the core or the fuzz entry points
 BINDINGS = ["lamelle-py/Cargo.toml", "lamelle-wasm/Cargo.toml"]
+LIBRARIES = {"lamelle", "lamelle-core"}
 PRIVATE_FEATURES = {"testing", "fuzzing"}
 
 TEST_MOD = re.compile(r"^\s*#\[cfg\(test\)\]\s*\n\s*(pub(\(\w+\))?\s+)?mod tests\s*\{", re.M)
@@ -99,8 +101,8 @@ def production(text: str) -> str:
     return text[: m.start()] if m else text
 
 
-def allowed_statics(root: Path):
-    text = (root / "crates/lamelle/tests/statics.rs").read_text()
+def allowed_statics(crate: Path):
+    text = (crate / "tests/statics.rs").read_text()
     table = text[text.index("const ALLOWED") : text.index("];", text.index("const ALLOWED"))]
     return set(re.findall(r'\("([^"]+)",\s*"([^"]+)"\)', table))
 
@@ -121,20 +123,21 @@ def statics(code: str):
 
 
 def binding_features(m: dict) -> set:
-    """Every feature of lamelle a manifest turns on: in `dependencies` (and the
+    """Every feature of lamelle or lamelle-core a manifest turns on: in `dependencies` (and the
     target-specific ones, dev ones included) and in the values of `[features]`."""
     out = set()
     tables = [m.get("dependencies", {}), m.get("dev-dependencies", {})]
     for t in m.get("target", {}).values():
         tables += [t.get("dependencies", {}), t.get("dev-dependencies", {})]
     for deps in tables:
-        dep = deps.get("lamelle")
-        if isinstance(dep, dict):
-            out.update(dep.get("features", []))
+        for name in LIBRARIES:
+            dep = deps.get(name)
+            if isinstance(dep, dict):
+                out.update(dep.get("features", []))
     for values in m.get("features", {}).values():
         for v in values:
             name, _, feat = v.partition("/")
-            if name.rstrip("?") == "lamelle" and feat:
+            if name.rstrip("?") in LIBRARIES and feat:
                 out.add(feat)
     return out
 
@@ -153,11 +156,11 @@ def test_files(src: Path) -> set:
     return out
 
 
-def main() -> int:
-    root = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
-    src = root / "crates/lamelle/src"
+def check_sources(crate: Path) -> list[str]:
+    src = crate / "src"
+    is_core = crate.name == "lamelle-core"
     errors = []
-    allowed = allowed_statics(root)
+    allowed = allowed_statics(crate) if is_core else set()
     tests = test_files(src)
     for f in sorted(src.rglob("*.rs")):
         rel = f.relative_to(src).as_posix()
@@ -178,7 +181,7 @@ def main() -> int:
             if (rel, name) not in allowed:
                 errors.append(f"I6 {rel}: static {name} is not in tests/statics.rs ALLOWED")
         # I7
-        if rel not in SET_LEN_ALLOWED:
+        if not is_core or rel not in SET_LEN_ALLOWED:
             for n, line in enumerate(prod.splitlines(), 1):
                 if ".set_len(" not in line:
                     continue
@@ -202,7 +205,7 @@ def main() -> int:
         for n, line in enumerate(lines, 1):
             if not re.search(r"\bunsafe\b", line) or re.search(r"unsafe_code|unsafe_op", line):
                 continue
-            if rel not in UNSAFE_ALLOWED:
+            if not is_core or rel not in UNSAFE_ALLOWED:
                 errors.append(f"I12 {rel}:{n}: unsafe outside the allowed modules")
                 continue
             # the comment block right above the line (or the line itself)
@@ -212,6 +215,14 @@ def main() -> int:
             above = "\n".join(raw_lines[k:n])
             if "SAFETY" not in above and "# Safety" not in above:
                 errors.append(f"I12 {rel}:{n}: unsafe without a SAFETY comment above it")
+    return [f"{crate.name}: {error}" for error in errors]
+
+
+def main() -> int:
+    root = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+    errors = []
+    for name in sorted(LIBRARIES):
+        errors.extend(check_sources(root / "crates" / name))
     for crate in CRATE_ROOTS:
         code = strip_comments((root / crate).read_text())
         if not re.search(r"^\s*#!\[(?:deny|forbid)\(unsafe_code\)\]", code, re.M):
@@ -221,7 +232,7 @@ def main() -> int:
     for manifest in BINDINGS:
         for f in binding_features(tomllib.loads((root / manifest).read_text())):
             if f in PRIVATE_FEATURES:
-                errors.append(f"bindings {manifest}: lamelle feature {f} is not for bindings")
+                errors.append(f"bindings {manifest}: feature {f} is not for bindings")
     for crate, why in CRATE_ROOT_EXCEPTIONS.items():
         if "#![deny(unsafe_code)]" in (root / crate).read_text():
             errors.append(f"I12 {crate}: denies unsafe_code now; remove its exception")

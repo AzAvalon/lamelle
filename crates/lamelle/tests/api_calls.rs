@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use lamelle::{
+use lamelle_core::{
     Engine, Location, MemDir, PixelFormat, ReadAt, ReadAtBlob, Region, Slide, slide_path,
 };
 
@@ -246,7 +246,7 @@ fn readers_open_alone_and_paths_are_normalised() {
 /// The hidden tuning switches change where and how reads decode, never the pixels.
 #[test]
 fn tuning_changes_no_pixel() {
-    use lamelle::tuning::{DecodeOn, RegionDecode, Tuning};
+    use lamelle_core::tuning::{DecodeOn, RegionDecode, Tuning};
     let base = engine();
     let tunings = [
         Tuning {
@@ -358,7 +358,7 @@ fn opened_paths_are_normalised() {
 /// those reads claim fewer chunks.
 #[test]
 fn part_decodes_change_no_pixel_of_the_corpus() {
-    use lamelle::tuning::{RegionDecode, Tuning};
+    use lamelle_core::tuning::{RegionDecode, Tuning};
     let engine = |region_decode| {
         Engine::builder()
             .threads(2)
@@ -427,7 +427,7 @@ fn part_decodes_change_no_pixel_of_the_corpus() {
 #[test]
 #[ignore = "real slides: LAMELLE_TEST_DATA"]
 fn region_decodes_read_the_whole_decodes_pixels() {
-    use lamelle::tuning::{RegionDecode, Tuning};
+    use lamelle_core::tuning::{RegionDecode, Tuning};
     let engine = |region_decode| {
         Engine::builder()
             .threads(4)

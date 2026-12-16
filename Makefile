@@ -21,6 +21,9 @@ NIGHTLY ?= $(or $(RUST_NIGHTLY),nightly)
 FIREFOX ?= $(or $(shell command -v firefox-esr || command -v firefox),/snap/bin/firefox)
 export FIREFOX
 
+# Unit tests and fuzz replays live in the core; public API tests and examples in the facade.
+LAMELLE_PACKAGES := -p lamelle-core -p lamelle
+
 # The golden corpus is recorded for x86-64-v3 and its checker (api::golden) refuses another build:
 # its tests run only on an x86-64 Linux CPU with the x86-64-v3 features, which .cargo/config.toml
 # builds for. Elsewhere they are left out.
@@ -52,17 +55,17 @@ fmt:
 ## the benchmark (with fastslide: the CI image has it) and the bindings, rustdoc.
 lint:
 	cargo fmt --all --check
-	cargo clippy -p lamelle --all-targets --all-features -- -D warnings
-	cargo clippy -p lamelle --all-targets -- -D warnings
-	cargo clippy -p lamelle --all-targets --no-default-features -- -D warnings
-	cargo clippy -p lamelle --no-default-features --target wasm32-unknown-unknown -- -D warnings
-	cargo clippy -p lamelle --no-default-features --features deepzoom --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy $(LAMELLE_PACKAGES) --all-targets --all-features -- -D warnings
+	cargo clippy $(LAMELLE_PACKAGES) --all-targets -- -D warnings
+	cargo clippy $(LAMELLE_PACKAGES) --all-targets --no-default-features -- -D warnings
+	cargo clippy $(LAMELLE_PACKAGES) --no-default-features --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy $(LAMELLE_PACKAGES) --no-default-features --features deepzoom --target wasm32-unknown-unknown -- -D warnings
 	cargo clippy -p lamelle-testkit --all-targets -- -D warnings
 	cargo clippy -p lamelle-bench --all-targets --features fastslide -- -D warnings
 	cargo clippy -p lamelle-py --all-targets -- -D warnings
 	cargo clippy -p lamelle-wasm --target wasm32-unknown-unknown -- -D warnings
 	cargo clippy -p lamelle-wasm --all-targets -- -D warnings
-	RUSTDOCFLAGS="-D warnings" cargo doc -p lamelle --no-deps --all-features
+	RUSTDOCFLAGS="-D warnings" cargo doc $(LAMELLE_PACKAGES) --no-deps --all-features
 
 ## The module rules and invariants of ARCHITECTURE.md, and the bench's A/B report (no build).
 rules:
@@ -70,15 +73,15 @@ rules:
 	python3 tools/ci/invariants.py
 	python3 -m unittest discover -s bench/ci -p 'test_*.py'
 
-## Every Cargo feature of lamelle builds alone.
+## Every Cargo feature of the core and the facade builds alone.
 hack:
-	cargo hack check -p lamelle --each-feature --no-dev-deps
+	cargo hack check $(LAMELLE_PACKAGES) --each-feature --no-dev-deps
 
 ## The commit hooks on the whole tree (.pre-commit-config.yaml).
 pre-commit:
 	CI=1 uvx prek@0.5.12 run --all-files --show-diff-on-failure
 
-## The public API against the last release (cargo-semver-checks). Release tags are the bare
+## The facade's public API against the last release (cargo-semver-checks). Release tags are the bare
 ## version (.releaserc): the newest without a prerelease part. Before the first release of
 ## `lamelle` there is nothing to compare with.
 semver:
@@ -92,25 +95,25 @@ semver:
 ## Unit and synthetic-slide tests (no slides needed, debug build) on every feature and on the
 ## default ones, the browser binding's native tests, then the doc tests.
 test:
-	cargo nextest run -p lamelle -p lamelle-testkit --all-features --no-fail-fast $(NOT_GOLDEN)
-	cargo nextest run -p lamelle --no-fail-fast $(NOT_GOLDEN)
+	cargo nextest run $(LAMELLE_PACKAGES) -p lamelle-testkit --all-features --no-fail-fast $(NOT_GOLDEN)
+	cargo nextest run $(LAMELLE_PACKAGES) --no-fail-fast $(NOT_GOLDEN)
 	cargo test -p lamelle-wasm
-	cargo test -p lamelle --doc --all-features
+	cargo test $(LAMELLE_PACKAGES) --doc --all-features
 
 ## x86-64 without the repository's x86-64-v3 default (.cargo/config.toml): the build a baseline
 ## CPU runs. RUSTFLAGS replaces the configured flags; the golden corpus is left out.
 test-baseline-cpu:
 	RUSTFLAGS="-C target-cpu=x86-64" \
-		cargo nextest run -p lamelle --all-features --no-fail-fast -E 'not test(/^api::golden::/)'
+		cargo nextest run $(LAMELLE_PACKAGES) --all-features --no-fail-fast -E 'not test(/^api::golden::/)'
 
 ## The tests on i686 Linux, a 32-bit target: sizes and offsets past 4 GiB fail with
 ## Error::LimitExceeded (Limit::AddressSpace) instead of truncating. Every feature of the API; the
 ## golden corpus is left out. Needs gcc-multilib and g++-multilib (in the amd64 CI image).
 LAMELLE_32BIT_FEATURES := tracing,s3,gcs,azure,http,deepzoom
 test-32bit:
-	cargo nextest run -p lamelle --target i686-unknown-linux-gnu --no-fail-fast \
+	cargo nextest run $(LAMELLE_PACKAGES) --target i686-unknown-linux-gnu --no-fail-fast \
 		--no-default-features --features $(LAMELLE_32BIT_FEATURES) -E 'not test(/^api::golden::/)'
-	cargo test -p lamelle --doc --target i686-unknown-linux-gnu \
+	cargo test $(LAMELLE_PACKAGES) --doc --target i686-unknown-linux-gnu \
 		--no-default-features --features $(LAMELLE_32BIT_FEATURES)
 
 ## The Python package built in place by maturin, then pytest, on Python PYTHON with the
@@ -123,15 +126,15 @@ python:
 ## Every fuzz target builds (nightly, AddressSanitizer). The seeds and regressions replay in a
 ## normal test (fuzzing::tests); fuzz.yml runs the targets.
 fuzz-build:
-	cd crates/lamelle && cargo +$(NIGHTLY) fuzz build -a --target $(HOST)
+	cd crates/lamelle-core && cargo +$(NIGHTLY) fuzz build -a --target $(HOST)
 
-## One fuzz target (FUZZ_TARGET, one of `cargo fuzz list` in crates/lamelle) for FUZZ_SECONDS, from
+## One fuzz target (`cargo fuzz list` in crates/lamelle-core) for FUZZ_SECONDS, from
 ## its seeds and the corpus of earlier runs (fuzz/corpus/<target>, kept by fuzz.yml's cache).
 ## Failing inputs go to fuzz/artifacts/<target>.
 FUZZ_SECONDS ?= 60
 fuzz:
-	mkdir -p crates/lamelle/fuzz/corpus/$(FUZZ_TARGET)
-	cd crates/lamelle && cargo +$(NIGHTLY) fuzz run -a --target $(HOST) $(FUZZ_TARGET) \
+	mkdir -p crates/lamelle-core/fuzz/corpus/$(FUZZ_TARGET)
+	cd crates/lamelle-core && cargo +$(NIGHTLY) fuzz run -a --target $(HOST) $(FUZZ_TARGET) \
 		fuzz/corpus/$(FUZZ_TARGET) fuzz/seeds/$(FUZZ_TARGET) -- \
 		-max_total_time=$(FUZZ_SECONDS) -rss_limit_mb=2048 -max_len=65536 -timeout=30
 
@@ -209,7 +212,7 @@ SLIDES_TMPDIR := $(CURDIR)/target/tmp
 test-slides:
 	mkdir -p $(SLIDES_TMPDIR)
 	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) \
-		cargo nextest run -p lamelle -p lamelle-testkit --cargo-profile ci --all-features \
+		cargo nextest run $(LAMELLE_PACKAGES) -p lamelle-testkit --cargo-profile ci --all-features \
 		--no-fail-fast --run-ignored only -E 'not ($(GOLDEN)) & not ($(HARNESS))'
 
 ## No pixel changed: every real slide (`make pull-slides` first) read and compared with its
@@ -218,7 +221,7 @@ test-slides:
 non-regression-pixels:
 	mkdir -p $(SLIDES_TMPDIR)
 	TMPDIR=$(SLIDES_TMPDIR) LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) \
-		cargo nextest run -p lamelle --cargo-profile ci --all-features \
+		cargo nextest run $(LAMELLE_PACKAGES) --cargo-profile ci --all-features \
 		--no-fail-fast --run-ignored only -E '($(GOLDEN)) & not ($(HARNESS))'
 
 ## Pixels against OpenSlide on every slide of bench/slides.toml it reads (`make pull-slides`
@@ -310,14 +313,14 @@ endif
 ## not debug info.
 coverage:
 	cargo llvm-cov clean --workspace
-	CARGO_PROFILE_DEV_DEBUG=0 cargo llvm-cov nextest -p lamelle --all-features --lcov --output-path lcov.info
+	CARGO_PROFILE_DEV_DEBUG=0 cargo llvm-cov nextest $(LAMELLE_PACKAGES) --all-features --lcov --output-path lcov.info
 
 ## Miri (nightly) on the unit tests of the pure-Rust paths, for undefined behaviour: a selection of
 ## modules, Miri being ~100x slower (lamelle's own unsafe code is the memory map and the disk
 ## tier's reads, which Miri cannot run: `make asan` covers those).
 MIRI_TESTS ?= test(/^(core::(buf|cursor|geom|limits|pixel|error)|codecs::(ycbcr|samples|rle|jpeg|j2k))::/)
 miri:
-	MIRIFLAGS=-Zmiri-disable-isolation cargo +$(NIGHTLY) miri nextest run -p lamelle --lib \
+	MIRIFLAGS=-Zmiri-disable-isolation cargo +$(NIGHTLY) miri nextest run -p lamelle-core --lib \
 		--no-default-features --no-fail-fast --profile miri -E '$(MIRI_TESTS)'
 
 ## The tests under AddressSanitizer (nightly): the Rust code, its standard library and the C
@@ -330,5 +333,5 @@ asan:
 	CFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer" \
 	CXXFLAGS_x86_64_unknown_linux_gnu="-O1 -g -fsanitize=address -fno-omit-frame-pointer" \
 	ASAN_OPTIONS=detect_leaks=1 \
-		cargo +$(NIGHTLY) nextest run -p lamelle -p lamelle-testkit --all-features --no-fail-fast \
+		cargo +$(NIGHTLY) nextest run $(LAMELLE_PACKAGES) -p lamelle-testkit --all-features --no-fail-fast \
 		--profile asan -Zbuild-std --target x86_64-unknown-linux-gnu -E 'not test(/^api::golden::/)'

@@ -1115,6 +1115,37 @@ dependencies = [
 name = "lamelle"
 version = "0.2.0"
 dependencies = [
+ "fast_image_resize",
+ "flate2",
+ "lamelle-core",
+ "lamelle-testkit",
+ "object_store",
+ "png",
+ "rstest",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "lamelle-bench"
+version = "0.2.0"
+dependencies = [
+ "lamelle-core",
+ "lamelle-testkit",
+ "libc",
+ "object_store",
+ "openslide-rs",
+ "serde",
+ "serde_json",
+ "tikv-jemallocator",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "lamelle-core"
+version = "0.2.0"
+dependencies = [
  "base64",
  "bytes",
  "criterion",
@@ -1140,22 +1171,6 @@ dependencies = [
  "tracing",
  "weezl",
  "zstd",
-]
-
-[[package]]
-name = "lamelle-bench"
-version = "0.2.0"
-dependencies = [
- "lamelle",
- "lamelle-testkit",
- "libc",
- "object_store",
- "openslide-rs",
- "serde",
- "serde_json",
- "tikv-jemallocator",
- "tokio",
- "toml",
 ]
 
 [[package]]
@@ -1185,7 +1200,7 @@ checksum = "c747bc4781200e65ece8e83fc86639adc71664f9a505e1ced573c8110a813bd5"
 name = "lamelle-py"
 version = "0.2.0"
 dependencies = [
- "lamelle",
+ "lamelle-core",
  "numpy",
  "pyo3",
  "tracing",
@@ -1208,7 +1223,7 @@ dependencies = [
  "futures-timer",
  "futures-util",
  "js-sys",
- "lamelle",
+ "lamelle-core",
  "tracing",
  "tracing-subscriber",
  "tracing-web",

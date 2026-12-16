@@ -8,7 +8,7 @@ This guide shows how to use lamelle from Rust. The API docs (`cargo doc --open -
 ## Open a slide and read a window
 
 ```rust no_run
-use lamelle::{PixelFormat, Region, Slide};
+use lamelle::{PixelFormat, Region, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -39,7 +39,7 @@ picks a level as OpenSlide does.
 ## What the slide is
 
 ```rust no_run
-use lamelle::{PixelFormat, Slide};
+use lamelle::{PixelFormat, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -88,7 +88,7 @@ fn main() -> lamelle::Result<()> {
         .local(LocalOptions::default().map(true)) // map local files
         .build()?;
 
-    let slide = engine.open("slide.svs")?;
+    let slide = engine.open_blocking("slide.svs")?;
     let _ = slide.levels();
 
     let stats = engine.stats();
@@ -110,7 +110,7 @@ open: `Engine::set_global(engine)`. It fails once the global engine exists.
 the rows the read writes.
 
 ```rust no_run
-use lamelle::{OutLayout, PixelFormat, Region, Sink, Slide};
+use lamelle::{OutLayout, PixelFormat, Region, Sink, blocking::Slide};
 
 /// Packed RGB rows in a caller's buffer.
 struct Rows<'a> {
@@ -142,15 +142,22 @@ fn main() -> lamelle::Result<()> {
 
 ## Async
 
-Each call that may wait has an async form. It never blocks the caller's executor: a local
+Migrating from 0.2.0: use `lamelle::Engine` for both calling conventions.
+For async code import `Slide` and `DeepZoom` from `lamelle`, drop the `_async`
+suffix and keep `.await`. On native targets, import synchronous `Slide` and
+`DeepZoom` from `lamelle::blocking` and use `engine.open_blocking(path)` or
+`engine.open_with_blocking(path, options)`. Both modes share the engine's
+resources, requests, images and errors. Browser WASM exposes only async I/O.
+
+The async API never blocks the caller's executor: a local
 slide is read on the engine's own threads.
 
 ```rust no_run
 use lamelle::{Region, Slide};
 
 async fn first_tile() -> lamelle::Result<Vec<u8>> {
-    let slide = Slide::open_async("slide.svs").await?;
-    let image = slide.read_async(Region::level(0, 0, 0, 256, 256)).await?;
+    let slide = Slide::open("slide.svs").await?;
+    let image = slide.read(Region::level(0, 0, 0, 256, 256)).await?;
     Ok(image.into_bytes())
 }
 ```
@@ -175,7 +182,7 @@ fn main() -> lamelle::Result<()> {
         .retries(3, Duration::from_secs(30))
         .disk_cache(Some(DiskCache::new("/var/cache/lamelle").max_bytes(50 << 30)));
     let engine = Engine::builder().store(store).build()?;
-    let slide = engine.open("s3://bucket/slides/CMU-1.svs")?;
+    let slide = engine.open_blocking("s3://bucket/slides/CMU-1.svs")?;
     let _ = slide.levels();
     Ok(())
 }
@@ -187,7 +194,8 @@ A build without the feature returns `Error::FeatureDisabled` for such a URL.
 
 `Slide::open_store(store, path)` (feature `object-store`) opens a slide in an `object_store`
 client you built yourself, with its own credentials, endpoint or middleware. It uses the global
-engine.
+engine. To use your own engine, call `engine.open_store(store, path).await`
+or `engine.open_store_blocking(store, path)`.
 
 ## Files you provide
 
@@ -205,7 +213,7 @@ fn main() -> lamelle::Result<()> {
         .with("slide/Slidedat.ini", std::fs::read("slide/Slidedat.ini").unwrap())?
         .with("slide/Data0000.dat", std::fs::read("slide/Data0000.dat").unwrap())?;
     let path = dir.slide_path().expect("one slide among the files");
-    let slide = Engine::global().open(Location::Dir(Arc::new(dir), path))?;
+    let slide = Engine::global().open_blocking(Location::Dir(Arc::new(dir), path))?;
     let _ = slide.levels();
     Ok(())
 }
@@ -225,7 +233,7 @@ Other ways in:
 ## Tiles
 
 ```rust no_run
-use lamelle::{Region, Slide};
+use lamelle::{Region, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -251,8 +259,8 @@ With the feature `deepzoom`, `lamelle::deepzoom` makes the tiles a Deep Zoom vie
 OpenSeadragon asks for. The geometry is OpenSlide's `deepzoom.py`.
 
 ```rust no_run
-use lamelle::Slide;
-use lamelle::deepzoom::{DeepZoom, DeepZoomOptions};
+use lamelle::blocking::Slide;
+use lamelle::{blocking::DeepZoom, deepzoom::DeepZoomOptions};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -273,14 +281,14 @@ A tile is read from the coarsest native level that is not coarser than its Deep 
 (within 1 % by default) and resized (Lanczos3 by default).
 `DeepZoomOptions` chooses the tile size, the overlap, `limit_bounds`, how a level is chosen,
 the resize filter, RGB or RGBA, and two opt-ins that change pixels: `reduced_decode` and
-`composed_levels`. `tile_async` and `thumbnail_async` resize on the engine's decode threads.
+`composed_levels`. `tile` and `thumbnail` resize on the engine's decode threads.
 
 ## Errors
 
 Every call returns `lamelle::Result`. `Error::kind` says what a caller can do about it:
 
 ```rust no_run
-use lamelle::{ErrorKind, Region, Slide};
+use lamelle::{ErrorKind, Region, blocking::Slide};
 
 fn main() {
     let read = Slide::open("slide.svs").and_then(|s| s.read(Region::level(0, 0, 0, 256, 256)));
@@ -316,7 +324,7 @@ fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
     limits.read_bytes = 64 << 20; // this slide: no read larger than 64 MiB
     let opts = OpenOptions::default().limits(limits).mmap(false);
-    let slide = Engine::global().open_with("upload.svs", opts)?;
+    let slide = Engine::global().open_with_blocking("upload.svs", opts)?;
     let _ = slide.levels();
     Ok(())
 }

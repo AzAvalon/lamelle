@@ -37,7 +37,7 @@ else
     PAGE=http/index.html SERVER=http/server.mjs \
         node lamelle-wasm/tests/browser/run.mjs "$out/http-site" "$out/results/http"
 fi
-cargo nextest run -p lamelle --run-ignored only -E 'test(write_browser_site)'
+cargo nextest run -p lamelle-core --run-ignored only -E 'test(write_browser_site)'
 rm -rf "$out/site/pkg" "$out/results/lamelle"
 cp -r examples/wasm/pkg "$out/site/pkg"
 node lamelle-wasm/tests/browser/run.mjs "$out/site" "$out/results" "$query" "$out/requests.log"
@@ -45,10 +45,10 @@ node lamelle-wasm/tests/browser/run.mjs "$out/site" "$out/results" "$query" "$ou
 # said out loud; otherwise the real slides are required
 if [ "${SLIDES:-1}" = 0 ]; then
     echo "SLIDES=0: the real slides are not read" >&2
-    cargo nextest run -p lamelle --run-ignored only \
+    cargo nextest run -p lamelle-core --run-ignored only \
         -E 'test(golden_from_a_browser) | test(=api::golden::deepzoom_from_a_browser)'
 else
-    cargo nextest run -p lamelle --run-ignored only \
+    cargo nextest run -p lamelle-core --run-ignored only \
         -E 'test(golden_from_a_browser) | test(real_slides_from_a_browser) | test(deepzoom_from_a_browser)'
 fi
 # the golden reads are large (gigabytes): kept only until they are checked

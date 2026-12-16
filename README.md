@@ -31,7 +31,7 @@ This example is copied from [crates/lamelle/README.md](crates/lamelle/README.md)
 doc tests compile it.
 
 ```rust no_run
-use lamelle::{Region, Slide};
+use lamelle::{Region, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("CMU-1.svs")?; // or "s3://bucket/CMU-1.svs" with the feature `s3`

@@ -5,7 +5,7 @@
 | Format | BigTIFF (or TIFF) laid out like an Aperio SVS: tiled pyramid levels, a stripped thumbnail as the second directory, stripped label and macro images |
 | File extensions | `.tif` |
 | Vendor / scanners | Huron Digital Pathology TissueScope (LE120, LE176...), software MACROscan |
-| lamelle | `Container::Tiff`, `Vendor::Huron`, flavor `huron`; reader in [`crates/lamelle/src/formats/huron/`](../crates/lamelle/src/formats/huron/); container in [tiff.md](tiff.md) |
+| lamelle | `Container::Tiff`, `Vendor::Huron`, flavor `huron`; reader in [`crates/lamelle-core/src/formats/huron/`](../crates/lamelle-core/src/formats/huron/); container in [tiff.md](tiff.md) |
 | Support | all tiled levels; thumbnail, label, macro; JPEG (7), uncompressed and the other codecs of [tiff.md](tiff.md); `huron.*` properties, MPP. Refused (`Error::Unsupported`): `ImageDepth` other than 1 in any directory, and what the TIFF layer refuses in a level |
 
 ## Overview

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Module rules of lamelle (ARCHITECTURE.md, Module rules): which module may use which.
 
-Reads every `.rs` file under `crates/lamelle/src/<module>/`, without its comments and its
+Reads every `.rs` file under `crates/lamelle-core/src/<module>/`, without its comments and its
 test code (a `#[cfg(test)] mod tests { .. }` block runs to the end of the file; files named
 `tests.rs`; modules declared under `#[cfg(test)]`), and lists the modules it names: `crate::x`,
 `crate::{x, y}`, a name `lib.rs` re-exports (`crate::Slide` is `api`; `crate::*` is every
@@ -219,7 +219,7 @@ def is_test(f: Path, tests) -> bool:
 
 
 def main() -> int:
-    src = Path(sys.argv[1] if len(sys.argv) > 1 else "crates/lamelle/src")
+    src = Path(sys.argv[1] if len(sys.argv) > 1 else "crates/lamelle-core/src")
     tests = test_only(src)
     exports = root_exports((src / "lib.rs").read_text())
     failures = 0

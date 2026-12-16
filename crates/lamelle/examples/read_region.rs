@@ -13,7 +13,7 @@ use std::{
     io::{BufWriter, Write},
 };
 
-use lamelle::{Image, Region, Slide};
+use lamelle::{Image, Region, blocking::Slide};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();

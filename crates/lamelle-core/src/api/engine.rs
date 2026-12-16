@@ -321,7 +321,7 @@ impl Engine {
     /// What the engine's caches, decode pool and store hold and have done.
     ///
     /// ```no_run
-    /// let engine = lamelle::Engine::builder().build().unwrap();
+    /// let engine = lamelle_core::Engine::builder().build().unwrap();
     /// let stats = engine.stats();
     /// let _ = (stats.tiles, stats.metadata, stats.deepzoom, stats.pool, stats.store);
     /// ```

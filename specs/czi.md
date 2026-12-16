@@ -5,7 +5,7 @@
 | Format | ZISRAW container: segments (a 32-byte header, then data), a directory of subblocks (images of one plane at a position and scale), metadata XML, attachments |
 | File extensions | `.czi` |
 | Vendor / scanners | Carl Zeiss Microscopy: Axio Scan.Z1, Axioscan 7, ZEN software |
-| lamelle | `Container::Czi`, `Vendor::Zeiss`, flavor `zeiss`; reader in [`crates/lamelle/src/formats/czi/`](../crates/lamelle/src/formats/czi/) |
+| lamelle | `Container::Czi`, `Vendor::Zeiss`, flavor `zeiss`; reader in [`crates/lamelle-core/src/formats/czi/`](../crates/lamelle-core/src/formats/czi/) |
 | Support | brightfield BGR24 and BGR48, one plane (channel, focus and time index 0); JPEG XR, uncompressed and Zstandard (v0, v1 with HiLo packing) subblocks; every scene, as OpenSlide shows them; label, macro (slide preview) and thumbnail; `zeiss.*` properties. Not read: JPEG and LZW subblocks, other pixel types (grey, fluorescence channels, float), several planes |
 
 Samples: OpenSlide test data `Zeiss/Zeiss-5-*.czi` (Axioscan 7, mouse kidney, 10x): `Uncompressed`

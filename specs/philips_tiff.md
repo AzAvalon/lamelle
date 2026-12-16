@@ -5,7 +5,7 @@
 | Format | TIFF or BigTIFF; tiled JPEG pyramid levels with sizes padded to the tile grid; DICOM-like XML metadata in the first `ImageDescription`; label and macro as stripped directories or base64 JPEGs in the XML |
 | File extensions | `.tiff`, `.tif` |
 | Vendor / scanners | Philips IntelliSite Pathology Solution: TIFF export of Ultra Fast Scanner slides |
-| lamelle | `Container::Tiff`, `Vendor::Philips`, flavor `philips`; reader in [`crates/lamelle/src/formats/philips_tiff/`](../crates/lamelle/src/formats/philips_tiff/); container in [tiff.md](tiff.md) |
+| lamelle | `Container::Tiff`, `Vendor::Philips`, flavor `philips`; reader in [`crates/lamelle-core/src/formats/philips_tiff/`](../crates/lamelle-core/src/formats/philips_tiff/); container in [tiff.md](tiff.md) |
 | Support | all tiled levels with their true sizes; label and macro from directories or from the XML; `philips.*` properties. Refused (`Error::Unsupported`): compressions and sample layouts the TIFF layer refuses. A description naming `DPUfsImport` that does not parse as XML fails the open |
 
 ## Overview
@@ -181,16 +181,16 @@ Tag 34675 of the level-0 directory, when present.
 
 ## How lamelle reads it
 
-- `crates/lamelle/src/formats/philips_tiff/open.rs`: detection (above), XML parsed once at open (the
+- `crates/lamelle-core/src/formats/philips_tiff/open.rs`: detection (above), XML parsed once at open (the
   description read by detection is reused; checked for nesting, 64 levels at most, before
   roxmltree, which parses recursively: real descriptions nest 8 deep, a deeper one fails the
   open), levels with corrected sizes (the corrected size
   replaces the TIFF size in the level's grid, so edge tiles are clipped to the true image),
   associated images from directories, then from the XML.
-- `crates/lamelle/src/formats/philips_tiff/xml.rs`: attribute lookups, properties, spacing and objective parsing.
+- `crates/lamelle-core/src/formats/philips_tiff/xml.rs`: attribute lookups, properties, spacing and objective parsing.
 - Levels read as generic TIFF levels: missing tiles are background, and each level reports
   the groups of tiles present as its data regions.
-- `crates/lamelle/src/formats/philips_tiff/reader.rs`: the label and macro held in the XML; each
+- `crates/lamelle-core/src/formats/philips_tiff/reader.rs`: the label and macro held in the XML; each
   read re-reads and re-parses the description, then decodes the base64 JPEG.
 
 ## Compatibility

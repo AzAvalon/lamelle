@@ -1,6 +1,6 @@
 name: Build and test
 
-# lamelle (crates/lamelle), its test kit and its Python and browser bindings. Every job runs
+# lamelle-core, the lamelle facade, the test kit and the Python and browser bindings. Every job runs
 # Makefile targets in the CI image (ghcr.io/azavalon/base:<version>-lamelle-debian-dev, from
 # AzAvalon/base-images) through AzAvalon/workflows' _tests_app.yml, so `make <target>` in that
 # image reproduces a job on a laptop.
@@ -61,7 +61,7 @@ jobs:
       # semver: the release tags
       fetch-depth: ${{ fromJSON(matrix.target == 'semver' && '0' || '1') }}
       cache-key: ${{ matrix.target }}
-      cache-workspaces: ${{ matrix.target == 'fuzz-build' && 'crates/lamelle/fuzz' || '' }}
+      cache-workspaces: ${{ matrix.target == 'fuzz-build' && 'crates/lamelle-core/fuzz' || '' }}
       skip-save-cache-github: ${{ github.event_name == 'pull_request' }}
       setup-cmd: "true"
       test-cmd: make ${{ matrix.target }}
