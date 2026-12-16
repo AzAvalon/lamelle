@@ -19,7 +19,7 @@ def test_ctrl_c_interrupts_a_waiting_open() -> None:
     held = []
     threading.Thread(target=lambda: held.append(server.accept()), daemon=True).start()
     url = f"http://127.0.0.1:{server.getsockname()[1]}/slide.svs"
-    engine = lamelle.Engine(request_timeout=30, retries=0)
+    engine = lamelle.Engine(store=lamelle.StoreOptions(request_timeout=30, retries=0))
     timer = threading.Timer(0.3, signal.raise_signal, (signal.SIGINT,))
     timer.start()
     start = time.monotonic()

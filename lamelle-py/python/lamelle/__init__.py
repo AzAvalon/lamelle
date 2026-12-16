@@ -10,7 +10,20 @@ from . import _cpu
 _cpu.check()
 
 from . import _native
-from ._native import DeepZoom, Engine, Info, Level, Slide, TileRegion, __version__
+from ._native import (
+    DeepZoom,
+    DiskCache,
+    Engine,
+    ImageInfo,
+    Info,
+    Level,
+    LocalOptions,
+    Slide,
+    StoreOptions,
+    TileGrid,
+    TileRegion,
+    __version__,
+)
 from .errors import (
     CorruptSlideError,
     DecodeError,
@@ -28,16 +41,21 @@ __all__ = [
     "CorruptSlideError",
     "DecodeError",
     "DeepZoom",
+    "DiskCache",
     "Engine",
     "ForkError",
+    "ImageInfo",
     "Info",
     "InvalidLocationError",
     "LamelleError",
     "Level",
     "LimitExceededError",
+    "LocalOptions",
     "Slide",
     "SlideNotFoundError",
     "StorageError",
+    "StoreOptions",
+    "TileGrid",
     "TileRegion",
     "UnknownFormatError",
     "UnsupportedError",

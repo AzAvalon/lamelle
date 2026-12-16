@@ -52,16 +52,16 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
         tile_cache="8MiB",
         deepzoom_cache="2MiB",
         threads=2,
-        mmap=False,
-        max_requests=8,
-        max_requests_per_backend=2,
-        request_timeout=5,
-        retries=1,
-        retry_timeout=2,
-        disk_cache_dir=tmp_path,
-        disk_cache_max="1GiB",
-        disk_cache_keep=True,
-        max_block="64KiB",
+        local=lamelle.LocalOptions(mmap=False),
+        store=lamelle.StoreOptions(
+            max_requests=8,
+            max_requests_per_backend=2,
+            request_timeout=5,
+            retries=1,
+            retry_timeout=2,
+            disk_cache=lamelle.DiskCache(directory=tmp_path, max_size="1GiB", keep=True),
+            max_block="64KiB",
+        ),
     ).config()
     assert (cfg["tile_cache"], cfg["deepzoom_cache"], cfg["threads"]) == (8 << 20, 2 << 20, 2)
     assert cfg["mmap"] is False
@@ -79,7 +79,7 @@ def test_deepzoom_cache_is_the_deepzoom_budget() -> None:
 
 def test_more_requests_per_store_than_in_all_is_refused() -> None:
     with pytest.raises(ValueError):
-        lamelle.Engine(max_requests=4, max_requests_per_backend=5)
+        lamelle.Engine(store=lamelle.StoreOptions(max_requests=4, max_requests_per_backend=5))
 
 
 @pytest.mark.parametrize("value", [0, (256 << 20) + 1])
@@ -133,7 +133,7 @@ def test_a_raised_limit_is_in_force(tmp_path: Path) -> None:
     assert limits["tile_bytes"] == LIMIT_DEFAULTS["tile_bytes"]
     s = engine.open(path)
     assert len(s.icc_profile()) == size
-    np.testing.assert_array_equal(s.read(0, 0, 0, 128), expected(0, 0, 128, 128))
+    np.testing.assert_array_equal(s.read(level=0, location=(0, 0), size=128), expected(0, 0, 128, 128))
 
 
 class _Ranges(http.server.BaseHTTPRequestHandler):
@@ -201,17 +201,19 @@ def server(grid: Path) -> Iterator[tuple[str, list[str]]]:
 
 def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) -> None:
     url, requests = server
-    engine = lamelle.Engine(disk_cache_dir=tmp_path, hedge=False)
+    engine = lamelle.Engine(store=lamelle.StoreOptions(
+        disk_cache=lamelle.DiskCache(directory=tmp_path), hedge=False
+    ))
     assert engine.stats()["store"] is None
     s = engine.open(url)
-    np.testing.assert_array_equal(s.read(0, 3, 4, 300), expected(3, 4, 300, 300))
+    np.testing.assert_array_equal(s.read(level=0, location=(3, 4), size=300), expected(3, 4, 300, 300))
     first = engine.stats()["store"]
     assert first["requests"] > 0 and first["bytes_requested"] > 0
     # a small object is fetched whole onto disk at its open: reads may already find it there
     # the block cache emptied: the same read is served from disk, without a request
     engine.clear()
     sent = len(requests)
-    np.testing.assert_array_equal(s.read(0, 3, 4, 300), expected(3, 4, 300, 300))
+    np.testing.assert_array_equal(s.read(level=0, location=(3, 4), size=300), expected(3, 4, 300, 300))
     st = engine.stats()["store"]
     assert st["disk_hits"] > first["disk_hits"]
     assert st["disk_hit_bytes"] > first["disk_hit_bytes"]

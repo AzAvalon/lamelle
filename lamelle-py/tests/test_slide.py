@@ -13,6 +13,30 @@ from conftest import LEVELS, expected
 import lamelle
 
 
+def test_required_arguments(grid: Path) -> None:
+    with lamelle.open(grid) as slide:
+        for kwargs in (
+            {"location": (0, 0), "size": 8},
+            {"location": (0, 0), "level": 0},
+            {"level": 0, "size": 8},
+        ):
+            with pytest.raises(TypeError):
+                slide.read(**kwargs)
+        with pytest.raises(TypeError):
+            slide.read(0, 0, 0, 8)
+        with pytest.raises(TypeError):
+            lamelle.DeepZoom(slide)
+        with pytest.raises(TypeError):
+            lamelle.DiskCache(max_size="1GiB")
+
+
+def test_unsupported_output_depth(grid: Path) -> None:
+    with lamelle.open(grid) as slide:
+        for fmt in ("gray16", "rgb16"):
+            with pytest.raises(ValueError):
+                slide.read(level=0, location=(0, 0), size=16, pixel_format=fmt)
+
+
 def test_metadata(grid: Path) -> None:
     with lamelle.open(grid) as s:
         assert s.info.container == "TIFF"
@@ -24,6 +48,10 @@ def test_metadata(grid: Path) -> None:
         assert [lv.downsample for lv in s.levels] == [1.0, 2.0, 4.0]
         assert s.levels[1].shape == (350, 500)
         assert s.levels[1].tile_width == 128
+        assert s.images[0].channels == 3 and s.images[0].levels[1].width == 500
+        assert (s.tiles(0).cols, s.tiles(0).rows) == (8, 6)
+        assert s.has_data(level=0, location=(0, 0), size=32)
+        assert not s.has_data(level=0, location=(1000, 700), size=32)
         assert s.location == str(grid)
         assert s.properties["openslide.vendor"] == "generic-tiff"
         assert s.associated == []
@@ -39,52 +67,52 @@ def test_best_level_is_openslide_s(grid: Path) -> None:
 
 def test_read_is_level_coordinates(grid: Path) -> None:
     s = lamelle.open(grid)
-    a = s.read(1, 100, 50, (300, 200))
+    a = s.read(level=1, location=(100, 50), size=(300, 200))
     assert a.shape == (200, 300, 3) and a.dtype == np.uint8 and a.flags.c_contiguous
     np.testing.assert_array_equal(a, expected(100, 50, 300, 200))
-    np.testing.assert_array_equal(s.read(0, 7, 9, 16), expected(7, 9, 16, 16))
+    np.testing.assert_array_equal(s.read(level=0, location=(7, 9), size=16), expected(7, 9, 16, 16))
 
 
 def test_level0_coordinates(grid: Path) -> None:
     s = lamelle.open(grid)
     # the origin is divided by the level's downsample, the size stays in level pixels
-    a = s.read(2, 400, 200, (50, 40), coords="level0")
+    a = s.read(level=2, location_level0=(400, 200), size=(50, 40))
     np.testing.assert_array_equal(a, expected(100, 50, 50, 40))
 
 
 def test_outside_the_level_is_background_or_transparent(grid: Path) -> None:
     s = lamelle.open(grid)
-    rgb = s.read(2, 200, 150, (100, 50))
+    rgb = s.read(level=2, location=(200, 150), size=(100, 50))
     np.testing.assert_array_equal(rgb[:25, :50], expected(200, 150, 50, 25))
     assert (rgb[25:] == 255).all() and (rgb[:, 50:] == 255).all()
-    rgba = s.read(2, 200, 150, (100, 50), format="rgba")
+    rgba = s.read(level=2, location=(200, 150), size=(100, 50), pixel_format="rgba")
     assert rgba.shape == (50, 100, 4)
     assert (rgba[:25, :50, 3] == 255).all() and (rgba[25:, :, 3] == 0).all()
 
 
 def test_other_formats(grid: Path) -> None:
     s = lamelle.open(grid)
-    rgb = s.read(0, 3, 4, (8, 6))
-    bgra = s.read(0, 3, 4, (8, 6), format="bgra")
+    rgb = s.read(level=0, location=(3, 4), size=(8, 6))
+    bgra = s.read(level=0, location=(3, 4), size=(8, 6), pixel_format="bgra")
     np.testing.assert_array_equal(bgra[..., 2::-1], rgb)
     # an RGB slide does not read as grey
     with pytest.raises(ValueError, match="Gray8"):
-        s.read(0, 3, 4, (8, 6), format="gray")
+        s.read(level=0, location=(3, 4), size=(8, 6), pixel_format="gray")
 
 
 def test_out_is_written_in_place(grid: Path) -> None:
     s = lamelle.open(grid)
     out = np.zeros((64, 96, 3), np.uint8)
-    got = s.read(0, 10, 20, (96, 64), out=out)
+    got = s.read(level=0, location=(10, 20), size=(96, 64), out=out)
     assert got is out
     np.testing.assert_array_equal(out, expected(10, 20, 96, 64))
     rgba = np.zeros((64, 96, 4), np.uint8)
-    s.read(0, 10, 20, (96, 64), out=rgba, format="rgba")
+    s.read(level=0, location=(10, 20), size=(96, 64), out=rgba, pixel_format="rgba")
     np.testing.assert_array_equal(rgba[..., :3], expected(10, 20, 96, 64))
     with pytest.raises(ValueError, match="shape"):
-        s.read(0, 0, 0, (96, 64), out=np.zeros((64, 96, 4), np.uint8))
+        s.read(level=0, location=(0, 0), size=(96, 64), out=np.zeros((64, 96, 4), np.uint8))
     with pytest.raises(ValueError, match="contiguous"):
-        s.read(0, 0, 0, (64, 96), out=np.zeros((64, 96, 3), np.uint8).transpose(1, 0, 2))
+        s.read(level=0, location=(0, 0), size=(64, 96), out=np.zeros((64, 96, 3), np.uint8).transpose(1, 0, 2))
 
 
 def test_errors(grid: Path, tmp_path: Path) -> None:
@@ -97,13 +125,13 @@ def test_errors(grid: Path, tmp_path: Path) -> None:
         lamelle.open(not_a_slide)
     s = lamelle.open(grid)
     with pytest.raises(IndexError):
-        s.read(3, 0, 0, 10)
+        s.read(level=3, location=(0, 0), size=10)
     with pytest.raises(KeyError):
         s.read_associated("label")
     with pytest.raises(ValueError):
-        s.read(0, 0, 0, 10, format="bgr")
-    with pytest.raises(ValueError):
-        s.read(0, 0, 0, 10, coords="pixels")
+        s.read(level=0, location=(0, 0), size=10, pixel_format="bgr")
+    with pytest.raises(TypeError):
+        s.read(level=0, size=10, location=(0, 0), location_level0=(0, 0))
     assert issubclass(lamelle.StorageError, OSError)
     assert issubclass(lamelle.ForkError, lamelle.LamelleError)
 
@@ -111,9 +139,9 @@ def test_errors(grid: Path, tmp_path: Path) -> None:
 def test_a_read_past_the_engine_limit_is_a_value_error(grid: Path) -> None:
     engine = lamelle.Engine(limits={"read_bytes": "1MiB"})
     s = engine.open(grid)
-    assert s.read(0, 0, 0, 512).shape == (512, 512, 3)
+    assert s.read(level=0, location=(0, 0), size=512).shape == (512, 512, 3)
     with pytest.raises(ValueError):
-        s.read(0, 0, 0, 1024)
+        s.read(level=0, location=(0, 0), size=1024)
 
 
 def test_closed_slide(grid: Path) -> None:
@@ -122,7 +150,7 @@ def test_closed_slide(grid: Path) -> None:
     assert s.closed
     assert "closed" in repr(s)
     with pytest.raises(ValueError, match="closed"):
-        s.read(0, 0, 0, 8)
+        s.read(level=0, location=(0, 0), size=8)
     s.close()  # twice is fine
 
 
@@ -132,7 +160,7 @@ def test_threads_share_one_slide(grid: Path) -> None:
 
     def read(spot: tuple[int, int]) -> bool:
         x, y = spot
-        return np.array_equal(s.read(0, x, y, 100), expected(x, y, 100, 100))
+        return np.array_equal(s.read(level=0, location=(x, y), size=100), expected(x, y, 100, 100))
 
     with ThreadPoolExecutor(8) as pool:
         assert all(pool.map(read, spots))
@@ -140,12 +168,12 @@ def test_threads_share_one_slide(grid: Path) -> None:
 
 def test_pickle_reopens(grid: Path) -> None:
     s = pickle.loads(pickle.dumps(lamelle.open(grid)))
-    np.testing.assert_array_equal(s.read(0, 5, 5, 8), expected(5, 5, 8, 8))
+    np.testing.assert_array_equal(s.read(level=0, location=(5, 5), size=8), expected(5, 5, 8, 8))
 
 
 def test_engines_are_separate(grid: Path) -> None:
     a, b = lamelle.Engine(tile_cache="8MiB", threads=2), lamelle.Engine(tile_cache=1 << 20)
-    a.open(grid).read(0, 0, 0, 256)
+    a.open(grid).read(level=0, location=(0, 0), size=256)
     assert a.stats()["tiles"]["bytes"] > 0
     assert b.stats()["tiles"]["bytes"] == 0
     assert a.stats()["tiles"]["budget"] == 8 << 20
@@ -163,7 +191,6 @@ def test_engines_are_separate(grid: Path) -> None:
         ({"tile_cache": "1.5B"}, "whole number"),
         ({"limits": {"tag_bytes": 0}}, "tag_bytes"),
         ({"limits": {"no_such": 1}}, "unknown limit"),
-        ({"disk_cache_max": 1}, "need disk_cache_dir"),
     ],
 )
 def test_bad_settings(kwargs: dict, match: str) -> None:

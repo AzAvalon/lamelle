@@ -33,12 +33,12 @@ class PatchDataset:
         patches: Sequence[tuple[str | os.PathLike[str], int, int, int]],
         size: int | tuple[int, int],
         *,
-        format: str = "rgb",
+        pixel_format: str = "rgb",
         transform: Callable[[npt.NDArray[np.uint8]], Any] | None = None,
     ) -> None:
         self.patches = [(os.fspath(p[0]), p[1], p[2], p[3]) for p in patches]
         self.size = size
-        self.format = format
+        self.pixel_format = pixel_format
         self.transform = transform
         self._pid = 0
         self._slides: dict[str, Slide] = {}
@@ -58,7 +58,7 @@ class PatchDataset:
 
     def __getitem__(self, i: int) -> Any:
         location, level, x, y = self.patches[i]
-        patch = self._slide(location).read(level, x, y, self.size, format=self.format)
+        patch = self._slide(location).read(level=level, location=(x, y), size=self.size, pixel_format=self.pixel_format)
         return self.transform(patch) if self.transform else patch
 
     def __getstate__(self) -> dict[str, Any]:

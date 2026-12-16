@@ -29,7 +29,7 @@ def test_slide_thumbnail_as_the_stored_answer(grid: Path) -> None:
 
 
 def test_geometry(grid: Path) -> None:
-    dz = lamelle.DeepZoom(lamelle.open(grid))
+    dz = lamelle.DeepZoom(lamelle.open(grid), tile_size=254)
     assert dz.level_count == 11  # 1000 px: 2^10 > 1000 > 2^9
     assert dz.level_dimensions[-1] == (1000, 700)
     assert dz.level_dimensions[0] == (1, 1)
@@ -39,7 +39,7 @@ def test_geometry(grid: Path) -> None:
 
 
 def test_full_resolution_tiles_are_the_slide_pixels(grid: Path) -> None:
-    dz = lamelle.DeepZoom(lamelle.open(grid), overlap=1)
+    dz = lamelle.DeepZoom(lamelle.open(grid), tile_size=254, overlap=1)
     top = dz.level_count - 1
     region = dz.tile_region(top, 1, 1)
     assert (region.level, region.x, region.y) == (0, 253, 253)
@@ -50,23 +50,23 @@ def test_full_resolution_tiles_are_the_slide_pixels(grid: Path) -> None:
 def test_bad_options(grid: Path) -> None:
     s = lamelle.open(grid)
     with pytest.raises(ValueError):
-        lamelle.DeepZoom(s, level_selection="nearest")
+        lamelle.DeepZoom(s, tile_size=254, level_selection="nearest")
     with pytest.raises(ValueError):
-        lamelle.DeepZoom(s, resize_filter="cubic")
+        lamelle.DeepZoom(s, tile_size=254, resize_filter="cubic")
     with pytest.raises(ValueError):
-        lamelle.DeepZoom(s, tolerance=-1.0)
+        lamelle.DeepZoom(s, tile_size=254, tolerance=-1.0)
     with pytest.raises(IndexError):
-        lamelle.DeepZoom(s).tile(0, 1, 0)
+        lamelle.DeepZoom(s, tile_size=254).tile(0, 1, 0)
     with pytest.raises(ValueError):
         s.thumbnail(0, 10)
     s.close()
     with pytest.raises(ValueError, match="closed"):
-        lamelle.DeepZoom(s)
+        lamelle.DeepZoom(s, tile_size=254)
 
 
 def test_composed_levels(grid: Path) -> None:
     s = lamelle.open(grid)
-    off, on = lamelle.DeepZoom(s), lamelle.DeepZoom(s, composed_levels=True)
+    off, on = lamelle.DeepZoom(s, tile_size=254), lamelle.DeepZoom(s, tile_size=254, composed_levels=True)
     assert not any(off.composed(z) for z in range(off.level_count))
     assert on.composed(0) and not on.composed(on.level_count - 1)
 
@@ -88,7 +88,7 @@ def test_overlap_defaults_to_zero(grid: Path) -> None:
     from lamelle.compat.openslide import DeepZoomGenerator, OpenSlide
 
     s = lamelle.open(grid)
-    dz = lamelle.DeepZoom(s)
+    dz = lamelle.DeepZoom(s, tile_size=254)
     top = dz.level_count - 1
     region = dz.tile_region(top, 1, 1)
     assert (region.x, region.y, region.width, region.height) == (254, 254, 254, 254)

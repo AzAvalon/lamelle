@@ -22,7 +22,7 @@ def main() -> None:
     spots = [(x, y) for y in range(0, height, 224) for x in range(0, width, 224)]
     start = time.perf_counter()
     with ThreadPoolExecutor(threads) as pool:
-        for _ in pool.map(lambda xy: slide.read(level, *xy, 224), spots):
+        for _ in pool.map(lambda xy: slide.read(level=level, location=xy, size=224), spots):
             pass
     elapsed = time.perf_counter() - start
     print(f"{len(spots)} patches of level {level} in {elapsed:.2f} s: {len(spots) / elapsed:.0f}/s")
