@@ -36,6 +36,7 @@ use crate::core::{
     limits::Limits,
     source::{Codec, DecodeCx, DecodeReq, Decoders, Synthesize},
     sync::lock,
+    telemetry::{Count, Histogram, LiveHistogram, Sharded, Stamp, merged, total},
     tuning::{DecodeOn, Tuning},
 };
 
@@ -105,7 +106,9 @@ pub enum DecodeJob {
     },
 }
 
-/// Threads of the decode pool, jobs waiting for one, and reads in progress.
+/// Threads of the decode pool, jobs waiting for one, reads in progress, and what the jobs took.
+/// The counters and histograms only grow: the work of an interval is the difference of two
+/// snapshots ([`Histogram::since`]).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoolStats {
@@ -115,6 +118,28 @@ pub struct PoolStats {
     pub queued: usize,
     /// Reads in progress that are not parked on another read's chunk.
     pub reads: usize,
+    /// How long each decode or compose took (nanoseconds), on a pool thread or on the thread
+    /// of a read that ran it itself. Its `sum()` is the time the pool's slots were busy: over an
+    /// interval, `threads` times the interval is all of them busy (the decodes' CPU, unless the
+    /// machine has fewer cores than threads).
+    pub decode: Histogram,
+    /// Of those, the jobs a reading thread ran itself instead of a pool thread, and their time
+    /// (nanoseconds).
+    pub caller_jobs: u64,
+    pub caller_ns: u64,
+    /// How long each queued job waited (nanoseconds), from its submission to the start of its
+    /// run: time held for room in the queue, then waiting for a thread. Long waits with the
+    /// slots all busy are a pool short of threads; with them idle, jobs held for room.
+    pub wait: Histogram,
+}
+
+/// What one shard of the pool's threads measured.
+#[derive(Default)]
+struct PoolShard {
+    decode: LiveHistogram,
+    wait: LiveHistogram,
+    caller_jobs: Count,
+    caller_ns: Count,
 }
 
 /// Where decodes run. Cheap to clone: clones share the threads and the slots.
@@ -162,10 +187,25 @@ struct Exec {
     decoders: Arc<dyn Decoders>,
     bufs: BufPool,
     limits: Limits,
+    /// What the jobs took, by thread.
+    meter: Sharded<PoolShard>,
 }
 
 impl Exec {
-    fn run(&self, job: DecodeJob) -> Result<Chunk> {
+    fn run(&self, job: DecodeJob, caller: bool) -> Result<Chunk> {
+        let start = Stamp::now();
+        let got = self.run_untimed(job);
+        let took = start.elapsed_ns();
+        let m = self.meter.here();
+        m.decode.record(took);
+        if caller {
+            m.caller_jobs.add(1);
+            m.caller_ns.add(took);
+        }
+        got
+    }
+
+    fn run_untimed(&self, job: DecodeJob) -> Result<Chunk> {
         match job {
             DecodeJob::Stored {
                 codec,
@@ -303,6 +343,7 @@ impl DecodePool {
                     decoders,
                     bufs,
                     limits,
+                    meter: Sharded::default(),
                 }),
             }),
         }
@@ -393,7 +434,12 @@ impl DecodePool {
     /// Threads, jobs waiting, and reads in progress.
     #[must_use]
     pub fn stats(&self) -> PoolStats {
+        let m = &self.inner.exec.meter;
         PoolStats {
+            decode: merged(m, |s| &s.decode),
+            caller_jobs: total(m, |s| &s.caller_jobs),
+            caller_ns: total(m, |s| &s.caller_ns),
+            wait: merged(m, |s| &s.wait),
             threads: self.threads(),
             queued: self.queued(),
             reads: self.active(),
@@ -407,7 +453,7 @@ impl DecodePool {
     /// from inside here would wait for the slot this call holds.
     pub fn run_inline(&self, job: DecodeJob) -> Result<Chunk> {
         let _hold = self.inner.exec.slots.acquire_blocking();
-        caught(|| self.inner.exec.run(job))
+        caught(|| self.inner.exec.run(job, true))
     }
 
     /// Runs `job` on this thread when a slot is free now; gives it back otherwise (boxed: a
@@ -418,7 +464,7 @@ impl DecodePool {
         job: DecodeJob,
     ) -> std::result::Result<Result<Chunk>, Box<DecodeJob>> {
         match self.inner.exec.slots.try_acquire() {
-            Some(_hold) => Ok(caught(|| self.inner.exec.run(job))),
+            Some(_hold) => Ok(caught(|| self.inner.exec.run(job, true))),
             None => Err(Box::new(job)),
         }
     }
@@ -578,6 +624,8 @@ impl fmt::Debug for Ticket {
 
 struct Shared {
     state: Mutex<State>,
+    /// When it was submitted: its run records how long it waited.
+    queued_at: Stamp,
 }
 
 struct State {
@@ -611,6 +659,7 @@ impl Shared {
                 phase: Phase::Queued(work),
                 waker: None,
             }),
+            queued_at: Stamp::now(),
         })
     }
 
@@ -716,12 +765,14 @@ fn drive(exec: &Exec, shared: &Shared, block: bool) -> bool {
     let Some(work) = shared.take() else {
         return false;
     };
+    exec.meter.here().wait.record(shared.queued_at.elapsed_ns());
+    let caller = !block;
     shared.finish(match work {
-        Work::One(job) => Done::One(caught(|| exec.run(job))),
+        Work::One(job) => Done::One(caught(|| exec.run(job, caller))),
         // each job caught on its own: a panic fails its chunk, not the batch
         Work::Many(jobs) => Done::Many(
             jobs.into_iter()
-                .map(|job| caught(|| exec.run(job)))
+                .map(|job| caught(|| exec.run(job, caller)))
                 .collect(),
         ),
     });
@@ -1042,6 +1093,31 @@ mod tests {
         assert!(ticket.shared.is_done());
         let s = pool.stats();
         assert_eq!((s.reads, s.queued), (1, 0));
+    }
+
+    /// What the jobs took: every job run, by a pool thread or by its caller, in `decode`; a
+    /// queued job's wait, from its submission to its run, in `wait`; the caller's runs apart.
+    #[test]
+    fn stats_time_the_jobs_and_their_waits() {
+        let (pool, jobs) = queued(2, Arc::new(OkDec));
+        let a = pool.submit(stored());
+        let b = pool.submit(stored());
+        thread::sleep(Duration::from_millis(2));
+        run_one(&jobs);
+        assert!(
+            a.shared.is_done() && !b.shared.is_done(),
+            "a pool thread ran a"
+        );
+        assert!(b.try_run_inline(), "the caller runs b");
+        let _ = pool.run_inline(stored()).unwrap();
+        let s = pool.stats();
+        assert_eq!((s.decode.count(), s.caller_jobs, s.wait.count()), (3, 2, 2));
+        assert!(s.caller_ns <= s.decode.sum());
+        assert!(
+            s.wait.sum() >= 4_000_000,
+            "two waits of 2 ms at least: {:?}",
+            s.wait
+        );
     }
 
     /// A pool thread runs the oldest read's job first, whatever the order of submission: a

@@ -23,6 +23,7 @@ use crate::core::{
     io::{Access, MaybeSend, read as read_blob},
     pixel::{PixelFormat, SampleLayout},
     source::{IccSource, Layout, Metadata, Plane},
+    telemetry::{ReadTimer, Sharded, SlideReads, SlideStats, slide_reads},
 };
 
 use super::{
@@ -80,6 +81,7 @@ pub struct Slide {
 }
 
 struct Shared {
+    reads: Sharded<SlideReads>,
     state: Arc<SlideState>,
     levels: Vec<Level>,
     images: Vec<ImageInfo>,
@@ -128,6 +130,7 @@ impl Slide {
         Slide {
             engine,
             shared: Arc::new(Shared {
+                reads: Sharded::default(),
                 state,
                 levels,
                 images,
@@ -207,6 +210,21 @@ impl Slide {
     #[cfg(test)]
     pub(crate) fn handles(&self) -> usize {
         Arc::strong_count(&self.shared)
+    }
+
+    /// The reads of this slide (this open and its clones): region reads and Deep Zoom tiles,
+    /// with their time and pixels. Counters only grow; the engine's [`Stats::reads`] holds
+    /// every slide's, with the distribution of their latency.
+    ///
+    /// [`Stats::reads`]: super::engine::Stats::reads
+    #[must_use]
+    pub fn stats(&self) -> SlideStats {
+        slide_reads(&self.shared.reads)
+    }
+
+    /// One read of this slide, timed and counted from now ([`ReadTimer::end`]).
+    pub(crate) fn timer(&self) -> ReadTimer<'_> {
+        ReadTimer::start(self.engine.core().reads(), &self.shared.reads)
     }
 
     /// The slide's other images, in the format's order.
@@ -341,7 +359,13 @@ impl Slide {
     ///
     /// The request does not fit the slide, or a chunk cannot be read or decoded.
     pub async fn read_async(&self, r: impl Into<ReadRequest>) -> Result<Image> {
-        let r = r.into();
+        let timer = self.timer();
+        let got = self.read_untimed(r.into()).await;
+        timer.end(&got, Image::pixels);
+        got
+    }
+
+    async fn read_untimed(&self, r: ReadRequest) -> Result<Image> {
         if !self.shared.state.blocking_io {
             return self.read_in(r, Mode::Pool).await;
         }
@@ -377,7 +401,11 @@ impl Slide {
         r: impl Into<ReadRequest>,
         out: &mut (dyn Sink + Send),
     ) -> Result<()> {
-        self.read_into_in(r.into(), out, Mode::Pool).await
+        let timer = self.timer();
+        let r = r.into();
+        let got = self.read_into_in(r, out, Mode::Pool).await;
+        timer.end(&got, |()| u64::from(r.w) * u64::from(r.h));
+        got
     }
 
     /// The window of `r` in the level's pixels: a level-0 origin divided by the level's

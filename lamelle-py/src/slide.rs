@@ -11,7 +11,7 @@ use numpy::{PyArrayDyn, PyArrayMethods, PyReadwriteArrayDyn, PyUntypedArrayMetho
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
-    types::{PyBytes, PyTuple},
+    types::{PyBytes, PyDict, PyTuple},
 };
 
 use crate::{
@@ -416,6 +416,20 @@ impl Slide {
             .iter()
             .map(|r| (r.x, r.y, r.width, r.height))
             .collect())
+    }
+
+    /// The reads of this slide (region reads and Deep Zoom tiles) as a dict: `reads` (those
+    /// that returned pixels), `read_seconds` (their time, from each call to its result),
+    /// `pixels`, `failed` and `cancelled`. Counters only grow.
+    fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let s = self.get(py)?.stats();
+        let d = PyDict::new(py);
+        d.set_item("reads", s.reads)?;
+        d.set_item("read_seconds", crate::engine::ns_as_seconds(s.read_ns))?;
+        d.set_item("pixels", s.pixels)?;
+        d.set_item("failed", s.failed)?;
+        d.set_item("cancelled", s.cancelled)?;
+        Ok(d)
     }
 
     /// Releases the slide: its files close once no read holds them. Using it after this

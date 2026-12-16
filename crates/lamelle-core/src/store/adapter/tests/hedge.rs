@@ -67,6 +67,7 @@ fn a_request_that_does_not_answer_is_hedged() {
         assert_eq!(read().unwrap(), want);
     }
     assert_eq!(hedges(&engine), hedged, "no hedge while they answer");
+    let won = engine.stats().store.unwrap().hedges_won;
     // the next ranged GET does not answer for 5 s: its hedge does
     store.arm(Fault::Slow(Duration::from_secs(5)), 1);
     let t = Instant::now();
@@ -77,6 +78,7 @@ fn a_request_that_does_not_answer_is_hedged() {
         t.elapsed()
     );
     assert!(hedges(&engine) > hedged);
+    assert_eq!(engine.stats().store.unwrap().hedges_won - won, 1);
 }
 
 /// The first request slow, its hedge (the same range) failing at once: the read still gets its

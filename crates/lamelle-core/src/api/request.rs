@@ -95,6 +95,11 @@ impl Image {
         }
     }
 
+    /// Its pixels, width × height, for the read counters.
+    pub(crate) fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
     #[must_use]
     pub fn width(&self) -> u32 {
         self.width

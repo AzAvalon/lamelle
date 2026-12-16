@@ -55,8 +55,12 @@ class FakeWorker {
         this.hold.delete(m.target);
         reply({ id: m.target, error: { name: "AbortError", message: "aborted" } });
       }
-    } else if (m.type === "stats") reply({ id: m.id, result: {} });
-    else if (m.type === "deepzoom") reply({ id: m.id, result: { levels: [[1, 1]], tiles: [[1, 1]], routes: [], msg: m } });
+    } else if (m.type === "stats") {
+      if (m.slide !== undefined && !this.slides.has(m.slide)) {
+        return reply({ id: m.id, error: { name: "LamelleError", kind: "InvalidArgument", message: "closed" } });
+      }
+      reply({ id: m.id, result: this.stats?.(m.slide) ?? {} });
+    } else if (m.type === "deepzoom") reply({ id: m.id, result: { levels: [[1, 1]], tiles: [[1, 1]], routes: [], msg: m } });
     else if (m.type === "thumbnail" || m.type === "associated" || m.type === "tile") reply({ id: m.id, result: { worker: this.n, msg: m } });
   }
   release() {
@@ -184,6 +188,7 @@ test("a read in flight during a trap is answered by the restarted worker", async
   await sleep(10);
   FakeWorker.holdReads = false;
   made[0].trap();
+  await p.stats(id); // the replacement must reopen this slide before answering
   const got = await within(r, 500);
   assert.equal(got.ok?.worker, 2);
   p.dispose();
@@ -264,6 +269,73 @@ test("a trap between two workers' opens: the restarted worker opens the slide to
   );
   assert.equal(failures, 0, "reads of the new slide fail on the restarted worker");
   p.dispose();
+});
+
+test("engine stats merge buckets before percentiles and preserve measured maxima", async () => {
+  made = [];
+  const engine = await createEngine({ workers: 3, workerUrl: "x" });
+  const buckets = (i, n) => Array.from({ length: 122 }, (_, k) => (k === i ? n : 0));
+  // 19 samples at 1.1 ms, one at 2.2 ms: p95 and p99 fall in different buckets.
+  const snapshots = [10, 9, 1].map((count, i) => {
+    const maxMs = i === 2 ? 2.2 : 1.1;
+    return {
+      pixels: { bytes: 100, peakBytes: 200 + i, idleBytes: 20 },
+      pinnedSlideIds: 1,
+      retainedSlideIds: i,
+      reads: { reads: count, latency: { count, sumMs: count * maxMs, maxMs, buckets: buckets(i === 2 ? 45 : 41, count) } },
+      store: i === 0 ? null : {
+        requests: 3, peakInFlight: i, peakInFlightBytes: 3000 / i,
+        sizes: { count: 3, sum: 3300, max: 1100, buckets: buckets(1, 3) },
+      },
+      disk: null,
+    };
+  });
+  for (const w of made) w.stats = () => snapshots[w.n];
+  const s = await engine.stats();
+  const h = s.reads.latency;
+  assert.deepEqual(s.pixels, { bytes: 300, peakBytes: 202, idleBytes: 60 });
+  assert.equal(s.pinnedSlideIds, 3);
+  assert.equal(s.retainedSlideIds, 3);
+  assert.equal(s.reads.reads, 20);
+  assert.equal(h.count, 20);
+  assert.equal(h.buckets[41], 19);
+  assert.equal(h.buckets[45], 1);
+  assert.ok(Math.abs(h.meanMs - 1.155) < 1e-9);
+  assert.ok(h.p50Ms < h.p90Ms && h.p90Ms < h.p95Ms && h.p95Ms < 1.32 && h.p99Ms > 2);
+  assert.equal(h.maxMs, 2.2);
+  assert.equal(s.store.sizes.buckets[1], 6);
+  assert.equal(s.store.sizes.mean, 1100);
+  assert.equal(s.store.sizes.max, 1100);
+  assert.equal(s.store.sizes.p95, 1258);
+  assert.equal(s.store.peakInFlight, 2);
+  assert.equal(s.store.peakInFlightBytes, 3000);
+  assert.equal(s.disk, null);
+  snapshots.reverse();
+  const reversed = (await engine.stats()).reads.latency;
+  assert.deepEqual(reversed.buckets, h.buckets);
+  for (const key of ["p50Ms", "p90Ms", "p95Ms", "p99Ms", "maxMs"]) assert.equal(reversed[key], h[key]);
+  // Worker sums are already floating-point milliseconds.
+  assert.ok(Math.abs(reversed.sumMs - h.sumMs) < 1e-9);
+  engine.dispose();
+});
+
+test("slide stats sum every replica for only the requested open", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 3, workerUrl: "x" });
+  const a = await engine.open({ url: "http://h/s.svs" });
+  const b = await engine.open({ url: "http://h/s.svs" });
+  for (const w of made) {
+    w.stats = (id) => ({ reads: id === 1 ? w.n : 0, readMs: 0.5, pixels: w.n * 128, failed: 1, cancelled: w.n });
+  }
+  const snapshot = await a.stats();
+  assert.deepEqual(snapshot, { reads: 3, readMs: 1.5, pixels: 384, failed: 3, cancelled: 3 });
+  snapshot.reads = 0;
+  assert.equal((await a.stats()).reads, 3);
+  assert.equal((await b.stats()).reads, 0);
+  a.close();
+  await assert.rejects(a.stats(), { kind: "InvalidArgument" });
+  engine.dispose();
 });
 
 test("lamelle.js routes a read by its first tile, the same worker for every read in it", async () => {

@@ -1523,7 +1523,11 @@ fn cached_reads_work_out_no_part() {
     assert_eq!(dec.whole.load(Ordering::SeqCst), 4);
     // a chunk the cache drops: the read misses it, works the parts out once, decodes a part
     core.cache(crate::core::source::CacheClass::Chunks).clear();
+    let cold = core.stats().chunks;
+    assert_eq!((cold.misses, cold.hits), (4, 6));
     run(Rect::new(1000, 1000, 50, 60));
+    let bypass = core.stats().chunks;
+    assert_eq!((bypass.misses, bypass.hits), (cold.misses, cold.hits));
     assert_eq!(read::part_box_runs(), before + 1);
     assert_eq!(dec.parts.lock().unwrap().len(), 4);
     spawn.join();

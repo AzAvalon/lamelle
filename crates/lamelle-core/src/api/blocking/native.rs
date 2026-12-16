@@ -104,7 +104,10 @@ mod calls {
         ///
         /// The request does not fit the slide, or a chunk cannot be read or decoded.
         pub fn read(&self, r: impl Into<ReadRequest>) -> Result<Image> {
-            block_on(self.read_in(r.into(), Mode::Caller))
+            let timer = self.timer();
+            let got = block_on(self.read_in(r.into(), Mode::Caller));
+            timer.end(&got, Image::pixels);
+            got
         }
 
         /// [`Slide::read`] into the caller's memory: `out` says the format, the size (the
@@ -116,7 +119,11 @@ mod calls {
         /// As [`Slide::read`], and an output whose size is not the request's or whose format
         /// the slide cannot give.
         pub fn read_into(&self, r: impl Into<ReadRequest>, out: &mut dyn Sink) -> Result<()> {
-            block_on(self.read_into_in(r.into(), out, Mode::Caller))
+            let timer = self.timer();
+            let r = r.into();
+            let got = block_on(self.read_into_in(r, out, Mode::Caller));
+            timer.end(&got, |()| u64::from(r.w) * u64::from(r.h));
+            got
         }
 
         /// The rectangles of `level` holding data, in its pixels, clipped to it; the whole

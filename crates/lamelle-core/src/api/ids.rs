@@ -41,6 +41,11 @@ struct Entry {
 }
 
 impl Ids {
+    pub(super) fn counts(&self) -> (usize, usize) {
+        let retained = self.unpinned.len();
+        (self.by_identity.len() - retained, retained)
+    }
+
     pub(super) fn new(keep: usize) -> Ids {
         Ids {
             by_identity: HashMap::new(),

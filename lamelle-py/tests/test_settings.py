@@ -208,6 +208,7 @@ def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) 
     s = engine.open(url)
     np.testing.assert_array_equal(s.read(level=0, location=(3, 4), size=300), expected(3, 4, 300, 300))
     first = engine.stats()["store"]
+    assert first is not None
     assert first["requests"] > 0 and first["bytes_requested"] > 0
     # a small object is fetched whole onto disk at its open: reads may already find it there
     # the block cache emptied: the same read is served from disk, without a request
@@ -215,7 +216,13 @@ def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) 
     sent = len(requests)
     np.testing.assert_array_equal(s.read(level=0, location=(3, 4), size=300), expected(3, 4, 300, 300))
     st = engine.stats()["store"]
+    assert st is not None
     assert st["disk_hits"] > first["disk_hits"]
     assert st["disk_hit_bytes"] > first["disk_hit_bytes"]
     assert st["disk_bytes"] > 0 and st["disk_skipped_bytes"] >= 0
     assert len(requests) == sent
+    # every GET timed and sized; the reads' bytes asked for; nothing in the air at rest
+    assert st["service"]["count"] == st["sizes"]["count"] > 0
+    assert st["sizes"]["sum"] == st["bytes_requested"]
+    assert st["bytes_asked"] > 0 and st["in_flight"] == st["waiting"] == 0
+    assert st["retries"] == st["throttled"] == st["server_errors"] == st["transport_errors"] == 0

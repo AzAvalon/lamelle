@@ -150,7 +150,13 @@ async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lame
         let bz = blocking::DeepZoom::new(&b, options)?;
         assert_eq!(az.level_dimensions(), bz.level_dimensions());
         let top = az.level_count() - 1;
+        let before = a.engine().stats().reads;
         assert_eq!(az.tile(top, 0, 0).await?, bz.tile(top, 0, 0)?);
+        assert_eq!(a.stats().reads, 2);
+        assert_eq!(b.stats().reads, 2);
+        let after = a.engine().stats().reads;
+        assert_eq!(after.latency.since(&before.latency).count(), 2);
+        assert_eq!(after.pixels, a.stats().pixels + b.stats().pixels);
         assert_eq!(a.thumbnail(24, 24).await?, b.thumbnail(24, 24)?);
     }
     Ok(())

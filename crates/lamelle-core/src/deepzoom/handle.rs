@@ -206,6 +206,13 @@ impl DeepZoom {
         row: u64,
         mode: Mode,
     ) -> Result<Image> {
+        let timer = self.slide.timer();
+        let got = self.tile_untimed(level, col, row, mode).await;
+        timer.end(&got, Image::pixels);
+        got
+    }
+
+    async fn tile_untimed(&self, level: usize, col: u64, row: u64, mode: Mode) -> Result<Image> {
         if self.composed(level) {
             let (x, y, w, h) = self.pyramid.tile_rect(level, col, row)?;
             let extra = self.block_level(level)?;

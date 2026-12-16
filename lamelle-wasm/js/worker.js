@@ -80,8 +80,8 @@ const handlers = {
     result.seed = slide.seed();
     return { result, transfer: result.seed ? result.seed.pieces.map((p) => p.bytes.buffer) : [] };
   },
-  stats() {
-    return { result: engine.stats() };
+  stats({ slide }) {
+    return { result: (slide === undefined ? engine : opened(slide)).stats() };
   },
   close({ slide: id }) {
     forget(id);
