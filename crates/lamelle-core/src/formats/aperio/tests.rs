@@ -11,7 +11,7 @@ use crate::{
     api::{Engine, Slide},
     core::{
         chunk::{Chunk, SlideId},
-        geom::{Grid, Rect, Region},
+        geom::{Grid, Rect},
         io::{Blob, MemBlob},
         limits::Limits,
         plan::{MetaCache, Tables},
@@ -228,7 +228,9 @@ fn check_window(
     (x, y, w, h): (i64, i64, u32, u32),
     want: impl Fn(i64, i64) -> Option<[u8; 3]>,
 ) {
-    let img = s.read(Region::level(level, x, y, w, h)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(level, x, y, w, h))
+        .unwrap();
     let data = img.as_bytes();
     for yy in 0..i64::from(h) {
         for xx in 0..i64::from(w) {
@@ -377,7 +379,9 @@ fn aperio_broken_level_0_table_leaves_level_1_readable() {
     w.chain(&d);
     let (p, _dir) = write("aperio-bad0.svs", &w.finish());
     let s = engine().open(&p).unwrap();
-    let e = s.read(Region::level(0, 0, 0, 16, 16)).unwrap_err();
+    let e = s
+        .read(crate::ReadRequest::level(0, 0, 0, 16, 16))
+        .unwrap_err();
     assert!(e.to_string().contains("outside"), "{e}");
     check_window(&s, 1, (0, 0, 32, 24), pattern(32, 24, 2));
 }
@@ -820,7 +824,7 @@ fn a_cold_read_of_a_deep_aperio_level_fits_plan_rounds(#[case] levels: u32) {
     };
     for (how, s) in opened {
         assert_eq!(s.levels().len(), levels as usize);
-        let first = s.read(Region::level(top, 0, 0, 16, 16));
+        let first = s.read(crate::ReadRequest::level(top, 0, 0, 16, 16));
         assert!(first.is_ok(), "{how}: cold read of level {top}: {first:?}");
         assert_eq!(first.unwrap().as_bytes(), want, "{how}");
     }
@@ -929,7 +933,9 @@ fn overwritten_jpeg_tiles_are_drawn_as_recorded(
         // level 1 first: its rebuild reads level 0 cold
         for pass in ["cold", "warm"] {
             for &(l, side) in &[(1usize, 64u32), (0, 128)] {
-                let got = s.read(Region::level(l, 0, 0, side, side)).unwrap();
+                let got = s
+                    .read(crate::ReadRequest::level(l, 0, 0, side, side))
+                    .unwrap();
                 assert_eq!(got.as_bytes(), want[l], "{how} {pass} level {l}");
             }
         }
@@ -1015,7 +1021,7 @@ fn a_cold_read_of_an_aperio_jpeg_level_peeks_at_no_tile() {
     let s = block_on(engine.open_as_local(Arc::new(RecordedDir(Arc::clone(&file))), "slide.svs"))
         .unwrap();
     file.metadata.lock().unwrap().clear();
-    s.read(Region::level(1, 0, 0, 64, 64)).unwrap();
+    s.read(crate::ReadRequest::level(1, 0, 0, 64, 64)).unwrap();
     let rounds = file.metadata.lock().unwrap().clone();
     assert!(
         rounds.iter().flatten().all(|r| r.end - r.start > 2),
@@ -1064,7 +1070,9 @@ fn rebuilt_edge_tiles_match_the_golden_answers() {
     for (level, lw, lh) in [(0usize, 64u32, 48u32), (1, 32, 24)] {
         for (x, y, ww, hh) in [(0i64, 0i64, lw, lh), (-5, -3, lw + 9, lh + 7)] {
             let o = gold.read_region(level, x, y, ww, hh).unwrap();
-            let n = opened.read(Region::level(level, x, y, ww, hh)).unwrap();
+            let n = opened
+                .read(crate::ReadRequest::level(level, x, y, ww, hh))
+                .unwrap();
             assert_eq!(
                 o.data,
                 n.as_bytes(),

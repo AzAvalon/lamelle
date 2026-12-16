@@ -1,7 +1,7 @@
 //! Deep Zoom composed levels without a block cache (an engine whose Deep Zoom cache is 0,
 //! feature `deepzoom`): blocks made again for every tile, the same pixels.
 
-use lamelle::{DeepZoomOptions, Engine, Region, blocking::DeepZoom};
+use lamelle::{ByteSize, DeepZoomOptions, Engine, ReadRequest, blocking::DeepZoom};
 use lamelle_testkit::slides::write_tiff;
 
 /// FNV-1a of the bytes: equal pixels, equal hashes.
@@ -17,12 +17,21 @@ fn hash(b: &[u8]) -> u64 {
     reason = "offsets in a small test level"
 )]
 fn composed_levels_without_a_block_cache() {
-    let engine = Engine::builder().deepzoom_cache(0).build().unwrap();
+    let engine = Engine::builder()
+        .deepzoom_cache(ByteSize::bytes(0))
+        .build()
+        .unwrap();
     let (p, _dir) = write_tiff("dz-no-blocks", 1500, 1000, 128);
     let s = engine.open_blocking(&p).unwrap();
-    let options = DeepZoomOptions::default().with_composed_levels(true);
-    let whole = DeepZoom::new(&s, options.with_tile_size(1024)).unwrap();
-    let small = DeepZoom::new(&s, options.with_tile_size(100).with_overlap(1)).unwrap();
+    let options = |tile_size, overlap| {
+        DeepZoomOptions::builder()
+            .tile_size(tile_size)
+            .overlap(overlap)
+            .composed_levels(true)
+            .build()
+    };
+    let whole = DeepZoom::new(&s, options(1024, 0)).unwrap();
+    let small = DeepZoom::new(&s, options(100, 1)).unwrap();
     let z = (0..whole.level_count())
         .rev()
         .find(|&z| whole.composed(z))
@@ -61,6 +70,14 @@ fn composed_levels_without_a_block_cache() {
     assert_eq!((stats.bytes, stats.entries), (0, 0), "no block cache");
     assert!(stats.misses > 0, "blocks were made");
     // the slide's own reads are not blocks
-    let _ = s.read(Region::level(0, 0, 0, 8, 8)).unwrap();
+    let _ = s
+        .read(
+            ReadRequest::builder()
+                .location(0, 0)
+                .level(0)
+                .size(8, 8)
+                .build(),
+        )
+        .unwrap();
     assert_eq!(engine.stats().deepzoom.bytes, 0);
 }

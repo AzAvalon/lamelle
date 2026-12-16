@@ -10,7 +10,7 @@
 
 use std::{error::Error, time::Instant};
 
-use lamelle::{Region, blocking::Slide};
+use lamelle::{ReadRequest, blocking::Slide};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let url = std::env::args().nth(1).ok_or("usage: object_store URL")?;
@@ -31,7 +31,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let x = i64::try_from(level.width / 2)?.saturating_sub(1024);
     let y = i64::try_from(level.height / 2)?.saturating_sub(1024);
     let start = Instant::now();
-    let region = slide.read(Region::level(0, x, y, 2048, 2048))?;
+    let region = slide.read(
+        ReadRequest::builder()
+            .location(x, y)
+            .level(0)
+            .size(2048, 2048)
+            .build(),
+    )?;
     let read = slide.engine().stats().store.unwrap_or_default();
     println!(
         "read {}×{} in {:.0} ms: {} requests, {} KiB",

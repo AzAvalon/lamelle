@@ -7,24 +7,43 @@ This guide shows how to use lamelle from Rust. The API docs (`cargo doc --open -
 
 ## Open a slide and read a window
 
+Every request needs a level, a size and exactly one origin: `location` in the
+selected level or `location_level0` in full-resolution pixels. Specify zero
+explicitly for the first level or the top-left corner. Size is always in the
+selected level's pixels. Requests are copyable and independent of the slide.
+
 ```rust no_run
-use lamelle::{PixelFormat, Region, blocking::Slide};
+use lamelle::{PixelFormat, ReadRequest, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
 
     // a 512 x 512 window of level 1, its top-left at (1024, 2048) in level-1 pixels
-    let rgb = slide.read(Region::level(1, 1024, 2048, 512, 512))?;
+    let request = ReadRequest::builder()
+        .location(1024, 2048)
+        .level(1)
+        .size(512, 512)
+        .build();
+    let rgb = slide.read(request)?;
     assert_eq!((rgb.width(), rgb.height()), (512, 512));
 
     // the same window with its origin in level-0 pixels, as OpenSlide's read_region takes it
     let ds = slide.levels()[1].downsample;
     let x0 = (1024.0 * ds) as i64;
     let y0 = (2048.0 * ds) as i64;
-    let _same = slide.read(Region::level0(1, x0, y0, 512, 512))?;
+    let _same = slide.read(ReadRequest::builder()
+        .location_level0(x0, y0)
+        .level(1)
+        .size(512, 512)
+        .build())?;
 
     // RGBA: areas without data are transparent instead of the background colour
-    let rgba = slide.read(Region::level(1, 1024, 2048, 512, 512).format(PixelFormat::Rgba8))?;
+    let rgba = slide.read(ReadRequest::builder()
+        .location(1024, 2048)
+        .level(1)
+        .size(512, 512)
+        .pixel_format(PixelFormat::Rgba8)
+        .build())?;
     assert_eq!(rgba.as_bytes().len(), 512 * 512 * 4);
     Ok(())
 }
@@ -70,19 +89,23 @@ fn main() -> lamelle::Result<()> {
 
 ## Engines and settings
 
+Use `ByteSize::mib(512)` for 512 MiB or `ByteSize::bytes(n)` for an exact
+byte count. These units apply to `tile_cache`, `metadata_cache` and
+`deepzoom_cache`. Omitting the setters preserves the engine defaults.
+
 Every slide is opened on an engine. An engine owns the tile cache, the decode threads, the
 limits and the storage settings. `Slide::open` uses the global engine, made on first use with
 the defaults. Build your own to choose the settings:
 
 ```rust no_run
-use lamelle::{Engine, config::Limits, config::LocalOptions};
+use lamelle::{ByteSize, Engine, config::{Limits, LocalOptions}};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
     limits.read_bytes = 256 << 20; // no read larger than 256 MiB
 
     let engine = Engine::builder()
-        .tile_cache(1 << 30) // 1 GiB of decoded tiles
+        .tile_cache(ByteSize::mib(1024)) // 1 GiB of decoded tiles
         .threads(8) // decode threads
         .limits(limits)
         .local(LocalOptions::default().map(true)) // map local files
@@ -110,7 +133,7 @@ open: `Engine::set_global(engine)`. It fails once the global engine exists.
 the rows the read writes.
 
 ```rust no_run
-use lamelle::{output::OutLayout, PixelFormat, Region, output::Sink, blocking::Slide};
+use lamelle::{output::OutLayout, PixelFormat, ReadRequest, output::Sink, blocking::Slide};
 
 /// Packed RGB rows in a caller's buffer.
 struct Rows<'a> {
@@ -135,7 +158,7 @@ fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
     let mut buf = vec![0u8; 256 * 256 * 3];
     let mut out = Rows { width: 256, height: 256, data: &mut buf };
-    slide.read_into(Region::level(0, 0, 0, 256, 256), &mut out)?;
+    slide.read_into(ReadRequest::builder().location(0, 0).level(0).size(256, 256).build(), &mut out)?;
     Ok(())
 }
 ```
@@ -153,11 +176,11 @@ The async API never blocks the caller's executor: a local
 slide is read on the engine's own threads.
 
 ```rust no_run
-use lamelle::{Region, Slide};
+use lamelle::{ReadRequest, Slide};
 
 async fn first_tile() -> lamelle::Result<Vec<u8>> {
     let slide = Slide::open("slide.svs").await?;
-    let image = slide.read(Region::level(0, 0, 0, 256, 256)).await?;
+    let image = slide.read(ReadRequest::builder().location(0, 0).level(0).size(256, 256).build()).await?;
     Ok(image.into_bytes())
 }
 ```
@@ -200,7 +223,7 @@ or `engine.open_store_blocking(store, path)`.
 ## Tiles
 
 ```rust no_run
-use lamelle::{Region, blocking::Slide};
+use lamelle::{ReadRequest, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -209,7 +232,7 @@ fn main() -> lamelle::Result<()> {
     if let Some(grid) = slide.tiles(0) {
         println!("{} x {} tiles", grid.cols(), grid.rows());
         if let (Some(r), Some((w, h))) = (grid.rect(0, 0), grid.valid_size(0, 0)) {
-            let tile = slide.read(Region::level(0, r.x, r.y, w, h))?;
+            let tile = slide.read(ReadRequest::builder().location(r.x, r.y).level(0).size(w, h).build())?;
             let _ = tile.as_bytes();
         }
     }
@@ -231,7 +254,9 @@ use lamelle::{blocking::DeepZoom, DeepZoomOptions};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
-    let dz = DeepZoom::new(&slide, DeepZoomOptions::default())?; // 254 px tiles, no overlap
+    // Tile size is required and excludes overlap.
+    let options = DeepZoomOptions::builder().tile_size(254).build();
+    let dz = DeepZoom::new(&slide, options)?;
     println!("{} levels, {} tiles", dz.level_count(), dz.tile_count());
 
     let top = dz.level_count() - 1; // the full-resolution level
@@ -255,10 +280,10 @@ the resize filter, RGB or RGBA, and two opt-ins that change pixels: `reduced_dec
 Every call returns `lamelle::Result`. `Error::kind` says what a caller can do about it:
 
 ```rust no_run
-use lamelle::{error::ErrorKind, Region, blocking::Slide};
+use lamelle::{error::ErrorKind, ReadRequest, blocking::Slide};
 
 fn main() {
-    let read = Slide::open("slide.svs").and_then(|s| s.read(Region::level(0, 0, 0, 256, 256)));
+    let read = Slide::open("slide.svs").and_then(|s| s.read(ReadRequest::builder().location(0, 0).level(0).size(256, 256).build()));
     match read {
         Ok(image) => println!("{} bytes", image.as_bytes().len()),
         Err(e) => match e.kind() {

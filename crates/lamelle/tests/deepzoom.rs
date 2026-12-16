@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use lamelle_core::{
-    Error, Image, PixelFormat, Region, Slide,
+    Error, Image, PixelFormat, ReadRequest, Slide,
     core::{error::InvalidRequest, task::block_on},
     deepzoom::{DeepZoom, DeepZoomOptions, LevelSelection, TileRegion},
 };
@@ -35,7 +35,7 @@ fn slide_path(rel: &str) -> PathBuf {
 
 /// The pixels of a window of `level`, read as RGB.
 fn read(s: &Slide, level: usize, x: i64, y: i64, w: u32, h: u32) -> Image {
-    s.read(Region::level(level, x, y, w, h)).unwrap()
+    s.read(ReadRequest::level(level, x, y, w, h)).unwrap()
 }
 
 /// A tile region as a tuple: `TileRegion` is built by the library only.
@@ -406,7 +406,7 @@ fn direct(s: &Slide, dz: &DeepZoom, z: usize, col: u64, row: u64) -> Vec<u8> {
     let r = dz.tile_region(z, col, row).unwrap();
     let format = dz.options().pixel_format;
     let read = s
-        .read(Region::level(r.level, r.x, r.y, r.width, r.height).format(format))
+        .read(ReadRequest::level(r.level, r.x, r.y, r.width, r.height).format(format))
         .unwrap();
     lanczos(read, r.tile_width, r.tile_height)
 }

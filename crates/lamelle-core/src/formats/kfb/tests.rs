@@ -13,7 +13,7 @@ use rstest::rstest;
 
 use crate::{
     Container, Engine, Error, ErrorKind, Limit, Limits, Location, MemBlob, MemDir, OpenOptions,
-    Region, Slide, Vendor,
+    Slide, Vendor,
 };
 
 fn engine() -> Engine {
@@ -43,7 +43,7 @@ const SIZES: [(u64, u64); 6] = [(40, 20), (20, 10), (10, 5), (5, 2), (2, 1), (1,
 fn check_pixels(s: &Slide) {
     for (level, &(w, h)) in SIZES.iter().enumerate() {
         let img = s
-            .read(Region::level(level, 0, 0, w as u32, h as u32))
+            .read(crate::ReadRequest::level(level, 0, 0, w as u32, h as u32))
             .unwrap_or_else(|e| panic!("level {level}: {e}"));
         let px = img.as_bytes();
         for y in 0..h as u32 {
@@ -178,7 +178,9 @@ fn associated_images_left_out() {
 #[test]
 fn background_where_nothing_is_stored() {
     let s = open(kfb_sample().bytes()).unwrap();
-    let img = s.read(Region::level(0, -8, -8, 60, 40)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(0, -8, -8, 60, 40))
+        .unwrap();
     let px = img.as_bytes();
     let at = |x: usize, y: usize| &px[3 * (y * 60 + x)..3 * (y * 60 + x) + 3];
     assert_eq!(at(0, 0), [255; 3]);
@@ -217,7 +219,7 @@ fn sparse_levels() {
         .map(|r| (r.x, r.y, r.width, r.height))
         .collect();
     assert_eq!(r, [(0, 0, 32, 16), (144, 48, 16, 16)]);
-    let img = s.read(Region::level(0, 0, 0, 160, 64)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 0, 0, 160, 64)).unwrap();
     assert_eq!(&img.as_bytes()[..3], [50; 3]);
     assert_eq!(&img.as_bytes()[3 * 40..3 * 41], [255; 3]);
 }
@@ -316,7 +318,7 @@ fn a_cell_stated_twice_keeps_the_last() {
     again.jpeg = grey_jpeg(16, 16, |_, _| 7);
     k.tiles.push(again);
     let s = open(k.bytes()).unwrap();
-    let img = s.read(Region::level(0, 0, 0, 16, 16)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 0, 0, 16, 16)).unwrap();
     assert!(img.as_bytes().iter().all(|&b| b == 7));
     assert_eq!(s.levels().len(), SIZES.len());
 }
@@ -332,7 +334,7 @@ fn tiles_off_the_grid_are_placed() {
         .unwrap();
     t.x = 20;
     let s = open(k.bytes()).unwrap();
-    let img = s.read(Region::level(0, 0, 0, 40, 20)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 0, 0, 40, 20)).unwrap();
     let px = |x: usize, y: usize| img.as_bytes()[3 * (y * 40 + x)];
     assert_eq!(px(20, 0), kfb_grey(0, 32, 0), "the moved tile");
     assert_eq!(px(30, 3), 255, "where it was not");
@@ -449,8 +451,8 @@ fn a_damaged_tile_fails_its_reads() {
     let mut k = kfb_sample();
     k.tiles[0].jpeg = vec![0xff, 0xd8, 0xff, 0x00, 1, 2, 3];
     let s = open(k.bytes()).unwrap();
-    assert!(s.read(Region::level(0, 0, 0, 8, 8)).is_err());
-    assert!(s.read(Region::level(0, 32, 0, 8, 8)).is_ok());
+    assert!(s.read(crate::ReadRequest::level(0, 0, 0, 8, 8)).is_err());
+    assert!(s.read(crate::ReadRequest::level(0, 32, 0, 8, 8)).is_ok());
 }
 
 /// Every prefix of the file, and the file with each byte of its header and index changed:
@@ -465,7 +467,7 @@ fn truncated_and_flipped_files_never_panic() {
                 // a damaged entry may make a level huge: windows at its corners
                 let (w, h) = (l.width as i64, l.height as i64);
                 for (x, y) in [(-3, -3), (w - 50, h - 50)] {
-                    let r = s.read(Region::level(i, x, y, 64, 64));
+                    let r = s.read(crate::ReadRequest::level(i, x, y, 64, 64));
                     assert!(r.map_or_else(|e| e.kind() != ErrorKind::Internal, |_| true));
                 }
                 let _ = s.data_regions(i);

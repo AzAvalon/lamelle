@@ -5,7 +5,7 @@
 //! check that compared nothing fails. The pixels themselves are checked against stored
 //! references elsewhere (the golden corpus, `verify --against`).
 
-use lamelle::{PixelFormat, Region as Window};
+use lamelle::{PixelFormat, ReadRequest};
 use lamelle_bench::{
     Backend,
     backend::{
@@ -48,7 +48,7 @@ pub fn check(specs: &[Spec], wl: &Workload, api_async: bool) -> Result<Value, St
     let v = compare(&pieces, skipped, "lamelle read", |at| match *at {
         PieceAt::Window { level, x, y, w, h } => Some(
             lam.0
-                .read(Window::level(level as usize, x, y, w, h).format(PixelFormat::Rgb8))
+                .read(ReadRequest::level(level as usize, x, y, w, h).format(PixelFormat::Rgb8))
                 .map(|i| i.into_bytes())
                 .map_err(|e| e.to_string()),
         ),

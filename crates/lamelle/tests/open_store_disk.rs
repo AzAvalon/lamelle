@@ -5,7 +5,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use lamelle::{Engine, Region, blocking::Slide, config::DiskCache, config::StoreOptions};
+use lamelle::{Engine, ReadRequest, blocking::Slide, config::DiskCache, config::StoreOptions};
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 /// A 64 x 64 RGB slide of 16-pixel tiles whose pixels `px` gives: the same length for any
@@ -47,7 +47,13 @@ fn callers_clients_stay_off_the_disk_tier_and_traces() {
     let b = slide(|x, y| [255 - x as u8, y as u8, 7]);
     assert_eq!(a.len(), b.len());
     assert_ne!(a, b);
-    let r = || Region::level(0, 0, 0, 64, 64);
+    let r = || {
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(0)
+            .size(64, 64)
+            .build()
+    };
     let first = Slide::open_store(store_with("s/slide.tif", a), "s/slide.tif").unwrap();
     let pa = first.read(r()).unwrap();
     Engine::global().clear();
