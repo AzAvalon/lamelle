@@ -18,7 +18,7 @@ The numbered steps are proposed PR boundaries, not GitHub issue numbers.
 | Historical control | Lamelle 0.2.0, `b1352d827108987216a619eb432031e5b2f12e15` |
 | Implementation parent | Current `origin/develop` for the first PR; agreed parent head for a stacked PR |
 | Optional research | `refactor/engine-v2` (local WIP; not assumed published). See [research notes](#research-notes) |
-| First deliverable | Verify the harness. If adequate, implement step 1 only. Otherwise submit step 0 separately |
+| First deliverable | Start directly with [PR #1: workspace and public API isolation](#1-workspace-and-public-api-isolation) |
 | Completion | [Validation](#validation-and-release-gates) and [handoff](#handoff-template) for the assigned step, then review |
 
 **Requirements** are observable behavior, architecture boundaries, safety and
@@ -87,17 +87,30 @@ Do not port the WIP line by line.
   Runtime estimates of latency, bandwidth, cost and pressure are in scope.
   No public tuning panel, separate `Optimization` axis or general-purpose
   self-training controller is needed.
-- Do not hide retuning in structural PRs. Compare parent and 0.2.0 separately;
-  an aggregate speedup does not excuse a per-format regression.
+- Do not hide retuning in structural PRs. From PR #4 onward compare parent
+  and 0.2.0 separately; an aggregate speedup does not excuse a per-format regression.
 
 ### Work map
 
+**Foundations (PRs #1–3):** move the existing engine, improve the API, then
+instrument it. Preserve execution behavior. Use builds, tests, pixel checks
+and code review, not performance benchmarks, to validate these PRs. Keep
+existing benchmark callers compiling by migrating imports and calls only.
+Do not redesign the harness, add scenarios, run timing comparisons or require
+AWS access for these steps.
+
+**Memory and execution infrastructure (PRs #4–7):** establish the
+[performance baseline](#before-changing-memory-ownership) immediately before
+changing memory ownership. Then introduce budgeting, scheduling, streaming
+and planning. **Optimization (PRs #8–11):** use measured evidence to select
+and validate policies. Benchmarking is part of the relevant PR, not a
+separate deliverable.
+
 | Step | Requires | Deliverable and primary gate |
 |---|---|---|
-| 0 | Baseline | [Reproducible traces](#benchmark-protocol); compare two equivalent builds first |
-| 1 | Usable harness | [Facade](#facade-contract); preserve execution and pixels |
+| 1 | `develop` | [Facade](#facade-contract); preserve execution and pixels |
 | 2 | 1 | [Named requests](#request-contract); compile-time correctness, no extra allocation |
-| 3 | 2 | [Snapshots](#snapshot-contract), [fields](#metric-dictionary), [tests](#stats-tests); measure overhead |
+| 3 | 2 | [Snapshots](#snapshot-contract), [fields](#metric-dictionary), [tests](#stats-tests); verify accounting without changing decisions |
 | 4 | 3 | [Managed memory](#memory-ownership); bounded peaks, neutral unbounded path |
 | 5 | 4 | [Admission](#scheduler-rules); progress under pressure |
 | 6 | 5 | [Batch and stream](#delivery-contract); ordered bounded delivery |
@@ -112,6 +125,9 @@ later functionality. Revalidate the combined result. For proposed changes to
 heuristics consult the [policy register](#policy-register) before implementation.
 
 ## Policy register
+
+For PRs #1–3, preserve existing policies. The experiments below apply only
+when the corresponding engine work begins.
 
 **Rule: no hidden, universal performance thresholds.** A Rust `const` is not
 itself a problem. A numeric literal, `Default` implementation or table that
@@ -224,21 +240,6 @@ Test merging and hedging with a controlled fake backend, not sleeps.
 
 ## Implementation steps
 
-### 0. Reproducible benchmarks
-
-**Deliverable:** enough harness support to compare the parent with the
-candidate without requiring any V2 API. At 0.2.0 start with `bench/README.md`,
-`bench/slides.toml`, `bench/reference`, `bench/src` and `bench/ci`.
-`bench/sandbox` is experimental, not a prerequisite. Use the
-[benchmark protocol](#benchmark-protocol) and [sandbox runbook](#sandbox-runbook).
-
-**Gate:** replay one trace twice on equivalent builds. Verify matching
-coordinates, output fingerprints, feature flags and fixture versions; record
-normal run-to-run variability. Submit missing infrastructure separately.
-If the harness already suffices, record that evidence and skip this PR.
-For transport policy work, provide a repeatable way to vary latency,
-bandwidth and contention independently before drawing conclusions.
-
 ### 1. Workspace and public API isolation
 
 **Starting point:** 0.2.0 has `crates/lamelle` and `crates/lamelle-testkit`,
@@ -256,7 +257,7 @@ core dispatch, cache defaults and tuning identical to the parent.
 - Share execution, caches and scheduling. No public `Reader`, extra pixel
   copies, new runtime for local blocking reads or blocking of async workers.
 - **Gate:** equivalent pixels and execution paths, native and WASM builds,
-  binding tests and no measurable performance regression. No new policies.
+  binding tests and existing benchmark targets compiling. No new policies.
 
 #### Facade contract
 
@@ -319,7 +320,7 @@ let request = ReadRequest::builder()
 - Keep request geometry separate from `ReadOptions` and `OpenOptions`.
   Evaluate Bon for other builders only where it simplifies the API.
 - **Gate:** compile-fail tests, migrated examples and docs, identical execution
-  inputs, no additional heap allocation or measurable runtime regression.
+  inputs and no additional heap allocation for request construction.
 
 #### Request contract
 
@@ -383,11 +384,10 @@ does not feed metrics back into scheduling, hedging or admission.
   slide-specific activity. Document units, scope, snapshot semantics and
   counters that overlap. Record reads, decodes, cache activity and storage work.
 - Use cheap counters without per-read allocations or a global hot-path lock.
-  Expose useful snapshots to bindings and record them in benchmark results.
+  Expose useful snapshots to bindings.
   Add memory, scheduling and planning metrics with their respective PRs.
-- **Gate:** verify counts against known traces and measure overhead against
-  the parent. Target less than 1% throughput overhead; investigate noisy or
-  workload-specific results rather than relying on an aggregate.
+- **Gate:** verify counts against deterministic fixtures, check snapshot
+  isolation and confirm counters do not feed back into execution decisions.
 
 #### Snapshot contract
 
@@ -506,8 +506,7 @@ scalar times, preserve bytes and counts, map absence to `None`/`null`.
 For histograms expose count, sum, mean, p50, p90, p95, p99, max and buckets;
 track max separately if reporting an exact maximum. Merge worker **buckets**
 before computing quantiles. Never sum worker peaks and label them an observed
-simultaneous peak. Keep Rust docs, Python stubs, TypeScript types and benchmark
-record schema in sync.
+simultaneous peak. Keep Rust docs, Python stubs and TypeScript types in sync.
 
 #### Stats tests
 
@@ -524,10 +523,33 @@ record schema in sync.
    check no new GET. Separately inject retry, cancellation and unread eviction.
 5. Verify histogram deltas against known samples, worker merge order, cache
    clearing without counter reset, and no leaked gauges after draining.
-   Benchmark hot cache hits as well as decoder-heavy reads to detect counter
-   contention. Do not infer overhead solely from an I/O-bound run.
 
 ### 4. Explicit memory budgeting
+
+#### Before changing memory ownership
+
+**This is where benchmarking starts.** Use the unchanged PR #3 head as the
+pre-refactor control. Record its SHA and results **before** editing admission,
+allocation or cache ownership. This is the first task within PR #4, not a
+separate infrastructure PR.
+
+1. Reuse `bench/README.md`, `bench/slides.toml`, `bench/reference`, `bench/src`
+   and `bench/ci`. Use the [benchmark protocol](#benchmark-protocol) and
+   [sandbox runbook](#sandbox-runbook). `bench/sandbox` is optional WIP tooling.
+2. Verify matching inputs, feature flags and pixel fingerprints. Repeat
+   equivalent builds to estimate noise. Compare PR #3 against 0.2.0 for the
+   cumulative foundation cost and against PR #2 to isolate telemetry overhead
+   (target below 1%). Include warm hits and decoder-heavy reads. Investigate
+   regressions before layering memory changes on top.
+3. Capture snapshots where supported without requiring V2 APIs on older
+   revisions. Add only the records and scenarios needed for the current PR.
+   Defer transport simulation, lookahead and mixed-workload experiments to
+   the steps that need them.
+4. After implementation, compare `Unbounded` with the unchanged control.
+   Report `Fixed` pressure scenarios separately. Keep the pre-refactor results
+   available alongside immediate-parent comparisons for later engine PRs.
+
+#### Budget contract
 
 **Deliverable:** a testable memory ownership contract. Include only the
 admission necessary to enforce the ceiling. Do not roll new queue fairness,
@@ -1177,7 +1199,9 @@ Do not encode their numbers as policy or promise them as improvements.
 
 PRs 1–8 form the main stack. PRs 9 and 10 can branch after PR 5 if independent;
 retest against the integrated planner and hints. PR 11 follows PR 8. Run the
-final gate with all changes combined.
+final gate with all changes combined. Local correctness checks apply throughout.
+The sandbox benchmark runbook, timing protocol and performance matrices apply
+from the start of PR #4, **not** to the first three PRs.
 
 ### Local checks
 
@@ -1377,7 +1401,7 @@ that saves I/O but spends more time planning than it saves is not a win.
 | Viewers | Single session, 8 × 6 and 32 × 2 (sessions × in-flight reads), shared slide and separate slides |
 | Hints | Auto vs appropriate and deliberately inappropriate hint on identical traces. A/A control when attributing small differences |
 
-For each PR run the relevant subset and explain exclusions. For final
+From PR #4 onward run the relevant subset and explain exclusions. For final
 integration run the whole applicable matrix and full correctness suite.
 Compare OpenSlide and FastSlide where available; report unsupported cells
 explicitly. Tolerances for external decoder comparisons are not permission
@@ -1391,8 +1415,9 @@ to loosen Lamelle-to-Lamelle equivalence.
       bindings checked. Failures, unavailable checks and skips itemized.
 - [ ] Pixel, error and cancellation behavior checked against the reference.
 - [ ] Ownership, peak charge and progress tested where applicable.
-- [ ] Matched evidence against parent and 0.2.0 attached, or explicitly
-      pending. No unverified performance claim or hidden per-cell regression.
+- [ ] PRs #1–3: existing benchmark targets still build; no timing gate.
+- [ ] PR #4 onward: matched evidence against parent and 0.2.0 attached, or
+      explicitly pending. No unverified performance claim or hidden per-cell regression.
 - [ ] Each tuning decision records contextual inputs or evidence for its default,
       cold-start behavior, alternatives, holdout results and rollback criteria.
 - [ ] Next agent can reproduce the result without the WIP or this conversation.
@@ -1409,7 +1434,7 @@ Public migration example and affected consumers:
 Implementation choice, rejected alternatives and evidence:
 Policy decisions changed or retained, evidence and fallback behavior:
 Exact checks, environment, pass/fail/skip counts and blockers:
-Trace IDs, sanitized artifact locations, repeats and per-cell deltas:
+PR #4 onward only — trace IDs, sanitized artifacts, repeats and per-cell deltas:
 Unresolved correctness or performance risks and rollback plan:
 Next unblocked step and its parent:
 ```
