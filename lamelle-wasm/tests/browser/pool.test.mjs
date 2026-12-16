@@ -27,8 +27,10 @@ class FakeWorker {
       return;
     }
     const reply = (d, ms = 0) => setTimeout(() => !this.terminated && this.onmessage?.({ data: d }), ms);
-    if (m.type === "init") reply({ id: m.id, result: true });
-    else if (m.type === "open") {
+    if (m.type === "init") {
+      this.options = m.options;
+      reply({ id: m.id, result: true });
+    } else if (m.type === "open") {
       setTimeout(() => {
         if (this.terminated) return;
         this.slides.add(m.slide);
@@ -276,7 +278,7 @@ test("lamelle.js routes a read by its first tile, the same worker for every read
     const row = Math.floor(i / 8);
     // two reads starting inside the same 256 x 256 tile
     for (const d of [0, 100]) {
-      const v = await slide.read({ level: 0, x: col * 256 + d, y: row * 256 + d, width: 300, height: 300, as: "rgba" });
+      const v = await slide.read({ level: 0, location: [col * 256 + d, row * 256 + d], size: 300, as: "rgba" });
       const k = `${col},${row}`;
       if (owners.has(k)) assert.equal(owners.get(k), v.worker, `tile ${k}`);
       owners.set(k, v.worker);
@@ -286,21 +288,33 @@ test("lamelle.js routes a read by its first tile, the same worker for every read
   engine.dispose();
 });
 
-test("Deep Zoom defaults: 254 px tiles, no overlap, as in Rust and Python", async () => {
+test("store settings reach workers without overriding engine settings", async () => {
+  made = [];
+  await assert.rejects(createEngine({ diskCacheMiB: 0 }), { kind: "InvalidArgument" });
+  await assert.rejects(createEngine({ store: { workers: 4 } }), { kind: "InvalidArgument" });
+  const store = { diskCacheMiB: 0, maxRequests: 3, hedge: false, blockCacheMiB: 8 };
+  const engine = await createEngine({ workers: 1, workerUrl: "x", store });
+  for (const [key, value] of Object.entries(store)) assert.equal(made[0].options[key], value);
+  engine.dispose();
+});
+
+test("Deep Zoom requires tile size and defaults to no overlap", async () => {
   made = [];
   FakeWorker.openDelay = 5;
   FakeWorker.holdReads = false;
   const engine = await createEngine({ workers: 2, workerUrl: "x" });
   const slide = await engine.open({ url: "http://h/s.svs" });
-  const dz = await slide.deepZoom();
+  await assert.rejects(slide.deepZoom(), { kind: "InvalidArgument" });
+  assert.throws(() => slide.tileSource(), { kind: "InvalidArgument" });
+  const dz = await slide.deepZoom({ tileSize: 254 });
   assert.equal(dz.tileSize, 254);
   assert.equal(dz.overlap, 0);
   const t = await dz.tile(0, 0, 0, { as: "rgba" });
   assert.equal(t.msg.options.overlap, 0);
-  const ts = slide.tileSource();
+  const ts = slide.tileSource({ tileSize: 254 });
   assert.equal(ts.tileSize, 254);
   assert.equal(ts.tileOverlap, 0);
-  assert.equal(slide.tileSource({ overlap: 1 }).tileOverlap, 1);
+  assert.equal(slide.tileSource({ tileSize: 256, overlap: 1 }).tileOverlap, 1);
   engine.dispose();
 });
 
@@ -310,11 +324,22 @@ test("read, readAssociated and thumbnail take the Rust and Python API's argument
   FakeWorker.holdReads = false;
   const engine = await createEngine({ workers: 4, workerUrl: "x" });
   const slide = await engine.open({ url: "http://h/s.svs" });
+  for (const invalid of [
+    { location: [0, 0], size: 8 },
+    { level: 0, size: 8 },
+    { level: 0, location: [0, 0] },
+    { level: 0, location: [0, 0], locationLevel0: [0, 0], size: 8 },
+    { level: 0, location: [0], size: 8 },
+    { level: 0, location: [0, 0], size: [8, 0] },
+  ]) await assert.rejects(slide.read(invalid), { kind: "InvalidArgument" });
+  const { msg } = await slide.read({ level: 0, location: [-3, 5], size: [8, 4] });
+  assert.deepEqual([msg.x, msg.y, msg.width, msg.height, msg.as], [-3, 5, 8, 4, "bitmap"]);
   // the fake slide's one level has a downsample of 1: level-0 coordinates route as level ones
   for (let i = 0; i < 16; i++) {
-    const at = { level: 0, x: i * 256, y: 0, width: 8, height: 8 };
-    const a = await slide.read({ ...at, as: "gray16" });
-    const b = await slide.read({ ...at, as: "bgra", coords: "level0" });
+    const location = [i * 256, 0];
+    const a = await slide.read({ level: 0, location, size: 8, as: "gray16" });
+    const b = await slide.read({ level: 0, locationLevel0: location, size: 8, as: "bgra" });
+    assert.deepEqual([a.msg.width, a.msg.height], [8, 8]);
     assert.equal(a.worker, b.worker, `tile ${i}`);
     assert.equal(a.msg.coords, "level");
     assert.equal(b.msg.coords, "level0");
@@ -339,7 +364,7 @@ test("lamelle.js spreads reads a power of two of tiles apart over the workers", 
   const count = new Map();
   for (let row = 0; row < 8; row++) {
     for (let col = 0; col < 8; col++) {
-      const v = await slide.read({ level: 0, x: col * 1024, y: row * 1024, width: 1024, height: 1024, as: "rgba" });
+      const v = await slide.read({ level: 0, location: [col * 1024, row * 1024], size: 1024, as: "rgba" });
       count.set(v.worker, (count.get(v.worker) ?? 0) + 1);
     }
   }

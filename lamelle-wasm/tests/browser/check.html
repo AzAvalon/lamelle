@@ -36,7 +36,7 @@
             const i = s.info;
             return {
               info: { flavor: i.flavor, levels: i.levels, properties: i.properties, associated: i.associated.map((a) => a.name) },
-              read: (level, x, y, width, height, as) => s.read({ level, x, y, width, height, as }),
+              read: (level, x, y, width, height, as) => s.read({ level, location: [x, y], size: [width, height], as }),
               associated: (name) => s.readAssociated(name, { as: "rgba" }),
               regions: (level) => s.dataRegions(level),
               icc: () => s.icc(),
@@ -160,9 +160,9 @@
       /** The Deep Zoom option sets the page reads. */
       const DZ_SETS = {
         // OpenSlide's deepzoom.py overlap of 1 px (the default is 0, which `d` reads)
-        a: { overlap: 1 },
-        bounds: { overlap: 1, limitBounds: true },
-        composed: { overlap: 1, composedLevels: true },
+        a: { tileSize: 254, overlap: 1 },
+        bounds: { tileSize: 254, overlap: 1, limitBounds: true },
+        composed: { tileSize: 254, overlap: 1, composedLevels: true },
         d: { tileSize: 256, overlap: 0, limitBounds: true, composedLevels: true },
       };
 
@@ -257,7 +257,7 @@
         const one = async (slide, file, t) => {
           const ac = new AbortController();
           const timer = new Promise((r) => setTimeout(() => r("hung"), 20000));
-          const read = slide.read({ level: 0, x: (t % n) * 256, y: Math.floor(t / n) * 256, width: 256, height: 256, as: "rgba", signal: ac.signal });
+          const read = slide.read({ level: 0, location: [(t % n) * 256, Math.floor(t / n) * 256], size: 256, as: "rgba", signal: ac.signal });
           const r = await Promise.race([read.catch((e) => ({ error: String(e?.message ?? e) })), timer]);
           if (r === "hung") {
             ac.abort();

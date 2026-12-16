@@ -15,6 +15,18 @@ export interface EngineOptions {
   /** Reads per worker at once (default 4). */
   inFlight?: number;
   workerUrl?: string | URL;
+  store?: StoreOptions;
+  /** lamelle's records on the console (default "warn"). */
+  logLevel?: "off" | "error" | "warn" | "info" | "debug";
+  /** The largest read, MiB (default 1024). */
+  maxRegionMiB?: number;
+  /** Overrides of the budget's share of one cache, per worker, MiB. */
+  tileCacheMiB?: number;
+  metadataCacheMiB?: number;
+  deepZoomCacheMiB?: number;
+}
+
+export interface StoreOptions {
   /** Ranges of files on HTTP servers kept across visits in the origin private file system
    *  (default 1024; 0 turns it off). Files whose responses carry no strong ETag (exposed to
    *  CORS) are not kept. */
@@ -27,23 +39,15 @@ export interface EngineOptions {
   maxRequests?: number;
   /** A second request for a slow one (default true). */
   hedge?: boolean;
-  /** lamelle's records on the console (default "warn"). */
-  logLevel?: "off" | "error" | "warn" | "info" | "debug";
-  /** The largest read, MiB (default 1024). */
-  maxRegionMiB?: number;
   /** The largest block a read fetches, KiB, 4 to 65536, rounded down to a power of two (default
    *  0: each format's own, 1 MiB for most). Smaller blocks fetch less on a slow link, in more requests. */
   maxBlockKiB?: number;
-  /** Overrides of the budget's share of one cache, per worker, MiB. */
-  tileCacheMiB?: number;
-  metadataCacheMiB?: number;
+  /** Block cache per worker, MiB. */
   blockCacheMiB?: number;
-  deepZoomCacheMiB?: number;
 }
 
 export interface DeepZoomOptions {
-  /** Default 254. */
-  tileSize?: number;
+  tileSize: number;
   /** Pixels each tile shares with each neighbour. Default 0 (OpenSlide's `deepzoom.py` has 1). */
   overlap?: number;
   /** The slide's non-empty rectangle only (`openslide.bounds-*`). Default false. */
@@ -113,24 +117,22 @@ export interface Pixels16 {
   data: Uint16Array;
 }
 
-/** lamelle's pixel formats of 8 bits (Rust's `PixelFormat`, Python's `format`). */
+/** lamelle's pixel formats of 8 bits (Rust's `PixelFormat`, Python's `pixel_format`). */
 export type Format8 = "rgba" | "rgb" | "bgra" | "gray";
 /** The native 16-bit formats, for slides stored in 16 bits. */
 export type Format16 = "gray16" | "rgb16";
 
-export interface ReadOptions {
-  level?: number;
-  x?: number;
-  y?: number;
-  width: number;
-  height: number;
-  /** `"level"` (default): `x` and `y` in the level's pixels; `"level0"`: in level-0 pixels, as
-   *  OpenSlide's `read_region` (the size stays in the level's pixels), truncated to a whole
-   *  level pixel: OpenSlide resamples at the fractional position, so pixels differ when the
-   *  origin is not a multiple of the downsample. */
-  coords?: "level" | "level0";
+type Point = readonly [x: number, y: number];
+export type ReadOptions = {
+  level: number;
+  /** Square side or dimensions in the selected level's pixels. */
+  size: number | readonly [width: number, height: number];
   signal?: AbortSignal;
-}
+} & (
+  | { location: Point; locationLevel0?: never }
+  /** Level-0 origin, truncated toward zero after conversion to level pixels. */
+  | { locationLevel0: Point; location?: never }
+);
 
 export interface ImageOptions {
   signal?: AbortSignal;
@@ -158,10 +160,10 @@ export declare class Slide {
   dataRegions(level: number, options?: { signal?: AbortSignal }): Promise<[number, number, number, number][]>;
   icc(options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
   /** The Deep Zoom pyramid of the slide. */
-  deepZoom(options?: DeepZoomOptions, call?: { signal?: AbortSignal }): Promise<DeepZoom>;
+  deepZoom(options: DeepZoomOptions, call?: { signal?: AbortSignal }): Promise<DeepZoom>;
   /** An OpenSeadragon tile source of Deep Zoom tiles, at once (not with `limitBounds`: use
    *  `deepZoom(options)` then its `tileSource()`). */
-  tileSource(options?: DeepZoomOptions): object;
+  tileSource(options: DeepZoomOptions): object;
   /** The whole slide within `maxWidth` x `maxHeight`, aspect kept, in `read`'s formats (opaque). */
   thumbnail(maxWidth: number, maxHeight: number, options?: ImageOptions & { as?: "bitmap" }): Promise<ImageBitmap>;
   thumbnail(maxWidth: number, maxHeight: number, options: ImageOptions & { as: Format8 }): Promise<Pixels>;
