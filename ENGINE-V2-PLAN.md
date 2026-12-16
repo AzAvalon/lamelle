@@ -73,6 +73,12 @@ Do not port the WIP line by line.
   per-read thread pool, public `Reader` or copying pixels to wrap a handle.
 - Formats supply facts about geometry, dependencies and placement. Generic
   scheduling must not become a switch on file extensions or slide vendors.
+- **Workload hints express intent, not execution policies.** Resolve the hint
+  once, but reconsider [execution decisions](#decision-model) as work changes.
+  Two `Scan` reads can need different merge gaps, readahead, decode paths and
+  retention even within the same slide, level and operation. Never assume
+  spatial traversal implies sequential storage. [Lookahead](#lookahead-windows)
+  applies equally to local, in-memory, browser and remote sources.
 - Preserve pixel, coordinate, ordering and error contracts. Hints cannot
   relax validation. A wrong hint may cost time, not correctness.
 - Bound queued work **and** retained bytes. Demand takes precedence over
@@ -95,8 +101,8 @@ Do not port the WIP line by line.
 | 4 | 3 | [Managed memory](#memory-ownership); bounded peaks, neutral unbounded path |
 | 5 | 4 | [Admission](#scheduler-rules); progress under pressure |
 | 6 | 5 | [Batch and stream](#delivery-contract); ordered bounded delivery |
-| 7 | 6 | [Planner](#planning-algorithm); physical reuse with identical results |
-| 8 | 7 | [Policies](#policy-selection) and [tests](#policy-tests); measure correct and incorrect hints |
+| 7 | 6 | [Planner](#planning-algorithm), [local and remote paths](#backend-independent-execution), [range fixture](#controlled-range-fixture); physical reuse with identical results |
+| 8 | 7 | [Policies](#policy-selection) and [interaction coverage](#interaction-coverage); measure correct and incorrect hints |
 | 9 | 5 | [Pixel paths](#pixel-paths); reduce CPU or copies without breaking layout |
 | 10 | 5 | [Remote I/O](#remote-io); latency and bytes, not GET count alone |
 | 11 | 8 | [Fairness](#fairness); viewer latency and sustained scan progress |
@@ -673,7 +679,7 @@ Use explicit started/cancelled signals in the fake backend before releasing it.
 
 ### 7. Format-aware planning and smart lookahead
 
-**Deliverable:** exploit known future work, independently of user hints.
+**Deliverable:** exploit known future work even without user hints.
 Keep a way to compare the new planner with the ordered step 6 implementation
 on identical input. Do not require the caller to sort requests.
 
@@ -686,6 +692,157 @@ Validate tile offsets in TIFF/SVS, restart segments in NDPI, CZI subblocks,
 MRXS file placement and iSyntax dependencies where supported. Compare against
 PR 6 on aligned, overlapping and scattered requests. Report decodes, bytes,
 GETs, peak memory and throughput, not just elapsed time.
+
+#### Decision model
+
+Build **one planner**. Step 7 provides legal alternatives and uses known
+work under `Auto`. Step 8 adds intent and prediction. Step 10 improves how
+backends execute the selected work. Local planning must not wait for step 10.
+Do not encode `Scan => {gap, depth, concurrency}` or a cross-product table
+of `(format, hint, backend) => settings`. Neither can distinguish two files
+of the same format with different placement, or two walks of the same file.
+
+```mermaid
+flowchart TD
+    A["Explicit requests and output order"] --> P["Bounded execution planner"]
+    B["Geometry, physical ranges and codec capabilities"] --> P
+    C["Ready data, shared work and remaining resources"] --> P
+    D["Latency, bandwidth and decode estimates"] --> P
+    E["Workload intent and session history"] --> P
+    P --> F["Range grouping, retrieval and readahead"]
+    P --> G["Decode, retention and composition"]
+    F --> H["Ordered delivery"]
+    G --> H
+    H --> I["Consumption, cancellation and released capacity"]
+    I --> P
+```
+
+| Input | How to use it |
+|---|---|
+| Required work | Explicit requests, output order, validated geometry, legal decode units, object versions and dependencies constrain what is correct |
+| Observed state | Check cached ranges, in-flight claims, grants, queue occupancy and available output room before committing work. Recheck after waiting |
+| Estimated cost | Compare startup and transfer time, parallelism, decoder work, scratch space and expected reuse. Handle uncertain estimates with the [policy register](#policy-register) |
+| Workload hint | Weight throughput, responsiveness or avoided work; never treat a hint as evidence that a particular future read exists |
+| Prediction | Guessed future viewports or neighboring bytes are expendable. Admit only when profitable and not displacing demand |
+
+Preserve the cheap path for a ready hit or trivial single request. Resolve
+only the dependencies needed for the bounded window, not the whole slide.
+Reconsider uncommitted choices when a window refills, a new object or level
+appears, physical density changes, a consumer slows or resource pressure
+changes. Avoid rebuilding a plan per pixel or undoing useful in-flight work
+on every sample. A valid decision can be **no readahead at all**.
+
+#### Lookahead windows
+
+Track useful work, not just a number of requests. These are logical bounds,
+not a requirement for six queues, six worker pools or six public settings.
+
+| Window | What the planner may do | What limits it |
+|---|---|---|
+| Planning | Resolve upcoming descriptors, geometry, sharing and ranges | Iterator demand, descriptor bytes, planning CPU and marginal reuse |
+| Storage | Announce or fetch needed compressed spans | Unique missing bytes, service conditions, available slots and memory |
+| Decode | Prepare prerequisites and run legal full or partial decodes | CPU permits, scratch, decoded capacity and delivery priority |
+| Retention | Keep reusable chunks or intermediate dependencies alive | Remaining consumers, cost to recompute, pins and cache pressure |
+| Composition | Paint ready crops into distinct outputs | Output reservations, layout, paint order and blocked earlier results |
+| Delivery | Hold completed results until consumed in order | Retained bytes, consumer pace and bounded reorder capacity |
+
+Advancing one window does not advance all others. Resolving a descriptor
+does not allocate an image. Announcing a range does not commit to decoding
+it. Permit deeper retrieval than decode on a long-latency path, or skip
+retrieval entirely on warm data while still sharing decode work. Reserve
+room for the earliest deliverable result and its prerequisites. Stop pulling
+on backpressure and release interests on cancellation.
+
+For example, 100 crops may use one 2056 × 2464 RGB8 subblock (~14.5 MiB),
+100 distinct 256² RGB8 tiles (18.75 MiB), or 100 distinct large subblocks
+(~1.4 GiB if fully decoded together). These are payloads, excluding scratch
+and outputs, **not recommended window sizes**. Count unique work and the
+simultaneously live set, not the sum of all potential future allocations.
+
+#### Backend-independent execution
+
+| Source | Candidate operations, never automatic prescriptions |
+|---|---|
+| RAM or warm page cache | Skip redundant I/O. Deduplicate dependencies, reuse decodes and buffers, schedule composition |
+| Local NVMe or SSD | Overlap bounded reads with decode, compare aligned range grouping with independent reads |
+| Seek-sensitive disk | Compare physical ordering and adjacent spans against delivery delay and extra bytes |
+| Memory-mapped file | Compare selective page advice, normal paging and no advice. Avoid faulting an entire mapping or forcing pages in just to inspect residency |
+| NFS or SMB mount | Treat filesystem semantics as distinct from performance. Use observed service cost; a path is not proof of low latency |
+| HTTP, S3 or browser | Bound range fetches, respect object identity, cancellation and backend capabilities; prefetch compressed data without forcing output allocation |
+
+Use optional backend capabilities, not mandatory platform calls. OS hints
+are advisory: unsupported advice must fall back to ordinary reads with the
+same bytes. Avoid competing with effective kernel readahead. Compare cold
+and warm paths separately, including physical bytes or page faults where
+measurable. Do not equate a mapped access with a disk read or a cache hit.
+
+#### Format facts and worked layouts
+
+Allow the format/codec to describe chunk identity, object/version, geometry,
+compressed spans, dependency edges, minimum independent decode unit, legal
+crops/reductions, direct-output compatibility and estimated work, scratch
+and output sizes. These are facts or estimates, not commands to fetch a
+particular number of bytes. Preserve a cheap implicit representation for
+simple layouts and a demand fallback when placement is unknown.
+
+Consider the same row-major request sequence `A B C D E F G H` with the same
+`Scan` hint, JPEG codec and SVS tile dimensions. Brackets show file order;
+dashes represent **unneeded bytes**, not distance on the slide.
+
+```text
+Logical tiles:       A B C D          Contiguous: [A][B][C][D][E][F][G][H]
+                     E F G H          Fragmented: [A][F]----[C][H]----[B][E]----[D][G]
+```
+
+The first file may benefit from contiguous retrieval. In the second, if the
+window contains all eight requests, consider grouping `A/F`, `C/H`, `B/E`
+and `D/G` independently. Fetching out of order is optional; returning results
+out of order is not allowed. If only `A` is known, do not pretend `F` is
+required. With MRXS, `A/D/F`, `B/E` and `C` may instead be in three objects:
+schedule across them but never merge offsets across object boundaries.
+
+Now hold the file fixed and change only the request sequence:
+
+| Walk of the same level | Opportunity or risk |
+|---|---|
+| Row-major over row-major placement | Nearby bytes may serve several upcoming outputs |
+| Column-major over that placement | Consecutive requests may be far apart. Blind sequential prefetch may be wasted |
+| Tissue-only or sparse | Skipped coordinates are not future demand. Suppress unnecessary spans |
+| Overlapping or misaligned | A 224² patch can cross several 512² native tiles; share each tile until its last planned crop |
+
+Re-evaluate as a dense region becomes sparse or compressed sizes change
+mid-stream. The differences above must be expressible without adding another
+public `AccessPattern` or a vendor-specific branch to the scheduler.
+
+#### Per-range and per-chunk comparisons
+
+For a candidate merged span, take the **union** of compatible required ranges
+in the window. Subtract ready coverage and work already promised by existing
+flights to find missing bytes. Compare the actual transfers for the merged
+and separate plans, including bytes fetched again across cached holes,
+alignment and legal split boundaries. Do not count overlaps twice. Predicted
+reuse is uncertain, not equivalent to a supplied request.
+
+```text
+[A]--4 KiB--[B]---------512 KiB---------[C]--8 KiB--[D]
+[A]--4 KiB--[B][E][F][G][H][I][J]       [C]--8 KiB--[D]
+```
+
+With only `A–D` needed, two groups may beat one large span. If `E–J` are
+also required and fill the central gap, the additional wasted transfer can
+nearly disappear. If those bytes are cached, merging can waste them again.
+Compare critical-path completion, parallelism, slot pressure, transfer cost,
+memory and first-result delay using the [worked cost examples](#worked-examples-not-production-formulas).
+No single slide-wide merge gap can express all three cases. Use the same
+rule for batched spans and requests meeting in the queue.
+
+For each reusable native chunk compare **one full decode plus retention**
+with **all necessary partial decodes** over the known window. Include shared
+compressed input and prerequisites only once where reusable. For NDPI/VMS,
+consider actual restart spans, not just the patch rectangle. For CZI JPEG XR,
+many crops may justify a full subblock; a sparse request or tight budget may
+favor legal partial work. For iSyntax, preserve shared wavelet prerequisites
+through the last dependent crop. Reject infeasible plans before ranking costs.
 
 #### Planning algorithm
 
@@ -713,6 +870,68 @@ demand reads rather than guessing physical adjacency.
    capacity returns. Do not require permanent cache admission for planned reuse.
 6. On cancellation remove outstanding interests, release grants and ignore
    obsolete speculation. Bytes already fetched may remain in a bounded cache.
+
+#### Implementation sequence and failure behavior
+
+Start with a pure planning test over synthetic descriptors, then connect it
+to the existing claim and admission paths. Add backend optimizations after
+the reference and optimized paths agree. An equivalent simpler implementation
+is welcome. Do not fork the codec or pixel composition logic for lookahead.
+
+| Event | Required behavior |
+|---|---|
+| Iterator yields a request whose geometry fails validation | Save the error at its ordinal. Do not let discovering it early change which batch error wins or suppress preceding stream items |
+| Previously missing data becomes ready while waiting for capacity | Join or reuse it and give back unneeded reservations. Do not fetch or decode it a second time |
+| A merged speculative range fails | Do not poison unrelated outputs. Recover required subranges through the demand path within its retry and cancellation limits; surface actual demand errors in order |
+| A requested result is waiting behind slow earlier work | Bound retained successors and keep progress possible for the head. Never rely on delivering a later output to free the only room the head needs |
+| One consumer cancels or changes direction | Remove only its interests. A shared producer still needed by another consumer must keep running |
+| A plan cannot fit | Shrink the window, drop optional work, then try the smallest legal demand unit. Fail explicitly only if demand itself cannot fit or another documented limit applies |
+
+Keep speculative descriptors cheap. Refilling a sliding window should reuse
+valid range and dependency information instead of reparsing every future
+request on each output. Measure planning cost separately on a warm-hit trace.
+
+#### Controlled range fixture
+
+This example tests **why** an execution decision changes. Numbers below are
+fixture parameters, not defaults. Start with an exact-range fake backend,
+one immutable object, a single serial slot, no block rounding, no outstanding
+claims, sufficient memory and no other work. Use a virtual clock. Request
+two 64 KiB payloads at half-open offsets `[0, 64)` and `[576, 640)` in KiB.
+The gap is 512 KiB. Both outputs are known and the objective is time to
+complete the pair. Model service as startup plus transferred bytes divided by
+rate, with 25 ms startup. Ignore identical decode cost in this isolated test.
+
+| Only the transfer rate changes | Two 64 KiB reads | One 640 KiB read | Cheaper feasible plan |
+|---|---:|---:|---|
+| 100 MiB/s | 51.25 ms | 31.25 ms | Merge |
+| 5 MiB/s | 75 ms | 150 ms | Separate |
+
+Exercise the planner first with `Auto` in step 7, then repeat with `Scan`
+in step 8. Supply the cost observations explicitly in the test or warm the
+estimator separately. Test cold-start fallback independently. Keep the same
+hint, pixels and request order across the following variants:
+
+1. Move the second payload immediately after the first. With one slot and
+   no gap a single range saves a startup even on the slower link.
+2. Restore the gap and add independent upcoming consumers covering its
+   contents. With the slow rate, all 640 KiB are now useful. Compare against
+   the complete set of separate transfers, not the original two alone.
+3. Keep those consumers but supply the central bytes from a ready cache.
+   The useful bytes missing from storage return to 128 KiB. Check the actual
+   backend transcript, not merely the requested logical coverage.
+4. Put the two original payloads in different object versions. Never combine
+   them, even if an arithmetic cost comparison favors it.
+5. Restore the original ranges but allow independent concurrent transfers.
+   Compare the new critical path using the backend's shared bandwidth model;
+   the serial table no longer predicts the answer.
+
+Verify output bytes, order, number and extent of physical transfers, and
+release of reservations. Repeat the layout contrasts on local fixtures and
+real storage under the [portability gate](#portability-gate). Do not require
+an OS or remote service to reproduce virtual-clock timings.
+
+#### Format acceptance cases
 
 | Format | Knowledge to exploit | Specific correctness risk |
 |---|---|---|
@@ -742,7 +961,7 @@ Treat hints as preferences, never changes to pixel semantics or resource limits.
 | Pattern | Policy to evaluate | Primary evidence |
 |---|---|---|
 | `Auto` | Robust default using observed locality | Baseline across all traces |
-| `Scan` | Deep bounded lookahead, planned reuse, avoid retaining fully consumed tiles | Patches/s, decodes, peak bytes |
+| `Scan` | Favor sustained consumption and planned reuse; look further only where useful, avoid one-pass pollution | Patches/s, decodes, peak bytes |
 | `Interactive` | Prioritize visible work, short directional prefetch, session locality | Viewport p95/p99, cancellation |
 | `Random` | Limit speculation, prefer economical partial reads, exploit known batches | CPU, GETs and bytes per patch |
 
@@ -761,17 +980,39 @@ let image = slide.read_with(request, viewer).await?;
 let scan = slide.read_stream(requests); // still inherits Scan
 ```
 
-Resolve once per operation: explicit `ReadOptions` pattern, otherwise the
+Resolve **intent** once per operation: explicit `ReadOptions` pattern, otherwise the
 open default, otherwise `Auto`. An explicit `Auto` overrides a `Scan` default;
 unset is not the same as `Auto`. Never mutate the slide's default. Pass the
-resolved policy through single, sink, batch, stream and Deep Zoom paths that
+resolved hint through single, sink, batch, stream and Deep Zoom paths that
 accept read options. Bindings accept `auto`, `scan`, `interactive`, `random`
 and reject unknown values. Keep option names idiomatic (`access_pattern`
 versus `accessPattern`). Hints cannot affect output pixels or error ordering.
 
+**Do not freeze the plan when resolving intent.** Use the [decision model](#decision-model)
+for each eligible range, chunk and refill. The following describes how to
+value future work, not preset execution depths. Identical decisions across
+hints are acceptable when the evidence supports them.
+
+| API | Known information | Speculation boundary |
+|---|---|---|
+| `read`, `read_into` | Current request, its dependencies and already registered shared work | Later calls are unknown. A scan hint alone does not reveal the next offset |
+| `read_batch` | Explicit finite input, planned in bounded windows | Do not assume more requests after the batch |
+| `read_stream` | Only the pulled prefix and existing shared work | Do not exhaust the iterator to discover reuse |
+| Deep Zoom | Requested tiles, dependencies and concurrent visible work | Predictions are lower priority than requested tiles; invalidate stale predictions |
+
+`Random` disables *guessed neighbors*, not lookahead into known requests.
+For native tile IDs `82, 17, 95, 82, 41, 17, 83, 95`, a compatible cold
+window can plan five distinct producers for eight ordered outputs. Tile
+numbers 82 and 83 do not establish physical adjacency; check their offsets.
+`Interactive` can exploit the same known sharing without waiting to build
+a large speculative group. For consistent panning, consider the leading
+edge of the viewport; prefetch bytes only, decode ahead, or do neither
+depending on available CPU, storage and headroom. On reversal drop obsolete
+speculative interests, not still-requested results.
+
 | Decision | Scan | Interactive | Random |
 |---|---|---|---|
-| Inputs | Known sequence, spatial progression | Visible work and recent same-session viewports | Explicit requests only |
+| Inputs | Known sequence and observed progression, not assumed physical order | Visible work and recent same-session viewports | Explicit requests and shared state |
 | Lookahead | Grow bounded window while useful work fits | Short directional prediction after consistent motion | No guessed neighbors; still plan a supplied batch |
 | Store | Coalesce profitable physical spans; overlap GETs and decode | Avoid delaying visible data for larger speculative ranges | Independent parallel ranges; avoid expensive gaps |
 | Decode | Reuse native chunks across upcoming crops | Prefer immediately useful work | Partial decode when cheaper; full when known reuse justifies it |
@@ -795,6 +1036,29 @@ No public session lifecycle, dedicated per-viewer cache or public `Reader`.
 
 #### Policy tests
 
+Use a bounded, opt-in test or benchmark trace to explain decisions. For each
+sampled window record input ordinals, source aliases, known versus predicted
+work, missing bytes, joined claims, alternative costs and assumptions,
+selected physical ranges, full/partial choices, binding resource constraint
+and actual outcomes. Distinguish "nothing useful ahead" from "useful but
+blocked by budget" and "prediction invalidated". Do not require allocation
+or per-request logging in production; never emit credentials, raw session
+IDs or private object paths. A benchmark comparing just the hint labels
+cannot establish that planning changed.
+
+- Hold `Scan` fixed. Use identical logical pixels with contiguous and
+  fragmented placement, then change traversal on a single file. Include a
+  dense-to-sparse transition within one stream. Verify actual backend ranges,
+  useful bytes, decode counts, retained bytes and output order, not just the
+  chosen hint. Use controlled costs where different plans should win.
+- Repeat the same range pair with the gap unused, needed later, and already
+  cached. Exercise both queued and planned requests. Test a local source with
+  page advice disabled, a warm source requiring no new payload fetches and
+  a remote source with a blocked GET. Verify the planner still reuses work.
+- Contrast one `Random` call with a shuffled batch containing duplicates.
+  Assert no spatial guesses and one producer per compatible shared cold tile
+  in a window with sufficient room. Force a small window and verify progress
+  without requiring reuse across evicted windows.
 - Replay one trace under all four hints; compare bytes, dimensions and errors.
   Interleave overrides on cloned handles and check subsequent default reads.
 - Scan a warm tile, then a cold aligned tile with concurrent waiters, then
@@ -1076,6 +1340,31 @@ chosen rule wins or falls back in each regime. A reproducible regression
 requires narrowing the rule to the conditions where it helps, improving it,
 or keeping the parent behavior. If representative checks cannot run, report
 the missing coverage and do not promote a machine-specific default.
+
+### Interaction coverage
+
+Test **interactions**, not just one representative slide per extension.
+Select targeted comparisons rather than the entire Cartesian product. Use
+synthetic equivalent layouts for causal tests and multiple real slides per
+relevant format for generalization. Document unsupported cases and separate
+fixture effects from policy effects.
+
+| Hold constant | Vary | Question |
+|---|---|---|
+| Same hint, codec, tile geometry and pixels | Contiguous vs fragmented offsets, density, one vs multiple objects where legal | Does the planner use physical facts instead of the format name? |
+| Same file, level and `Scan` | Row, column, shuffled, tissue-only, overlapping and mid-stream transitions | Does readahead follow useful upcoming bytes rather than spatial direction alone? |
+| Same traversal | 224, 256, 512 and larger crops, aligned vs misaligned, no/moderate/heavy overlap | Do partial/full decode, lifetime and sharing decisions follow actual coverage? |
+| Same format family | Small tiles, strips, large subblocks, supported codecs and compression ratios across distinct slides | Does the rule generalize beyond one geometry or decoder? |
+| Same trace and layout | RAM, warm/cold local file, network mount where available, shaped HTTP, S3 and browser | Does the bottleneck shift correctly between CPU, storage and delivery? |
+| Same resources and requests | Cold, partial and warm caches; existing claims; fast, slow and intermittent consumers | Are lookahead stages independently bounded and responsive to backpressure? |
+
+Pair each selected contrast with `Auto`, the intended hint and a mismatched
+hint. Include constrained memory and mixed workloads where relevant. Prioritize
+cases around predicted decision boundaries and hold back a different layout
+and trace for validation. Shard independent contrasts, keeping matched sides
+together. Record planning CPU and peak descriptor, compressed, decoded and
+held-output bytes alongside latency, throughput and wasted transfers. A planner
+that saves I/O but spends more time planning than it saves is not a win.
 
 ### Minimum comparison matrix
 
