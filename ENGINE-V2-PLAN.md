@@ -113,8 +113,8 @@ separate deliverable.
 | 3 | 2 | [Snapshots](#snapshot-contract), [fields](#metric-dictionary), [tests](#stats-tests); verify accounting without changing decisions |
 | 4 | 3 | [Managed memory](#memory-ownership); bounded peaks, neutral unbounded path |
 | 5 | 4 | [Admission](#scheduler-rules); progress under pressure |
-| 6 | 5 | [Batch and stream](#delivery-contract); ordered bounded delivery |
-| 7 | 6 | [Planner](#planning-algorithm), [local and remote paths](#backend-independent-execution), [range fixture](#controlled-range-fixture); physical reuse with identical results |
+| 6 | 5 | [Batch and streams](#delivery-contract); ordered by default, indexed unordered delivery by opt-in |
+| 7 | 6 | [Planner](#planning-algorithm), [legal alternatives](#legality-before-preference), [local and remote paths](#backend-independent-execution), [range fixture](#controlled-range-fixture); physical reuse with equivalent results |
 | 8 | 7 | [Policies](#policy-selection) and [interaction coverage](#interaction-coverage); measure correct and incorrect hints |
 | 9 | 5 | [Pixel paths](#pixel-paths); reduce CPU or copies without breaking layout |
 | 10 | 5 | [Remote I/O](#remote-io); latency and bytes, not GET count alone |
@@ -220,6 +220,7 @@ not targets for a fresh implementation.
 | I2 · 7/10 · `store/policy.rs` | Profile table fixes exact vs block reads, block sizes, chunk sizes and lookahead. Generic defaults: 1 MiB blocks, 512 KiB chunks, 2 MiB ahead; some profiles disable readahead | Let offsets, density, useful coverage, known reuse and disk presence drive the choice. Compare sparse vs dense and row vs column walks on the same format |
 | I3 · 7/10 · `store/readahead.rs`, `store/blocks.rs` | 1 MiB proximity, 256 history entries, 4 MiB max prefetch request, 64 MiB prefetch cap | Separate history capacity from whether to speculate. Bound by demand slack, expected use and retained bytes. Measure useful, unused and refetched bytes |
 | I4 · 10 · `store/tuning.rs`, `store/disk.rs` | Disk tier: whole objects up to 64 MiB, 2 MiB chunks, 8 parallel per object, minimum chunk/ahead 2/8 MiB; disk span bridge 64 KiB | Compare whole vs sparse transfer with actual planned coverage, outstanding writes, disk space and competing demand |
+| L1 · 7/10 · `local/native.rs` | The 0.2.0 mapped-file follower uses 128 KiB advice windows. A page fault may stall a decode worker, including on network mounts | Compare ordinary paging, the existing follower and planned advice. Measure faults, blocked worker time, CPU and first-result latency on cold and warm paths |
 | D1 · 7/9 · `core/tuning.rs` | 128 MiB decode bands, generic partial decode from 1,048,576 pixels at ≤¼ coverage; restart JPEG special case from 32,768 pixels at ≤½ | Use legal codec boundaries, actual decode work saved, reuse count, output size and working room. Never infer partial support from size alone |
 | C1 · 4/8 · `api/engine.rs`, `core/cache.rs` | WIP 64-bit tile/metadata/Deep Zoom budgets 256/64/64 MiB; 16 MiB shard sizing, 50% hot allocation, 4 large chunks. Store block cache defaults to 1 GiB on 64-bit | Respect explicit capacities. Separate capacity from entry admission; compare reuse and eviction under constrained and unbounded engines. No RAM probing |
 | Q1 · 5 · `core/owner.rs`, `core/exec/pool.rs` | WIP 4,096 retained tasks, ready jobs `max(64, 4 × threads)`, submissions in half-queue windows | Keep hard ceilings; vary the active window with runnable work, queue pressure and task cost. Test cancellation and saturation |
@@ -280,7 +281,7 @@ aligned across the workspace; preserve optional stores and Deep Zoom.
 | `Engine` | `builder`, `default`, `global`, `set_global`, `stats`, `clear` | `open`, `open_with` |
 | `Slide` | `engine`, `info`, `properties`, `images`, `levels`, `best_level`, `tiles`, `associated`, `stats` | `open`, `read`, `read_with`, `read_into`, `read_into_with`, `read_associated`, `thumbnail`, `data_regions`, `icc_profile` |
 | `DeepZoom` | Geometry and level queries | Tile generation and other I/O |
-| `Slide` from step 6 | `read_stream`, `read_stream_with` construct lazy streams | `read_batch`, `read_batch_with` |
+| `Slide` from step 6 | `read_stream`, `read_stream_with`, `read_stream_unordered`, `read_stream_unordered_with` construct lazy streams | `read_batch`, `read_batch_with` |
 
 This is the **end-state** matrix. Do not introduce new operations just to
 fill it in step 1. Stats arrive in step 3; `memory_budget` in step 4; hint
@@ -643,17 +644,32 @@ Measure queue depth, latency and throughput under normal and saturated loads.
 4. A waiter on a shared claim does not hold redundant decode capacity. Drop
    one waiter without cancelling a producer still needed by others. Wake
    waiters on success, error and cancellation, including non-cacheable results.
+5. A plan is not a reservation. Acquire a producer claim only when admitted
+   work is about to fetch or decode, not when a future descriptor is discovered.
+   Recheck ready data and other producers at that point. If visible demand
+   joins lower-priority work, promote the producer and its required queued
+   prerequisites instead of making demand wait behind the entire scan.
+   Do not launch a duplicate decode or force an in-flight transfer to restart.
+6. Never block a window on a waiter while it owns runnable work another
+   window needs. Drive ready producers and publish completed claims before
+   suspending. Nested derived reads (including composed Deep Zoom levels)
+   obey the same limits and existing recursion guards.
 
 **Gate:** test with barriers. Fill the prefetch lane, submit demand and prove it runs;
 hold a large grant while issuing small reads and prove eventual large-read
 progress; cancel a queued read, a running read and a joined waiter. Drain and
 assert all active, waiting and queued gauges return to their starting values.
+With a blocked scan, request a tile far ahead from a viewer. First test an
+unclaimed descriptor, then an already queued producer. In both cases the
+viewer must progress without draining the scan. Force two windows to join
+each other's independently runnable producers and verify both finish.
 
 ### 6. Batch and streaming primitives
 
-**Deliverable:** introduce `read_batch`, `read_stream` and their `_with` variants. Preserve
-request order, define error delivery, consume streams lazily and bound work in
-flight. Support async consumption, blocking `Iterator` and binding equivalents.
+**Deliverable:** introduce `read_batch`, `read_stream`, `read_stream_unordered`
+and their `_with` variants on the existing executor. Preserve input order by
+default in Rust, Python and JS. Support async consumption, blocking `Iterator`
+and binding equivalents. Ordering is a caller contract, independent of hints.
 Test slow consumers, drop cancellation and tight budgets including retained
 outputs plus upcoming decode and I/O space. Preserve single-read performance.
 Establish a simple bounded baseline before adding format-aware planning.
@@ -665,6 +681,11 @@ let batch: Vec<Image> = slide.read_batch(requests).await?;
 let mut stream = slide.read_stream_with(more_requests, options);
 while let Some(result) = stream.next().await {
     consume(result?);
+}
+// Opt in to receiving ready results without waiting for earlier indices.
+let mut ready = slide.read_stream_unordered_with(other_requests, options);
+while let Some((index, result)) = ready.next().await {
+    consume_at(index, result?);
 }
 // Blocking counterpart implements Iterator<Item = Result<Image>>.
 for result in blocking_slide.read_stream(requests_again) {
@@ -679,13 +700,25 @@ for result in blocking_slide.read_stream(requests_again) {
   **in request order** wins, cancel later unneeded work and release retained
   results. Under `Fixed`, check combined output plus the largest minimum
   working band before starting. Recommend streaming when it cannot fit.
-- Stream construction is lazy. `next().await` returns `Option<Result<Image>>`;
-  a failed item occupies its own position and does not terminate later reads.
-  Once exhausted return `None` on repeated pulls. Python iterator and JS
-  async iterator must document how errors and early close map to this contract.
+- Both streams are lazy. Ordered `next().await` returns `Option<Result<Image>>`.
+  Unordered `next().await` returns `Option<(usize, Result<Image>)>` with the
+  original zero-based input index, assigned before scheduling. Blocking
+  iterators have the corresponding item types. Use distinct methods rather
+  than a runtime flag changing the item type.
+- Every submitted position in a fully drained stream produces exactly one
+  outcome, including duplicates and failures. An item error does not end the
+  stream. Ordered errors occupy their input positions; unordered errors carry
+  their indices. Exhaustion stays `None`. Bindings must preserve this mapping
+  and document iteration, error handling and early close.
+- Unordered means ready items can pass a slow predecessor, **not** a promised
+  file order, strict wall-clock completion order or randomized training order.
+  Scheduling still respects dependencies, memory, fairness and paint order.
+  Share the execution path; only delivery constraints and their costs differ.
 - Bound running reads, outstanding output bytes and pulled-but-not-started
-  descriptors independently. Track `next_to_emit` and a bounded reorder
-  buffer. A slow head cannot generate unbounded completions behind it.
+  descriptors independently. Ordered delivery tracks `next_to_emit` and a
+  bounded reorder buffer. Unordered delivery still bounds the ready queue
+  and charges its results until handoff. A slow consumer cannot cause either
+  mode to accumulate unbounded completions.
   Stop pulling when the consumer stalls. Dropping the stream or batch future
   cancels its interests, not shared producers still needed elsewhere.
 - Under `Fixed`, leave room for the next working band, not merely its output.
@@ -698,17 +731,26 @@ an infinite counted iterator consumed for three items, an intentionally slow
 consumer, a blocked first item and drop during storage. Reproduce the 256 KiB
 case over 35 requests repeatedly. Compare each output to individual reads.
 Use explicit started/cancelled signals in the fake backend before releasing it.
+Run both modes with seeded completion permutations. Hold index 0 while a
+later index is ready with sufficient room: ordered must wait, unordered must
+allow progress. Reassemble by index and compare every outcome to single
+reads. Check for lost or duplicated indices, including duplicate rectangles,
+early failures and cancellation with a full ready queue.
+
+**Deferred:** a declarative grid or tissue-mask generator may eventually
+describe large workloads compactly. Start with lazy request iterators; do not
+add a separate `read_grid` execution API or require an ML framework in core.
 
 ### 7. Format-aware planning and smart lookahead
 
 **Deliverable:** exploit known future work even without user hints.
-Keep a way to compare the new planner with the ordered step 6 implementation
-on identical input. Do not require the caller to sort requests.
+Compare the new planner with step 6 on identical input and delivery mode.
+Do not require the caller to sort requests.
 
 Formats describe native chunks, dependencies, physical ranges and estimated
 costs. The shared planner uses that information to deduplicate work, merge
 profitable ranges, reuse decodes and release chunks after their last consumer.
-Bound lookahead by available resources and preserve output order.
+Bound lookahead by available resources and preserve the selected delivery contract.
 
 Validate tile offsets in TIFF/SVS, restart segments in NDPI, CZI subblocks,
 MRXS file placement and iSyntax dependencies where supported. Compare against
@@ -733,7 +775,7 @@ flowchart TD
     E["Workload intent and session history"] --> P
     P --> F["Range grouping, retrieval and readahead"]
     P --> G["Decode, retention and composition"]
-    F --> H["Ordered delivery"]
+    F --> H["Ordered or indexed as-ready delivery"]
     G --> H
     H --> I["Consumption, cancellation and released capacity"]
     I --> P
@@ -754,6 +796,60 @@ appears, physical density changes, a consumer slows or resource pressure
 changes. Avoid rebuilding a plan per pixel or undoing useful in-flight work
 on every sample. A valid decision can be **no readahead at all**.
 
+#### Structural planning and late decisions
+
+| Layer | Reuse | Reconsider |
+|---|---|---|
+| Structure | Validated geometry, native identities, object versions, crops, prerequisites and resolved offsets | Extend consumer links when the window grows; retire descriptors as consumers leave |
+| Execution | Completed work and valid in-flight producers | Range groups, transfer depth, decode coverage, priority, admission and retention as conditions change |
+
+Resolve structural facts incrementally and reuse them across refills. Load
+immutable index pieces lazily, coalesce concurrent loads and cache parsed
+tables within metadata budgets. For example, a TIFF offset table or NDPI
+restart index may be retrieved in pieces, while another format may already
+have its directory at open. Do not scan an iterator for every level, fetch
+all indexes on `Scan` open, or promise a table can never be evicted. Verify
+that a warm hit need not reload location tables. Count metadata I/O separately.
+
+Start delivering from a small useful prefix while later descriptors resolve.
+Overlap retrieval, decode and delivery; dispatch independent decodes as their
+inputs arrive rather than waiting for the slowest range in the window. Change
+unstarted work first. Do not cancel useful transfers for marginal plan gains.
+
+**Already queued single reads are known work.** Opportunistically group
+compatible outstanding demand across `read` calls, batches, streams and
+Deep Zoom. Keep per-caller outcomes, deadlines, cancellation and ownership
+separate. Never add a coalescing timer to an immediately runnable read or
+spawn a planning task for an all-hit local read. A sequential loop that waits
+after each `read` still reveals no future calls. Compare isolated calls,
+concurrent single reads and an explicit stream on the same trace; measure
+planning overhead and first-result latency, not just reuse.
+
+#### Legality before preference
+
+First determine which alternatives satisfy object identity, codec coverage,
+dependencies, memory limits, sink layout, cancellation and delivery order.
+Only then rank feasible choices by estimated cost and workload intent. No
+score can legalize an invalid range, cross-version join or infeasible grant.
+This separation need not materialize every possible plan or require a new
+public trait. Recheck mutable constraints at execution.
+
+**Differential test:** use a seeded test-only chooser among legal options
+instead of the production cost model. Vary merge/split, compatible partial
+vs full decode, ready-job order, retention, speculative work and window
+refills. Reuse golden fixtures, fuzz inputs and concurrency stress cases.
+Record the seed, trace and choices so failures can be replayed. Compare valid
+pixels, dimensions, format, delivery semantics and deterministic validation
+errors against ordinary reads; compare unordered results by index. Check
+progress, bounded peaks and released claims. Random testing provides evidence,
+not proof that all schedules are correct.
+
+For malformed data, a legal partial decode may never visit damage that a full
+decode encounters. Preserve the codec's documented validation boundaries;
+test corrupt data inside and outside required spans separately. Do not demand
+identical incidental failures for untouched bytes, weaken required checks or
+classify an error in required pixels as successful output.
+
 #### Lookahead windows
 
 Track useful work, not just a number of requests. These are logical bounds,
@@ -766,7 +862,7 @@ not a requirement for six queues, six worker pools or six public settings.
 | Decode | Prepare prerequisites and run legal full or partial decodes | CPU permits, scratch, decoded capacity and delivery priority |
 | Retention | Keep reusable chunks or intermediate dependencies alive | Remaining consumers, cost to recompute, pins and cache pressure |
 | Composition | Paint ready crops into distinct outputs | Output reservations, layout, paint order and blocked earlier results |
-| Delivery | Hold completed results until consumed in order | Retained bytes, consumer pace and bounded reorder capacity |
+| Delivery | Hold completed results until consumed according to the selected mode | Retained bytes, consumer pace and bounded reorder or ready capacity |
 
 Advancing one window does not advance all others. Resolving a descriptor
 does not allocate an image. Announcing a range does not commit to decoding
@@ -780,6 +876,16 @@ For example, 100 crops may use one 2056 × 2464 RGB8 subblock (~14.5 MiB),
 (~1.4 GiB if fully decoded together). These are payloads, excluding scratch
 and outputs, **not recommended window sizes**. Count unique work and the
 simultaneously live set, not the sum of all potential future allocations.
+
+Exercise a large descriptor-only workload (e.g. 100,000 shuffled patches)
+without making that count a default, minimum or ceiling. Bound descriptor
+bytes, chunk references, consumer edges, index overhead and planning CPU.
+Account explicitly for this state in the memory ledger or a documented
+structural bound. Never require building the full graph before first output.
+Even all-new chunks may expose adjacent spans, dependency reuse or useful
+parallelism. Stop expanding when marginal benefits no longer justify cost.
+Compare ordered retention or recomputation with unordered tile grouping;
+never retain a decoded tile indefinitely merely because it has a distant use.
 
 #### Backend-independent execution
 
@@ -818,8 +924,8 @@ Logical tiles:       A B C D          Contiguous: [A][B][C][D][E][F][G][H]
 
 The first file may benefit from contiguous retrieval. In the second, if the
 window contains all eight requests, consider grouping `A/F`, `C/H`, `B/E`
-and `D/G` independently. Fetching out of order is optional; returning results
-out of order is not allowed. If only `A` is known, do not pretend `F` is
+and `D/G` independently. Only an explicitly unordered stream can deliver `F`
+before `B`; a batch still returns input order. If only `A` is known, do not pretend `F` is
 required. With MRXS, `A/D/F`, `B/E` and `C` may instead be in three objects:
 schedule across them but never merge offsets across object boundaries.
 
@@ -887,8 +993,9 @@ demand reads rather than guessing physical adjacency.
    latency justifies gap bytes, size limits and memory cost. Never span files.
    Issue bounded I/O for known future requests while current reads decode;
    announcements alone must not allocate output images or start CPU decodes.
-5. Prioritize the next deliverable item. Compose available results, release
-   window-local references at last use and deliver in input order. Refill as
+5. Prioritize progress for the ordered head or useful ready work in unordered
+   mode. Compose available results, release window-local references at last
+   use and honor the selected delivery contract. Refill as
    capacity returns. Do not require permanent cache admission for planned reuse.
 6. On cancellation remove outstanding interests, release grants and ignore
    obsolete speculation. Bytes already fetched may remain in a bounded cache.
@@ -904,8 +1011,8 @@ is welcome. Do not fork the codec or pixel composition logic for lookahead.
 |---|---|
 | Iterator yields a request whose geometry fails validation | Save the error at its ordinal. Do not let discovering it early change which batch error wins or suppress preceding stream items |
 | Previously missing data becomes ready while waiting for capacity | Join or reuse it and give back unneeded reservations. Do not fetch or decode it a second time |
-| A merged speculative range fails | Do not poison unrelated outputs. Recover required subranges through the demand path within its retry and cancellation limits; surface actual demand errors in order |
-| A requested result is waiting behind slow earlier work | Bound retained successors and keep progress possible for the head. Never rely on delivering a later output to free the only room the head needs |
+| A merged speculative range fails | Do not poison unrelated outputs. Recover required subranges through the demand path within its retry and cancellation limits; report actual demand errors at the correct index |
+| An ordered result is waiting behind slow earlier work | Bound retained successors and keep progress possible for the head. Never rely on delivering a later output to free the only room the head needs |
 | One consumer cancels or changes direction | Remove only its interests. A shared producer still needed by another consumer must keep running |
 | A plan cannot fit | Shrink the window, drop optional work, then try the smallest legal demand unit. Fail explicitly only if demand itself cannot fit or another documented limit applies |
 
@@ -1008,7 +1115,7 @@ unset is not the same as `Auto`. Never mutate the slide's default. Pass the
 resolved hint through single, sink, batch, stream and Deep Zoom paths that
 accept read options. Bindings accept `auto`, `scan`, `interactive`, `random`
 and reject unknown values. Keep option names idiomatic (`access_pattern`
-versus `accessPattern`). Hints cannot affect output pixels or error ordering.
+versus `accessPattern`). Hints cannot change the pixel or delivery contract.
 
 **Do not freeze the plan when resolving intent.** Use the [decision model](#decision-model)
 for each eligible range, chunk and refill. The following describes how to
@@ -1019,7 +1126,7 @@ hints are acceptable when the evidence supports them.
 |---|---|---|
 | `read`, `read_into` | Current request, its dependencies and already registered shared work | Later calls are unknown. A scan hint alone does not reveal the next offset |
 | `read_batch` | Explicit finite input, planned in bounded windows | Do not assume more requests after the batch |
-| `read_stream` | Only the pulled prefix and existing shared work | Do not exhaust the iterator to discover reuse |
+| Both stream modes | Only the pulled prefix and existing shared work | Do not exhaust the iterator to discover reuse |
 | Deep Zoom | Requested tiles, dependencies and concurrent visible work | Predictions are lower priority than requested tiles; invalidate stale predictions |
 
 `Random` disables *guessed neighbors*, not lookahead into known requests.
@@ -1093,6 +1200,24 @@ cannot establish that planning changed.
   batch must still deduplicate known chunks, exploit safe ranges and return
   original order. Measure CPU and bytes **per successful patch**.
 
+#### Python worker benchmark
+
+Benchmark the step 6 primitives and step 8 policies in a realistic optional
+PyTorch DataLoader integration, outside the engine core. Compare a per-item
+loop, batch-aware fetching and both stream modes with sequential and seeded
+shuffled samplers. Include one process and multiple workers. Construct the
+engine and open slides in each worker after process creation; respect fork
+guards and do not assume shared in-memory claims or caches across processes.
+Keep total CPU and memory comparable, including worker prefetch and buffers.
+
+Measure duplicate decodes across partitions, throughput, first batch, consumer
+stalls and aggregate memory. Compare worker-local spatial grouping only where
+the sampler permits it. Unordered completion is not a shuffle: if testing a
+bounded shuffle buffer, record its seed, size and effect on sample order.
+Verify sample IDs and multiplicities against the sampler, including deliberate
+repeats. Preserve deterministic order when requested. Do not silently change
+training semantics or make PyTorch a required Lamelle dependency.
+
 ### 9. Decode, composition and buffer reuse
 
 **Deliverable:** isolate direct-to-canvas decode, recycled buffers, redundant initialization,
@@ -1119,6 +1244,38 @@ charged memory for each optimization separately.
 hiding and cancellation separately from planner changes. Compare local and S3
 results independently. Track useful versus transferred bytes, GET utilization,
 request count, throughput and tail latency.
+
+#### Local I/O experiment
+
+For L1 compare demand paging, existing follower advice and planned advice
+over known physical ranges. Prevent known-prefetch accesses from being
+mistaken for new evidence of consumer direction. Include mapped and explicit
+reads on cold and warm local files, and NFS/SMB where available. Investigate
+decode workers blocked on faults using platform counters or controlled
+traces; do not treat every fault as one network round trip.
+
+On supported Linux paths, a nonblocking read probe such as
+`preadv2(RWF_NOWAIT)` with fallback to an I/O worker is an experiment, not a
+requirement. Handle partial reads, unsupported flags and would-block without
+losing byte coverage. Account for probe overhead on warm hits. Filesystem
+type is at most a cold-start clue; observed performance takes precedence.
+Keep a portable demand path when advice or probing is unavailable.
+
+#### Incremental merged responses
+
+Experiment with publishing complete member spans of a merged response before
+the entire body arrives. Preserve a whole-response fallback for custom or
+non-streaming backends. Validate object version, response range and complete
+required bytes before exposing a member; never bypass required whole-response
+integrity checks. A late member still waits for earlier bytes on the wire.
+
+Use a controlled server to deliver a complete prefix, stall, then finish or
+truncate the suffix. Check that eligible early decodes can proceed, a partial
+member is never published, retries respect limits and no completed result is
+emitted twice. Drop one consumer while another still needs the transfer.
+Charge backing storage retained by slices and release it after the last owner.
+Compare first-result latency, throughput, retained bytes, copies and retry
+cost with whole-body collection. Adopt only with measured benefit.
 
 #### Remote I/O
 
@@ -1367,6 +1524,17 @@ the missing coverage and do not promote a machine-specific default.
 
 ### Interaction coverage
 
+**Equivalent-layout fixture:** generate private test variants of a tiled SVS
+or TIFF with identical compressed tile payloads but shuffled, column-major or
+level-interleaved placement. Use a format-aware writer and update offsets,
+byte counts and any affected references. Preserve logical tile indices,
+metadata and associated images. Never overwrite the original. Validate the
+rewritten fixture independently against the original before using its golden
+answers; compare per-tile payload hashes and decoded regions including edge
+tiles and every affected level. Record the layout seed and source digest.
+Use synthetic fixtures if redistribution rights or format constraints rule
+out a real slide. Compare physical transfer traces as well as output pixels.
+
 Test **interactions**, not just one representative slide per extension.
 Select targeted comparisons rather than the entire Cartesian product. Use
 synthetic equivalent layouts for causal tests and multiple real slides per
@@ -1396,6 +1564,7 @@ that saves I/O but spends more time planning than it saves is not a win.
 |---|---|
 | Versions | Immediate parent vs candidate; pinned 0.2.0 vs candidate. Use equivalent single reads for historical controls lacking batch API; label the adapter |
 | Work | Row and column scans at 224/512, overlapping crops, random 224/512, pan/zoom, slow consumers, mixed scan/viewer |
+| Delivery | Sequential calls, concurrent single reads, batch, ordered and indexed unordered streams. Compare first result, retained output bytes and throughput on the same input |
 | Sources | Same fixture versions on local, shaped remote and real storage; cover the portability gate, multi-file, sparse and large-chunk cases |
 | Resources | Single and multiple decode threads, `Unbounded` and representative fixed budgets, including one tight case |
 | Viewers | Single session, 8 × 6 and 32 × 2 (sessions × in-flight reads), shared slide and separate slides |
