@@ -92,7 +92,7 @@ async function open(request, label) {
     viewer = OpenSeadragon({
       id: "viewer",
       prefixUrl: "https://cdn.jsdelivr.net/npm/openseadragon@4.1.1/build/openseadragon/images/",
-      tileSources: slide.tileSource({ composedLevels: COMPOSED }),
+      tileSources: slide.tileSource({ tileSize: 254, composedLevels: COMPOSED }),
       showNavigator: true,
       maxZoomPixelRatio: 2,
       imageLoaderLimit: engine.workers * 2,

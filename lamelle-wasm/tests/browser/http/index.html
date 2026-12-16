@@ -66,12 +66,12 @@
       }
 
       const ready = new Promise((_, no) => setTimeout(() => no(new Error("createEngine hangs")), 20000));
-      const engine = await Promise.race([createEngine({ workers: 2, diskCacheMiB: 0 }), ready]).catch((e) => {
+      const engine = await Promise.race([createEngine({ workers: 2, store: { diskCacheMiB: 0 } }), ready]).catch((e) => {
         window.errors.push(`createEngine: ${e?.stack ?? e}`);
         window.done = true;
         throw e;
       });
-      const tile = (s, l, x, y, w, h) => s.read({ level: l, x, y, width: w, height: h, as: "rgba" });
+      const tile = (s, l, x, y, w, h) => s.read({ level: l, location: [x, y], size: [w, h], as: "rgba" });
       let tiff = null;
       let tiffDigest = null;
 
@@ -79,8 +79,8 @@
         await clearLog();
         const s = await engine.open({ url: "/data/slide.tif?X-Amz-Signature=secret" });
         const { data } = await tile(s, 0, 1000, 1000, 128, 128);
-        const lower = await s.read({ level: 1, x: 0, y: 0, width: 1024, height: 768 });
-        const dz = await s.deepZoom();
+        const lower = await s.read({ level: 1, location: [0, 0], size: [1024, 768] });
+        const dz = await s.deepZoom({ tileSize: 254 });
         tiff = s;
         tiffDigest = digest(data);
         assert(s.info.flavor === "generic-tiff", s.info.flavor);
@@ -126,7 +126,7 @@
         const f = await engine.open({ files: await filesOf("/data/vms/", ["s.vms", "s.jpg", "s(1,0).jpg", "s_map.jpg"]) });
         const a = await tile(m, 0, 1900, 700, 300, 100);
         const b = await tile(f, 0, 1900, 700, 300, 100);
-        const dz = await m.deepZoom();
+        const dz = await m.deepZoom({ tileSize: 254 });
         (await dz.tile(dz.levels.length - 1, 8, 3)).close();
         vms = { slide: m, dz };
         f.close();
@@ -137,7 +137,7 @@
       });
 
       await test("two slides open at once, read in turns; a closed slide is no longer read", async () => {
-        const tdz = await tiff.deepZoom();
+        const tdz = await tiff.deepZoom({ tileSize: 254 });
         const reads = [];
         for (let i = 0; i < 6; i++) {
           reads.push(tdz.tile(12, i, 2, { as: "rgba" }), vms.dz.tile(vms.dz.levels.length - 1, i, 1, { as: "rgba" }));
@@ -150,12 +150,12 @@
       });
 
       await test("a cancelled read rejects with AbortError", async () => {
-        const dz = await tiff.deepZoom();
+        const dz = await tiff.deepZoom({ tileSize: 254 });
         const a = new AbortController();
         a.abort();
         const before = await outcome(dz.tile(12, 3, 3, { signal: a.signal }));
         const b = new AbortController();
-        const p = tiff.read({ level: 0, x: 3000, y: 2000, width: 1000, height: 1000, signal: b.signal });
+        const p = tiff.read({ level: 0, location: [3000, 2000], size: 1000, signal: b.signal });
         b.abort();
         const during = await outcome(p);
         // the slide still reads
@@ -168,15 +168,15 @@
         for (const src of [{ url: "/data/missing.tif" }, { url: "/data/not-a-slide.bin" }, {}]) {
           kinds.push((await outcome(engine.open(src))).split(":")[0]);
         }
-        const out = await outcome(tiff.read({ level: 7, x: 0, y: 0, width: 8, height: 8 }));
+        const out = await outcome(tiff.read({ level: 7, location: [0, 0], size: 8 }));
         kinds.push(out.split(":")[0]);
-        const dz = await tiff.deepZoom();
+        const dz = await tiff.deepZoom({ tileSize: 254 });
         kinds.push((await outcome(dz.tile(12, 999, 0))).split(":")[0]);
         assert(JSON.stringify(kinds) === '["NotFound","UnknownFormat","InvalidArgument","OutOfRange","OutOfRange"]', JSON.stringify(kinds));
       });
 
       await test("read, readAssociated and thumbnail: lamelle's pixel formats and level-0 coordinates", async () => {
-        const r = (as, more = {}) => tiff.read({ level: 1, x: 100, y: 50, width: 64, height: 32, as, ...more });
+        const r = (as, origin = { location: [100, 50] }) => tiff.read({ level: 1, size: [64, 32], as, ...origin });
         const rgba = await r("rgba");
         const rgb = await r("rgb");
         const bgra = await r("bgra");
@@ -189,12 +189,12 @@
           }
         }
         // level 1 is a quarter of level 0: (100, 50) of it is (400, 200) of level 0
-        const level0 = await r("rgba", { x: 400, y: 200, coords: "level0" });
+        const level0 = await r("rgba", { locationLevel0: [400, 200] });
         assert(digest(level0.data) === digest(rgba.data), "coords level0 reads another window");
         // a colour slide has no grey nor 16-bit pixels; an unknown name is refused
         const kinds = [];
         for (const as of ["gray", "gray16", "rgb16", "png"]) kinds.push((await outcome(r(as))).split(":")[0]);
-        kinds.push((await outcome(r("rgba", { coords: "level1" }))).split(":")[0]);
+        kinds.push((await outcome(r("rgba", { location: [0, 0], locationLevel0: [0, 0] }))).split(":")[0]);
         assert(JSON.stringify(kinds) === '["InvalidArgument","InvalidArgument","InvalidArgument","InvalidArgument","InvalidArgument"]', JSON.stringify(kinds));
         const t = await tiff.thumbnail(256, 100, { as: "rgb" });
         assert(t.width <= 256 && t.height <= 100 && (t.width === 256 || t.height === 100), `thumbnail ${t.width} x ${t.height}`);
@@ -260,7 +260,7 @@
       });
 
       await test("a read needing more than every cache still completes", async () => {
-        const small = await createEngine({ workers: 1, tileCacheMiB: 1, metadataCacheMiB: 1, blockCacheMiB: 1, deepZoomCacheMiB: 1, diskCacheMiB: 0 });
+        const small = await createEngine({ workers: 1, tileCacheMiB: 1, metadataCacheMiB: 1, deepZoomCacheMiB: 1, store: { blockCacheMiB: 1, diskCacheMiB: 0 } });
         try {
           const s = await small.open({ url: "/data/big.tif" });
           // 4096 x 4096 pixels of the full resolution: 256 tiles, about 4 MB of JPEG
@@ -276,7 +276,7 @@
 
       await test("slow requests are hedged", async () => {
         // caches smaller than the file (4 MiB): every read sends a request, of a 1 or 2 MiB block
-        const e = await createEngine({ workers: 1, diskCacheMiB: 0, tileCacheMiB: 1, blockCacheMiB: 1 });
+        const e = await createEngine({ workers: 1, tileCacheMiB: 1, store: { diskCacheMiB: 0, blockCacheMiB: 1 } });
         try {
           const s = await e.open({ url: "/data/hedge.tif" });
           // tiles one at a time, far apart: one request each; once a size class had SAMPLES + 6
@@ -286,7 +286,7 @@
           const times = [];
           for (let k = 0; k < 400; k++) {
             const t = performance.now();
-            (await s.read({ level: 0, x: (k % 32) * 256, y: ((k * 5 + Math.floor(k / 32)) % 32) * 256, width: 256, height: 256 })).close();
+            (await s.read({ level: 0, location: [(k % 32) * 256, ((k * 5 + Math.floor(k / 32)) % 32) * 256], size: 256 })).close();
             times.push(performance.now() - t);
           }
           const st = await e.stats();
@@ -394,7 +394,7 @@
         // far larger than a range (1 to 3 MiB here), two workers writing
         const budget = 16 * 1048576;
         const workers = 2;
-        const e = await createEngine({ workers, diskCacheMiB: 16, tileCacheMiB: 1, blockCacheMiB: 1 });
+        const e = await createEngine({ workers, tileCacheMiB: 1, store: { diskCacheMiB: 16, blockCacheMiB: 1 } });
         let fetched;
         try {
           // one file at six keys, about 8 MB fetched each: three times the budget, read two at
@@ -462,11 +462,11 @@
       });
 
       await test("one request slot (maxRequests: 1): neighbouring tiles and far regions read, nothing waits forever", async () => {
-        const one = await createEngine({ workers: 1, maxRequests: 1, diskCacheMiB: 0 });
+        const one = await createEngine({ workers: 1, store: { maxRequests: 1, diskCacheMiB: 0 } });
         try {
           const hung = new Promise((_, no) => setTimeout(() => no(new Error("reads hang")), 30000));
           const s = await Promise.race([one.open({ url: "/data/big.tif" }), hung]);
-          const dz = await s.deepZoom();
+          const dz = await s.deepZoom({ tileSize: 254 });
           const last = dz.levels.length - 1;
           const [cols] = dz.tiles[last];
           let n = 0;
@@ -487,20 +487,20 @@
 
       await test("a worker that stops gets no read before its slides are open again; one that keeps stopping leaves", async () => {
         // one read at a time: none is sent along with a trap (those are sent again only once)
-        const crashy = await createEngine({ workers: 1, inFlight: 1, workerUrl: abs("/crash-worker.js"), diskCacheMiB: 0 });
+        const crashy = await createEngine({ workers: 1, inFlight: 1, workerUrl: abs("/crash-worker.js"), store: { diskCacheMiB: 0 } });
         try {
           const s = await crashy.open({ url: "/data/slide.tif" });
           // a trap (sent again once: a second trap), and reads queued behind it while the
           // worker starts again
-          const trap = () => outcome(s.read({ level: 0, x: 13, y: 13, width: 64, height: 64 }));
+          const trap = () => outcome(s.read({ level: 0, location: [13, 13], size: 64 }));
           const first = trap();
-          const reads = Array.from({ length: 12 }, (_, k) => outcome(s.read({ level: 0, x: 256 * k, y: 256, width: 64, height: 64 })));
+          const reads = Array.from({ length: 12 }, (_, k) => outcome(s.read({ level: 0, location: [256 * k, 256], size: 64 })));
           const afterTrap = { trap: await first, reads: await Promise.all(reads) };
           // two more traps sent twice each: the worker stopped four times in a row leaves the
           // pool, and with none left a read fails at once
           const more = [await trap(), await trap()];
           const t = performance.now();
-          const last = await outcome(s.read({ level: 0, x: 0, y: 0, width: 64, height: 64 }));
+          const last = await outcome(s.read({ level: 0, location: [0, 0], size: 64 }));
           const ms = performance.now() - t;
           assert(afterTrap.trap.startsWith("Panic"), afterTrap.trap);
           const failed = afterTrap.reads.filter((x) => x !== "ok");
@@ -515,7 +515,7 @@
       });
 
       await test("an open of a server that never answers times out, and is cancelled by its signal", async () => {
-        const quick = await createEngine({ workers: 2, requestTimeoutMs: 400, maxRetries: 1, diskCacheMiB: 0 });
+        const quick = await createEngine({ workers: 2, store: { requestTimeoutMs: 400, maxRetries: 1, diskCacheMiB: 0 } });
         try {
           const hung = new Promise((resolve) => setTimeout(() => resolve("hung"), 10000));
           const timed = async (p) => {
@@ -535,7 +535,7 @@
             open: await cancelled({ url: silent }, 100),
             manifest: await cancelled({ manifest: { "s.svs": silent } }, 100),
             // the workers still open and read
-            after: await timed(quick.open({ url: "/data/slide.tif" }).then((s) => s.read({ level: 0, x: 0, y: 0, width: 64, height: 64 }))),
+            after: await timed(quick.open({ url: "/data/slide.tif" }).then((s) => s.read({ level: 0, location: [0, 0], size: 64 }))),
           };
           assert(r.timeout.startsWith("Storage") && r.timeout.includes("timeout"), r.timeout);
           for (const k of ["open", "manifest"]) assert(r[k].startsWith("AbortError"), `${k}: ${r[k]}`);

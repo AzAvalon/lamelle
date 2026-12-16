@@ -73,7 +73,7 @@ The page uses `lamelle.js`, which `make wasm-build` copies to `pkg/`:
 import { createEngine } from "./pkg/lamelle.js";
 const engine = await createEngine();               // the workers and memory from the device
 const slide = await engine.open({ url });          // or { files }, { manifest, path }
-OpenSeadragon({ id: "viewer", tileSources: slide.tileSource() });
+OpenSeadragon({ id: "viewer", tileSources: slide.tileSource({ tileSize: 254 }) });
 const label = await slide.readAssociated("label"); // an ImageBitmap, drawn in a canvas
 ```
 

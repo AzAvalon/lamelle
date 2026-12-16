@@ -20,15 +20,15 @@ slide.info.levels;        // [{ width, height, downsample, tileWidth, tileHeight
 slide.info.properties;    // { "openslide.mpp-x": "0.2527", ... }
 slide.info.associated;    // [{ name: "label", width, height }, ...]
 
-const bitmap = await slide.read({ level: 0, x: 10000, y: 8000, width: 512, height: 512, signal });
-const { data } = await slide.read({ level: 0, x: 10000, y: 8000, width: 512, height: 512, as: "rgba" });
-const px = await slide.read({ level: 2, x: 40000, y: 32000, width: 512, height: 512, coords: "level0", as: "rgb" });
+const bitmap = await slide.read({ level: 0, location: [10000, 8000], size: 512, signal });
+const { data } = await slide.read({ level: 0, location: [10000, 8000], size: [512, 512], as: "rgba" });
+const px = await slide.read({ level: 2, locationLevel0: [40000, 32000], size: 512, as: "rgb" });
 const label = await slide.readAssociated("label");    // or { as: "rgb" }, any format of read
 const thumb = await slide.thumbnail(512, 512);       // within 512 x 512, aspect kept
 const regions = await slide.dataRegions(0);          // [[x, y, width, height], ...]
 const icc = await slide.icc();                       // Uint8Array or null
-viewer.addTiledImage({ tileSource: slide.tileSource() }); // OpenSeadragon: 254 px tiles, no overlap
-const dz = await slide.deepZoom({ limitBounds: true }); // dz.levels, dz.tiles, dz.tile(level, col, row), dz.tileSource()
+viewer.addTiledImage({ tileSource: slide.tileSource({ tileSize: 254 }) });
+const dz = await slide.deepZoom({ tileSize: 254, limitBounds: true }); // dz.levels, dz.tiles, dz.tile(level, col, row), dz.tileSource()
 slide.close();
 await engine.stats();
 engine.dispose();
@@ -36,7 +36,8 @@ engine.dispose();
 
 The calls are those of the Rust and Python APIs, in camelCase:
 
-- `x` and `y` are in pixels of the level read. With `coords: "level0"` they are in level-0
+- Supply `level`, `size` (a square side or `[width, height]`) and exactly one origin.
+  `location: [x, y]` uses pixels of the selected level. `locationLevel0: [x, y]` uses level-0
   pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels. The origin
   is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
   resamples at the fractional position instead, so when it is not a multiple of the
@@ -47,8 +48,8 @@ The calls are those of the Rust and Python APIs, in camelCase:
   (`data` a `Uint16Array`). Areas outside the slide are transparent in RGBA and BGRA and the
   background colour in RGB. A format the slide's pixels cannot give (grey of a colour slide) is
   an `InvalidArgument` error. `read`, `readAssociated` and `thumbnail` take the same formats.
-- `slide.deepZoom()` and `slide.tileSource()` make 254 px tiles without overlap, as in Rust and
-  Python; `{ overlap: 1 }` gives OpenSlide's `deepzoom.py` tiles.
+- `slide.deepZoom` and `slide.tileSource` require `tileSize`. Overlap defaults to zero.
+  Use `{ tileSize: 254, overlap: 1 }` for OpenSlide's `deepzoom.py` geometry.
 
 The types are in `lamelle.d.ts`. Errors are `LamelleError`s with a `kind` (`"NotFound"`,
 `"UnknownFormat"`, `"Storage"`, `"Corrupt"`, ...). A cancelled read rejects with an
@@ -76,7 +77,7 @@ make wasm-pack     # the npm package in target/npm/lamelle, checked (needs cargo
 
 ## Settings
 
-`createEngine({...})` takes:
+Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { diskCacheMiB: 0 } })`.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -84,15 +85,15 @@ make wasm-pack     # the npm package in target/npm/lamelle, checked (needs cargo
 | `memoryMiB` | a quarter of the device's memory, 512 to 2048 | the caches of all workers together |
 | `inFlight` | 4 | reads sent to one worker at once |
 | `workerUrl` | the package's `worker.js` | where the worker script is |
-| `diskCacheMiB` | 1024 | ranges of files on HTTP servers kept across visits in the browser's private storage (files with a strong `ETag` only); 0 turns it off |
-| `requestTimeoutMs` | 30000 | the longest wait for one request |
-| `maxRetries` | 2 (at most 10) | tries again of a request that got no answer, a 429 or a 5xx |
-| `maxRequests` | 64 | requests in flight at once, per worker |
-| `hedge` | true | a second request for a slow one |
+| `store.diskCacheMiB` | 1024 | ranges of files on HTTP servers kept across visits in the browser's private storage (files with a strong `ETag` only); 0 turns it off |
+| `store.requestTimeoutMs` | 30000 | the longest wait for one request |
+| `store.maxRetries` | 2 (at most 10) | tries again of a request that got no answer, a 429 or a 5xx |
+| `store.maxRequests` | 64 | requests in flight at once, per worker |
+| `store.hedge` | true | a second request for a slow one |
 | `maxRegionMiB` | 1024 | the largest read |
-| `maxBlockKiB` | 0: each format's own (1024 for most) | the largest block a read fetches, 4 to 65536, rounded down to a power of two; smaller blocks fetch less on a slow link, in more requests |
+| `store.maxBlockKiB` | 0: each format's own (1024 for most) | the largest block a read fetches, 4 to 65536, rounded down to a power of two; smaller blocks fetch less on a slow link, in more requests |
 | `logLevel` | `"warn"` | lamelle's records on the console: `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"` |
-| `tileCacheMiB`, `metadataCacheMiB`, `blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
+| `tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
 
 An engine is a JavaScript object: a page may have several, and each has its own workers and
 caches.

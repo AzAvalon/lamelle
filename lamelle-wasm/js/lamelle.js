@@ -4,9 +4,9 @@
 //   const engine = await createEngine({ workers: 4, memoryMiB: 512 });
 //   const slide = await engine.open({ url: "https://bucket/slide.svs" });   // or { files }, { blob }
 //   slide.info;                                                              // levels, properties...
-//   const bmp = await slide.read({ level, x, y, width, height, as: "bitmap", signal });
-//   viewer.addTiledImage({ tileSource: slide.tileSource() });   // 254 px tiles, no overlap
-//   const dz = await slide.deepZoom({ limitBounds: true }); await dz.tile(level, col, row);
+//   const bmp = await slide.read({ level, location: [x, y], size: [width, height], signal });
+//   viewer.addTiledImage({ tileSource: slide.tileSource({ tileSize: 254 }) });
+//   const dz = await slide.deepZoom({ tileSize: 254, limitBounds: true }); await dz.tile(level, col, row);
 //   const thumb = await slide.thumbnail(512, 512);
 //   slide.close(); await engine.stats(); engine.dispose();
 //
@@ -37,18 +37,25 @@ export { LamelleError };
  * A set of workers and their engines. `options`: `workers` (default cores - 1, as many as get
  * 128 MiB of `memoryMiB` each), `memoryMiB` (every worker's caches together; default a quarter
  * of the device's memory, within 512 to 2048), `inFlight` (reads per worker at once, default 4),
- * `workerUrl`, `diskCacheMiB` (ranges of files on HTTP servers kept across visits in the
+ * `workerUrl`, `store.diskCacheMiB` (ranges of files on HTTP servers kept across visits in the
  * origin private file system, default 1024, 0 turns it off; only files whose responses carry a
  * strong ETag exposed to CORS are kept), and overrides of a worker's cache budgets
- * (`tileCacheMiB`, `metadataCacheMiB`, `blockCacheMiB`, `deepZoomCacheMiB`); requests:
+ * (`tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB`); requests under `store`:
  * `requestTimeoutMs` (default 30000), `maxRetries` (default 2, at most 10), `maxRequests`
- * (per worker, default 64), `hedge` (a twin for a slow request, default true); `maxRegionMiB`
- * (the largest read, default 1024); `maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
+ * (per worker, default 64), `hedge` (a twin for a slow request, default true); engine `maxRegionMiB`
+ * (the largest read, default 1024); `store.maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
  * default each format's own, 1 MiB for most); `logLevel` (lamelle's records on the console: "off", "error", "warn"
  * (default), "info", "debug").
  */
-export async function createEngine(options = {}) {
-  const pool = new Pool(options);
+export async function createEngine({ store = {}, ...options } = {}) {
+  const keys = ["diskCacheMiB", "blockCacheMiB", "requestTimeoutMs", "maxRetries", "maxRequests", "hedge", "maxBlockKiB"];
+  for (const key of keys) {
+    if (key in options) throw new LamelleError({ kind: "InvalidArgument", message: `use store.${key}` });
+  }
+  for (const key of Object.keys(store)) {
+    if (!keys.includes(key)) throw new LamelleError({ kind: "InvalidArgument", message: `unknown store option: ${key}` });
+  }
+  const pool = new Pool({ ...options, ...store });
   await pool.ready();
   return new Engine(pool);
 }
@@ -134,7 +141,14 @@ function deepZoomLevels(width, height) {
 }
 
 /** The Deep Zoom options with their defaults. */
-function deepZoomOptions({ tileSize = 254, overlap = 0, limitBounds = false, composedLevels = false } = {}) {
+function positiveDimension(n) {
+  return Number.isInteger(n) && n > 0 && n <= 0xffffffff;
+}
+
+function deepZoomOptions({ tileSize, overlap = 0, limitBounds = false, composedLevels = false } = {}) {
+  if (!positiveDimension(tileSize)) {
+    throw new LamelleError({ kind: "InvalidArgument", message: "tileSize must be a positive integer" });
+  }
   return { tileSize, overlap, limitBounds, composedLevels };
 }
 
@@ -284,16 +298,32 @@ export class Slide {
   }
 
   /**
-   * `width` x `height` pixels of `level` from (`x`, `y`). `coords`: `"level"` (the default:
-   * `x` and `y` in the level's pixels) or `"level0"` (in level-0 pixels, as OpenSlide's
+   * `size` is [width, height] or a square side. Supply `level` and one [x, y] pair:
+   * `location` in the level's pixels or `locationLevel0` (in level-0 pixels, as OpenSlide's
    * `read_region`; the size stays in the level's pixels). `as`: `"bitmap"` (an ImageBitmap,
    * the default; close it once drawn), or `{ width, height, data }` in a pixel format of
    * lamelle's: `"rgba"` (alpha 0 where the slide has no data), `"rgb"` (the background there),
    * `"bgra"`, `"gray"` (a grey slide), `"gray16"` or `"rgb16"` (a slide stored in 16 bits;
    * `data` a `Uint16Array`). `signal` cancels the read.
    */
-  read({ level = 0, x = 0, y = 0, width, height, coords = "level", as = "bitmap", signal } = {}) {
-    // routed by the read's origin in the level's pixels (`Region::level0` truncates toward 0)
+  async read({ level, location, locationLevel0, size, as = "bitmap", signal } = {}) {
+    const origin = location === undefined ? locationLevel0 : location;
+    if ((location === undefined) === (locationLevel0 === undefined) ||
+        !Array.isArray(origin) || origin.length !== 2 ||
+        !Number.isSafeInteger(origin[0]) || !Number.isSafeInteger(origin[1])) {
+      throw new LamelleError({ kind: "InvalidArgument", message: "supply exactly one of location or locationLevel0 as [x, y]" });
+    }
+    if (!Number.isSafeInteger(level) || level < 0) {
+      throw new LamelleError({ kind: "InvalidArgument", message: "level must be a non-negative integer" });
+    }
+    const dims = Array.isArray(size) ? size : [size, size];
+    if (dims.length !== 2 || !positiveDimension(dims[0]) || !positiveDimension(dims[1])) {
+      throw new LamelleError({ kind: "InvalidArgument", message: "size must be a positive side or [width, height]" });
+    }
+    const [x, y] = origin;
+    const [width, height] = dims;
+    const coords = location === undefined ? "level0" : "level";
+    // Route by the origin in the selected level's pixels, truncating toward zero.
     const d = coords === "level0" ? (this.info.levels[level]?.downsample ?? 1) : 1;
     const route = this.#route(level, Math.trunc(x / d), Math.trunc(y / d));
     return this.#request({ type: "read", level, x, y, width, height, coords, as }, signal, route);
@@ -316,7 +346,7 @@ export class Slide {
 
   /**
    * The Deep Zoom pyramid of the slide, for viewers: a promise of a `DeepZoom` (its `levels`,
-   * `tiles`, `tile(level, col, row)` and `tileSource()`). `options`: `tileSize` (default 254),
+   * `tiles`, `tile(level, col, row)` and `tileSource()`). `options`: `tileSize` (required),
    * `overlap` (default 0; OpenSlide's `deepzoom.py` has 1), `limitBounds` (the slide's non-empty rectangle only, default false),
    * `composedLevels` (levels below the slide's smallest made from finer ones in blocks: for
    * slides with one level or few, whose overview tiles would otherwise read the whole slide;
@@ -331,7 +361,7 @@ export class Slide {
   /**
    * An OpenSeadragon tile source of the slide's Deep Zoom tiles, at once: `options` as
    * `deepZoom`'s, but `limitBounds`, whose geometry the workers compute (use
-   * `(await slide.deepZoom({ limitBounds: true })).tileSource()`).
+   * `(await slide.deepZoom({ tileSize: 254, limitBounds: true })).tileSource()`).
    */
   tileSource(options = {}) {
     const o = deepZoomOptions(options);
