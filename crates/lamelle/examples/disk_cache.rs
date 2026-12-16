@@ -8,7 +8,7 @@
 
 use std::error::Error;
 
-use lamelle::{DiskCache, Engine, Region, StoreOptions};
+use lamelle::{Engine, Region, config::DiskCache, config::StoreOptions};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();

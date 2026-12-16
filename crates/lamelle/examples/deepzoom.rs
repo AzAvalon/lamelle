@@ -11,8 +11,8 @@
 use std::{error::Error, fs::File, io::BufWriter, path::Path};
 
 use lamelle::{
+    DeepZoomOptions,
     blocking::{DeepZoom, Slide},
-    deepzoom::DeepZoomOptions,
 };
 
 const TILE: u32 = 254;

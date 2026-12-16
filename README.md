@@ -46,7 +46,7 @@ fn main() -> lamelle::Result<()> {
 ```
 
 The [guide](crates/lamelle/GUIDE.md) shows the rest: engines and settings, your own buffers,
-async reads, object storage, files you provide, tiles, Deep Zoom, errors, untrusted
+async reads, object storage, custom store clients, tiles, Deep Zoom, errors, untrusted
 files and logs. The
 [examples](examples/README.md) are small programs you can run.
 
