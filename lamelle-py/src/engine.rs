@@ -94,18 +94,52 @@ pub(crate) fn location(v: &Bound<'_, PyAny>) -> PyResult<(Location, Option<Strin
     Ok((Location::Path(p), shown))
 }
 
+/// Local file access settings.
+#[pyclass(frozen, module = "lamelle", name = "LocalOptions")]
+pub(crate) struct PyLocal(LocalOptions);
+
 #[pymethods]
-impl Engine {
-    /// An engine. Each setting left out keeps its default; sizes are bytes or strings such as
-    /// `"1GiB"`.
+impl PyLocal {
     #[new]
-    #[pyo3(signature = (
-        *,
-        tile_cache = None,
-        metadata_cache = None,
-        deepzoom_cache = None,
-        threads = None,
-        mmap = None,
+    #[pyo3(signature = (*, mmap = None))]
+    fn new(mmap: Option<bool>) -> Self {
+        let local = LocalOptions::default();
+        Self(mmap.map_or(local, |on| local.map(on)))
+    }
+}
+
+/// Persistent cache of bytes fetched from remote stores.
+#[pyclass(frozen, module = "lamelle", name = "DiskCache")]
+pub(crate) struct PyDisk(DiskCache);
+
+#[pymethods]
+impl PyDisk {
+    #[new]
+    #[pyo3(signature = (*, directory, max_size = None, keep = None))]
+    fn new(
+        directory: PathBuf,
+        max_size: Option<Bound<'_, PyAny>>,
+        keep: Option<bool>,
+    ) -> PyResult<Self> {
+        let mut cache = DiskCache::new(directory);
+        if let Some(size) = max_size {
+            cache = cache.max_bytes(bytes(&size, "max_size")?);
+        }
+        if let Some(keep) = keep {
+            cache = cache.keep(keep);
+        }
+        Ok(Self(cache))
+    }
+}
+
+/// Remote storage settings. Timeouts are seconds; sizes are bytes or strings like "1GiB".
+#[pyclass(frozen, module = "lamelle", name = "StoreOptions")]
+pub(crate) struct PyStore(StoreOptions);
+
+#[pymethods]
+impl PyStore {
+    #[new]
+    #[pyo3(signature = (*,
         io_threads = None,
         max_requests = None,
         max_requests_per_backend = None,
@@ -116,20 +150,10 @@ impl Engine {
         max_block = None,
         hedge = None,
         readahead = None,
-        disk_cache_dir = None,
-        disk_cache_max = None,
-        disk_cache_keep = None,
-        open_traces_dir = None,
-        limits = None,
+        disk_cache = None, open_traces_dir = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        py: Python<'_>,
-        tile_cache: Option<Bound<'_, PyAny>>,
-        metadata_cache: Option<Bound<'_, PyAny>>,
-        deepzoom_cache: Option<Bound<'_, PyAny>>,
-        threads: Option<usize>,
-        mmap: Option<bool>,
         io_threads: Option<usize>,
         max_requests: Option<usize>,
         max_requests_per_backend: Option<usize>,
@@ -140,31 +164,9 @@ impl Engine {
         max_block: Option<Bound<'_, PyAny>>,
         hedge: Option<bool>,
         readahead: Option<bool>,
-        disk_cache_dir: Option<PathBuf>,
-        disk_cache_max: Option<Bound<'_, PyAny>>,
-        disk_cache_keep: Option<bool>,
+        disk_cache: Option<&PyDisk>,
         open_traces_dir: Option<PathBuf>,
-        limits: Option<Bound<'_, PyDict>>,
-    ) -> PyResult<Engine> {
-        crate::logs::refresh(py);
-        let mut b = lamelle::Engine::builder();
-        if let Some(v) = tile_cache {
-            b = b.tile_cache(bytes(&v, "tile_cache")?);
-        }
-        if let Some(v) = metadata_cache {
-            b = b.metadata_cache(bytes(&v, "metadata_cache")?);
-        }
-        if let Some(v) = deepzoom_cache {
-            b = b.deepzoom_cache(bytes(&v, "deepzoom_cache")?);
-        }
-        if let Some(n) = threads {
-            b = b.threads(n);
-        }
-        let mut local = LocalOptions::default();
-        if let Some(on) = mmap {
-            local = local.map(on);
-        }
-        b = b.local(local);
+    ) -> PyResult<Self> {
         let mut store = StoreOptions::default();
         if let Some(n) = io_threads {
             store = store.io_threads(n);
@@ -199,27 +201,58 @@ impl Engine {
         if let Some(on) = readahead {
             store = store.readahead(on);
         }
-        match (disk_cache_dir, disk_cache_max, disk_cache_keep) {
-            (Some(dir), max, keep) => {
-                let mut dc = DiskCache::new(dir);
-                if let Some(v) = max {
-                    dc = dc.max_bytes(bytes(&v, "disk_cache_max")?);
-                }
-                if let Some(k) = keep {
-                    dc = dc.keep(k);
-                }
-                store = store.disk_cache(Some(dc));
-            }
-            (None, None, None) => {}
-            (None, _, _) => {
-                return Err(PyValueError::new_err(
-                    "disk_cache_max and disk_cache_keep need disk_cache_dir",
-                ));
-            }
+        if let Some(cache) = disk_cache {
+            store = store.disk_cache(Some(cache.0.clone()));
         }
         if open_traces_dir.is_some() {
             store = store.open_traces(open_traces_dir);
         }
+        Ok(Self(store))
+    }
+}
+
+#[pymethods]
+impl Engine {
+    /// An engine. Each setting left out keeps its default; sizes are bytes or strings such as
+    /// `"1GiB"`.
+    #[new]
+    #[pyo3(signature = (
+        *,
+        tile_cache = None,
+        metadata_cache = None,
+        deepzoom_cache = None,
+        threads = None,
+        local = None, store = None,
+        limits = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        tile_cache: Option<Bound<'_, PyAny>>,
+        metadata_cache: Option<Bound<'_, PyAny>>,
+        deepzoom_cache: Option<Bound<'_, PyAny>>,
+        threads: Option<usize>,
+        local: Option<&PyLocal>,
+        store: Option<&PyStore>,
+        limits: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Engine> {
+        crate::logs::refresh(py);
+        let mut b = lamelle::Engine::builder();
+        if let Some(v) = tile_cache {
+            b = b.tile_cache(bytes(&v, "tile_cache")?);
+        }
+        if let Some(v) = metadata_cache {
+            b = b.metadata_cache(bytes(&v, "metadata_cache")?);
+        }
+        if let Some(v) = deepzoom_cache {
+            b = b.deepzoom_cache(bytes(&v, "deepzoom_cache")?);
+        }
+        if let Some(n) = threads {
+            b = b.threads(n);
+        }
+        let local = local.map(|v| v.0).unwrap_or_default();
+        let store = store.map(|v| v.0.clone()).unwrap_or_default();
+        b = b.local(local);
         b = b.store(store.clone());
         let limits = match limits {
             Some(l) => limits_of(&l)?,

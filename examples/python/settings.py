@@ -17,12 +17,12 @@ def main() -> None:
     print(engine)
 
     slide = engine.open(sys.argv[1])
-    slide.read(len(slide.levels) - 1, 0, 0, 1024)
+    slide.read(level=len(slide.levels) - 1, location=(0, 0), size=1024)
     print(f"tile cache in use: {engine.stats()['tiles']['bytes'] >> 10} KiB")
     engine.clear()
 
     try:
-        slide.read(0, 0, 0, 8192)  # 8192 x 8192 x 3 bytes: 192 MiB
+        slide.read(level=0, location=(0, 0), size=8192)  # 8192 x 8192 x 3 bytes: 192 MiB
     except ValueError as e:  # a request past a limit is the caller's error
         print(f"8192 x 8192 refused: {e}")
 
