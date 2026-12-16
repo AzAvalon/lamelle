@@ -1,13 +1,14 @@
 // Included by both facades: identical non-I/O operations, distinct handle types.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
-    AssociatedInfo, Bytes, Engine, Image, ImageInfo, Level, Location, Metadata, ReadRequest,
-    Region, Result, Sink, TileGrid,
+    Bytes, Engine, Image, ReadRequest, Region, Result,
+    metadata::{AssociatedInfo, ImageInfo, Level, Metadata, TileGrid},
+    output::Sink,
 };
 
 #[cfg(feature = "deepzoom")]
-use crate::deepzoom::{DeepZoomOptions, TileRegion};
+use crate::{DeepZoomOptions, deepzoom::TileRegion};
 
 /// An open slide. Clones share indexes and engine resources.
 #[derive(Clone)]

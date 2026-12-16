@@ -29,7 +29,7 @@ fn main() -> lamelle::Result<()> {
 ```
 
 The [guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.md) shows the
-rest: engines and settings, your own buffers, async reads, object storage, files you provide,
+rest: engines and settings, your own buffers, async reads, object storage, custom store clients,
 tiles, Deep Zoom, errors, untrusted files and logs. The
 [examples](https://github.com/AzAvalon/lamelle/blob/main/examples/README.md) are small programs
 you can run.

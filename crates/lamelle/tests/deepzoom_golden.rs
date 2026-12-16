@@ -21,8 +21,8 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
-fn options(x: Set) -> dz::DeepZoomOptions {
-    let mut o = dz::DeepZoomOptions::default()
+fn options(x: Set) -> lamelle::DeepZoomOptions {
+    let mut o = lamelle::DeepZoomOptions::default()
         .with_tile_size(x.tile)
         .with_overlap(x.overlap)
         .with_limit_bounds(x.bounds)

@@ -1,7 +1,7 @@
 //! Deep Zoom composed levels without a block cache (an engine whose Deep Zoom cache is 0,
 //! feature `deepzoom`): blocks made again for every tile, the same pixels.
 
-use lamelle::{Engine, Region, blocking::DeepZoom, deepzoom::DeepZoomOptions};
+use lamelle::{DeepZoomOptions, Engine, Region, blocking::DeepZoom};
 use lamelle_testkit::slides::write_tiff;
 
 /// FNV-1a of the bytes: equal pixels, equal hashes.

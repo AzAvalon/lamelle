@@ -2,7 +2,7 @@ include!("handles.rs");
 
 impl Slide {
     /// Open with the default engine.
-    pub fn open(location: impl Into<Location>) -> Result<Self> {
+    pub fn open(location: impl AsRef<Path>) -> Result<Self> {
         Engine::global().open_blocking(location)
     }
 

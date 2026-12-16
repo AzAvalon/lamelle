@@ -1,4 +1,18 @@
-use crate::{Limits, LocalOptions, Location, OpenOptions, Result, Slide, Stats, StoreOptions};
+use std::path::Path;
+
+use crate::{
+    OpenOptions, Result, Slide,
+    config::{Limits, LocalOptions, StoreOptions},
+    stats::Stats,
+};
+
+// Only Unicode paths can be URLs. Never replace invalid bytes in a local filename.
+pub(crate) fn source(path: &Path) -> lamelle_core::Location {
+    match path.to_str() {
+        Some(text) => text.into(),
+        None => path.into(),
+    }
+}
 
 /// A cheap handle to shared workers, storage clients, caches and memory limits.
 /// On native platforms `default()` shares the process engine; use [`Self::builder`]
@@ -74,18 +88,24 @@ impl Engine {
         self.0.limits()
     }
 
-    /// Open a slide with default preferences.
-    pub async fn open(&self, location: impl Into<Location>) -> Result<Slide> {
-        self.0.open_async(location).await.map(Slide)
+    /// Open a local path or a remote URL with default preferences.
+    pub async fn open(&self, location: impl AsRef<Path>) -> Result<Slide> {
+        self.0
+            .open_async(source(location.as_ref()))
+            .await
+            .map(Slide)
     }
 
     /// Open a slide with its own preferences, without changing other handles.
     pub async fn open_with(
         &self,
-        location: impl Into<Location>,
+        location: impl AsRef<Path>,
         options: OpenOptions,
     ) -> Result<Slide> {
-        self.0.open_with_async(location, options).await.map(Slide)
+        self.0
+            .open_with_async(source(location.as_ref()), options)
+            .await
+            .map(Slide)
     }
 
     /// Snapshot of shared resource usage and work.

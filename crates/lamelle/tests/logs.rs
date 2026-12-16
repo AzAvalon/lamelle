@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use lamelle::{Engine, MemDir};
+use lamelle_core::MemDir;
 use tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
@@ -69,7 +69,7 @@ fn has(want: &str) -> bool {
 #[test]
 fn opens_engines_and_skips_are_logged() {
     init();
-    let engine = Engine::builder().threads(2).build().unwrap();
+    let engine = lamelle_core::Engine::builder().threads(2).build().unwrap();
     assert!(has("DEBUG engine settings: EngineBuilder { tile_cache: "));
     assert!(has("DEBUG decode pool started: 2 threads"));
     assert!(has("DEBUG chunk cache created: "));
@@ -82,14 +82,17 @@ fn opens_engines_and_skips_are_logged() {
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("logs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = s.write_to(&dir).unwrap();
-    engine.open_blocking(&path).unwrap();
+    engine.open(&path).unwrap();
     assert!(has(&format!(
         "DEBUG {}: slide opened, aperio, ",
         path.display()
     )));
     // a directory's path is shown without a query
     let mem = Arc::new(MemDir::new());
-    let _ = engine.open_blocking(lamelle::Location::Dir(mem, "x.svs?sig=dirsecret".into()));
+    let _ = engine.open(lamelle_core::Location::Dir(
+        mem,
+        "x.svs?sig=dirsecret".into(),
+    ));
     assert!(has("DEBUG x.svs: slide not opened: "));
     assert!(
         !RECORDS
@@ -99,7 +102,7 @@ fn opens_engines_and_skips_are_logged() {
             .any(|r| r.contains("dirsecret"))
     );
     let missing = dir.join("none.svs");
-    assert!(engine.open_blocking(&missing).is_err());
+    assert!(engine.open(&missing).is_err());
     assert!(has(&format!(
         "DEBUG {}: slide not opened: ",
         missing.display()
@@ -124,7 +127,7 @@ fn opens_engines_and_skips_are_logged() {
     let bad = dcm.files[0].1[..400].to_vec();
     mem = mem.with(&junk, bad).unwrap();
     let open = mem.slide_path().unwrap();
-    let _ = engine.open_blocking(lamelle::Location::Dir(Arc::new(mem), open));
+    let _ = engine.open(lamelle_core::Location::Dir(Arc::new(mem), open));
     assert!(
         has(&format!("DEBUG DICOM: file {junk} skipped")),
         "{:#?}",
@@ -208,7 +211,7 @@ fn presigned_urls_never_reach_the_logger() {
         .find(|s| s.name == "tiff-aperio")
         .unwrap();
     let addr = serve(s.files[0].1.clone());
-    let engine = Engine::builder().threads(2).build().unwrap();
+    let engine = lamelle::Engine::builder().threads(2).build().unwrap();
     let secret = "X-Amz-Signature=deadbeefsecret";
     let ok = format!("http://{addr}/slide.tif?{secret}");
     let slide = engine.open_blocking(ok.as_str()).unwrap();

@@ -1,7 +1,22 @@
 //! Exercise only the API an application can import, including with no default features.
-use std::sync::Arc;
+use lamelle_testkit::slides::TempDir;
 
-use lamelle::{Engine, Error, Location, MemBlob, MemDir, Region, Slide, blocking};
+use lamelle::{Engine, Error, Region, Slide, blocking};
+
+#[cfg(unix)]
+#[test]
+fn local_paths_preserve_non_utf8_names() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let dir = TempDir::new("non-utf8");
+    // The core requires a UTF-8 basename to resolve companions, not a UTF-8 parent.
+    let parent = dir.0.join(OsStr::from_bytes(b"slides-\xff"));
+    std::fs::create_dir(&parent).unwrap();
+    let path = parent.join("slide.tif");
+    std::fs::write(&path, lamelle_testkit::slides::tiff_bytes(64, 64, 16)).unwrap();
+    let engine = Engine::builder().threads(1).build().unwrap();
+    assert_eq!(engine.open_blocking(path).unwrap().levels()[0].width, 64);
+}
 
 #[tokio::test]
 async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lamelle::Result<()> {
@@ -13,25 +28,18 @@ async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lame
         .into_iter()
         .find(|s| s.name == "vmu-three-columns")
         .unwrap();
-    let mut dir = MemDir::new();
-    for (name, data) in fixture.files {
-        dir.insert(&name, Arc::new(MemBlob::new(data)))?;
-    }
-    let dir = Arc::new(dir);
-    let location = || Location::Dir(dir.clone(), fixture.open.clone());
-    let a = Slide::open(location()).await?;
-    let b = blocking::Slide::open(location())?;
+    let dir = TempDir::new("facades");
+    let path = fixture.write_to(&dir.0).unwrap();
+    let a = Slide::open(&path).await?;
+    let b = blocking::Slide::open(&path)?;
     assert_eq!(a.engine().stats().pool.threads, 2);
     assert_eq!(b.engine().stats().pool.threads, 2);
 
     let custom = Engine::builder().threads(1).build()?;
-    let sync = custom.open_with_blocking(location(), Default::default())?;
-    let asynchronous = sync
-        .engine()
-        .open_with(location(), Default::default())
-        .await?;
+    let sync = custom.open_with_blocking(&path, Default::default())?;
+    let asynchronous = sync.engine().open_with(&path, Default::default()).await?;
     assert_eq!(asynchronous.engine().stats().pool.threads, 1);
-    let reopened = asynchronous.engine().open_blocking(location())?;
+    let reopened = asynchronous.engine().open_blocking(&path)?;
     assert_eq!(reopened.engine().stats().pool.threads, 1);
     assert_eq!(a.levels(), b.levels());
     let region = || Region::level(0, 7, 9, 32, 24);
