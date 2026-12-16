@@ -24,9 +24,12 @@ The numbered steps are proposed PR boundaries, not GitHub issue numbers.
 **Requirements** are observable behavior, architecture boundaries, safety and
 validation gates. **Examples** illustrate calls, not mandated internals.
 **Prototype** describes a past experiment. **Candidate** is a hypothesis to
-test. **Pending** means do not change that policy without confirmation. If a
-simpler design meets the same contracts, use it and explain the evidence.
-If it changes a public contract, ask first. Do not port the WIP line by line.
+test, not an instruction to copy it. **Agents own performance decisions.**
+Choose, implement, validate and revise internal defaults without waiting for
+the owner to select thresholds or approve individual experiments. Prefer a
+simpler solution when it meets the contracts. If a public contract would have
+to change, preserve it in this PR and document the alternative separately.
+Do not port the WIP line by line.
 
 ### Clean-start procedure
 
@@ -75,8 +78,9 @@ If it changes a public contract, ask first. Do not port the WIP line by line.
 - Bound queued work **and** retained bytes. Demand takes precedence over
   speculation. Do not hold a resource while waiting for work that needs it.
 - The user chooses `Unbounded` or `Fixed`, never automatic host-memory sizing.
-  No public tuning panel, separate `Optimization` axis or self-training
-  controller in this series.
+  Runtime estimates of latency, bandwidth, cost and pressure are in scope.
+  No public tuning panel, separate `Optimization` axis or general-purpose
+  self-training controller is needed.
 - Do not hide retuning in structural PRs. Compare parent and 0.2.0 separately;
   an aggregate speedup does not excuse a per-format regression.
 
@@ -119,17 +123,67 @@ Separate four things:
 3. **Policy decisions** should use the request, known future consumers, physical
    placement, available permits, remaining bytes and applicable workload hint.
    Use one internal rule per decision across equivalent execution paths.
-4. **Fallback estimates** are permitted when evidence is missing. Give each
-   a named owner, units, rationale, override for experiments, boundary tests
-   and a recorded comparison. Keep state scoped to the engine, backend or
-   session; do not share timing history globally. Existing latency sampling
-   is not a mandate to build a new online learning system.
+4. **Evidence-backed defaults** cover cold start, missing observations and
+   cases where a more complex rule offers no reliable gain. Document units,
+   data, tested range, uncertainty and why the default is safe outside it.
+   Provide reproducible experiments and boundary tests, not a new public knob.
+   A benchmark winner on one machine is not a general default.
 
-### Decisions awaiting owner confirmation
+### How to choose a policy independently
 
-The entries below are an audit, **not approved replacements or new defaults**.
-Preserve parent behavior for steps 1–3. For later changes apply the confirmed
-scope only. A pending decision must not block unrelated structural work.
+Start with a deterministic rule based on facts already available. Add passive
+measurements only when those facts cannot distinguish materially different
+costs. Keep an empirically justified default if it performs as well across
+representative environments. Do not introduce adaptation for its own sake.
+Never branch on a bucket name, cloud region, benchmark fixture or host model.
+
+1. **Name the decision and its cost.** For example, minimizing GET count is
+   not the same as minimizing viewer completion time. Select a primary metric
+   and guardrails for tail latency, wasted bytes, CPU, memory and fairness.
+2. **Measure the right path.** For remote reads separate local queue wait,
+   dispatch-to-first-byte latency, payload transfer and decode. Measure
+   delivered bytes per elapsed busy interval for aggregate bandwidth; summing
+   overlapping GET durations gives a different quantity. Keep per-transfer
+   rates separate. Exclude cache hits from network estimates. Track throttles,
+   failures, retries and cancelled losers separately to avoid biased tails.
+   If the backend cannot expose first byte, mark it unavailable; do not use
+   full service time as latency and add transfer time a second time.
+3. **Use bounded, local evidence.** Scope estimates to the engine and relevant
+   backend/transport, separating materially different request sizes where
+   justified. Do not mix local files, warm cache hits, browser fetches and
+   remote object stores. Keep updates cheap; no calibration GETs or compulsory
+   warm-up. Never retain credentials, raw paths or session IDs as telemetry.
+4. **Handle uncertainty.** On first use, sparse samples, clock quantization,
+   zero throughput or stale data, use a validated fallback. Decay stale
+   observations, limit abrupt increases and avoid oscillating on a single
+   outlier. Back off speculative work promptly under demand pressure,
+   throttling or sustained slowdown. Verify recovery after conditions improve.
+5. **Decide and record.** Compare the parent, simplest viable default and
+   candidate on matched traces, including [unseen conditions](#portability-gate).
+   Choose the least complex policy that meets the gates. If evidence is
+   inconclusive, retain the safe parent path, record the uncertainty and
+   continue other work. Do not ask the owner for a magic number.
+
+#### Worked examples, not production formulas
+
+| Decision | Inputs and reasoning | Failure to guard against |
+|---|---|---|
+| Merge or split | Compare avoided **critical-path** latency with extra uncached gap bytes divided by effective transfer rate, queueing and copy costs | Two independent GETs may overlap. A merged response can delay the first visible tile |
+| Outstanding remote work | `bandwidth_bytes_per_s × first_byte_seconds` estimates bytes needed to cover one latency interval. Compare with useful bytes already outstanding and known future ranges | This is neither an allocation nor a mandatory window. Cap by user limits, available slots, memory, demand and consumer pace; do not infer path capacity from an idle link |
+| Hedge | Compare expected remaining time with a second request's likely completion and duplicate cost; account for spare capacity, tail distribution and recent failures | A slow shared link or throttled service can make both requests slower. Never displace demand |
+| Decode | Compare legal partial work for the known crops with one shared full decode, including fetch, retention and composition | Repeated partial work can be slower than a full decode; a full decode may not fit |
+
+For example, an extra 512 KiB costs about 5 ms at 100 MiB/s but 100 ms at
+5 MiB/s. If one **serial** request would save 25 ms of startup, the same
+gap can be profitable on the first link and harmful on the second. If both
+GETs can run in parallel the saving may disappear. These numbers illustrate
+the units; **none belongs in a production threshold**.
+
+### Audit of existing decisions
+
+The entries below identify opportunities, not mandatory algorithms, values
+or a closed list. Preserve parent behavior for steps 1–3. In later steps
+independently decide which rules to retain, replace or remove using evidence.
 Paths refer to `crates/lamelle/src` at 0.2.0 and `crates/lamelle-core/src`
 after extraction, except for the WASM binding. Values describe observed code,
 not targets for a fresh implementation.
@@ -151,23 +205,16 @@ not targets for a fresh implementation.
 | S1 · 6/7 · `core/tuning.rs`, `api/batch.rs` | WIP 4 active reads/thread, 1,024 announced descriptors, groups of 16, 64 MiB ahead, 4 held images/active read and 64 MiB extra held bytes | Bound descriptors, I/O, decoded work and completed output separately. Derive actual depth from downstream consumption, geometry, working set and slots |
 | V1 · 8 · `core/owner.rs` | WIP 256 sessions, 8 levels/session, 16 recent windows/level, expiry after 65,536 session reads | Keep history bounded, distinguish capacity from relevance. Reset on jumps/zoom and compare independent viewers, stale predictions and eviction |
 
-For each confirmed ID, put the experiment in its owning PR. First capture
+For each decision under investigation, put the experiment in its owning PR. First capture
 the unchanged decision in a test or trace. Compare baseline, alternative and
 fallback on the same traces. Report the inputs and outcome in the benchmark
 record, not logs containing file contents or raw session IDs. Keep the simpler
 rule when the alternate cannot show a benefit. Never turn these IDs into
 required public configuration fields.
 
-**Concrete decision examples.** For two ranges of the same version, compute
-additional bytes of the union span not already needed or cached. Merging is
-plausible only if avoiding a request on the critical path saves more time
-than transferring the gap and delaying earlier demand. Parallel GETs may
-save no latency by merging. With no reliable cost signal, use the tested
-fallback. With a fixed user gap, honor its documented semantics. For a slow
-GET, a free slot alone does not justify a hedge: require eligible demand,
-room for duplicate bytes and no pending demand displaced. The first valid
-reply wins; a failed duplicate cannot invalidate a successful original.
-Test both with a controlled fake backend, not sleeps.
+Honor explicit user limits and documented override semantics. The first valid
+hedged reply wins; a failed duplicate cannot invalidate a successful original.
+Test merging and hedging with a controlled fake backend, not sleeps.
 
 ## Implementation steps
 
@@ -183,6 +230,8 @@ candidate without requiring any V2 API. At 0.2.0 start with `bench/README.md`,
 coordinates, output fingerprints, feature flags and fixture versions; record
 normal run-to-run variability. Submit missing infrastructure separately.
 If the harness already suffices, record that evidence and skip this PR.
+For transport policy work, provide a repeatable way to vary latency,
+bandwidth and contention independently before drawing conclusions.
 
 ### 1. Workspace and public API isolation
 
@@ -796,7 +845,8 @@ hedge wins/losses and cancellation. One failed speculative request must not
 poison later demand. Check object version and range boundaries on every reuse.
 **Gate:** for local runs separate mapping from read-ahead advice; for remote
 runs include GET count and transferred bytes even when throughput improves.
-Do not accept a cheaper scan that makes viewer tail latency unacceptable.
+Pass the [portability gate](#portability-gate). Do not accept a cheaper scan
+that makes viewer tail latency unacceptable.
 
 ### 11. Mixed-workload fairness
 
@@ -899,7 +949,7 @@ toolchain is a blocker to report, not a passing result.
 1. Use the approved AWS sandbox only: `waiv-sandbox-dev` profile, `eu-west-3`,
    `waiv-sandbox-euw3-main` cluster, namespace `dev`. Obtain the expected
    sandbox account ID, approved bucket, CPU node pool and read-only service
-   account independently from the owner or approved environment. Do not infer
+   account from approved environment configuration. Do not infer
    the expected account from the credentials being checked.
 2. Preflight without creating resources. If SSO expired, ask the owner to
    enable it. Stop on any mismatch. Never use the default context implicitly.
@@ -941,7 +991,8 @@ toolchain is a blocker to report, not a passing result.
 ### Benchmark protocol
 
 1. Produce a trace manifest with format, fixture version/checksum, source
-   (local/S3), level, patch size, ordered coordinates or generator and seed,
+   (local, shaped remote, real object store or browser), level, patch size,
+   ordered coordinates or generator and seed,
    concurrency, session IDs, pacing, hint, memory limit and cache state.
    Store non-sensitive fixture identifiers, not credentials or signed URLs.
 2. For each cell build parent and candidate with the same toolchain, features,
@@ -982,13 +1033,57 @@ for this run. Compare OpenSlide and FastSlide where pixel semantics match.
 No AWS credentials in manifests or Git. For local smoke tests identify
 performance cores on that machine rather than hardcoding CPU numbers.
 
+### Portability gate
+
+**AWS is execution capacity, not the target environment.** A fast same-region
+S3 result alone cannot justify a general policy. For changes affecting I/O,
+prefetch, concurrency, lookahead or workload selection, test the decision
+under differing latency, bandwidth and contention, not merely different
+bucket names. For CPU/cache-only work vary compute and memory pressure instead.
+
+| Environment | What to vary | What to verify |
+|---|---|---|
+| Local filesystem | Cold vs warm, mapped vs explicit reads where supported, one vs several readers | No network assumptions, unnecessary fetches or CPU overhead on hot hits |
+| Low latency with ample bandwidth | Fast range server and real same-region object storage | Avoid overhead when demand already saturates decode |
+| Long latency with ample bandwidth | Increase first-byte delay alone | Hide latency with useful known work; check queue growth and time to first image |
+| Bandwidth-constrained link | Cap **shared** throughput independently of latency, including low- and high-latency cases | Reduce wasted gaps and duplicates; more connections cannot multiply the link cap |
+| Unstable or shared service | Seeded jitter, slow outliers, competing demand, bounded 429/503 and retry scenarios | No hedge storm, retry amplification, runaway memory or starvation |
+| Changing path | Fast → slow → fast in one engine, then concurrent fast and slow backends | Adapt or safely fall back; quantify recovery, oscillation and cross-backend interference |
+| Browser / alternate transport | Browser worker clocks and HTTP range semantics or a second supported backend | No dependency on S3-specific timing, credentials or unavailable native signals |
+
+Use a deterministic fake clock and range backend for decision tests. For
+performance, run an isolated, **separate** range server or shaping proxy in
+the sandbox with a real byte stream, a shared link budget and replayable
+delay/error traces. Do not modify host or cluster-wide networking or inject
+failures into shared services. Validate delivered throughput and latency
+against the intended profile. Label synthetic results separately from real
+storage and browser measurements. A simulator tests a hypothesis; it cannot
+establish real backend overhead.
+
+Start with a crossed low/high latency × low/high bandwidth sweep, then add
+contention and path changes. Select ranges from target deployment traces
+when available; otherwise cover distinct cost regimes on both sides of the
+decision boundary. Record actual units, profiles, seeds and transport
+capabilities. Reserve at least one unseen profile and a different slide or
+trace **before** selecting defaults. Do not tune against the holdout; if
+used for retuning, reserve a new one. Compare the same traces on parent and
+candidate, including cold start and steady state.
+
+Report per-profile throughput, first result, p95/p99, bytes per output,
+CPU, memory peak, outstanding work and error rate. For changing paths include
+time-series windows before, during and after the change. Explain why the
+chosen rule wins or falls back in each regime. A reproducible regression
+requires narrowing the rule to the conditions where it helps, improving it,
+or keeping the parent behavior. If representative checks cannot run, report
+the missing coverage and do not promote a machine-specific default.
+
 ### Minimum comparison matrix
 
 | Axis | Required comparisons where supported |
 |---|---|
 | Versions | Immediate parent vs candidate; pinned 0.2.0 vs candidate. Use equivalent single reads for historical controls lacking batch API; label the adapter |
 | Work | Row and column scans at 224/512, overlapping crops, random 224/512, pan/zoom, slow consumers, mixed scan/viewer |
-| Sources | Same fixture versions on pod-local filesystem and native S3; include multi-file, sparse and large-chunk cases |
+| Sources | Same fixture versions on local, shaped remote and real storage; cover the portability gate, multi-file, sparse and large-chunk cases |
 | Resources | Single and multiple decode threads, `Unbounded` and representative fixed budgets, including one tight case |
 | Viewers | Single session, 8 × 6 and 32 × 2 (sessions × in-flight reads), shared slide and separate slides |
 | Hints | Auto vs appropriate and deliberately inappropriate hint on identical traces. A/A control when attributing small differences |
@@ -1009,7 +1104,8 @@ to loosen Lamelle-to-Lamelle equivalence.
 - [ ] Ownership, peak charge and progress tested where applicable.
 - [ ] Matched evidence against parent and 0.2.0 attached, or explicitly
       pending. No unverified performance claim or hidden per-cell regression.
-- [ ] Policy changes identify approved IDs, alternatives and rollback criteria.
+- [ ] Each tuning decision records contextual inputs or evidence for its default,
+      cold-start behavior, alternatives, holdout results and rollback criteria.
 - [ ] Next agent can reproduce the result without the WIP or this conversation.
 
 ### Handoff template
@@ -1022,7 +1118,7 @@ Step / scope / non-goals:
 Guide revision / branch / parent SHA / candidate SHA / historical baseline:
 Public migration example and affected consumers:
 Implementation choice, rejected alternatives and evidence:
-Policy IDs changed or still pending:
+Policy decisions changed or retained, evidence and fallback behavior:
 Exact checks, environment, pass/fail/skip counts and blockers:
 Trace IDs, sanitized artifact locations, repeats and per-cell deltas:
 Unresolved correctness or performance risks and rollback plan:
