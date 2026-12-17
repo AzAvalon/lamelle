@@ -24,7 +24,7 @@ use futures_util::future::{Either, select};
 use super::{
     backend::Backend,
     disk::DiskObject,
-    request::{exact, joins},
+    request::{Batch, Grouping, Service, exact},
     stats::{Meter, Seen},
     sync::{Permit, Semaphore, Sender, oneshot},
     version::address,
@@ -51,11 +51,25 @@ pub(super) struct Target {
     pub disk: Option<Arc<dyn DiskObject>>,
     /// What its open's GETs fetched, for the bytes fetched again.
     pub seen: Option<Arc<Seen>>,
+    pub service: Arc<Mutex<Service>>,
 }
 
 /// A version of an object: its back-end (by address), key and version (only requests for the
 /// same version merge: they share its `If-Match`).
 type Key = (usize, Arc<str>, Option<Version>);
+
+impl Target {
+    fn queue_key(&self) -> Key {
+        // Without a strong version, only clones of this open can share.
+        // The waiting GET borrows the target so the address stays live.
+        let scope = if self.version.is_some() {
+            address(&self.backend)
+        } else {
+            Arc::as_ptr(&self.service).addr()
+        };
+        (scope, self.key.clone(), self.version.clone())
+    }
+}
 
 /// A request waiting for a slot.
 struct Waiting {
@@ -85,7 +99,7 @@ pub(super) struct Limiter {
     /// The slots of each back-end, by address. The weak reference keeps the address from
     /// being another back-end's while the entry lives.
     backends: Mutex<HashMap<usize, BackendSlots>>,
-    /// The gap of the merge rule.
+    /// Cold-start gap of the merge rule.
     gap: u64,
     queued: Mutex<HashMap<Key, Vec<Waiting>>>,
     next: AtomicU64,
@@ -145,6 +159,13 @@ impl Limiter {
     /// The store's meter: what its requests took and what the reads made of their bytes.
     pub(super) fn meter(&self) -> &Arc<Meter> {
         &self.meter
+    }
+
+    /// Approximate available parallelism without reserving slots. A queued
+    /// leader already waited for capacity; price its followers as serial.
+    pub(super) fn grouping(&self, t: &Target, gap: u64) -> Grouping {
+        let parallel = self.slots_of_one() > 1 && self.meter.active() + 1 < wide(self.max);
+        lock(&t.service).grouping(gap, parallel)
     }
 
     /// Requests one back-end may have in flight: its own cap, else the store's.
@@ -256,7 +277,7 @@ impl Limiter {
         if let Some(_slot) = self.try_slot(t.slots.as_ref()) {
             return self.send(t, r).await;
         }
-        let key: Key = (address(&t.backend), t.key.clone(), t.version.clone());
+        let key = t.queue_key();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let since = Stamp::now();
         let (tx, rx) = oneshot();
@@ -288,7 +309,8 @@ impl Limiter {
             }
         };
         if let Some(slot) = slot {
-            match self.take_along(&key, id, &r) {
+            let grouping = lock(&t.service).grouping(self.gap, false);
+            match self.take_along(&key, id, &r, grouping) {
                 Some(along) => return self.lead(t, r, along, slot).await,
                 // taken along between the slot and the lock: its bytes are on their way
                 None => {
@@ -316,7 +338,8 @@ impl Limiter {
             .and_then(|reply| exact(reply, &r, &t.key));
         match &got {
             Ok(b) => {
-                get.answered(wide(b.len()));
+                let elapsed = get.record_answer(wide(b.len()));
+                lock(&t.service).observe(wide(b.len()), elapsed);
                 if let Some(seen) = &t.seen {
                     self.meter.refetched(seen.fetched(&r));
                 }
@@ -329,39 +352,34 @@ impl Limiter {
     /// Removes request `id` from the queue of `key`, with the queued requests that merge with
     /// it by the rule of a batch (ranges in increasing order, each joining the request before
     /// it); `None` when another request already took it along.
-    fn take_along(&self, key: &Key, id: u64, r: &Range<u64>) -> Option<Vec<Waiting>> {
+    fn take_along(
+        &self,
+        key: &Key,
+        id: u64,
+        r: &Range<u64>,
+        grouping: Grouping,
+    ) -> Option<Vec<Waiting>> {
         let mut queued = lock(&self.queued);
         let list = queued.get_mut(key)?;
         let me = list.iter().position(|w| w.id == id)?;
         list.swap_remove(me);
         // requests whose caller is gone need nothing
         list.retain(|w| !w.tx.is_closed());
-        // (range, index in the queue; None: this request)
-        let mut all: Vec<(Range<u64>, Option<usize>)> = list
+        // Bound sorting and scratch under the queue lock. The leader is
+        // always present, even when the queue exceeds this prefix.
+        let mut ranges: Vec<_> = list.iter().take(128).map(|w| w.range.clone()).collect();
+        let leader = ranges.len();
+        ranges.push(r.clone());
+        let batch = Batch::of(&ranges, grouping, false, |_| false);
+        let mut taken: Vec<_> = batch
+            .merged
             .iter()
-            .enumerate()
-            .map(|(i, w)| (w.range.clone(), Some(i)))
-            .chain([(r.clone(), None)])
+            .map(|q| &batch.order[q.members.clone()])
+            .find(|members| members.contains(&leader))?
+            .iter()
+            .copied()
+            .filter(|&i| i != leader)
             .collect();
-        all.sort_unstable_by_key(|(x, _)| x.start);
-        // the run of merged ranges this request falls in
-        let mut run: Vec<Option<usize>> = Vec::new();
-        let (mut m, mut useful, mut mine) = (0..0, 0, false);
-        for (x, who) in all {
-            let len = x.end - x.start;
-            if !run.is_empty() && joins(&m, &x, useful, self.gap) {
-                m.end = m.end.max(x.end);
-                useful += len;
-            } else if mine {
-                break;
-            } else {
-                run.clear();
-                (m, useful) = (x, len);
-            }
-            mine |= who.is_none();
-            run.push(who);
-        }
-        let mut taken: Vec<usize> = run.into_iter().flatten().collect();
         // swap_remove from the back: the indices still to take stay valid
         taken.sort_unstable_by(|a, b| b.cmp(a));
         self.taken_along
@@ -437,6 +455,7 @@ mod tests {
             slots: None,
             disk: None,
             seen: None,
+            service: Arc::default(),
         }
     }
 
@@ -449,11 +468,53 @@ mod tests {
     }
 
     fn key_of(t: &Target) -> Key {
-        (address(&t.backend), t.key.clone(), t.version.clone())
+        t.queue_key()
     }
 
     fn queue_len(l: &Limiter, key: &Key) -> usize {
         lock(&l.queued).get(key).map_or(0, Vec::len)
+    }
+
+    #[rstest]
+    #[case::fast(100, false, 1)]
+    #[case::slow(5, false, 2)]
+    #[case::different_versions(100, true, 2)]
+    fn queued_service_cost(#[case] rate: u64, #[case] replaced: bool, #[case] gets: u64) {
+        let unit = 64 << 10;
+        let mem = Arc::new(MemBackend::default());
+        let bytes = data(640 << 10);
+        mem.put_tagged("q", bytes.clone(), Some("first"));
+        let mut first = target(&mem, "q");
+        assert_ne!(first.queue_key(), target(&mem, "q").queue_key());
+        first.version = crate::store::object_version(Some("first"), 10 * unit);
+        let mut second = first.clone();
+        if replaced {
+            second.version = crate::store::object_version(Some("second"), 10 * unit);
+        }
+        for _ in 0..4 {
+            for size in [unit, 10 * unit] {
+                lock(&first.service)
+                    .observe(size, 25_000_000 + size * 1_000_000_000 / (rate << 20));
+            }
+        }
+        let l = Limiter::new(1, 0, MERGE_GAP);
+        let held = l.try_slot(None).unwrap();
+        let a = 0..unit;
+        let b = 9 * unit..10 * unit;
+        let mut one = pin!(l.get(&first, a.clone()));
+        let mut two = pin!(l.get(&second, b.clone()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(one.as_mut().poll(&mut cx).is_pending());
+        assert!(two.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        assert_eq!(&block_on(one).unwrap()[..], &cut(&bytes, &a)[..]);
+        if replaced {
+            mem.put_tagged("q", bytes.clone(), Some("second"));
+        }
+        assert_eq!(&block_on(two).unwrap()[..], &cut(&bytes, &b)[..]);
+        assert_eq!(mem.gets(), gets);
+        assert!(lock(&l.queued).is_empty());
+        assert!(l.try_slot(None).is_some());
     }
 
     /// Requests queued behind full slots for nearby bytes of one object go out as one GET, and
@@ -576,7 +637,9 @@ mod tests {
         let l = limiter();
         let (key, _rxs) = queue_of(&l, ranges);
         let r = ranges[me].0..ranges[me].1;
-        let got = l.take_along(&key, me as u64, &r).unwrap();
+        let got = l
+            .take_along(&key, me as u64, &r, Grouping::Cold(MERGE_GAP))
+            .unwrap();
         assert_eq!(ranges_of(&got), along);
         assert_eq!(l.counts().2, along.len() as u64);
         let q = lock(&l.queued);
@@ -594,13 +657,14 @@ mod tests {
         let (key, mut rxs) = queue_of(&l, &[(0, 10), (20, 30), (40, 50)]);
         // the caller of 20..30 gave up
         drop(rxs.remove(1));
-        let got = l.take_along(&key, 0, &(0..10)).unwrap();
+        let grouping = Grouping::Cold(MERGE_GAP);
+        let got = l.take_along(&key, 0, &(0..10), grouping).unwrap();
         assert_eq!(ranges_of(&got), [(40, 50)]);
         assert!(!lock(&l.queued).contains_key(&key), "emptied");
-        assert!(l.take_along(&key, 0, &(0..10)).is_none());
+        assert!(l.take_along(&key, 0, &(0..10), grouping).is_none());
         let (key, _rxs) = queue_of(&l, &[(0, 10)]);
         assert!(
-            l.take_along(&key, 7, &(0..10)).is_none(),
+            l.take_along(&key, 7, &(0..10), grouping).is_none(),
             "an id never queued"
         );
     }

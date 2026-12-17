@@ -311,6 +311,20 @@ reads without cancelling other consumers' claims. A finite batch collects ordere
 results and stops on the first error in input order. The returned vector, decode
 scratch and cache contents are outside the window; this is not a memory ceiling.
 
+The Rust stream planner examines only newly admitted requests (at most 256
+outstanding). It keeps weak links for up to 256 native chunk identities per
+stream. Each read can hold at most 256 links. A second live consumer of the
+same full-resolution stored chunk activates temporary retention through the
+claim table, even with the LRU disabled. The last consumer releases it on
+completion or cancellation. The chunk cache declines pins beyond 32 MiB of
+retained payload; demand can then recompute. This is not an allocation limit.
+
+Nonblocking sources may receive `WillNeed` for up to 256 ranges and 4 MiB
+of unique spans per refill. Only already-resolvable locations qualify. Advice
+unions overlapping and adjacent spans within one blob, never across blobs.
+Reduced, derived and region-decode candidates stay on the ordinary demand
+path, as do planning errors. Only the demand read determines the outcome.
+
 ## I/O
 
 ### Blob and Dir
@@ -361,6 +375,14 @@ Metadata reads up to 64 KiB always go through blocks.
 requests for nearby bytes, `blocks.rs` is the block cache, `readahead.rs` fetches ahead of reads
 that walk a file, and `trace.rs` records what an open read so the next open fetches it at once.
 Every GET of a versioned object carries `If-Match`.
+
+Exact tile batches and queued GETs use `request.rs` to compare the cost
+of a gap with the startup saved by merging. Each open estimates startup
+and transfer rate from successful GETs in two size bands. Sparse or
+inconsistent samples fall back to the cold gap rule. When independent
+slots appear available, the estimate assumes startups can overlap.
+Queued leaders consider at most 128 followers without waiting for more.
+Unversioned opens do not share queued transfers across opens.
 
 The adapter (`store/adapter/`, feature `object-store`) builds `object_store` clients from URLs
 and runs their requests on a private tokio runtime. Its futures can be polled by any executor,

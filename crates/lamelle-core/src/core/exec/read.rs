@@ -2063,7 +2063,11 @@ impl PartBoxes {
 /// can take parts at all: region decode on, a codec of the level that decodes regions, a grid
 /// or a placed level read at full resolution, and under [`RegionDecode::Large`] chunks at least
 /// as large as the worth asks. Otherwise `None`: every chunk is decoded whole. A few lookups.
-fn part_worth(core: &Core, job: &ReadJob<'_>, grid: Option<Grid>) -> Option<RegionWorth> {
+pub(super) fn part_worth(
+    core: &Core,
+    job: &ReadJob<'_>,
+    grid: Option<Grid>,
+) -> Option<RegionWorth> {
     let mode = core.tuning().region_decode;
     if mode == RegionDecode::Off {
         return None;
@@ -3254,7 +3258,7 @@ fn stored_job(
     })
 }
 
-fn level_src<'a>(job: &'a ReadJob<'_>, level: u16) -> Option<&'a LevelSource> {
+pub(super) fn level_src<'a>(job: &'a ReadJob<'_>, level: u16) -> Option<&'a LevelSource> {
     job.slide
         .desc
         .images

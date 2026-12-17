@@ -13,19 +13,63 @@ use crate::core::{
 /// Largest merged request.
 pub(super) const MAX_MERGED: u64 = 8 << 20;
 
-/// Whether `r` (starting at or after `m.start`) joins the merged request `m`, whose ranges hold
-/// `useful` bytes. A gap is bridged when it is at most `gap` bytes, or when the bytes wasted
-/// stay below the useful bytes of the request (up to 1 MiB): requests cost more than bytes, but
-/// not unboundedly more. Large requests stay apart: parallel streams beat one long transfer.
-pub(super) fn joins(m: &Range<u64>, r: &Range<u64>, useful: u64, gap: u64) -> bool {
-    joins_within(m, r, useful, gap, MAX_MERGED)
+/// Successful GETs per open, smoothed in two size bands. One size alone
+/// cannot distinguish startup from transfer time.
+#[derive(Default)]
+pub(super) struct Service {
+    bands: [(u64, u64, u8); 2],
 }
 
-/// [`joins`] with merged requests of `max` bytes at most.
-fn joins_within(m: &Range<u64>, r: &Range<u64>, useful: u64, gap: u64, max: u64) -> bool {
-    // saturating: a gap of u64::MAX means "always bridge"
-    r.start <= m.end.saturating_add(gap.max(useful.min(1 << 20)))
-        && r.end.max(m.end) - m.start <= max
+impl Service {
+    pub(super) fn observe(&mut self, bytes: u64, ns: u64) {
+        if bytes == 0 || ns == 0 {
+            return;
+        }
+        let (size, time, count) = &mut self.bands[usize::from(bytes > 128 << 10)];
+        let smooth = |old: u64, new: u64| {
+            if *count == 0 {
+                new
+            } else {
+                old - old / 4 + new / 4
+            }
+        };
+        *size = smooth(*size, bytes);
+        *time = smooth(*time, ns);
+        *count = count.saturating_add(1);
+    }
+
+    /// Fit time = startup + bytes / rate. Parallel GETs share bandwidth
+    /// but overlap startup. Reject sparse, poorly separated or noisy data.
+    pub(super) fn grouping(&self, gap: u64, parallel: bool) -> Grouping {
+        let [(a, t, n), (b, u, m)] = self.bands;
+        let intercept = u128::from(t) * u128::from(b);
+        let transfer = u128::from(u) * u128::from(a);
+        if n.min(m) < 4 || b < 2 * a || u <= t || intercept <= transfer {
+            return Grouping::Cold(gap);
+        }
+        let saved = (intercept - transfer).div_ceil(u128::from(u - t));
+        Grouping::Measured(if parallel { 0 } else { saved })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Grouping {
+    Cold(u64),
+    /// Startup saved in equivalent transfer bytes.
+    Measured(u128),
+}
+
+impl Grouping {
+    fn joins(self, m: &Range<u64>, r: &Range<u64>, useful: u64, max: u64) -> bool {
+        if r.end.max(m.end) - m.start > max {
+            return false;
+        }
+        let waste = r.start.saturating_sub(m.end);
+        match self {
+            Self::Cold(gap) => waste <= gap.max(useful.min(1 << 20)),
+            Self::Measured(saved) => waste == 0 || u128::from(waste) < saved,
+        }
+    }
 }
 
 /// One request of a batch: the bytes it asks for, and the ranges of the batch it serves.
@@ -44,35 +88,49 @@ pub(super) struct Batch {
 }
 
 impl Batch {
-    /// The requests for `ranges`: ranges at most `gap` apart share one (the rule of [`joins`]);
-    /// with `blocks` (the file reads whole blocks, which merge by themselves) only overlapping
-    /// ranges do.
-    pub(super) fn of(ranges: &[Range<u64>], gap: u64, blocks: bool) -> Batch {
-        Batch::merge(ranges, gap, blocks, MAX_MERGED)
+    /// Keep already covered requests separate so execution can reuse them.
+    pub(super) fn of(
+        ranges: &[Range<u64>],
+        grouping: Grouping,
+        blocks: bool,
+        covered: impl Fn(&Range<u64>) -> bool,
+    ) -> Batch {
+        Batch::merge(ranges, grouping, blocks, MAX_MERGED, covered)
     }
 
     /// The runs of the exact ranges of a metadata read: ranges join as in [`Batch::of`], with
     /// no cap on a run's length; [`spread`] cuts a long run into the requests it is sent as.
     pub(super) fn runs(ranges: &[Range<u64>], gap: u64) -> Batch {
-        Batch::merge(ranges, gap, false, u64::MAX)
+        Batch::merge(ranges, Grouping::Cold(gap), false, u64::MAX, |_| false)
     }
 
-    fn merge(ranges: &[Range<u64>], gap: u64, blocks: bool, max: u64) -> Batch {
+    fn merge(
+        ranges: &[Range<u64>],
+        grouping: Grouping,
+        blocks: bool,
+        max: u64,
+        covered: impl Fn(&Range<u64>) -> bool,
+    ) -> Batch {
         let mut order: Vec<usize> = (0..ranges.len()).collect();
         order.sort_unstable_by_key(|&i| ranges[i].start);
         let mut merged: Vec<Merged> = Vec::with_capacity(ranges.len());
         let mut useful = 0u64;
+        let mut previous_covered = false;
         for (k, &i) in order.iter().enumerate() {
             let r = &ranges[i];
+            let held = !blocks && ranges.len() > 1 && covered(r);
             let len = r.end - r.start;
             match merged.last_mut() {
                 Some(Merged { range: m, members })
                     if (blocks && r.start <= m.end)
-                        || (!blocks && joins_within(m, r, useful, gap, max)) =>
+                        || (!blocks
+                            && !held
+                            && !previous_covered
+                            && grouping.joins(m, r, useful, max)) =>
                 {
+                    useful += r.end.saturating_sub(m.end.max(r.start));
                     m.end = m.end.max(r.end);
                     members.end = k + 1;
-                    useful += len;
                 }
                 _ => {
                     merged.push(Merged {
@@ -82,6 +140,7 @@ impl Batch {
                     useful = len;
                 }
             }
+            previous_covered = held;
         }
         Batch { order, merged }
     }
@@ -259,7 +318,7 @@ mod tests {
         #[case] gap: u64,
         #[case] join: bool,
     ) {
-        assert_eq!(joins(&m, &r, useful, gap), join);
+        assert_eq!(Grouping::Cold(gap).joins(&m, &r, useful, MAX_MERGED), join);
     }
 
     fn requests(b: &Batch) -> Vec<(Range<u64>, Range<usize>)> {
@@ -279,6 +338,7 @@ mod tests {
     #[case::at_the_gap(&[0..10, 10 + 32 * KIB..11 + 32 * KIB], false, &[(0..11 + 32 * KIB, 0..2)])]
     #[case::past_the_gap(&[0..10, 11 + 32 * KIB..12 + 32 * KIB], false, &[(0..10, 0..1), (11 + 32 * KIB..12 + 32 * KIB, 1..2)])]
     #[case::inside_another(&[0..100, 50..60], false, &[(0..100, 0..2)])]
+    #[case::overlap_is_not_extra_useful_work(&[0..40_000, 1..40_000, 100_000..100_010], false, &[(0..40_000, 0..2), (100_000..100_010, 2..3)])]
     // an empty range is a range like another: within the gap it joins, and the request starts there
     #[case::duplicates_and_empty(&[7..9, 0..0, 7..9, 8..8], false, &[(0..9, 0..4)])]
     #[case::empty_far_away(&[7..9, 5_000_000..5_000_000, 8..8], false, &[(7..9, 0..2), (5_000_000..5_000_000, 2..3)])]
@@ -293,11 +353,21 @@ mod tests {
         #[case] blocks: bool,
         #[case] want: &[(Range<u64>, Range<usize>)],
     ) {
-        let b = Batch::of(ranges, 32 * KIB, blocks);
+        let b = Batch::of(ranges, Grouping::Cold(32 * KIB), blocks, |_| false);
         assert_eq!(requests(&b), want);
         let mut order = b.order.clone();
         order.sort_unstable();
         assert_eq!(order, (0..ranges.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn cold_or_inconsistent_service_keeps_the_fallback() {
+        let mut service = Service::default();
+        for _ in 0..5 {
+            assert!(matches!(service.grouping(17, false), Grouping::Cold(17)));
+            service.observe(64 * KIB, 2000);
+            service.observe(MIB, 1000);
+        }
     }
 
     /// The requests of a long run of exact metadata ranges: cut where a range ends once a
@@ -384,7 +454,7 @@ mod tests {
     #[test]
     fn replies_are_sliced_back() {
         let ranges = [5000..5010, 20..30, 0..10, 25..25, 5005..5007];
-        let b = Batch::of(&ranges, 32 * KIB, false);
+        let b = Batch::of(&ranges, Grouping::Cold(32 * KIB), false, |_| false);
         assert_eq!(requests(&b), [(0..5010, 0..5)]);
         let got = b.slices(&ranges, &[pattern(0..5010)], "o").unwrap();
         for (r, bytes) in ranges.iter().zip(&got) {

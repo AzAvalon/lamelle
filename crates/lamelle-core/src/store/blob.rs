@@ -214,6 +214,7 @@ impl RemoteDir {
                 slots: self.slots.clone(),
                 disk,
                 seen: Some(Arc::new(seen)),
+                service: Arc::default(),
             },
             len: meta.len,
             id,

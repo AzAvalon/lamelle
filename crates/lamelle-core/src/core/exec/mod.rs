@@ -2,6 +2,7 @@
 
 mod browser;
 mod canvas;
+mod lookahead;
 mod native;
 mod pool;
 mod read;
@@ -24,6 +25,7 @@ mod rules;
 
 #[allow(unused_imports, reason = "not every build uses all of the canvas")]
 pub use canvas::{Canvas, OutLayout, Paint, SampleView, Sink, band_rows};
+pub(crate) use lookahead::{Lookahead, plan_window};
 #[allow(unused_imports, reason = "not every build uses all of the pool")]
 pub use pool::{ActiveRead, DecodeJob, DecodePool, PoolStats, Ticket, decode_on_pool, fan_out};
 pub(crate) use read::read_owned_cached;

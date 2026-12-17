@@ -143,6 +143,10 @@ struct Shard {
 }
 
 impl Meter {
+    pub(super) fn active(&self) -> u64 {
+        self.in_flight.load(Relaxed)
+    }
+
     /// A read asked for `bytes`.
     #[inline]
     pub(super) fn asked(&self, bytes: u64) {
@@ -265,11 +269,17 @@ pub(super) struct InFlight<'a> {
 
 impl InFlight<'_> {
     /// Its reply came, `bytes` long: its service time and size.
-    pub(super) fn answered(mut self, bytes: u64) {
+    pub(super) fn answered(self, bytes: u64) {
+        self.record_answer(bytes);
+    }
+
+    pub(super) fn record_answer(mut self, bytes: u64) -> u64 {
         self.done = true;
         let s = self.meter.shards.here();
-        s.service.record(self.start.elapsed_ns());
+        let elapsed = self.start.elapsed_ns();
+        s.service.record(elapsed);
         s.sizes.record(bytes);
+        elapsed
     }
 
     /// It failed.

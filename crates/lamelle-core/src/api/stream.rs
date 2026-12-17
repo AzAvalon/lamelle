@@ -20,13 +20,23 @@ use crate::{BoxFut, Result};
 pub struct StreamOptions {
     max_in_flight: usize,
     max_output_bytes: u64,
+    #[cfg(test)]
+    baseline: bool,
 }
 
 impl StreamOptions {
+    #[cfg(test)]
+    pub(crate) fn baseline(mut self) -> Self {
+        self.baseline = true;
+        self
+    }
+
     /// Zero limits become one. A request larger than the byte target runs alone,
     /// subject to the slide's normal allocation limits.
     pub const fn new(max_in_flight: usize, max_output_bytes: u64) -> Self {
         Self {
+            #[cfg(test)]
+            baseline: false,
             max_in_flight: if max_in_flight == 0 { 1 } else { max_in_flight },
             max_output_bytes: if max_output_bytes == 0 {
                 1
@@ -47,6 +57,7 @@ type Completion = (usize, u64, Result<Image>);
 type Read = BoxFut<'static, Completion>;
 
 struct Window<I: Iterator<Item = ReadRequest>> {
+    lookahead: crate::core::exec::Lookahead,
     slide: Slide,
     requests: Peekable<Enumerate<Fuse<I>>>,
     options: StreamOptions,
@@ -58,6 +69,7 @@ impl<I: Iterator<Item = ReadRequest>> Window<I> {
     fn new(slide: &Slide, requests: I, options: StreamOptions) -> Self {
         Self {
             slide: slide.clone(),
+            lookahead: Default::default(),
             requests: requests.fuse().enumerate().peekable(),
             options,
             outstanding: 0,
@@ -68,7 +80,8 @@ impl<I: Iterator<Item = ReadRequest>> Window<I> {
     // Peek at most one descriptor beyond the window. Never skip a large
     // request: an infinite tail of smaller ones must not starve it.
     fn fill(&mut self, mut push: impl FnMut(Read)) {
-        while self.outstanding < self.options.max_in_flight {
+        let mut prefix = Vec::new();
+        while self.outstanding < self.options.max_in_flight.min(256) {
             let Some(&(index, request)) = self.requests.peek() else {
                 break;
             };
@@ -83,9 +96,32 @@ impl<I: Iterator<Item = ReadRequest>> Window<I> {
             self.requests.next();
             self.outstanding += 1;
             self.bytes += cost;
+            prefix.push((index, cost, request));
+        }
+        let mut pins = vec![Vec::new(); prefix.len()];
+        let plan = !prefix.is_empty() && self.outstanding > 1;
+        #[cfg(test)]
+        let plan = plan && !self.options.baseline;
+        if plan {
+            let jobs: Vec<_> = prefix
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, _, request))| {
+                    self.slide.job_of(request).ok().map(|job| (i, job))
+                })
+                .collect();
+            crate::core::exec::plan_window(
+                &mut self.lookahead,
+                self.slide.engine().core(),
+                &jobs,
+                &mut pins,
+            );
+        }
+        for ((index, cost, request), guards) in prefix.into_iter().zip(pins) {
             let slide = self.slide.clone();
             push(Box::pin(async move {
                 let result = slide.read_async(request).await;
+                drop(guards);
                 (index, cost, result)
             }));
         }

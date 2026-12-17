@@ -434,7 +434,7 @@ impl Slide {
     }
 
     /// The job of `r`: its image and level as the core numbers them, its window.
-    fn job_of(&self, r: &ReadRequest) -> Result<ReadJob<'_>> {
+    pub(super) fn job_of(&self, r: &ReadRequest) -> Result<ReadJob<'_>> {
         let image = u16::try_from(r.image).map_err(|_| InvalidRequest::Image {
             image: r.image,
             images: self.shared.state.desc.images.len(),

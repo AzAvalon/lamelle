@@ -93,6 +93,8 @@ struct Inner {
     large_count: AtomicUsize,
     /// Chunks being produced, by key.
     claims: Box<[ClaimTable]>,
+    /// Actual weight of results retained for known consumers outside the LRU.
+    retained: AtomicU64,
     hasher: RandomState,
     /// Hits the readers added with `count_hits`.
     hits: AtomicU64,
@@ -104,7 +106,49 @@ struct Inner {
 }
 
 /// One shard of the chunks being produced.
-type ClaimTable = Mutex<HashMap<ChunkKey, Arc<Slot>>>;
+type ClaimTable = Mutex<Claims>;
+
+#[derive(Default)]
+struct Claims {
+    active: HashMap<ChunkKey, Arc<Slot>>,
+    planned: HashMap<ChunkKey, Planned>,
+}
+
+#[derive(Default)]
+struct Planned {
+    windows: usize,
+    ready: Option<Arc<Chunk>>,
+}
+
+/// A window's consumers share this guard. It never owns a producer claim:
+/// cancelling the window cannot strand a reader or suppress a retry.
+pub(crate) struct Retention {
+    cache: Arc<Inner>,
+    key: ChunkKey,
+}
+
+impl Drop for Retention {
+    fn drop(&mut self) {
+        let mut table = lock(self.cache.table(&self.key));
+        let Some(entry) = table.planned.get_mut(&self.key) else {
+            return;
+        };
+        entry.windows -= 1;
+        if entry.windows == 0 {
+            let ready = table.planned.remove(&self.key).and_then(|p| p.ready);
+            drop(table);
+            if let Some(c) = ready {
+                self.cache
+                    .retained
+                    .fetch_sub(wide(c.bytes()), Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Short-lived sharing across reads, even when permanent caching is disabled.
+/// Refuse new pins rather than waiting for a slow or paused consumer.
+pub(crate) const RETENTION_BYTES: u64 = 32 << 20;
 
 /// One chunk being produced: how it ended, and who waits to know.
 #[derive(Default)]
@@ -182,6 +226,7 @@ impl ChunkCache {
                 large: Mutex::default(),
                 large_count: AtomicUsize::new(0),
                 claims: (0..CLAIM_SHARDS).map(|_| Mutex::default()).collect(),
+                retained: AtomicU64::new(0),
                 hasher: RandomState::new(),
                 hits: AtomicU64::new(0),
                 misses: AtomicU64::new(0),
@@ -212,8 +257,11 @@ impl ChunkCache {
     fn claim_missed(&self, key: ChunkKey) -> Claimed {
         let inner = &self.inner;
         let mut table = lock(inner.table(&key));
-        if let Some(slot) = table.get(&key) {
+        if let Some(slot) = table.active.get(&key) {
             return Claimed::Theirs(Waiter::listening(slot.clone()));
+        }
+        if let Some(c) = table.planned.get(&key).and_then(|p| p.ready.as_ref()) {
+            return Claimed::Hit(c.clone());
         }
         // published between the look and the lock: the chunk is kept before its claim leaves
         // the table
@@ -222,7 +270,7 @@ impl ChunkCache {
         }
         inner.misses.fetch_add(1, Ordering::Relaxed);
         let slot = Arc::new(Slot::default());
-        table.insert(key, slot.clone());
+        table.active.insert(key, slot.clone());
         Claimed::Mine(Claim {
             cache: inner.clone(),
             key,
@@ -233,7 +281,16 @@ impl ChunkCache {
 
     /// True while a read holds the claim on `key`: the chunk is being produced now.
     pub(crate) fn in_flight(&self, key: &ChunkKey) -> bool {
-        lock(self.inner.table(key)).contains_key(key)
+        lock(self.inner.table(key)).active.contains_key(key)
+    }
+
+    pub(crate) fn retain_for_window(&self, key: ChunkKey) -> Arc<Retention> {
+        let mut table = lock(self.inner.table(&key));
+        table.planned.entry(key).or_default().windows += 1;
+        Arc::new(Retention {
+            cache: self.inner.clone(),
+            key,
+        })
     }
 
     /// Changes the budget; chunks past the new one are dropped.
@@ -297,13 +354,14 @@ impl ChunkCache {
     /// Chunks being produced now.
     #[cfg(test)]
     pub(crate) fn claimed(&self) -> usize {
-        self.inner.claims.iter().map(|t| lock(t).len()).sum()
+        self.inner.claims.iter().map(|t| lock(t).active.len()).sum()
     }
 
     /// Waiters of the open claim on `key`; 0 when nobody holds one.
     #[cfg(test)]
     pub(crate) fn listeners(&self, key: &ChunkKey) -> usize {
         lock(self.inner.table(key))
+            .active
             .get(key)
             .map_or(0, |slot| lock(&slot.state).interest)
     }
@@ -474,10 +532,27 @@ impl Claim {
         {
             let mut table = lock(self.cache.table(&self.key));
             if table
+                .active
                 .get(&self.key)
                 .is_some_and(|s| Arc::ptr_eq(s, &self.slot))
             {
-                table.remove(&self.key);
+                table.active.remove(&self.key);
+                // Publish under the same lock as claim_missed. A consumer that
+                // lost the race to join still finds the finished decode.
+                if let Outcome::Ready(c) = &outcome
+                    && let Some(entry) = table.planned.get_mut(&self.key)
+                    && entry.ready.is_none()
+                    && self
+                        .cache
+                        .retained
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                            n.checked_add(wide(c.bytes()))
+                                .filter(|&n| n <= RETENTION_BYTES)
+                        })
+                        .is_ok()
+                {
+                    entry.ready = Some(c.clone());
+                }
             }
         }
         let wakers = {

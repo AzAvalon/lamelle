@@ -153,6 +153,7 @@ impl crate::Spawn for Held {
     }
 }
 
+mod lookahead;
 mod streams;
 
 #[test]

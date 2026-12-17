@@ -16,7 +16,7 @@ use super::{
     blocks::{Blocks, MAX_RUN_BYTES, Spec, block_span, runs_of, uncached_blocks},
     disk::OnDisk,
     flights::{Flight, FlightKey, Part, assemble, flight},
-    request::{Batch, reply_of, short, spread, within},
+    request::{Batch, Grouping, reply_of, short, spread, within},
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
@@ -78,8 +78,9 @@ async fn apart(
 }
 
 impl RemoteBlob {
-    /// Fetches many ranges concurrently. Ranges at most the policy's gap apart share a
-    /// request. Files with block reads, and the metadata ranges of [`META_BLOCK_BYTES`] at
+    /// Fetches many ranges concurrently. Exact demand shares requests when
+    /// startup savings justify extra bytes. Block reads and metadata ranges of
+    /// [`META_BLOCK_BYTES`] at
     /// most, fetch the blocks holding the ranges instead (only overlapping ranges merge), and
     /// so do ranges whose blocks an earlier read brought in. Longer metadata ranges are read
     /// exactly ([`Self::exact_metadata`]). Results are slices of the replies (no copy, except
@@ -148,21 +149,38 @@ impl RemoteBlob {
         let policy = self.policy();
         let at = Blocks::of(self.id, &policy);
         let blocks = policy.block_reads || why == Access::Metadata;
-        let batch = Batch::of(ranges, policy.merge_gap, blocks);
+        let grouping = if blocks || ranges.len() == 1 {
+            Grouping::Cold(policy.merge_gap)
+        } else {
+            self.store.limiter.grouping(&self.target, policy.merge_gap)
+        };
+        let disk = self.target.disk.as_deref();
+        let chunks = self.ahead_of(at);
+        let batch = Batch::of(ranges, grouping, blocks, |r| {
+            r.is_empty()
+                || self.cached(at, r)
+                || disk.is_some_and(|d| d.has_if_free(r) == Some(true))
+                || chunks.is_some_and(|a| self.held_or_flying(a.chunks, r))
+                || self
+                    .store
+                    .flights
+                    .table()
+                    .get(&(self.id << 6 | EXACT, r.start, r.end))
+                    .is_some()
+        });
         // readahead: the requests whose chunks are all cached or on their way are served from
         // them; every request of a read of tiles is noted, and a sequential one prefetches
         // what follows it
         let ahead = if why == Access::Metadata {
-            if self.ahead_of(at).is_some() {
+            if chunks.is_some() {
                 for q in &batch.merged {
                     self.remember(&q.range);
                 }
             }
             None
         } else {
-            self.ahead_of(at)
+            chunks
         };
-        let disk = self.target.disk.as_deref();
         let chunked: Vec<Option<(Blocks, Vec<Part>)>> = batch
             .merged
             .iter()
@@ -464,6 +482,9 @@ impl RemoteBlob {
         if from >= len || len > w.max_object_bytes {
             return;
         }
+        let Some(permit) = self.store.speculation.try_acquire() else {
+            return;
+        };
         let chunk = w.chunk_bytes.max(4 << 10);
         // stepped in u64: a chunk of 4 GiB or more is no `usize` step on 32-bit targets; a
         // chunk on disk already is not read back (a reopen of an object on disk reads nothing)
@@ -481,10 +502,8 @@ impl RemoteBlob {
         let t = self.target.clone();
         let inner = Arc::downgrade(&self.store);
         self.store.spawner.spawn(Box::pin(async move {
+            let _permit = permit;
             futures_util::stream::iter(chunks)
-        let Some(permit) = self.store.speculation.try_acquire() else {
-            return;
-        };
                 .map(|c| {
                     let (inner, t) = (inner.clone(), t.clone());
                     async move {
@@ -502,7 +521,6 @@ impl RemoteBlob {
     }
 
     /// Starts loading the blocks holding `ranges` into the block cache, in one batch of
-            let _permit = permit;
     /// concurrent requests (neighbouring blocks share one); nobody waits for them. Blocks
     /// already cached are skipped, and at most 64 MiB of blocks are looked at: the ranges
     /// come from the file.
@@ -510,6 +528,9 @@ impl RemoteBlob {
         if !self.store.blocks.enabled() {
             return;
         }
+        let Some(permit) = self.store.speculation.try_acquire() else {
+            return;
+        };
         let at = self.blocks();
         let (id, block) = (at.id, at.block);
         let blocks = uncached_blocks(ranges, self.len, block, |k| {
@@ -528,9 +549,6 @@ impl RemoteBlob {
             .collect();
         let (parts, requests) = self.blocks_started(at, &wanted, Access::Tiles, Spec::AHEAD);
         self.store.limiter.count_prefetches(requests);
-        let Some(permit) = self.store.speculation.try_acquire() else {
-            return;
-        };
         let flights: Vec<Flight> = parts
             .into_iter()
             .flatten()
@@ -544,6 +562,7 @@ impl RemoteBlob {
         self.store
             .spawner
             .spawn(self.alive.bound(Box::pin(async move {
+                let _permit = permit;
                 join_all(flights).await;
             })));
     }
@@ -562,7 +581,6 @@ enum Run {
         tail: Option<Bytes>,
     },
 }
-                let _permit = permit;
 
 /// The bytes of `r` from `segs`, the bytes of a run by start (each at its offset, none
 /// overlapping): a slice of the one holding `r`, else a copy of the parts of those it crosses.
@@ -638,6 +656,75 @@ mod tests {
         block_on(f.get(ranges, Access::Tiles)).unwrap()
     }
 
+    /// Virtual elapsed microseconds, one startup per wave and one shared link.
+    /// Warm the fit independently of the in-memory backend's wall clock.
+    #[rstest]
+    #[case::fast(100, 1, 9, false, false, 31_250)]
+    #[case::slow(5, 1, 9, false, false, 75_000)]
+    #[case::adjacent(5, 1, 1, false, false, 50_000)]
+    #[case::filled(5, 1, 9, true, false, 150_000)]
+    #[case::cached(5, 1, 9, true, true, 75_000)]
+    #[case::parallel(100, 2, 9, false, false, 26_250)]
+    fn virtual_range_service(
+        #[case] rate: u64,
+        #[case] slots: usize,
+        #[case] second: u64,
+        #[case] fill: bool,
+        #[case] cached: bool,
+        #[case] expected_us: u64,
+    ) {
+        let unit = 64 * KIB;
+        let transfer = |bytes: u64| bytes * 1_000_000 / (rate * MIB);
+        let opts = StoreOptions::default()
+            .max_requests(slots)
+            .max_block_bytes(unit)
+            .readahead(false);
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
+        let data = pattern(saturating_usize(10 * unit));
+        rig.mem.put("virtual", data.clone());
+        let f = rig.open("virtual");
+        rig.store.clear();
+        for _ in 0..4 {
+            for bytes in [unit, 10 * unit] {
+                lock(&f.target.service).observe(bytes, (25_000 + transfer(bytes)) * 1000);
+            }
+        }
+        let mut ranges = vec![second * unit..(second + 1) * unit, 0..unit];
+        if fill {
+            let at = Blocks::of(f.id, &f.policy());
+            for i in 1..second {
+                let r = i * unit..(i + 1) * unit;
+                if cached {
+                    rig.store
+                        .inner()
+                        .blocks
+                        .insert(at.id, i, Bytes::from(cut(&data, &r)));
+                }
+                ranges.push(r);
+            }
+        }
+        let got = fetch(&f, &ranges);
+        assert_eq!(got.len(), ranges.len());
+        for (r, b) in ranges.iter().zip(got) {
+            assert_eq!(&b[..], &cut(&data, r)[..]);
+        }
+        let asked: Vec<_> = rig.mem.asked().into_iter().map(|(_, r)| r).collect();
+        if cached || slots == 2 || (rate == 5 && second == 9 && !fill) {
+            assert_eq!(asked, [0..unit, 9 * unit..10 * unit]);
+        } else {
+            assert_eq!(asked, [0..(second + 1) * unit]);
+        }
+        let waves = wide(asked.len().div_ceil(slots));
+        let bytes = asked.iter().map(|r| r.end - r.start).sum();
+        assert_eq!(waves * 25_000 + transfer(bytes), expected_us);
+        let stats = rig.store.stats();
+        assert_eq!(
+            (stats.in_flight, stats.waiting, stats.in_flight_bytes),
+            (0, 0, 0)
+        );
+        assert_eq!(rig.store.inner().flights.len(), 0);
+    }
+
     #[test]
     fn reads_cross_threads() {
         fn send<T: Send>(_: &T) {}
@@ -688,6 +775,33 @@ mod tests {
         assert_eq!((started, gets), (1, 1));
         f.advise(Advice::WillNeed(ranges[..3].to_vec()));
         assert_eq!(rig.store.stats().prefetches, started);
+    }
+
+    #[test]
+    fn adjacent_demand_does_not_swallow_an_exact_flight() {
+        let rig = Rig::with(
+            StoreOptions::default().readahead(false),
+            Limits::default(),
+            Arc::new(Parked::default()),
+        );
+        let data = pattern(saturating_usize(2 * MIB));
+        rig.mem.put("flight", data.clone());
+        let f = rig.open("flight");
+        let first = [MIB..MIB + 100];
+        let both = [MIB + 100..MIB + 200, first[0].clone()];
+        rig.mem.hold();
+        let mut leader = pin!(f.get(&first, Access::Tiles));
+        let mut follower = pin!(f.get(&both, Access::Tiles));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(leader.as_mut().poll(&mut cx).is_pending());
+        assert!(follower.as_mut().poll(&mut cx).is_pending());
+        rig.mem.release();
+        let (original, got) = block_on(futures_util::future::join(leader, follower));
+        let (original, got) = (original.unwrap(), got.unwrap());
+        assert_eq!(got[1], original[0]);
+        assert_eq!(&got[0][..], &cut(&data, &both[0])[..]);
+        assert_eq!(rig.mem.bytes(), 200);
+        assert_eq!(rig.store.inner().flights.len(), 0);
     }
 
     /// A prefetch that nobody runs yet is joined by the read that needs its bytes, and its

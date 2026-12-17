@@ -2,7 +2,7 @@
 
 use crate::core::io::ProfileId;
 
-/// Ranges of one batch at most this far apart share a request.
+/// Cold-start gap before a file has usable service measurements.
 pub(super) const MERGE_GAP: u64 = 32 << 10;
 
 /// How a file is fetched from a store: the size of a readahead chunk, the most bytes fetched
@@ -29,7 +29,7 @@ pub(super) struct Policy {
     /// blocks holding them, kept in the block cache (default false: their exact ranges). For
     /// files whose tiles are many small ranges that the next tiles read again (NDPI).
     pub disk_blocks: bool,
-    /// Ranges of one batch at most this far apart share a request (default 32 KiB).
+    /// Fallback range grouping gap (default 32 KiB).
     pub merge_gap: u64,
 }
 
