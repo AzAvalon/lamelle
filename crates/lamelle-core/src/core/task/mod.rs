@@ -2,6 +2,7 @@
 
 mod native;
 mod spawn;
+pub(crate) mod sync;
 
 #[allow(
     unused_imports,

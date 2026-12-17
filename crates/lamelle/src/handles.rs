@@ -2,9 +2,10 @@
 use std::{collections::BTreeMap, path::Path};
 
 use crate::{
-    Bytes, Engine, Image, ReadRequest, Region, Result,
+    Bytes, Engine, Image, ReadRequest, Region, Result, StreamOptions,
     metadata::{AssociatedInfo, ImageInfo, Level, Metadata, TileGrid},
     output::Sink,
+    stream::Requests,
 };
 
 #[cfg(feature = "deepzoom")]

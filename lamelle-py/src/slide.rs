@@ -17,7 +17,7 @@ use pyo3::{
 use crate::{
     error::OrRaise,
     pixels::{ArraySink, Pixels, pixel_format as parse_format, shape},
-    wait::{Born, wait},
+    wait::{Born, wait, wait_until},
 };
 
 /// One resolution of the pyramid.
@@ -197,8 +197,85 @@ impl Slide {
     }
 }
 
+fn request(
+    level: usize,
+    (w, h): (u32, u32),
+    location: Option<(i64, i64)>,
+    location_level0: Option<(i64, i64)>,
+) -> PyResult<ReadRequest> {
+    match (location, location_level0) {
+        (Some((x, y)), None) => Ok(ReadRequest::level(level, x, y, w, h)),
+        (None, Some((x, y))) => Ok(ReadRequest::level0(level, x, y, w, h)),
+        _ => Err(pyo3::exceptions::PyTypeError::new_err(
+            "specify exactly one of location or location_level0",
+        )),
+    }
+}
+
 #[pymethods]
 impl Slide {
+    // Python functions bind as methods, keeping iteration and asyncio on the consumer thread.
+    #[classattr]
+    fn read_batch(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        py.import("lamelle._stream")?.getattr("read_batch")
+    }
+
+    #[classattr]
+    fn read_stream(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        py.import("lamelle._stream")?.getattr("read_stream")
+    }
+
+    #[classattr]
+    fn read_stream_unordered(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        py.import("lamelle._stream")?
+            .getattr("read_stream_unordered")
+    }
+
+    #[classattr]
+    fn read_batch_async(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        py.import("lamelle._stream")?.getattr("read_batch_async")
+    }
+
+    #[classattr]
+    fn read_stream_async(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        py.import("lamelle._stream")?.getattr("read_stream_async")
+    }
+
+    #[classattr]
+    fn read_stream_unordered_async(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+        py.import("lamelle._stream")?
+            .getattr("read_stream_unordered_async")
+    }
+
+    #[pyo3(signature = (cancelled, /, *, level, size, location = None, location_level0 = None, pixel_format = "rgb", image = 0))]
+    #[allow(clippy::too_many_arguments)]
+    fn _stream_read<'py>(
+        &self,
+        py: Python<'py>,
+        cancelled: &Bound<'py, PyAny>,
+        level: usize,
+        size: &Bound<'py, PyAny>,
+        location: Option<(i64, i64)>,
+        location_level0: Option<(i64, i64)>,
+        pixel_format: &str,
+        image: usize,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.born.check_threads(py)?;
+        let s = self.get(py)?;
+        let req = request(level, size_of(size)?, location, location_level0)?
+            .format(parse_format(pixel_format)?)
+            .image(image);
+        let check = || {
+            if cancelled.call0()?.is_truthy()? {
+                return Err(PyValueError::new_err("stream closed"));
+            }
+            Ok(())
+        };
+        check()?;
+        let pixels = wait_until(py, async move { s.read_async(req).await }, check)?.or_raise(py)?;
+        Ok(Pixels(pixels).into_pyobject(py)?.into_any())
+    }
+
     /// Where the slide was opened from; `None` when it was not opened from a path or URL.
     #[getter]
     fn location(&self) -> Option<&str> {
@@ -329,18 +406,9 @@ impl Slide {
     ) -> PyResult<Bound<'py, PyAny>> {
         let s = self.get(py)?;
         let (format, size) = (parse_format(pixel_format)?, size_of(size)?);
-        let (w, h) = size;
-        let req = match (location, location_level0) {
-            (Some((x, y)), None) => ReadRequest::level(level, x, y, w, h),
-            (None, Some((x, y))) => ReadRequest::level0(level, x, y, w, h),
-            _ => {
-                return Err(pyo3::exceptions::PyTypeError::new_err(
-                    "specify exactly one of location or location_level0",
-                ));
-            }
-        }
-        .format(format)
-        .image(image);
+        let req = request(level, size, location, location_level0)?
+            .format(format)
+            .image(image);
         let Some(out) = out else {
             let image = if self.local {
                 py.detach(|| s.read(req))

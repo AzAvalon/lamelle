@@ -29,7 +29,7 @@ pub use crate::core::telemetry::set_clock;
 pub use crate::{
     api::{
         AssociatedInfo, Engine, EngineBuilder, Image, ImageInfo, Level, Location, OpenOptions,
-        ReadRequest, Slide, Stats, TileGrid,
+        ReadRequest, ReadStream, Slide, Stats, StreamOptions, TileGrid, UnorderedReadStream,
     },
     core::{
         cache::CacheStats,
@@ -46,6 +46,7 @@ pub use crate::{
         limits::Limits,
         pixel::{Color, PixelFormat, SampleLayout, SampleType},
         source::{Container, Metadata, Plane, Vendor},
+        task::sync::TaskStats,
         telemetry::{Histogram, ReadStats, SlideStats},
     },
     local::LocalOptions,

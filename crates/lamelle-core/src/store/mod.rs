@@ -35,7 +35,7 @@ mod readahead;
 mod request;
 mod state;
 mod stats;
-mod sync;
+use crate::core::task::sync;
 mod trace;
 mod tuning;
 mod version;

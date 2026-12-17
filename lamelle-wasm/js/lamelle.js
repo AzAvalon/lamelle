@@ -28,8 +28,110 @@
 // * A worker that stops (a WebAssembly trap: a bug) is started again with the slides open, and
 //   the read it was running is sent once more; one that keeps stopping leaves the pool.
 
-import { LamelleError } from "./errors.js";
+import { abortError, LamelleError } from "./errors.js";
 import { Pool } from "./pool.js";
+
+function outputBytes({ size, as }) {
+  const [w, h] = Array.isArray(size) ? size : [size, size];
+  // Leave invalid dimensions to read(), as an error at this position.
+  if (!positiveDimension(w) || !positiveDimension(h)) return 0;
+  const bytes = as === "gray" ? 1 : as === "gray16" ? 2 : as === "rgb" ? 3 : as === "rgb16" ? 6 : 4;
+  return w * h * bytes;
+}
+
+function streamReads(slide, requests, { concurrency = 8, maxOutputBytes = 64 * 1024 ** 2, signal } = {}, indexed) {
+  for (const [name, n] of Object.entries({ concurrency, maxOutputBytes })) {
+    if (!Number.isSafeInteger(n) || n < 1) {
+      throw new LamelleError({ kind: "InvalidArgument", message: `${name} must be a positive safe integer` });
+    }
+  }
+  const controller = new AbortController();
+  const pending = new Map();
+  const ready = [];
+  let source, wake;
+
+  function stop() {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    wake?.();
+    for (const slot of pending.values()) slot.result?.value?.close?.();
+    pending.clear();
+    ready.length = 0;
+    source?.return?.();
+  }
+
+  async function start(request, index, bytes) {
+    const slot = { index, bytes };
+    pending.set(index, slot);
+    try {
+      const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal;
+      const value = await slide.read({ ...request, signal });
+      if (controller.signal.aborted) return value.close?.();
+      slot.result = { status: "fulfilled", value };
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      slot.result = { status: "rejected", reason };
+    }
+    if (indexed) ready.push(slot);
+    wake?.();
+  }
+
+  async function* run() {
+    let next, bytes = 0, index = 0;
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      if (signal?.aborted) throw abortError();
+      source = requests[Symbol.iterator]();
+      while (!controller.signal.aborted) {
+        // Only refill on demand. Finished slots still own their bytes until yielded.
+        while (source && pending.size < concurrency && bytes < maxOutputBytes) {
+          if (!next) {
+            const item = source.next();
+            if (item.done) {
+              source = undefined;
+              break;
+            }
+            const request = { ...item.value };
+            // The staged descriptor can outlive this pull, even when the
+            // producer reuses a mutable coordinate pair between requests.
+            for (const key of ["size", "location", "locationLevel0"]) {
+              if (Array.isArray(request[key])) request[key] = request[key].slice();
+            }
+            next = { request, bytes: outputBytes(request) };
+          }
+          if (controller.signal.aborted || (pending.size && next.bytes > maxOutputBytes - bytes)) break;
+          bytes += next.bytes;
+          start(next.request, index++, next.bytes);
+          next = undefined;
+        }
+        if (!pending.size) break;
+        // A single waiter, not repeated Promise.race subscriptions to a slow first read.
+        const first = pending.values().next().value;
+        while (!controller.signal.aborted && !(indexed ? ready.length : first.result)) {
+          await new Promise((resolve) => { wake = resolve; });
+        }
+        if (controller.signal.aborted) break;
+        const slot = indexed ? ready.shift() : first;
+        pending.delete(slot.index);
+        bytes -= slot.bytes;
+        yield indexed ? { index: slot.index, ...slot.result } : slot.result;
+      }
+      if (signal?.aborted) throw abortError();
+    } finally {
+      signal?.removeEventListener("abort", stop);
+      stop();
+    }
+  }
+
+  const stream = run();
+  // Native generator return() queues behind a pending next(). Interrupt that wait first.
+  const finish = stream.return.bind(stream);
+  stream.return = (value) => {
+    stop();
+    return finish(value);
+  };
+  return stream;
+}
 
 export { LamelleError };
 
@@ -383,6 +485,28 @@ export class Slide {
     const d = coords === "level0" ? (this.info.levels[level]?.downsample ?? 1) : 1;
     const route = this.#route(level, Math.trunc(x / d), Math.trunc(y / d));
     return this.#request({ type: "read", level, x, y, width, height, coords, as }, signal, route);
+  }
+
+  readStream(requests, options) {
+    return streamReads(this, requests, options, false);
+  }
+
+  readStreamUnordered(requests, options) {
+    return streamReads(this, requests, options, true);
+  }
+
+  async readBatch(requests, options) {
+    const images = [];
+    try {
+      for await (const result of this.readStream(requests, options)) {
+        if (result.status === "rejected") throw result.reason;
+        images.push(result.value);
+      }
+      return images;
+    } catch (error) {
+      for (const image of images) image.close?.();
+      throw error;
+    }
   }
 
   /** An associated image (`info.associated`), `as` in `read`'s formats (opaque). */

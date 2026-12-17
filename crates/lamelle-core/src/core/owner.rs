@@ -14,11 +14,14 @@ use super::{
     error::Result,
     exec::{DecodePool, PoolStats},
     geom::Rect,
-    io::BoxFut,
+    io::{BoxFut, MaybeSend},
     limits::Limits,
     plan::{MetaCache, SharedTables},
     source::{CacheClass, Decoders},
-    task::Spawn,
+    task::{
+        Spawn,
+        sync::{Permit, Semaphore},
+    },
     telemetry::{EngineReads, Sharded},
     tuning::Tuning,
 };
@@ -30,6 +33,7 @@ pub struct Core {
 }
 
 struct Inner {
+    tasks: std::sync::Arc<Semaphore>,
     reads: Sharded<EngineReads>,
     limits: Limits,
     chunks: ChunkCache,
@@ -141,6 +145,8 @@ impl Core {
         let pool = DecodePool::new(threads, parts.decoders.clone(), bufs.clone(), parts.limits)?;
         Ok(Core {
             inner: std::sync::Arc::new(Inner {
+                // Leave room for reads parked on I/O even with just one decode thread.
+                tasks: Semaphore::new(threads.saturating_mul(8).max(32)),
                 reads: Sharded::default(),
                 limits: parts.limits,
                 chunks: ChunkCache::new(parts.chunk_cache),
@@ -308,8 +314,22 @@ impl Core {
         self.inner.spawner.spawn(fut);
     }
 
-    /// `blocking`: the future may block its thread (a local slide). Otherwise it only awaits.
-    pub(crate) fn spawn_on(&self, blocking: bool, fut: BoxFut<'static, ()>) {
+    pub(crate) fn tasks(&self) -> &std::sync::Arc<Semaphore> {
+        &self.inner.tasks
+    }
+
+    /// Acquire on the caller before constructing the task. The lane owns the grant
+    /// even if the caller drops its receiver while shared work is finishing.
+    pub(crate) fn spawn_on(
+        &self,
+        permit: Permit,
+        blocking: bool,
+        fut: impl Future<Output = ()> + MaybeSend + 'static,
+    ) {
+        let fut = Box::pin(async move {
+            let _permit = permit;
+            fut.await;
+        });
         if blocking {
             self.inner.spawner.spawn_blocking(fut);
         } else {

@@ -420,7 +420,8 @@ impl DeepZoom {
             inputs: vec![Arc::new(input)],
             limits: self.slide.state().limits.clone(),
         };
-        match self.slide.engine().core().pool().submit(job).await? {
+        let ticket = self.slide.engine().core().pool().admit_for(job, None).await;
+        match ticket.await? {
             Chunk::U8 { size, data, .. } => {
                 Ok(Some(Image::new(size.w, size.h, format, data.into_vec())))
             }

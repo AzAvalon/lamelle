@@ -26,6 +26,62 @@ impl Slide {
         self.0.read(request.0)
     }
 
+    /// Collect a finite input in order, returning the first error in input order.
+    pub fn read_batch(
+        &self,
+        requests: impl IntoIterator<Item = ReadRequest>,
+    ) -> Result<Vec<Image>> {
+        self.read_batch_with(requests, StreamOptions::default())
+    }
+
+    /// Like [`Self::read_batch`] with a custom read window. The vector retains all outputs.
+    pub fn read_batch_with(
+        &self,
+        requests: impl IntoIterator<Item = ReadRequest>,
+        options: StreamOptions,
+    ) -> Result<Vec<Image>> {
+        self.read_stream_with(requests, options).collect()
+    }
+
+    /// Lazily yield one result per input, in order, including duplicates and errors.
+    pub fn read_stream<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+    ) -> impl Iterator<Item = Result<Image>> + use<I> {
+        self.read_stream_with(requests, StreamOptions::default())
+    }
+
+    /// Like [`Self::read_stream`] with a custom read window. Drop to stop early.
+    pub fn read_stream_with<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+        options: StreamOptions,
+    ) -> impl Iterator<Item = Result<Image>> + use<I> {
+        self.0
+            .read_stream_with(Requests(requests.into_iter()), options.into_core())
+            .blocking()
+    }
+
+    /// Lazily yield results with their zero-based input indices, including errors.
+    /// Ready items may pass slower predecessors.
+    pub fn read_stream_unordered<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+    ) -> impl Iterator<Item = (usize, Result<Image>)> + use<I> {
+        self.read_stream_unordered_with(requests, StreamOptions::default())
+    }
+
+    /// Like [`Self::read_stream_unordered`] with a custom read window. Drop to stop early.
+    pub fn read_stream_unordered_with<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+        options: StreamOptions,
+    ) -> impl Iterator<Item = (usize, Result<Image>)> + use<I> {
+        self.0
+            .read_stream_unordered_with(Requests(requests.into_iter()), options.into_core())
+            .blocking()
+    }
+
     /// Write pixels directly into the caller's sink.
     pub fn read_into(&self, request: ReadRequest, out: &mut dyn Sink) -> Result<()> {
         self.0.read_into(request.0, out)

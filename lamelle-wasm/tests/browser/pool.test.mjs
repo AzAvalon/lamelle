@@ -88,7 +88,173 @@ class FakeWorker {
 globalThis.Worker = FakeWorker;
 console.error = () => {};
 const { Pool } = await import("../../js/pool.js");
-const { createEngine } = await import("../../js/lamelle.js");
+const { createEngine, Slide } = await import("../../js/lamelle.js");
+
+const region = (x) => ({ level: 0, location: [x, 0], size: 1 });
+
+function heldSlide() {
+  const jobs = [];
+  const slide = new Slide({
+    request({ x }, signal) {
+      return new Promise((resolve, reject) => {
+        const job = { resolve: (value = x) => resolve(value), reject, cancelled: false };
+        jobs.push(job);
+        const cancel = () => {
+          job.cancelled = true;
+          reject(signal.reason);
+        };
+        if (signal.aborted) cancel();
+        else signal.addEventListener("abort", cancel, { once: true });
+      });
+    },
+  }, 1, { levels: [] });
+  return { slide, jobs };
+}
+
+for (const method of ["readStream", "readStreamUnordered"]) {
+  test(`${method}: staged requests snapshot mutable coordinates`, async () => {
+    const slide = new Slide({ request: ({ x }) => x }, 1, { levels: [] });
+    const second = region(3);
+    const stream = slide[method]([region(1), second], { maxOutputBytes: 6 });
+    assert.equal((await stream.next()).value.value, 1);
+    second.location[0] = 10;
+    assert.equal((await stream.next()).value.value, 3);
+    await stream.return();
+  });
+
+  test(`${method}: seeded completions match single reads under a 256 KiB window`, async () => {
+    const requests = Array.from({ length: 35 }, (_, i) => ({
+      ...region(i % 7), size: [256, i % 3 ? 48 : 224],
+    }));
+    const single = new Slide({ request: ({ x }) => x }, 1, { levels: [] });
+    const expected = await Promise.all(requests.map(r => single.read(r)));
+    for (let seed of [7, 19, 31]) {
+      const { slide, jobs } = heldSlide();
+      const stream = slide[method](requests, { maxOutputBytes: 256 * 1024 });
+      const actual = [];
+      const outstanding = new Set();
+      for (let i = 0; i < requests.length; i++) {
+        const before = jobs.length;
+        const next = stream.next();
+        const added = jobs.slice(before);
+        for (let j = before; j < jobs.length; j++) outstanding.add(j);
+        assert.ok([...outstanding].reduce((sum, j) => sum + requests[j].size[1], 0) <= 256);
+        while (added.length) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          added.splice(seed % added.length, 1)[0].resolve();
+        }
+        const { value } = await next;
+        const index = method === "readStream" ? i : value.index;
+        assert.ok(outstanding.delete(index));
+        actual[index] = value.value;
+      }
+      assert.ok((await stream.next()).done);
+      assert.deepEqual(actual, expected);
+    }
+  });
+
+  test(`${method}: lazy, bounded and cancellable while waiting`, async () => {
+    const { slide, jobs } = heldSlide();
+    let pulls = 0, closed = false;
+    function* requests() {
+      try {
+        while (true) yield region(pulls++);
+      } finally {
+        closed = true;
+      }
+    }
+    const stream = slide[method](requests());
+    assert.equal(pulls, 0);
+    const first = stream.next();
+    assert.equal(jobs.length, 8);
+    for (const job of jobs) job.resolve();
+    await first;
+    await sleep(0);
+    assert.equal(pulls, 8);
+    await stream.next();
+    await stream.next();
+    assert.equal(pulls, 10);
+    await stream.return();
+    assert.ok(closed && jobs[9].cancelled);
+
+    const blocked = slide[method]([region(0)]);
+    const waiting = blocked.next();
+    await blocked.return();
+    assert.ok(jobs.at(-1).cancelled);
+    assert.ok((await waiting).done);
+  });
+
+  test(`${method}: later success and failure can finish before index zero`, async () => {
+    const { slide, jobs } = heldSlide();
+    const stream = slide[method]([region(4), region(1), region(4)]);
+    let delivered = false;
+    const first = stream.next().then(r => { delivered = true; return r.value; });
+    jobs[2].resolve();
+    jobs[1].reject("bad");
+    await sleep(0);
+    const indexed = method === "readStreamUnordered";
+    assert.equal(delivered, indexed);
+    jobs[0].resolve();
+    const items = [await first];
+    for await (const item of stream) items.push(item);
+    if (indexed) items.sort((a, b) => a.index - b.index);
+    const expected = [{ status: "fulfilled", value: 4 }, { status: "rejected", reason: "bad" }, { status: "fulfilled", value: 4 }];
+    assert.deepEqual(items, indexed ? expected.map((r, index) => ({ ...r, index })) : expected);
+    assert.ok((await stream.next()).done);
+  });
+
+  test(`${method}: packed bytes include ready images; oversized reads run alone`, async () => {
+    const { slide, jobs } = heldSlide();
+    const requests = ["gray16", "rgb", "gray", "rgb16", "bitmap"].map((as, i) => ({ ...region(i), as }));
+    const stream = slide[method](requests, { maxOutputBytes: 5 });
+    const first = stream.next();
+    assert.equal(jobs.length, 2);
+    jobs[0].resolve();
+    jobs[1].resolve();
+    await first;
+    assert.equal(jobs.length, 2);
+    await stream.next();
+    assert.equal(jobs.length, 3);
+    jobs[2].resolve();
+    await stream.next();
+    const oversized = stream.next();
+    assert.equal(jobs.length, 4);
+    jobs[3].resolve();
+    await oversized;
+    const last = stream.next();
+    jobs[4].resolve();
+    await last;
+    assert.ok((await stream.next()).done);
+  });
+}
+
+test("batch rejects in input order, closes images and cancels later reads", async () => {
+  const { slide, jobs } = heldSlide();
+  assert.deepEqual(await slide.readBatch([]), []);
+  let closed = 0;
+  const image = { close() { closed++; } };
+  const batch = slide.readBatch([0, 1, 2, 3, 4].map(region));
+  jobs[2].reject(new Error("later"));
+  jobs[3].resolve(image);
+  jobs[0].resolve(image);
+  jobs[1].reject(new Error("first"));
+  await assert.rejects(batch, /first/);
+  assert.equal(closed, 2);
+  assert.ok(jobs[4].cancelled);
+});
+
+test("request abort is an item; operation abort interrupts next", async () => {
+  const { slide, jobs } = heldSlide();
+  const item = new AbortController(), all = new AbortController();
+  const stream = slide.readStream([{ ...region(0), signal: item.signal }, region(1)], { signal: all.signal });
+  const first = stream.next();
+  item.abort();
+  assert.equal((await first).value.reason.name, "AbortError");
+  const second = stream.next();
+  all.abort();
+  await assert.rejects(second, { name: "AbortError" });
+  assert.ok(jobs[1].cancelled);
+});
 
 const within = (p, ms) => Promise.race([p.then((v) => ({ ok: v }), (e) => ({ err: e })), sleep(ms).then(() => ({ hung: true }))]);
 

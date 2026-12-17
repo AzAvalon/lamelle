@@ -251,6 +251,13 @@ In `Caller` mode a read decodes on its own thread under load, and sends its heav
 pool while cores are idle; pool threads and helping callers share one set of slots, so they
 never run more decodes than the pool has threads. In `Pool` mode every decode is a pool job.
 
+Admission and dispatch use the same order. A read gets at most 32 sequence numbers
+of priority over later work (read starts and submissions both advance the sequence).
+The ready queue accepts eight unstarted jobs per worker, including the unstarted tail
+of a running batch. Larger batches are split. A full queue leaves the job with its
+submitting future, without taking a decode slot. `Stats::pool` distinguishes waiting
+submissions from admitted jobs.
+
 ### Bands and the canvas
 
 A large read is cut into bands: runs of whole chunk rows whose decoded bytes fit
@@ -258,6 +265,13 @@ A large read is cut into bands: runs of whole chunk rows whose decoded bytes fit
 they decode at once). The read produces one band, paints it, and drops its chunks, so
 it never holds much more than one band. Later bands are announced with `Advice::WillNeed` so a
 store fetches ahead.
+
+Within a band, the producer claims up to 64 plan steps at a time. It publishes its
+own work across windows before waiting for top-level claims owned by other reads.
+Stored tiles with listeners at fetch completion go first. Pool producers also publish
+individual decodes as they finish, so a later join need not wait for the slowest
+tile. Painting is still in plan order. Windows limit runnable steps, not the number
+of derived inputs, retained results or bytes.
 
 The canvas (`core/exec/canvas.rs`) paints in plan order; a later paint is on top. Each output
 byte is written once, by the paint on top or by the background, and nothing is zeroed first. A
@@ -273,6 +287,29 @@ only await (producers of store slides), and `spawn_blocking` for futures that ma
 thread (producers and opens of local slides, whose `pread` or page faults block). Natively the
 engine supplies one helper thread and a few local-I/O threads, at most as many as the decode
 pool (`api/lanes/`). A browser binding supplies its own spawner.
+
+Before spawning a local open, auxiliary lane task or read producer, the submitting
+future waits for one of `max(32, 8 × decode threads)` FIFO grants. The spawned task
+holds the grant until it ends, even after receiver cancellation. Nested reads use
+the existing producer. `Stats::tasks` counts grants and waiting callers, not direct
+hits, blocking reads or every future a caller creates. Store prefetch batches use
+a separate try-only limit of `max_requests`; saturation skips the hint before flight
+registration, leaving demand free to fetch the missing blocks.
+
+### Batch and stream delivery
+
+`api/stream.rs` drives ordinary async reads only when the consumer polls. Both
+delivery modes assign indices before scheduling and keep at most one extra
+descriptor when the next output would exceed the byte target. The default window
+holds eight reads and targets 64 MiB of packed pixels. An oversized read runs
+alone. Slots and bytes are released on **delivery**, not completion: a blocked
+first item cannot grow the ordered queue. An unordered result carries its input
+index, including when it is an error.
+
+Blocking iteration drives the same futures. Dropping the stream drops its pending
+reads without cancelling other consumers' claims. A finite batch collects ordered
+results and stops on the first error in input order. The returned vector, decode
+scratch and cache contents are outside the window; this is not a memory ceiling.
 
 ## I/O
 

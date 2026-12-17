@@ -14,7 +14,7 @@ pub(crate) fn source(path: &Path) -> lamelle_core::Location {
     }
 }
 
-/// An exact cache capacity. `ByteSize::mib(1)` is 1,048,576 bytes.
+/// An exact byte count. `ByteSize::mib(1)` is 1,048,576 bytes.
 ///
 /// ```compile_fail
 /// let _ = lamelle::Engine::builder().tile_cache(512);

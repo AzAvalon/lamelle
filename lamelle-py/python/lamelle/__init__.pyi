@@ -48,6 +48,7 @@ Credentials and endpoints come from the usual environment variables (``AWS_ACCES
 """
 
 import os
+from collections.abc import AsyncGenerator, Generator, Iterable, Mapping
 from typing import Any, Generic, Literal, Self, TypedDict, TypeVar, overload
 
 import numpy as np
@@ -313,6 +314,30 @@ class Slide:
         self, *, level: int, size: Size, location_level0: Point, location: None = None,
         pixel_format: Format = "rgb", image: int = 0, out: Pixels | None = None,
     ) -> Pixels: ...
+    def read_batch(
+        self, requests: Iterable[Mapping[str, Any]], *, max_in_flight: int = 8,
+        max_output_bytes: int = 67108864,
+    ) -> list[Pixels]: ...
+    async def read_batch_async(
+        self, requests: Iterable[Mapping[str, Any]], *, max_in_flight: int = 8,
+        max_output_bytes: int = 67108864,
+    ) -> list[Pixels]: ...
+    def read_stream(
+        self, requests: Iterable[Mapping[str, Any]], *, max_in_flight: int = 8,
+        max_output_bytes: int = 67108864,
+    ) -> Generator[Pixels | Exception, None, None]: ...
+    def read_stream_unordered(
+        self, requests: Iterable[Mapping[str, Any]], *, max_in_flight: int = 8,
+        max_output_bytes: int = 67108864,
+    ) -> Generator[tuple[int, Pixels | Exception], None, None]: ...
+    def read_stream_async(
+        self, requests: Iterable[Mapping[str, Any]], *, max_in_flight: int = 8,
+        max_output_bytes: int = 67108864,
+    ) -> AsyncGenerator[Pixels | Exception, None]: ...
+    def read_stream_unordered_async(
+        self, requests: Iterable[Mapping[str, Any]], *, max_in_flight: int = 8,
+        max_output_bytes: int = 67108864,
+    ) -> AsyncGenerator[tuple[int, Pixels | Exception], None]: ...
     def read_associated(self, name: str) -> Pixels:
         """An associated image, RGB. ``KeyError`` if the slide has none of that name."""
     def thumbnail(self, max_width: int, max_height: int) -> Pixels:

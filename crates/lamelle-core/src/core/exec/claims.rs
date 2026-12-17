@@ -4,8 +4,7 @@
 //! waiting on a claim nobody resolves would wait forever. Each test waits for its readers with a
 //! deadline of its own: a claim left open fails the test instead of hanging it.
 //!
-//! Also here: the pool runs the oldest read's jobs first, which holds only while each read
-//! passes its number to `submit_for` (7.5).
+//! Also here: the pool gives older reads a bounded head start (7.5).
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -473,6 +472,143 @@ fn no_claims(core: &Core) {
     );
 }
 
+#[test]
+#[ignore = "local scheduling probe; use --ignored --nocapture"]
+fn viewer_under_scan_load() {
+    // Synthetic cold tiles, not a codec benchmark. Reuse the engine, but don't
+    // let the first pass turn the rest of the exercise into cache hits.
+    for scans in [0, 4] {
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let s = slide(129, Ctl::new(129 * 16), None);
+        let run = |rect: Rect| {
+            let mut output = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
+            let mut request = job(&s, 0, rect);
+            request.cache = false;
+            block_on(read(&core, request, &mut output, Mode::Pool)).unwrap();
+        };
+        let stop = AtomicBool::new(false);
+        let barrier = std::sync::Barrier::new(scans + 1);
+        let mut times = Vec::with_capacity(200);
+        let mut peak = 0;
+        let elapsed = thread::scope(|scope| {
+            for _ in 0..scans {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..200 {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        run(Rect::new(0, 0, 512, 4));
+                    }
+                });
+            }
+            barrier.wait();
+            let start = Instant::now();
+            for _ in 0..200 {
+                let t = Instant::now();
+                run(Rect::new(512, 0, 4, 4));
+                times.push(t.elapsed());
+                peak = peak.max(core.pool().queued());
+            }
+            stop.store(true, Ordering::Relaxed);
+            start.elapsed()
+        });
+        times.sort_unstable();
+        let pool = core.pool().stats();
+        eprintln!(
+            "scans={scans} viewer/s={:.0} p95={:?} p99={:?} sampled_queue_peak={peak}/{} pool_wait_p95={}ns",
+            200.0 / elapsed.as_secs_f64(),
+            times[189],
+            times[197],
+            pool.queue_limit,
+            pool.wait.quantile(0.95)
+        );
+        assert_eq!((pool.queued, pool.waiting), (0, 0));
+        until(|| core.tasks().stats().active == 0, "producer did not exit");
+    }
+}
+
+#[test]
+fn a_joined_window_does_not_stall_the_next_windows_publication() {
+    let n = read::CLAIM_WINDOW as u32;
+    let blob = Ctl::new(u64::from(n + 1));
+    blob.gate(0);
+    let dec = Dec::new();
+    let core = core(dec.clone(), Arc::new(Threads), 2);
+    let s = slide(n + 1, blob.clone(), None);
+    let owner = read_on_thread(&core, &s, 0, Rect::new(0, 0, n * 4, 4), Mode::Pool);
+    blob.wait_entered(1);
+    let scan = read_on_thread(&core, &s, 0, Rect::new(0, 0, (n + 1) * 4, 4), Mode::Caller);
+    wait_listener(&core, CacheClass::Chunks, &pixels(0));
+    until(
+        || dec.decoded().contains(&u64::from(n)),
+        "the scan waited before producing its own tile",
+    );
+    let tile = Rect::new(i64::from(n) * 4, 0, 4, 4);
+    let viewer = read_on_thread(&core, &s, 0, tile, Mode::Caller);
+    assert!(is_tile(&ended(&viewer).unwrap().unwrap(), u64::from(n)));
+    blob.open(0);
+    ended(&owner).unwrap().unwrap();
+    ended(&scan).unwrap().unwrap();
+    assert_eq!(dec.decoded().len(), n as usize + 1);
+    no_claims(&core);
+}
+
+#[test]
+fn a_viewer_joining_an_already_queued_tile_can_finish_before_the_scan() {
+    let dec = Dec::with(BTreeSet::from([0, 1]), u64::MAX);
+    let core = core(dec.clone(), Arc::new(Threads), 2);
+    let s = slide(3, Ctl::new(48), None);
+    let scan = read_on_thread(&core, &s, 0, Rect::new(0, 0, 12, 4), Mode::Pool);
+    until(
+        || dec.decoded().len() == 2 && core.pool().queued() == 1,
+        "the scan did not queue its third tile",
+    );
+    let viewer = read_on_thread(&core, &s, 0, Rect::new(8, 0, 4, 4), Mode::Caller);
+    wait_listener(&core, CacheClass::Chunks, &pixels(2));
+    dec.release(1);
+    let result = viewer.recv_timeout(DEADLINE);
+    dec.release(0);
+    assert!(is_tile(&result.unwrap().unwrap().unwrap(), 2));
+    ended(&scan).unwrap().unwrap();
+    assert_eq!(dec.decoded().len(), 3);
+    no_claims(&core);
+}
+
+#[test]
+fn viewers_can_pass_a_scan_before_and_after_claiming() {
+    let last = read::CLAIM_WINDOW as u32;
+    let tile = |i: u32| Rect::new(i64::from(i) * 4, 0, 4, 4);
+    for mode in [Mode::Caller, Mode::Pool] {
+        let blob = Ctl::new(u64::from(last + 1) * 16);
+        blob.gate(0);
+        let dec = Dec::with(BTreeSet::from([0]), u64::MAX);
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let s = slide(last + 1, blob.clone(), None);
+        let scan = read_on_thread(&core, &s, 0, Rect::new(0, 0, (last + 1) * 4, 4), mode);
+        blob.wait_entered(1);
+
+        // The next window is still free for an independent viewer.
+        let far = read_on_thread(&core, &s, 0, tile(last), Mode::Caller);
+        assert!(is_tile(&ended(&far).unwrap().unwrap(), u64::from(last)));
+
+        // Join the last claim in the first window while its fetch is gated.
+        let shared = u64::from(last - 1);
+        let joined = read_on_thread(&core, &s, 0, tile(last - 1), Mode::Caller);
+        wait_listener(&core, CacheClass::Chunks, &pixels(shared));
+        blob.open(0);
+        let result = ended(&joined);
+        dec.release(0);
+        assert!(is_tile(&result.unwrap().unwrap(), shared));
+        let buf = ended(&scan).unwrap().unwrap();
+        assert_eq!(buf.len(), (last as usize + 1) * 48);
+        let mut decoded = dec.decoded();
+        decoded.sort_unstable();
+        assert_eq!(decoded, (0..=u64::from(last)).collect::<Vec<_>>());
+        no_claims(&core);
+    }
+}
+
 /// A decode that panics is caught where it ran and published as an error: the `Caller` read
 /// waiting on the chunk learns of it, claims the chunk again and decodes it. The owner's read
 /// fails. The owner decodes on its own thread (`Caller`) or on a pool thread (`Pool`).
@@ -931,6 +1067,68 @@ impl Synthesize for Pair {
             data: cx.bufs.pixels_from(data),
         })
     }
+}
+
+#[test]
+fn two_windows_publish_before_waiting_on_each_others_inputs() {
+    struct Crossed(std::sync::Barrier);
+    impl Synthesize for Crossed {
+        fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+            out.extend([Rect::new(rect.x, 0, 4, 4), Rect::new(rect.x + 4, 0, 4, 4)]);
+        }
+
+        fn key(&self, piece: Rect) -> DerivedKey {
+            DerivedKey::Chunk((piece.x / 4) as u64)
+        }
+
+        fn inputs(
+            &self,
+            piece: Rect,
+            tables: &Tables<'_>,
+        ) -> std::result::Result<Vec<Input>, PlanError> {
+            // Each window owns its first input before either asks for the other.
+            let cell = (piece.x / 4) as usize;
+            if cell % 2 == 1 {
+                self.0.wait();
+            }
+            let index = [0, 1, 1, 0][cell];
+            Ok(vec![Pair.inputs(piece, tables)?.swap_remove(index)])
+        }
+
+        fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+            Pair.compose(piece, got, cx)
+        }
+    }
+    let blob = Ctl::new(16);
+    blob.gate(0);
+    blob.gate(4);
+    let (mut desc, _) = grid_slide(4, 1, 4);
+    desc.blobs = vec![blob.clone()];
+    desc.images[0].levels.push(LevelSource {
+        extent: Extent { w: 16, h: 4 },
+        downsample: 1.0,
+        tile_hint: Size { w: 4, h: 4 },
+        layout: Layout::Derived(Arc::new(Crossed(std::sync::Barrier::new(2)))),
+        codecs: smallvec::smallvec![Codec::Raw(RawLayout::Bgr { wide: false })],
+        missing: Missing::Background,
+        access: Access::Tiles,
+        regions: None,
+    });
+    let s = state(desc);
+    let dec = Dec::new();
+    let core = core(dec.clone(), Arc::new(Threads), 1);
+    let a = read_on_thread(&core, &s, 1, Rect::new(0, 0, 8, 4), Mode::Pool);
+    let b = read_on_thread(&core, &s, 1, Rect::new(8, 0, 8, 4), Mode::Pool);
+    for index in [0, 1] {
+        wait_listener(&core, CacheClass::Chunks, &pixels(index));
+    }
+    blob.open(0);
+    blob.open(4);
+    for rx in [a, b] {
+        assert_eq!(ended(&rx).unwrap().unwrap().len(), 96);
+    }
+    assert_eq!(dec.decoded().len(), 2);
+    no_claims(&core);
 }
 
 /// Mutation W10 (the failure state at the inputs): when one stored input of a piece fails its

@@ -134,6 +134,21 @@ export type ReadOptions = {
   | { locationLevel0: Point; location?: never }
 );
 
+export type ReadRequest = ReadOptions & { as?: "bitmap" | Format8 | Format16 };
+export interface ReadStreamOptions {
+  /** Running plus ready reads, default 8. */
+  concurrency?: number;
+  /** Outstanding output bytes, default 64 MiB. Larger outputs run alone. */
+  maxOutputBytes?: number;
+  /** Cancel the whole operation rather than a single position. */
+  signal?: AbortSignal;
+}
+type ReadImage<F> = F extends Format8 ? Pixels : F extends Format16 ? Pixels16 : ImageBitmap;
+type RequestImage<R extends ReadRequest> = R extends ReadRequest ? ReadImage<R["as"]> : never;
+export type ReadOutcome<T = ImageBitmap | Pixels | Pixels16> =
+  | { status: "fulfilled"; value: T }
+  | { status: "rejected"; reason: unknown };
+
 export interface ImageOptions {
   signal?: AbortSignal;
 }
@@ -256,6 +271,12 @@ export declare class Slide {
   read(r: ReadOptions & { as?: "bitmap" }): Promise<ImageBitmap>;
   read(r: ReadOptions & { as: Format8 }): Promise<Pixels>;
   read(r: ReadOptions & { as: Format16 }): Promise<Pixels16>;
+  /** Finite input; rejects on the first failure in input order. */
+  readBatch<const R extends ReadRequest>(requests: Iterable<R>, options?: ReadStreamOptions): Promise<RequestImage<R>[]>;
+  /** Lazy settled outcomes in input order. Break or return() to cancel. */
+  readStream<const R extends ReadRequest>(requests: Iterable<R>, options?: ReadStreamOptions): AsyncGenerator<ReadOutcome<RequestImage<R>>, void>;
+  /** As ready, with zero-based input indices. */
+  readStreamUnordered<const R extends ReadRequest>(requests: Iterable<R>, options?: ReadStreamOptions): AsyncGenerator<ReadOutcome<RequestImage<R>> & { index: number }, void>;
   /** An associated image (`info.associated`), in `read`'s formats (opaque). */
   readAssociated(name: string, options?: ImageOptions & { as?: "bitmap" }): Promise<ImageBitmap>;
   readAssociated(name: string, options: ImageOptions & { as: Format8 }): Promise<Pixels>;

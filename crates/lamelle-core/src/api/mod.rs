@@ -21,6 +21,7 @@ mod oneshot;
 mod options;
 mod request;
 mod slide;
+mod stream;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod tiles;
@@ -31,5 +32,6 @@ pub use self::{
     options::OpenOptions,
     request::{Image, ReadRequest},
     slide::{AssociatedInfo, ImageInfo, Level, Slide},
+    stream::{ReadStream, StreamOptions, UnorderedReadStream},
     tiles::TileGrid,
 };

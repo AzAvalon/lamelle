@@ -42,6 +42,19 @@ where
     F: Future + Send,
     F::Output: Send,
 {
+    wait_until(py, fut, || Ok(()))
+}
+
+/// A stream worker also checks for early close while a read is pending.
+pub(crate) fn wait_until<F>(
+    py: Python<'_>,
+    fut: F,
+    check: impl Fn() -> PyResult<()>,
+) -> PyResult<F::Output>
+where
+    F: Future + Send,
+    F::Output: Send,
+{
     let mut fut = pin!(fut);
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     loop {
@@ -63,6 +76,7 @@ where
             return Ok(v);
         }
         py.check_signals()?;
+        check()?;
     }
 }
 

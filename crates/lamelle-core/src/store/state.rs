@@ -43,6 +43,9 @@ pub(super) struct Inner {
     /// The disk tier, when the store adapter made one.
     pub(super) disk: OnceLock<Arc<dyn DiskTier>>,
     pub(super) tuning: StoreTuning,
+    /// One permit per queued or running prefetch batch, not per flight. Sized like
+    /// the request pool, but never reserves a request slot or queues a waiter.
+    pub(super) speculation: Arc<Semaphore>,
     /// Starts the fetches nobody waits for.
     pub(super) spawner: Arc<dyn Spawn>,
 }
@@ -66,6 +69,7 @@ impl Store {
                 traces: OnceLock::new(),
                 disk: OnceLock::new(),
                 tuning: StoreTuning::default(),
+                speculation: Semaphore::new(opts.max_requests),
                 spawner,
             }),
         })

@@ -482,6 +482,9 @@ impl RemoteBlob {
         let inner = Arc::downgrade(&self.store);
         self.store.spawner.spawn(Box::pin(async move {
             futures_util::stream::iter(chunks)
+        let Some(permit) = self.store.speculation.try_acquire() else {
+            return;
+        };
                 .map(|c| {
                     let (inner, t) = (inner.clone(), t.clone());
                     async move {
@@ -499,6 +502,7 @@ impl RemoteBlob {
     }
 
     /// Starts loading the blocks holding `ranges` into the block cache, in one batch of
+            let _permit = permit;
     /// concurrent requests (neighbouring blocks share one); nobody waits for them. Blocks
     /// already cached are skipped, and at most 64 MiB of blocks are looked at: the ranges
     /// come from the file.
@@ -524,6 +528,9 @@ impl RemoteBlob {
             .collect();
         let (parts, requests) = self.blocks_started(at, &wanted, Access::Tiles, Spec::AHEAD);
         self.store.limiter.count_prefetches(requests);
+        let Some(permit) = self.store.speculation.try_acquire() else {
+            return;
+        };
         let flights: Vec<Flight> = parts
             .into_iter()
             .flatten()
@@ -555,6 +562,7 @@ enum Run {
         tail: Option<Bytes>,
     },
 }
+                let _permit = permit;
 
 /// The bytes of `r` from `segs`, the bytes of a run by start (each at its offset, none
 /// overlapping): a slice of the one holding `r`, else a copy of the parts of those it crosses.

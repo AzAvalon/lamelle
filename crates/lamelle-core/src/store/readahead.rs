@@ -512,6 +512,11 @@ impl RemoteBlob {
             return;
         }
         let store = &self.store;
+        // A run can include the read's own blocks. Refuse before registering
+        // any flights so the ordinary demand path still sees those misses.
+        let Some(permit) = store.speculation.try_acquire() else {
+            return;
+        };
         let disk = self.target.disk.as_deref();
         // the chunks neither in memory nor on disk, before the table of flights is locked: a
         // scan answered from memory finds its next chunks there most of the time. Looking at
@@ -589,6 +594,7 @@ impl RemoteBlob {
         self.ra.started.store(true, Ordering::Relaxed);
         // ended with the file: a prefetch for a slide dropped meanwhile is never sent
         store.spawner.spawn(self.alive.bound(Box::pin(async move {
+            let _permit = permit;
             join_all(started).await;
         })));
     }
@@ -991,6 +997,61 @@ mod tests {
         assert!(!f.ra.started());
         assert_eq!((f.ra.fetched(), f.ra.hits()), (0, 0));
         assert_eq!(rig.mem.gets(), 0);
+    }
+
+    #[test]
+    fn full_speculation_leaves_the_reads_own_blocks_to_demand() {
+        let parked = Arc::new(Parked::default());
+        let opts = StoreOptions::default().max_requests(1);
+        let rig = Rig::with(opts, Limits::default(), parked.clone());
+        rig.mem.put("other", pattern((3 * MIB) as usize));
+        let data = pattern((6 * MIB) as usize);
+        rig.mem.put("f", data.clone());
+        let other = rig.open("other");
+        let f = rig.open("f");
+        f.advise(Advice::Profile(ProfileId::PHILIPS_TIFF));
+        let flights = &rig.store.inner().flights;
+        other.advise(Advice::WillNeed(vec![2 * MIB..2 * MIB + 10]));
+        assert_eq!((parked.len(), flights.len()), (1, 1));
+
+        // Neither another hint nor a mixed demand/readahead run can register.
+        f.advise(Advice::WillNeed(vec![5 * MIB..5 * MIB + 10]));
+        let gets = rig.mem.gets();
+        let r = 3 * MIB - 10..3 * MIB;
+        let got = block_on(read(&*f, r.clone(), Access::Scan)).unwrap();
+        assert_eq!(&got[..], &data[r.start as usize..r.end as usize]);
+        assert_eq!(rig.mem.gets(), gets + 1);
+        assert_eq!((parked.len(), flights.len()), (1, 1));
+        assert_eq!(rig.store.stats().prefetches, 1);
+        assert!(!f.ra.started());
+
+        // Cancellation releases admission without sending the parked request.
+        drop(other);
+        parked.run();
+        assert_eq!(rig.mem.gets(), gets + 1);
+        block_on(read(&*f, 4 * MIB - 10..4 * MIB, Access::Scan)).unwrap();
+        assert!(f.ra.started());
+        assert_eq!(parked.len(), 1);
+        parked.run();
+        assert!(rig.store.inner().speculation.try_acquire().is_some());
+    }
+
+    #[test]
+    fn whole_object_prefetch_shares_the_batch_limit() {
+        let parked = Arc::new(Parked::default());
+        let opts = StoreOptions::default().max_requests(1);
+        let rig = Rig::with(opts, Limits::default(), parked.clone());
+        rig.store.set_disk(Arc::new(NoDisk));
+        rig.mem.put("f", pattern((4 * MIB) as usize));
+        let dir = RemoteDir::new(rig.store.inner().clone(), rig.mem.clone(), "").named("mem://x");
+        let f = block_on(dir.open_remote("f")).unwrap();
+        assert_eq!(parked.len(), 1);
+        f.prefetch_whole(MIB);
+        f.advise(Advice::WillNeed(vec![2 * MIB..2 * MIB + 10]));
+        assert_eq!(parked.len(), 1);
+        assert_eq!(rig.store.inner().flights.len(), 0);
+        parked.run();
+        assert!(rig.store.inner().speculation.try_acquire().is_some());
     }
 
     /// `try_get` answers at once when it starts a prefetch: the prefetch waits in the spawner,

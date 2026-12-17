@@ -3,6 +3,8 @@
 //! Open a [`Slide`] on the default engine with [`Slide::open`] or share an
 //! [`Engine`] across slides. Use [`ReadRequest::builder`] to
 //! construct a [`ReadRequest`]; [`Slide::read`] returns an owned [`Image`].
+//! Collect finite inputs with [`Slide::read_batch`] or process one result at
+//! a time with [`Slide::read_stream`] or [`Slide::read_stream_unordered`].
 //! One engine supports both `engine.open(path).await` and, on native targets,
 //! `engine.open_blocking(path)` for synchronous I/O.
 //!
@@ -34,7 +36,9 @@
 mod asynchronous;
 mod engine;
 mod request;
+mod stream;
 pub use request::ReadRequest;
+pub use stream::{ReadStream, StreamOptions, UnorderedReadStream};
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(feature = "deepzoom")]
@@ -75,7 +79,7 @@ pub mod config {
 /// Engine resource snapshots.
 pub mod stats {
     pub use lamelle_core::{
-        CacheStats, Histogram, PoolStats, ReadStats, SlideStats, Stats, StoreStats,
+        CacheStats, Histogram, PoolStats, ReadStats, SlideStats, Stats, StoreStats, TaskStats,
     };
 }
 

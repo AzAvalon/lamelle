@@ -60,6 +60,8 @@ pub struct Stats {
     pub deepzoom: CacheStats,
     /// Decode threads, jobs waiting, and reads in progress.
     pub pool: PoolStats,
+    /// Retained async demand tasks and callers waiting to submit them.
+    pub tasks: crate::TaskStats,
     /// The store, once a slide of a store or a binding's back-end was opened.
     pub store: Option<StoreStats>,
 }
@@ -302,12 +304,12 @@ impl Engine {
         if !loc.is_local() {
             return self.open_here(loc, opts).await;
         }
+        let permit = self.core().tasks().acquire().await;
         let (tx, rx) = oneshot();
         let engine = self.clone();
-        self.core().spawn_on(
-            true,
-            Box::pin(async move { tx.send(engine.open_here(loc, opts).await) }),
-        );
+        self.core().spawn_on(permit, true, async move {
+            tx.send(engine.open_here(loc, opts).await)
+        });
         rx.await.ok_or(Error::Cancelled)?
     }
 
@@ -355,6 +357,7 @@ impl Engine {
             metadata: core.metadata,
             deepzoom: core.derived,
             pool: core.pool,
+            tasks: self.core().tasks().stats(),
             store: self.inner.remotes.stats(),
         }
     }

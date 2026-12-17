@@ -59,6 +59,55 @@ are small programs you can run.
 
 NumPy arrays export DLPack, so `torch.from_dlpack(a)` takes a window without a copy.
 
+## Batches and streams
+
+Pass an iterable of dictionaries with the keyword arguments of `slide.read`
+except `out`. Keep the slide open until consumption ends. For finite input,
+`slide.read_batch(requests)` returns a list in input order (including duplicates)
+or raises the first read error in **input order**. Use a stream instead when
+the whole list would be too large.
+
+```python
+from contextlib import closing
+
+requests = (dict(level=0, location=(x, 0), size=256) for x in range(0, 4096, 256))
+with closing(slide.read_stream(requests, max_in_flight=4)) as stream:
+    for result in stream:
+        if isinstance(result, Exception):
+            print("read failed:", result)
+            continue
+        print(result.shape)
+```
+
+`read_stream` yields one array or exception **value** per request in order.
+`read_stream_unordered` yields `(zero_based_index, result)` so ready items
+can pass a slow predecessor; no particular completion order is guaranteed.
+Errors raised by the iterable itself propagate and end iteration.
+
+For asyncio, `await slide.read_batch_async(requests)` or use `async for` with
+`read_stream_async` or `read_stream_unordered_async`. Input is still a regular
+iterable, pulled on the event loop, so keep its `next()` cheap.
+
+```python
+from contextlib import aclosing
+
+async def first_ready(slide, requests):
+    async with aclosing(slide.read_stream_unordered_async(requests)) as stream:
+        async for index, result in stream:
+            if not isinstance(result, Exception):
+                return index, result
+```
+
+All six methods accept `max_in_flight=8` and `max_output_bytes=67108864`
+(64 MiB). Zero clamps to one. Running and ready reads share these limits;
+one extra descriptor can wait for space. An oversized output runs alone.
+Delivered arrays, including those collected by a batch, no longer count.
+Each stream uses up to `max_in_flight` Python worker threads to wait for native
+reads with the GIL released. The engine still limits decoding. Streams pull only on
+demand. On early exit use `close()` or `await aclose()` as above: queued
+reads are cancelled and workers drop pending read futures at their next
+cancellation check. Cancelling an awaiting consumer also closes its stream.
+
 ## Deep Zoom
 
 ```python
@@ -134,9 +183,9 @@ slide.stats()       # this slide's reads, read_seconds, pixels, failed, cancelle
 
 ## Threads and processes
 
-- A slide is shared by every thread. Reads release the GIL and run in parallel. To read many
-  regions at once, read them from a thread pool (`concurrent.futures.ThreadPoolExecutor`).
-  From asyncio, hand the calls to threads with `asyncio.to_thread`.
+- A slide is shared by every thread. Reads release the GIL and run in parallel. For
+  many regions use `read_stream` or `read_stream_async` rather than submitting
+  the whole input to a thread pool.
 - Ctrl-C interrupts an open and the reads of a slide in object storage: they wait on the
   network. A read of a local file and `Engine()` run to their end (bounded by
   the engine's limits).

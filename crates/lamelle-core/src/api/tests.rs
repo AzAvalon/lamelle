@@ -141,6 +141,58 @@ fn engine() -> Engine {
     Engine::builder().threads(2).build().unwrap()
 }
 
+#[derive(Default)]
+struct Held(std::sync::Mutex<Vec<crate::BoxFut<'static, ()>>>);
+
+impl crate::Spawn for Held {
+    fn spawn(&self, task: crate::BoxFut<'static, ()>) {
+        self.0.lock().unwrap().push(task);
+    }
+    fn spawn_blocking(&self, task: crate::BoxFut<'static, ()>) {
+        self.spawn(task);
+    }
+}
+
+mod streams;
+
+#[test]
+fn async_demand_waits_before_spawn_and_retains_its_grant_until_task_drop() {
+    use std::task::Context;
+    let held = Arc::new(Held::default());
+    let engine = Engine::builder()
+        .threads(1)
+        .spawner(held.clone())
+        .build()
+        .unwrap();
+    let path = write_slide(&scratch("admission"), false);
+    let slide = engine
+        .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(false)))))
+        .unwrap();
+    let baseline = engine.stats().tasks;
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    for _ in 0..baseline.limit {
+        let mut open = Box::pin(engine.open_async(&path));
+        assert!(open.as_mut().poll(&mut cx).is_pending());
+        // Dropping the receiver must not free a slot held by the unpolled task.
+    }
+    let mut cancelled = Box::pin(engine.open_async(&path));
+    let mut read = Box::pin(slide.read_async(crate::ReadRequest::level(0, 0, 0, 40, 24)));
+    assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(engine.stats().tasks.waiting, 2);
+    assert_eq!(held.0.lock().unwrap().len(), baseline.limit);
+    drop(cancelled);
+    assert_eq!(engine.stats().tasks.waiting, 1);
+    drop(held.0.lock().unwrap().pop().unwrap());
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(engine.stats().tasks.active, baseline.limit);
+    let producer = held.0.lock().unwrap().pop().unwrap();
+    block_on(producer);
+    block_on(read).unwrap();
+    held.0.lock().unwrap().clear();
+    assert_eq!(engine.stats().tasks, baseline);
+}
+
 /// Windows inside, across the edges and outside the slide read the same blocking and async,
 /// and as the tiles hold them.
 #[test]

@@ -187,6 +187,48 @@ async fn first_tile() -> lamelle::Result<Vec<u8>> {
 
 The futures run on any executor: lamelle does not need tokio to be running.
 
+## Batches and lazy streams
+
+Use `slide.read_batch(requests).await?` for a finite input when all images
+fit in memory. It returns a vector in input order or the first error in that
+order. Use a stream to process results incrementally, including from an
+infinite iterator. Construction does not pull requests. Only call `next`
+when ready for another result; drop the stream to cancel remaining interest.
+
+```rust no_run
+use lamelle::{ByteSize, ReadRequest, Slide, StreamOptions};
+
+async fn patches(slide: &Slide) -> lamelle::Result<()> {
+    let requests = (0..100).map(|i| ReadRequest::builder()
+        .level(0).location(i * 256, 0).size(256, 256).build());
+    let options = StreamOptions::builder()
+        .max_in_flight(4)
+        .max_output_bytes(ByteSize::mib(16))
+        .build();
+    let mut stream = slide.read_stream_unordered_with(requests, options);
+    while let Some((index, result)) = stream.next().await {
+        match result {
+            Ok(image) => println!("{index}: {} bytes", image.as_bytes().len()),
+            Err(error) => eprintln!("{index}: {error}"),
+        }
+    }
+    Ok(())
+}
+```
+
+`read_stream` yields `Result<Image>` in input order. `read_stream_unordered`
+lets ready results pass slower reads; it doesn't guarantee completion order.
+Each input position, including duplicates and errors, gets one result with
+its original zero-based index in unordered mode. Errors don't stop either
+stream. On `blocking::Slide`, omit `.await` for batches and use ordinary
+iterators, e.g. `for result in slide.read_stream(requests) { ... }`.
+
+All three operations accept `_with(requests, options)`. The default window
+allows 8 outstanding reads and 64 MiB of outstanding output, including
+results waiting for delivery. Zero clamps to one in either setting. A larger
+image runs alone. These limits don't cover images you keep or the collected
+batch vector.
+
 ## Object storage
 
 With the feature `s3` (or `gcs`, `azure`, `http`), a URL opens a slide in a store. Only the
@@ -363,7 +405,13 @@ fn main() -> lamelle::Result<()> {
   or a new claim. `pixel_bytes` includes checked-out pooled capacity in cached tiles:
   don't add it to cache bytes. `idle_pixel_bytes` is reusable capacity, not live pixels.
   `pinned_slide_ids` and `retained_slide_ids` count versioned identities, not handles.
-- `pool.decode` measures job wall time, including the `caller_jobs` run inline
+- `tasks.active` counts grants for spawned async demand work, up to `tasks.limit`.
+  `tasks.waiting` counts callers awaiting a grant. Dropping a caller removes it from
+  the wait list, but a producer already serving other readers keeps its grant until
+  it exits. These limits don't cover caller-owned futures or output memory.
+- `pool.queued` counts admitted jobs not yet started, including jobs within batches,
+  up to `pool.queue_limit`. `pool.waiting` counts submissions still awaiting room;
+  a batch is one submission. `pool.decode` measures job wall time, including the `caller_jobs` run inline
   (`caller_ns`). `pool.wait` measures submission to start for queued work.
   Concurrent jobs overlap; summed time is not process CPU time.
 - `store` is absent until the engine creates a store. For read amplification divide

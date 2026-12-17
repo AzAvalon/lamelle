@@ -303,10 +303,11 @@ impl Slide {
         if !self.shared.state.blocking_io {
             return fut.await;
         }
+        let permit = self.engine.core().tasks().acquire().await;
         let (tx, rx) = oneshot();
         self.engine
             .core()
-            .spawn_on(true, Box::pin(async move { tx.send(fut.await) }));
+            .spawn_on(permit, true, async move { tx.send(fut.await) });
         rx.await.ok_or(Error::Cancelled)?
     }
 
@@ -321,29 +322,27 @@ impl Slide {
     where
         F: Future<Output = Result<T>> + MaybeSend + 'static,
     {
+        let permit = self.engine.core().tasks().acquire().await;
         let cancel = Arc::new(AtomicBool::new(false));
         let fut = work(Arc::clone(&cancel));
         let (tx, rx) = oneshot();
-        self.engine.core().spawn_on(
-            true,
-            Box::pin(async move {
-                let mut fut = pin!(fut);
-                let got = {
-                    let gone = pin!(tx.receiver_gone());
-                    match select(fut.as_mut(), gone).await {
-                        Either::Left((got, _)) => Some(got),
-                        Either::Right(_) => None,
-                    }
-                };
-                match got {
-                    Some(got) => tx.send(got),
-                    None => {
-                        cancel.store(true, Ordering::Release);
-                        let _ = fut.await;
-                    }
+        self.engine.core().spawn_on(permit, true, async move {
+            let mut fut = pin!(fut);
+            let got = {
+                let gone = pin!(tx.receiver_gone());
+                match select(fut.as_mut(), gone).await {
+                    Either::Left((got, _)) => Some(got),
+                    Either::Right(_) => None,
                 }
-            }),
-        );
+            };
+            match got {
+                Some(got) => tx.send(got),
+                None => {
+                    cancel.store(true, Ordering::Release);
+                    let _ = fut.await;
+                }
+            }
+        });
         rx.await.ok_or(Error::Cancelled)?
     }
 

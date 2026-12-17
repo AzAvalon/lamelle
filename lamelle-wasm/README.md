@@ -55,6 +55,41 @@ The types are in `lamelle.d.ts`. Errors are `LamelleError`s with a `kind` (`"Not
 `"UnknownFormat"`, `"Storage"`, `"Corrupt"`, ...). A cancelled read rejects with an
 `AbortError`. [examples/wasm](../examples/wasm/README.md) is a slide viewer built on this API.
 
+## Batches and streams
+
+Pass a synchronous iterable of `read` requests (including duplicates). `await
+slide.readBatch(requests, options)` takes finite input and returns the images in input order.
+The first failure in **input order** rejects the batch and cancels outstanding reads.
+For large or infinite inputs use a lazy stream instead:
+
+```js
+const requests = [0, 512, 1024].map(x => ({ level: 0, location: [x, 0], size: 512 }));
+for await (const result of slide.readStreamUnordered(requests, { concurrency: 3 })) {
+  if (result.status === "rejected") {
+    console.warn(result.index, result.reason);
+    continue;
+  }
+  try {
+    drawAt(result.index, result.value);
+  } finally {
+    result.value.close(); // bitmap ownership passes to you
+  }
+}
+```
+
+`readStream` yields the same settled outcomes in input order without `index`.
+`readStreamUnordered` lets ready items pass slower ones; `index` is the original zero-based
+position, not a completion rank. An individual request's `signal` cancels just that item.
+Pass `{ signal }` as the second argument to cancel the operation (`AbortError`).
+Breaking the loop or calling `await stream.return()` cancels remaining work and closes
+undelivered bitmaps. Don't simply abandon a partially consumed iterator.
+
+All three methods accept optional positive integer limits: `concurrency` (default 8) counts
+running and ready reads together; `maxOutputBytes` (default 64 MiB) counts their packed
+output sizes (4 bytes/pixel for bitmaps). A larger read runs alone. Streams pull only on
+demand, with at most one extra descriptor waiting for space. These are per-operation limits,
+not a cap on worker memory, images already handed to you or the batch's growing result array.
+
 ## Install
 
 ```sh

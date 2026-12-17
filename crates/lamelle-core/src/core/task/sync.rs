@@ -1,4 +1,4 @@
-//! What the store waits on without a runtime: a fair semaphore for request slots, and a channel
+//! Runtime-independent admission for tasks and store requests, and a channel
 //! that carries one value from the request that fetched some bytes to a request that waited for
 //! them. Both wake their waiter through its `Waker`, so they work on any executor and in a
 //! browser.
@@ -13,7 +13,8 @@ use std::{
 use crate::core::sync::lock;
 
 /// A counted set of slots, handed out in the order they were asked for.
-pub(super) struct Semaphore {
+pub(crate) struct Semaphore {
+    limit: usize,
     state: Mutex<State>,
 }
 
@@ -33,8 +34,9 @@ struct Waiter {
 }
 
 impl Semaphore {
-    pub(super) fn new(slots: usize) -> Arc<Semaphore> {
+    pub(crate) fn new(slots: usize) -> Arc<Semaphore> {
         Arc::new(Semaphore {
+            limit: slots,
             state: Mutex::new(State {
                 free: slots,
                 next: 0,
@@ -46,7 +48,7 @@ impl Semaphore {
     /// A slot when one is free. A slot is free only when nobody waits for one: a freed slot
     /// goes to the first waiter that has none, so while requests queue there is none to take.
     /// A waiter that was given its slot and has not taken it yet does not stand in the way.
-    pub(super) fn try_acquire(self: &Arc<Self>) -> Option<Permit> {
+    pub(crate) fn try_acquire(self: &Arc<Self>) -> Option<Permit> {
         let mut s = lock(&self.state);
         if s.free == 0 {
             return None;
@@ -56,7 +58,7 @@ impl Semaphore {
     }
 
     /// A slot, once those who asked before have theirs.
-    pub(super) fn acquire(self: &Arc<Self>) -> Acquire {
+    pub(crate) fn acquire(self: &Arc<Self>) -> Acquire {
         Acquire {
             sem: self.clone(),
             id: None,
@@ -84,6 +86,15 @@ impl Semaphore {
         }
     }
 
+    pub(crate) fn stats(&self) -> TaskStats {
+        let state = lock(&self.state);
+        TaskStats {
+            limit: self.limit,
+            active: self.limit - state.free,
+            waiting: state.waiting.iter().filter(|w| !w.granted).count(),
+        }
+    }
+
     #[cfg(test)]
     fn free(&self) -> usize {
         lock(&self.state).free
@@ -91,7 +102,19 @@ impl Semaphore {
 }
 
 /// One slot of a [`Semaphore`], given back when dropped.
-pub(super) struct Permit(Arc<Semaphore>);
+pub(crate) struct Permit(Arc<Semaphore>);
+
+/// Admission for engine-spawned demand tasks, excluding storage and decode jobs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TaskStats {
+    /// Maximum simultaneous grants.
+    pub limit: usize,
+    /// Grants held by tasks or reserved for woken callers.
+    pub active: usize,
+    /// Caller futures still waiting for a grant.
+    pub waiting: usize,
+}
 
 impl Drop for Permit {
     fn drop(&mut self) {
@@ -101,7 +124,7 @@ impl Drop for Permit {
 
 /// The wait for a slot. Dropped before it got one, it leaves the queue; dropped with a slot it
 /// had not taken yet, it hands the slot on.
-pub(super) struct Acquire {
+pub(crate) struct Acquire {
     sem: Arc<Semaphore>,
     /// Its place in the queue, once it had to wait.
     id: Option<u64>,
@@ -165,7 +188,7 @@ impl Drop for Acquire {
 
 /// A channel for one value. The receiver gets `None` when the sender is dropped without
 /// sending.
-pub(super) fn oneshot<T>() -> (Sender<T>, Receiver<T>) {
+pub(crate) fn oneshot<T>() -> (Sender<T>, Receiver<T>) {
     let chan = Arc::new(Mutex::new(Chan {
         value: None,
         waker: None,
@@ -182,11 +205,11 @@ struct Chan<T> {
     receiver_gone: bool,
 }
 
-pub(super) struct Sender<T>(Arc<Mutex<Chan<T>>>);
+pub(crate) struct Sender<T>(Arc<Mutex<Chan<T>>>);
 
 impl<T> Sender<T> {
     /// Hands `value` to the receiver; gives it back when the receiver is gone.
-    pub(super) fn send(self, value: T) -> Result<(), T> {
+    pub(crate) fn send(self, value: T) -> Result<(), T> {
         let mut c = lock(&self.0);
         if c.receiver_gone {
             return Err(value);
@@ -197,7 +220,7 @@ impl<T> Sender<T> {
     }
 
     /// Nobody waits for the value any more.
-    pub(super) fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         lock(&self.0).receiver_gone
     }
 }
@@ -215,7 +238,7 @@ impl<T> Drop for Sender<T> {
     }
 }
 
-pub(super) struct Receiver<T>(Arc<Mutex<Chan<T>>>);
+pub(crate) struct Receiver<T>(Arc<Mutex<Chan<T>>>);
 
 impl<T> Future for Receiver<T> {
     type Output = Option<T>;

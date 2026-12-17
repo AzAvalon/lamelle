@@ -1,5 +1,7 @@
 include!("handles.rs");
 
+use crate::{ReadStream, UnorderedReadStream};
+
 impl Slide {
     /// Open with the default engine.
     pub async fn open(location: impl AsRef<Path>) -> Result<Self> {
@@ -24,6 +26,66 @@ impl Slide {
     /// Read a window. Missing pixels are background in RGB and transparent in RGBA.
     pub async fn read(&self, request: ReadRequest) -> Result<Image> {
         self.0.read_async(request.0).await
+    }
+
+    /// Collect a finite input in order, returning the first error in input order.
+    pub async fn read_batch(
+        &self,
+        requests: impl IntoIterator<Item = ReadRequest>,
+    ) -> Result<Vec<Image>> {
+        self.read_batch_with(requests, StreamOptions::default())
+            .await
+    }
+
+    /// Like [`Self::read_batch`] with a custom read window. The vector retains all outputs.
+    pub async fn read_batch_with(
+        &self,
+        requests: impl IntoIterator<Item = ReadRequest>,
+        options: StreamOptions,
+    ) -> Result<Vec<Image>> {
+        self.0
+            .read_batch_with(Requests(requests.into_iter()), options.into_core())
+            .await
+    }
+
+    /// Lazily yield one result per input, in order, including duplicates and errors.
+    pub fn read_stream<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+    ) -> ReadStream<I::IntoIter> {
+        self.read_stream_with(requests, StreamOptions::default())
+    }
+
+    /// Like [`Self::read_stream`] with a custom read window.
+    pub fn read_stream_with<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+        options: StreamOptions,
+    ) -> ReadStream<I::IntoIter> {
+        ReadStream(
+            self.0
+                .read_stream_with(Requests(requests.into_iter()), options.into_core()),
+        )
+    }
+
+    /// Lazily yield indexed results. Ready items may pass slower predecessors.
+    pub fn read_stream_unordered<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+    ) -> UnorderedReadStream<I::IntoIter> {
+        self.read_stream_unordered_with(requests, StreamOptions::default())
+    }
+
+    /// Like [`Self::read_stream_unordered`] with a custom read window.
+    pub fn read_stream_unordered_with<I: IntoIterator<Item = ReadRequest>>(
+        &self,
+        requests: I,
+        options: StreamOptions,
+    ) -> UnorderedReadStream<I::IntoIter> {
+        UnorderedReadStream(
+            self.0
+                .read_stream_unordered_with(Requests(requests.into_iter()), options.into_core()),
+        )
     }
 
     /// Write pixels directly into the caller's sink.

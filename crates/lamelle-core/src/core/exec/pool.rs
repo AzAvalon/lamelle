@@ -2,20 +2,19 @@
 //! at a cache. The pool has no `install` and no `scope`, and it never runs a whole read.
 //!
 //! A `Caller` read asks [`fan_out`] and [`decode_on_pool`], then:
-//! - queues its jobs as one batch when [`decode_on_pool`] is true: one pool thread runs them in
-//!   order, one hand-off a read, not one a chunk;
+//! - queues its jobs in bounded batches when [`decode_on_pool`] is true: one pool thread runs
+//!   each batch in order, one hand-off a batch, not one a chunk;
 //! - otherwise, when [`fan_out`] is true (a pool thread is idle), queues all but one heavy job, runs one with
 //!   [`DecodePool::run_inline`], and [`Ticket::try_run_inline`] on the rest before it awaits;
 //! - otherwise runs each job with [`DecodePool::run_inline`].
 //!
 //! `Pool` mode queues every job. Pool threads and a caller that runs a job share one set of
-//! slots, so together they never exceed [`DecodePool::threads`]. Queued jobs run the oldest
-//! read's first, so a read's later stages do not queue behind reads that started after it. A
+//! slots, so together they never exceed [`DecodePool::threads`]. Older reads get a bounded
+//! head start, so a long scan cannot continually jump ahead of a waiting viewer. A
 //! job does not call back into the pool: it would wait for a slot this run already holds.
 
 use std::{
-    cmp::{Ordering as CmpOrdering, Reverse},
-    collections::BinaryHeap,
+    collections::BTreeMap,
     fmt, mem,
     panic::{self, AssertUnwindSafe},
     pin::Pin,
@@ -114,8 +113,12 @@ pub enum DecodeJob {
 pub struct PoolStats {
     /// Decode threads.
     pub threads: usize,
-    /// Jobs queued that no thread has taken yet.
+    /// Admitted jobs not yet started, including the unstarted jobs of a running batch.
     pub queued: usize,
+    /// Maximum number of admitted, unstarted jobs, including batch tails.
+    pub queue_limit: usize,
+    /// Submissions waiting for room, one per single job or batch.
+    pub waiting: usize,
     /// Reads in progress that are not parked on another read's chunk.
     pub reads: usize,
     /// How long each decode or compose took (nanoseconds), on a pool thread or on the thread
@@ -180,8 +183,8 @@ struct Exec {
     /// Reads in progress that are not parked. A hint the scheduling rule re-reads; no other
     /// memory depends on it.
     active: AtomicUsize,
-    /// Jobs waiting for a pool thread, the oldest read's first (see [`Queued`]).
-    queue: Mutex<BinaryHeap<Queued>>,
+    /// Admission and dispatch share the same oldest-read order.
+    queue: Mutex<Ready>,
     /// The next number of a read, or of a job submitted for no read.
     next: AtomicU64,
     decoders: Arc<dyn Decoders>,
@@ -338,7 +341,7 @@ impl DecodePool {
                     threads,
                     slots: Slots::new(threads),
                     active: AtomicUsize::new(0),
-                    queue: Mutex::new(BinaryHeap::new()),
+                    queue: Mutex::new(Ready::default()),
                     next: AtomicU64::new(0),
                     decoders,
                     bufs,
@@ -383,65 +386,108 @@ impl DecodePool {
     }
 
     /// Queues `job`. A pool thread runs it, unless the caller does through [`Ticket::try_run_inline`].
+    /// Blocks for queue space on native targets. Async reads use `admit_for` instead.
     /// On the browser the job runs before this returns.
     pub fn submit(&self, job: DecodeJob) -> Ticket {
         self.submit_for(job, None)
     }
 
-    /// Queues `job` for `read`. Pool threads run the jobs of the oldest read first: a read's
-    /// later stages (composes after decodes, nested reads) do not wait behind the jobs of reads
-    /// that started after it. A job for no read counts as a read that starts now.
+    /// Queues `job` for `read` with the same bounded priority as async admission.
     pub(crate) fn submit_for(&self, job: DecodeJob, read: Option<&ActiveRead>) -> Ticket {
-        Ticket {
-            exec: Arc::clone(&self.inner.exec),
-            shared: self.queue(Work::One(job), read),
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::core::task::block_on(self.admit_for(job, read));
+        #[cfg(target_arch = "wasm32")]
+        match std::pin::pin!(self.admit_for(job, read))
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(ticket) => ticket,
+            Poll::Pending => unreachable!("the inline runner drains each submission"),
         }
     }
 
-    /// Queues `jobs` for `read` as one job: a pool thread runs them one after another under one
-    /// slot, and the batch's results come back together, in order. One hand-off for a read's
-    /// decodes instead of one per chunk (a queued job, a wake and a wait each).
-    pub(crate) fn submit_batch_for(
+    /// Wait on the submitting future, without occupying a runner or a decode slot.
+    pub(crate) async fn admit_for(&self, job: DecodeJob, read: Option<&ActiveRead>) -> Ticket {
+        Ticket {
+            exec: Arc::clone(&self.inner.exec),
+            shared: self.queue(Work::One(job), read).await,
+        }
+    }
+
+    /// One hand-off per bounded batch. Keep the rest on the submitting future, in order.
+    pub(crate) async fn submit_batch_for(
         &self,
         jobs: Vec<DecodeJob>,
         read: Option<&ActiveRead>,
-    ) -> Batch {
+    ) -> Vec<Result<Chunk>> {
+        let limit = self.inner.exec.capacity();
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        if jobs.len() <= limit {
+            return self.batch(jobs, read).await.await;
+        }
+        let mut out = Vec::with_capacity(jobs.len());
+        let mut jobs = jobs.into_iter();
+        while jobs.len() != 0 {
+            let part = jobs.by_ref().take(limit).collect();
+            out.extend(self.batch(part, read).await.await);
+        }
+        out
+    }
+
+    async fn batch(&self, jobs: Vec<DecodeJob>, read: Option<&ActiveRead>) -> Batch {
         Batch {
             jobs: jobs.len(),
-            shared: self.queue(Work::Many(jobs), read),
+            shared: self.queue(Work::Many(jobs), read).await,
         }
     }
 
-    fn queue(&self, work: Work, read: Option<&ActiveRead>) -> Arc<Shared> {
-        let shared = Shared::queued(work);
+    async fn queue(&self, work: Work, read: Option<&ActiveRead>) -> Arc<Shared> {
         let exec = Arc::clone(&self.inner.exec);
         let read = read.map_or_else(|| exec.next.fetch_add(1, Ordering::Relaxed), |r| r.seq);
-        let job_seq = exec.next.fetch_add(1, Ordering::Relaxed);
-        lock(&exec.queue).push(Queued {
-            key: Reverse((read, job_seq)),
-            shared: Arc::clone(&shared),
-        });
-        self.inner.runner.spawn(Box::new(move || run_next(&exec)));
+        let submitted = exec.next.fetch_add(1, Ordering::Relaxed);
+        let key = (read.max(submitted.saturating_sub(HEAD_START)), submitted);
+        let weight = match &work {
+            Work::One(_) => 1,
+            Work::Many(jobs) => jobs.len(),
+        };
+        let shared = Shared::queued(work, key);
+        let mut admission = Admission {
+            exec: &exec,
+            key,
+            registered: false,
+        };
+        let spawn = std::future::poll_fn(|cx| admission.poll(cx, &shared, weight)).await;
+        drop(admission);
+        if spawn {
+            self.inner.runner.spawn(Box::new(move || run_next(&exec)));
+        }
         shared
     }
 
-    /// Jobs queued that no thread has taken yet.
+    /// Admitted jobs not yet started. At most eight per worker across the pool.
     #[must_use]
     pub fn queued(&self) -> usize {
-        lock(&self.inner.exec.queue).len()
+        lock(&self.inner.exec.queue).jobs
     }
 
     /// Threads, jobs waiting, and reads in progress.
     #[must_use]
     pub fn stats(&self) -> PoolStats {
         let m = &self.inner.exec.meter;
+        let (queued, waiting) = {
+            let q = lock(&self.inner.exec.queue);
+            (q.jobs, q.waiting.len())
+        };
         PoolStats {
             decode: merged(m, |s| &s.decode),
             caller_jobs: total(m, |s| &s.caller_jobs),
             caller_ns: total(m, |s| &s.caller_ns),
             wait: merged(m, |s| &s.wait),
             threads: self.threads(),
-            queued: self.queued(),
+            queued,
+            queue_limit: self.inner.exec.capacity(),
+            waiting,
             reads: self.active(),
         }
     }
@@ -493,7 +539,7 @@ impl fmt::Debug for DecodePool {
 /// `Sync`, so a read future that holds it across an `await` stays `Send`.
 #[must_use = "dropping the guard ends the read"]
 pub struct ActiveRead {
-    /// The order of this read among the pool's reads: its jobs run before later reads'.
+    /// Starting priority, bounded at submission by `HEAD_START`.
     seq: u64,
     exec: Arc<Exec>,
     counted: AtomicBool,
@@ -561,7 +607,7 @@ impl Ticket {
     /// Runs the job on this thread when no pool thread has started it and a slot is free.
     /// Does not wait: false leaves the job to the pool.
     pub fn try_run_inline(&self) -> bool {
-        drive(&self.exec, &self.shared, false)
+        try_inline(&self.exec, &self.shared)
     }
 }
 
@@ -623,6 +669,7 @@ impl fmt::Debug for Ticket {
 }
 
 struct Shared {
+    key: Key,
     state: Mutex<State>,
     /// When it was submitted: its run records how long it waited.
     queued_at: Stamp,
@@ -653,8 +700,9 @@ enum Done {
 }
 
 impl Shared {
-    fn queued(work: Work) -> Arc<Shared> {
+    fn queued(work: Work, key: Key) -> Arc<Shared> {
         Arc::new(Shared {
+            key,
             state: Mutex::new(State {
                 phase: Phase::Queued(work),
                 waker: None,
@@ -663,6 +711,7 @@ impl Shared {
         })
     }
 
+    #[cfg(test)]
     fn is_done(&self) -> bool {
         matches!(lock(&self.state).phase, Phase::Done(_))
     }
@@ -708,75 +757,136 @@ impl Shared {
     }
 }
 
-/// A queued job: the read it belongs to, then its own number. The heap's top is the smallest.
-struct Queued {
-    key: Reverse<(u64, u64)>,
-    shared: Arc<Shared>,
+/// Bound overtaking in sequence numbers (read starts and submissions). Once a
+/// request has waited this many events, no new submission can precede it.
+const HEAD_START: u64 = 32;
+
+/// Effective read priority, then submission number.
+type Key = (u64, u64);
+
+#[derive(Default)]
+struct Ready {
+    entries: BTreeMap<Key, Arc<Shared>>,
+    /// Includes the unstarted tail of a running batch.
+    jobs: usize,
+    /// Spawned runs not yet matched to entries. Caller help leaves a reusable run.
+    runs: usize,
+    waiting: BTreeMap<Key, (usize, Waker)>,
 }
 
-impl PartialEq for Queued {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
+impl Ready {
+    fn next(&self, capacity: usize) -> Option<Waker> {
+        let (_, (weight, waker)) = self.waiting.first_key_value()?;
+        (*weight <= capacity - self.jobs).then(|| waker.clone())
     }
 }
 
-impl Eq for Queued {}
-
-impl PartialOrd for Queued {
-    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
-        Some(self.cmp(other))
+impl Exec {
+    /// A small backlog per worker to amortize hand-offs for short decodes.
+    fn capacity(&self) -> usize {
+        self.threads.saturating_mul(8)
     }
-}
 
-impl Ord for Queued {
-    fn cmp(&self, other: &Self) -> CmpOrdering {
-        self.key.cmp(&other.key)
-    }
-}
-
-/// One run of a pool thread: the first queued job no caller has taken, oldest read first.
-/// Every submit starts one run, so a job a caller ran itself leaves a run that finds the next
-/// job, or none.
-fn run_next(exec: &Exec) {
-    loop {
-        let Some(next) = lock(&exec.queue).pop() else {
-            return;
-        };
-        if drive(exec, &next.shared, true) {
-            return;
+    fn started(&self) {
+        let mut queue = lock(&self.queue);
+        queue.jobs -= 1;
+        let wake = queue.next(self.capacity());
+        drop(queue);
+        if let Some(waker) = wake {
+            waker.wake();
         }
     }
 }
 
-/// Runs `job` while holding a slot. False when the job has already started or, for a try, when
-/// no slot is free.
-fn drive(exec: &Exec, shared: &Shared, block: bool) -> bool {
-    if shared.is_done() {
+/// Only the weight and waker enter the wait list; the submitter owns the inputs.
+struct Admission<'a> {
+    exec: &'a Exec,
+    key: Key,
+    registered: bool,
+}
+
+impl Admission<'_> {
+    fn poll(&mut self, cx: &Context<'_>, shared: &Arc<Shared>, weight: usize) -> Poll<bool> {
+        let mut queue = lock(&self.exec.queue);
+        let capacity = self.exec.capacity();
+        let older = queue
+            .waiting
+            .first_key_value()
+            .is_some_and(|(&key, _)| key < self.key);
+        if weight > capacity - queue.jobs || older {
+            queue.waiting.insert(self.key, (weight, cx.waker().clone()));
+            self.registered = true;
+            return Poll::Pending;
+        }
+        if self.registered {
+            queue.waiting.remove(&self.key);
+            self.registered = false;
+        }
+        queue.jobs += weight;
+        queue.entries.insert(self.key, Arc::clone(shared));
+        let spawn = queue.runs < queue.entries.len();
+        if spawn {
+            queue.runs += 1;
+        }
+        let wake = queue.next(capacity);
+        drop(queue);
+        if let Some(waker) = wake {
+            waker.wake();
+        }
+        Poll::Ready(spawn)
+    }
+}
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        if self.registered {
+            let mut queue = lock(&self.exec.queue);
+            queue.waiting.remove(&self.key);
+            let wake = queue.next(self.exec.capacity());
+            drop(queue);
+            if let Some(waker) = wake {
+                waker.wake();
+            }
+        }
+    }
+}
+
+/// Select only once a slot is available: a caller can still help while we wait.
+fn run_next(exec: &Exec) {
+    let hold = exec.slots.acquire_blocking();
+    let next = {
+        let mut queue = lock(&exec.queue);
+        queue.runs -= 1;
+        queue.entries.pop_first()
+    };
+    if let Some((_, shared)) = next {
+        drive(exec, &shared, hold, false);
+    }
+}
+
+fn try_inline(exec: &Exec, shared: &Shared) -> bool {
+    let Some(hold) = exec.slots.try_acquire() else {
+        return false;
+    };
+    if lock(&exec.queue).entries.remove(&shared.key).is_none() {
         return false;
     }
-    let hold = if block {
-        Some(exec.slots.acquire_blocking())
-    } else {
-        exec.slots.try_acquire()
-    };
-    let Some(_hold) = hold else {
-        return false;
-    };
-    let Some(work) = shared.take() else {
-        return false;
-    };
-    exec.meter.here().wait.record(shared.queued_at.elapsed_ns());
-    let caller = !block;
-    shared.finish(match work {
-        Work::One(job) => Done::One(caught(|| exec.run(job, caller))),
-        // each job caught on its own: a panic fails its chunk, not the batch
-        Work::Many(jobs) => Done::Many(
-            jobs.into_iter()
-                .map(|job| caught(|| exec.run(job, caller)))
-                .collect(),
-        ),
-    });
+    drive(exec, shared, hold, true);
     true
+}
+
+fn drive(exec: &Exec, shared: &Shared, hold: Hold<'_>, caller: bool) {
+    let run = |job| {
+        exec.started();
+        exec.meter.here().wait.record(shared.queued_at.elapsed_ns());
+        caught(|| exec.run(job, caller))
+    };
+    let done = match shared.take().expect("only the entry's owner runs it") {
+        Work::One(job) => Done::One(run(job)),
+        Work::Many(jobs) => Done::Many(jobs.into_iter().map(run).collect()),
+    };
+    drop(hold);
+    shared.finish(done);
 }
 
 /// The job's result, or the panic as [`Error::Corrupt`](crate::core::error::Error::Corrupt) of
@@ -1184,7 +1294,7 @@ mod tests {
             }
         });
         wait_for(|| count.load(Ordering::Relaxed) == submitted.load(Ordering::Relaxed));
-        wait_for(|| lock(&pool.inner.exec.queue).is_empty());
+        wait_for(|| pool.queued() == 0);
     }
 
     /// A job its caller ran itself leaves its run to the next queued job.
@@ -1199,7 +1309,7 @@ mod tests {
         run_one(&jobs);
         assert!(b.shared.is_done(), "the first run went on to the next job");
         run_one(&jobs);
-        assert!(lock(&pool.inner.exec.queue).is_empty());
+        assert_eq!(pool.queued(), 0);
     }
 
     #[test]
@@ -1311,28 +1421,136 @@ mod tests {
         assert!(block_on(second).is_ok());
     }
 
-    /// A batch is one queued job, one run of the runner: its jobs run in order, one result each.
+    /// A batch is one hand-off, but every unstarted job counts.
     #[test]
-    fn a_batch_is_one_queued_job_with_a_result_per_job() {
+    fn a_batch_counts_each_job_with_one_run() {
         let count = Arc::new(AtomicUsize::new(0));
         let (pool, jobs) = queued(1, Arc::new(Count(Arc::clone(&count))));
         let read = pool.begin_read();
-        let batch = pool.submit_batch_for(vec![stored(), stored(), stored()], Some(&read));
+        let batch = block_on(pool.batch(vec![stored(), stored(), stored()], Some(&read)));
         assert_eq!(lock(&jobs).len(), 1, "one run for the batch, not one a job");
-        assert_eq!(pool.queued(), 1);
+        assert_eq!(pool.queued(), 3);
         run_one(&jobs);
         assert_eq!(count.load(Ordering::Relaxed), 3);
         let got = block_on(batch);
         assert_eq!(got.len(), 3);
         assert!(got.iter().all(Result::is_ok));
         assert_eq!(pool.queued(), 0);
+        assert_eq!(pool.stats().wait.count(), 3);
+    }
+
+    #[test]
+    fn oversized_batches_advance_one_bounded_part_at_a_time() {
+        let (pool, jobs) = queued(1, Arc::new(OkDec));
+        let limit = pool.inner.exec.capacity();
+        let input = (0..2 * limit + 1).map(|_| stored()).collect();
+        let mut batch = std::pin::pin!(pool.submit_batch_for(input, None));
+        let mut cx = Context::from_waker(Waker::noop());
+        for count in [limit, limit, 1] {
+            assert!(batch.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(pool.queued(), count);
+            assert_eq!(lock(&jobs).len(), 1);
+            run_one(&jobs);
+            assert_eq!(pool.queued(), 0);
+        }
+        let results = block_on(batch);
+        assert_eq!(results.len(), 2 * limit + 1);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(pool.busy(), 0);
+    }
+
+    #[test]
+    fn a_running_batch_keeps_its_unstarted_tail_charged() {
+        let probe = Probe::new();
+        probe.hold.store(true, Ordering::Relaxed);
+        let (pool, jobs) = queued(1, probe.clone());
+        let limit = pool.inner.exec.capacity();
+        let batch = block_on(pool.batch((0..limit).map(|_| stored()).collect(), None));
+        thread::scope(|scope| {
+            scope.spawn(|| run_one(&jobs));
+            probe.wait_entered(1);
+            let queued = pool.queued();
+            let mut next = std::pin::pin!(pool.admit_for(stored(), None));
+            let mut cx = Context::from_waker(Waker::noop());
+            let admitted = next.as_mut().poll(&mut cx);
+            let full = pool.queued();
+            probe.open();
+            assert_eq!(queued, limit - 1);
+            assert!(admitted.is_ready());
+            assert_eq!(full, limit);
+        });
+        assert_eq!(block_on(batch).len(), limit);
+        drain(&jobs);
+        assert_eq!(probe.runs.load(Ordering::Relaxed), limit + 1);
+        assert_eq!((pool.queued(), pool.busy()), (0, 0));
+    }
+
+    #[test]
+    fn an_old_scan_cannot_keep_passing_a_waiting_viewer() {
+        let (pool, jobs) = queued(1, Arc::new(OkDec));
+        let scan = pool.begin_read();
+        let viewer = pool.submit(stored());
+        for _ in 0..=HEAD_START {
+            let _scan_job = pool.submit_for(stored(), Some(&scan));
+            run_one(&jobs);
+            if viewer.shared.is_done() {
+                break;
+            }
+        }
+        assert!(viewer.shared.is_done());
+        drain(&jobs);
+        assert_eq!(pool.queued(), 0);
+    }
+
+    #[test]
+    fn admission_prioritizes_old_reads_and_unregisters_cancelled_waiters() {
+        struct Signal(AtomicBool);
+        impl std::task::Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let (pool, jobs) = queued(1, Arc::new(OkDec));
+        let oldest = pool.begin_read();
+        let older = pool.begin_read();
+        let limit = pool.inner.exec.capacity();
+        let tickets: Vec<_> = (0..limit).map(|_| pool.submit(stored())).collect();
+        let mut newer = std::pin::pin!(pool.admit_for(stored(), None));
+        let mut old = std::pin::pin!(pool.admit_for(stored(), Some(&older)));
+        let mut cancelled = Box::pin(pool.admit_for(stored(), Some(&oldest)));
+        let mut cx = Context::from_waker(Waker::noop());
+        let signal = Arc::new(Signal(AtomicBool::new(false)));
+        let waker = Waker::from(signal.clone());
+        let mut old_cx = Context::from_waker(&waker);
+        assert!(newer.as_mut().poll(&mut cx).is_pending());
+        assert!(old.as_mut().poll(&mut old_cx).is_pending());
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(pool.queued(), limit);
+        assert_eq!(pool.busy(), 0);
+        assert!(tickets[0].try_run_inline());
+        assert_eq!(pool.queued(), limit - 1);
+        assert!(!signal.0.load(Ordering::Relaxed));
+        drop(cancelled);
+        assert!(signal.0.load(Ordering::Relaxed));
+        assert!(newer.as_mut().poll(&mut cx).is_pending());
+        let first = block_on(old);
+        assert_eq!(lock(&jobs).len(), limit, "reuse the caller's run");
+        run_one(&jobs);
+        assert!(first.shared.is_done());
+        let last = block_on(newer);
+        drain(&jobs);
+        block_on(last).unwrap();
+        assert_eq!(pool.stats().decode.count(), limit as u64 + 2);
+        assert_eq!(pool.queued(), 0);
+        assert_eq!(pool.busy(), 0);
+        assert!(lock(&pool.inner.exec.queue).waiting.is_empty());
     }
 
     /// A panic fails its job's result only; the batch's other jobs still decode.
     #[test]
     fn a_panic_in_a_batch_fails_its_job_only() {
         let (pool, jobs) = queued(1, Arc::new(PanicOnce(AtomicBool::new(true))));
-        let batch = pool.submit_batch_for(vec![stored(), stored(), stored()], None);
+        let batch = block_on(pool.batch(vec![stored(), stored(), stored()], None));
         run_one(&jobs);
         let got = block_on(batch);
         assert_eq!(got.len(), 3);
@@ -1351,7 +1569,7 @@ mod tests {
         let older = pool.begin_read();
         let newer = pool.begin_read();
         let b = pool.submit_for(stored(), Some(&newer));
-        let a = pool.submit_batch_for(vec![stored(), stored()], Some(&older));
+        let a = block_on(pool.batch(vec![stored(), stored()], Some(&older)));
         run_one(&jobs);
         assert!(a.shared.is_done(), "the older read's batch ran first");
         assert!(!b.shared.is_done());
@@ -1364,8 +1582,8 @@ mod tests {
     fn a_caller_runs_a_queued_batch_and_the_worker_does_not() {
         let count = Arc::new(AtomicUsize::new(0));
         let (pool, jobs) = queued(1, Arc::new(Count(Arc::clone(&count))));
-        let batch = pool.submit_batch_for(vec![stored(), stored()], None);
-        assert!(drive(&pool.inner.exec, &batch.shared, false));
+        let batch = block_on(pool.batch(vec![stored(), stored()], None));
+        assert!(try_inline(&pool.inner.exec, &batch.shared));
         run_one(&jobs);
         assert_eq!(
             count.load(Ordering::Relaxed),

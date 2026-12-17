@@ -15,7 +15,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::future::join_all;
+use futures_util::{StreamExt, future::join_all, stream};
 
 #[allow(
     unused_imports,
@@ -527,6 +527,7 @@ pub async fn chunk_until(
         let bands_out: Chan<Result<Got>> = Chan::new();
         let acks: Chan<()> = Chan::new();
         launch(
+            core.tasks().acquire().await,
             core,
             &job,
             &planned,
@@ -1056,12 +1057,16 @@ async fn whole_chunk(
         Mode::Caller | Mode::Lane | Mode::Here => core.decoders().decode(codec, &parts, &req, &cx),
         Mode::Pool => {
             core.pool()
-                .submit(DecodeJob::Stored {
-                    codec: codec.clone(),
-                    parts,
-                    req,
-                    limits: slide.limits.clone(),
-                })
+                .admit_for(
+                    DecodeJob::Stored {
+                        codec: codec.clone(),
+                        parts,
+                        req,
+                        limits: slide.limits.clone(),
+                    },
+                    None,
+                )
+                .await
                 .await
         }
     }
@@ -1433,6 +1438,7 @@ async fn drive(
 /// closed: the read is gone.
 #[allow(clippy::too_many_arguments)]
 fn launch(
+    permit: crate::core::task::sync::Permit,
     core: &Core,
     job: &ReadJob<'_>,
     planned: &Plan,
@@ -1457,54 +1463,51 @@ fn launch(
     let flag = Arc::clone(cancel);
     let send = CloseOnDrop(bands_out.clone());
     let acks_b = acks.clone();
-    core.spawn_on(
-        blocking,
-        Box::pin(async move {
-            let send = send;
-            let job = ReadJob {
-                slide: &slide,
-                image,
-                level,
-                rect,
-                reduce,
-                cache,
-            };
-            let active = core_b.pool().begin_read();
-            let tables = Tables::new(
-                &slide.desc.blobs,
-                core_b.meta(),
-                slide.id,
-                limits(&core_b, &slide),
-            );
-            for (i, band) in bands_task.iter().enumerate() {
-                if flag.load(Ordering::Acquire) {
-                    break;
-                }
-                let got = produce(
-                    &core_b,
-                    &job,
-                    Mode::Pool,
-                    &planned_task,
-                    band,
-                    access,
-                    grid,
-                    depth,
-                    Some(&active),
-                    &tables,
-                    &flag,
-                )
-                .await;
-                let failed = got.is_err();
-                send.0.push(got);
-                if failed || i + 1 == bands_task.len() {
-                    break;
-                }
-                if acks_b.recv().await.is_none() {
-                    break;
-                }
+    core.spawn_on(permit, blocking, async move {
+        let send = send;
+        let job = ReadJob {
+            slide: &slide,
+            image,
+            level,
+            rect,
+            reduce,
+            cache,
+        };
+        let active = core_b.pool().begin_read();
+        let tables = Tables::new(
+            &slide.desc.blobs,
+            core_b.meta(),
+            slide.id,
+            limits(&core_b, &slide),
+        );
+        for (i, band) in bands_task.iter().enumerate() {
+            if flag.load(Ordering::Acquire) {
+                break;
             }
-        }),
-    );
+            let got = produce(
+                &core_b,
+                &job,
+                Mode::Pool,
+                &planned_task,
+                band,
+                access,
+                grid,
+                depth,
+                Some(&active),
+                &tables,
+                &flag,
+            )
+            .await;
+            let failed = got.is_err();
+            send.0.push(got);
+            if failed || i + 1 == bands_task.len() {
+                break;
+            }
+            if acks_b.recv().await.is_none() {
+                break;
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1520,22 +1523,25 @@ async fn pool_drive(
     grid: Option<Grid>,
     depth: Depth,
 ) -> Result<Option<Vec<u8>>> {
-    let mut target = Target::new(sink, origin, job.rect.size())?;
     if planned.steps.is_empty() {
-        return target.finish(bg);
+        return Target::new(sink, origin, job.rect.size())?.finish(bg);
     }
     // A read whose every chunk is cached has nothing to produce: no producer is started
     // (invariant I9, both modes).
     if let Some(chunks) = all_cached(core, job, planned) {
+        let mut target = Target::new(sink, origin, job.rect.size())?;
         count_step_hits(core, job, planned, chunks.steps());
         target.band(planned, &chunks, bg)?;
         return target.finish(bg);
     }
+    // Do not allocate the owned output while waiting for a producer slot.
+    let permit = core.tasks().acquire().await;
+    let mut target = Target::new(sink, origin, job.rect.size())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let bands_out: Chan<Result<Got>> = Chan::new();
     let acks: Chan<()> = Chan::new();
     launch(
-        core, job, planned, bands, access, grid, depth, &cancel, &bands_out, &acks,
+        permit, core, job, planned, bands, access, grid, depth, &cancel, &bands_out, &acks,
     );
     // Dropped with this future: the producer sees the flag, and an ack it waits for never comes.
     let _bomb = Bomb(Arc::clone(&cancel));
@@ -1615,6 +1621,9 @@ fn fail_held(items: &mut [Item], err: &Arc<Error>) {
     }
 }
 
+// Keep small reads batched without letting a wide row reserve the entire scan.
+pub(super) const CLAIM_WINDOW: usize = 64;
+
 #[allow(clippy::too_many_arguments)]
 async fn produce_in(
     core: &Core,
@@ -1652,13 +1661,17 @@ async fn produce_in(
     // box; any other read claims its steps at once, the claim looking in the cache itself
     let may_part = worth.is_some() && !near;
     let mut parts: Option<PartBoxes> = (!may_part).then(|| PartBoxes(Vec::new()));
-    for &step_i in steps {
+    let mut claim_step = |step_i: u32,
+                          items: &mut Vec<Item>,
+                          waiting: &mut Vec<Pending>,
+                          out: &mut Got|
+     -> Result<()> {
         let Some(step) = planned.steps.get(saturating_usize(u64::from(step_i))) else {
-            continue;
+            return Ok(());
         };
         match step.what {
             StepKind::Stored { .. }
-                if may_part && job.cache && cache_hit(core, step.key, step_i, &mut out) => {}
+                if may_part && job.cache && cache_hit(core, step.key, step_i, out) => {}
             StepKind::Stored { chunk } => match parts
                 .get_or_insert_with(|| match worth {
                     Some(worth) => part_boxes(core, job, planned, steps, grid, worth),
@@ -1667,48 +1680,18 @@ async fn produce_in(
                 .get(step_i)
             {
                 Some(part) => claim_part(
-                    core,
-                    job,
-                    step.key,
-                    step_i,
-                    chunk,
-                    part,
-                    items,
-                    &mut waiting,
-                    &mut out,
+                    core, job, step.key, step_i, chunk, part, items, waiting, out,
                 ),
-                None => claim_stored(
-                    core,
-                    job,
-                    step.key,
-                    step_i,
-                    chunk,
-                    items,
-                    &mut waiting,
-                    &mut out,
-                ),
+                None => claim_stored(core, job, step.key, step_i, chunk, items, waiting, out),
             },
             StepKind::Derived { piece } => {
                 let synth = synth_of(job, planned, step_i)?;
-                claim_derived(
-                    core,
-                    job,
-                    synth,
-                    step_i,
-                    piece,
-                    items,
-                    &mut waiting,
-                    &mut out,
-                );
+                claim_derived(core, job, synth, step_i, piece, items, waiting, out);
             }
         }
-    }
-    // the steps the claims above found cached, counted once for the read
-    count_step_hits(core, job, planned, out.steps());
-    // every step a hit: nothing to produce, nothing to wait for
-    if items.is_empty() && waiting.is_empty() {
-        return Ok(out);
-    }
+        Ok(())
+    };
+    let mut windows = steps.chunks(CLAIM_WINDOW);
     loop {
         if cancel.load(Ordering::Acquire) {
             abandon(items);
@@ -1716,11 +1699,44 @@ async fn produce_in(
                 break;
             }
         }
+        // Top-level waiters do not own work. Defer them until every window has
+        // published its own results, even when a whole window joined other reads.
+        if items.is_empty()
+            && let Some(window) = windows.next()
+        {
+            for &step in window {
+                claim_step(step, items, &mut waiting, &mut out)?;
+            }
+            count_step_hits(
+                core,
+                job,
+                planned,
+                window
+                    .iter()
+                    .copied()
+                    .filter(|&step| out.get(step).is_some()),
+            );
+            continue;
+        }
+        if items.is_empty() && waiting.is_empty() {
+            break;
+        }
         let mut progress = false;
         progress |= expand(items, tables, core, job).await?;
         progress |= locate(core, job, planned, tables, items, grid, &mut refused).await?;
         if fetch(job, access, items).await? {
             progress = true;
+        }
+        // A viewer may have joined during I/O. Publish its tile before submitting
+        // the scan batch, whose slowest decode otherwise delays every listener.
+        if items.len() > 1 {
+            for item in items.iter_mut() {
+                if item.stored.is_some() && listeners(item) > 0 {
+                    progress |=
+                        decode(core, job, mode, planned, std::slice::from_mut(item), active)
+                            .await?;
+                }
+            }
         }
         if decode(core, job, mode, planned, items, active).await? {
             progress = true;
@@ -3126,12 +3142,9 @@ async fn decode(
     if jobs.is_empty() {
         return Ok(false);
     }
-    let heavy: Vec<bool> = work.iter().map(|w| w.heavy).collect();
-    let decoded = run_many(core, mode, jobs, &heavy, active).await;
     // Every result is published before an error is returned: a chunk that decoded is not
     // left to abandon, and every claim's waiters learn their outcome now.
-    let mut first_err = None;
-    for (w, chunk) in work.into_iter().zip(decoded) {
+    let mut publish = |w: &Work, chunk: Result<Chunk>| -> Result<()> {
         if let Some(j) = w.input {
             let inp = &mut items[w.item]
                 .derived
@@ -3140,13 +3153,8 @@ async fn decode(
                 .inputs
                 .as_mut()
                 .unwrap()[j];
-            match publish_held(&mut inp.hold, chunk) {
-                Ok(arc) => inp.ready = Some(arc),
-                Err(err) => {
-                    first_err.get_or_insert(err);
-                }
-            }
-            continue;
+            inp.ready = Some(publish_held(&mut inp.hold, chunk)?);
+            return Ok(());
         }
         // a chunk stored but not there (a JPEG tile whose marker an Aperio scanner overwrote):
         // derived as a missing chunk is, under its claim, when the level derives them
@@ -3167,20 +3175,42 @@ async fn decode(
                 inputs: None,
                 shrink: job.reduce,
             });
-            continue;
+            return Ok(());
         }
         match publish_held(&mut items[w.item].hold, chunk) {
             Ok(arc) => items[w.item].ready = Some(arc),
             Err(err) if items[w.item].from_waiter => {
-                first_err.get_or_insert(Error::Shared(Arc::new(err)));
+                return Err(Error::Shared(Arc::new(err)));
             }
-            Err(err) => {
-                first_err.get_or_insert(err);
+            Err(err) => return Err(err),
+        }
+        Ok(())
+    };
+    let mut first_err = None;
+    if mode == Mode::Pool && jobs.len() > 1 {
+        // A viewer joining an already queued tile must not wait for unrelated
+        // tickets. Publish in completion order, but report errors in plan order.
+        let mut results = stream::iter(jobs.into_iter().enumerate())
+            .map(|(i, job)| async move { (i, core.pool().admit_for(job, active).await.await) })
+            .buffer_unordered(CLAIM_WINDOW);
+        while let Some((i, chunk)) = results.next().await {
+            if let Err(err) = publish(&work[i], chunk)
+                && first_err.as_ref().is_none_or(|(at, _)| i < *at)
+            {
+                first_err = Some((i, err));
+            }
+        }
+    } else {
+        let heavy: Vec<bool> = work.iter().map(|w| w.heavy).collect();
+        let decoded = run_many(core, mode, jobs, &heavy, active).await;
+        for (i, chunk) in decoded.into_iter().enumerate() {
+            if let Err(err) = publish(&work[i], chunk) {
+                first_err.get_or_insert((i, err));
             }
         }
     }
     match first_err {
-        Some(err) => Err(err),
+        Some((_, err)) => Err(err),
         None => Ok(true),
     }
 }
@@ -3460,10 +3490,10 @@ async fn run_many(
         return out;
     }
     if submit_all {
-        let tickets: Vec<_> = jobs
-            .into_iter()
-            .map(|job| pool.submit_for(job, active))
-            .collect();
+        let mut tickets = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            tickets.push(pool.admit_for(job, active).await);
+        }
         let mut out = Vec::with_capacity(tickets.len());
         for ticket in tickets {
             out.push(ticket.await);
@@ -3482,13 +3512,13 @@ async fn run_many(
     // on the caller's executor a decode takes a free slot or goes to the pool: no wait there
     // for a slot another read's decode holds
     if mode == Mode::Here {
-        let started: Vec<_> = jobs
-            .into_iter()
-            .map(|job| {
-                pool.try_run_now(job)
-                    .map_err(|job| pool.submit_for(*job, active))
-            })
-            .collect();
+        let mut started = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            started.push(match pool.try_run_now(job) {
+                Ok(chunk) => Ok(chunk),
+                Err(job) => Err(pool.admit_for(*job, active).await),
+            });
+        }
         let mut out = Vec::with_capacity(started.len());
         for s in started {
             out.push(match s {
@@ -3511,7 +3541,7 @@ async fn run_many(
         if first.is_none() && heavy.get(i).copied().unwrap_or(false) {
             first = Some((i, job));
         } else {
-            rest.push((i, pool.submit_for(job, active)));
+            rest.push((i, pool.admit_for(job, active).await));
         }
     }
     let mut placed: Vec<Option<std::result::Result<Chunk, Error>>> = (0..n).map(|_| None).collect();
