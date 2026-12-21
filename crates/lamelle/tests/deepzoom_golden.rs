@@ -66,11 +66,11 @@ fn tiles_of(t: &Table, s: &str) -> Vec<(usize, u64, u64)> {
 
 /// What the new module answers to the requests of `expected` on the slide at `path`.
 fn replay(engine: &Engine, path: &Path, expected: &Table) -> BTreeMap<String, String> {
-    let slide = engine.open(path).unwrap();
+    let slide = engine.open_blocking(path).unwrap();
     let mut got = BTreeMap::new();
     for x in sets() {
         let s = x.name;
-        let Ok(d) = dz::DeepZoom::new(&slide, options(x)) else {
+        let Ok(d) = lamelle::blocking::DeepZoom::new(&slide, options(x)) else {
             got.insert(format!("{s}/new"), error(None));
             continue;
         };
@@ -180,10 +180,10 @@ fn rebuilt_aperio_matches_the_recording(#[case] name: &str) {
         let s = Engine::builder()
             .build()
             .unwrap()
-            .open(path.as_path())
+            .open_blocking(path.as_path())
             .unwrap();
-        let full = dz::DeepZoom::new(&s, options(set("default"))).unwrap();
-        let reduced = dz::DeepZoom::new(
+        let full = lamelle::blocking::DeepZoom::new(&s, options(set("default"))).unwrap();
+        let reduced = lamelle::blocking::DeepZoom::new(
             &s,
             options(Set {
                 reduced: true,

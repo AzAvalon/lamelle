@@ -68,6 +68,7 @@
         "assets": [
           "CHANGELOG.md",
           "Cargo.lock",
+          "crates/lamelle-core/Cargo.toml",
           "crates/lamelle/Cargo.toml",
           "crates/lamelle-testkit/Cargo.toml",
           "bench/Cargo.toml",

@@ -40,7 +40,7 @@ pub trait ReadAt: Send + Sync {
 /// use std::sync::Arc;
 ///
 /// struct Zeros;
-/// impl lamelle::ReadAt for Zeros {
+/// impl lamelle_core::ReadAt for Zeros {
 ///     fn len(&self) -> u64 {
 ///         1024
 ///     }
@@ -50,9 +50,9 @@ pub trait ReadAt: Send + Sync {
 ///     }
 /// }
 ///
-/// let blob = Arc::new(lamelle::ReadAtBlob::new(Zeros));
-/// let opened = lamelle::Slide::open(lamelle::Location::Blob(blob));
-/// assert!(matches!(opened, Err(lamelle::Error::UnknownFormat { .. })));
+/// let blob = Arc::new(lamelle_core::ReadAtBlob::new(Zeros));
+/// let opened = lamelle_core::Slide::open(lamelle_core::Location::Blob(blob));
+/// assert!(matches!(opened, Err(lamelle_core::Error::UnknownFormat { .. })));
 /// ```
 #[derive(Clone)]
 pub struct ReadAtBlob {

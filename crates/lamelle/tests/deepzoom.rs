@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use lamelle::{
+use lamelle_core::{
     Error, Image, PixelFormat, Region, Slide,
     core::{error::InvalidRequest, task::block_on},
     deepzoom::{DeepZoom, DeepZoomOptions, LevelSelection, TileRegion},

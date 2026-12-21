@@ -5,7 +5,7 @@
 | Format | Multi-file: a text key file naming a grid of baseline JPEGs (restart-marker tiled), a lower-resolution map JPEG, an optional row-offset index (`.opt`) and a macro JPEG. VMU: the same key file naming uncompressed NGR images. |
 | File extensions | `.vms` (key file), `.jpg`, `.opt`; VMU: `.vmu` (key file) and NGR image files |
 | Vendor / scanners | Hamamatsu NanoZoomer |
-| lamelle | `Container::Vms`, `Vendor::Hamamatsu`, flavor `hamamatsu` (both, as OpenSlide's vendor `hamamatsu`), reader in [`crates/lamelle/src/formats/vms/`](../crates/lamelle/src/formats/vms/) (VMU: `vmu.rs`, `ngr.rs`) |
+| lamelle | `Container::Vms`, `Vendor::Hamamatsu`, flavor `hamamatsu` (both, as OpenSlide's vendor `hamamatsu`), reader in [`crates/lamelle-core/src/formats/vms/`](../crates/lamelle-core/src/formats/vms/) (VMU: `vmu.rs`, `ngr.rs`) |
 | Support | VMS: level 0 (the JPEG grid) and the map, each with derived 1/2, 1/4, 1/8 levels; associated image `macro`; `hamamatsu.*` properties. VMU: the image and the map NGR as two levels, `macro`, the same properties; **validated on synthetic files only** (no VMU sample is public). Focal planes other than 0 are ignored. Malformed files fail with `Error::Corrupt`. |
 
 ## Overview
@@ -382,7 +382,7 @@ None.
 
 ## How lamelle reads it
 
-- **Key file** ([`crates/lamelle/src/formats/vms/keyfile.rs`](../crates/lamelle/src/formats/vms/keyfile.rs)): at most 64 KiB
+- **Key file** ([`crates/lamelle-core/src/formats/vms/keyfile.rs`](../crates/lamelle-core/src/formats/vms/keyfile.rs)): at most 64 KiB
   (a larger file is not detected as VMS or VMU); BOM skipped, lines
   trimmed, `#` comments, group sections, `key=value` with key and value trimmed (lines without
   `=` are ignored), last duplicate wins. Integers parse strictly (anything else is 0).
@@ -390,7 +390,7 @@ None.
   `\x` gives `x`) and resolved in the slide's directory (`Dir`), relative to the `.vms`. A name
   must be a plain file name: one holding `/` or `\`, or `.` or `..`, fails the open
   (`CorruptKind::PathOutside`), for the images, the map, the `.opt` and the macro alike.
-- **Open** ([`crates/lamelle/src/formats/vms/open.rs`](../crates/lamelle/src/formats/vms/open.rs)): every image JPEG and the map
+- **Open** ([`crates/lamelle-core/src/formats/vms/open.rs`](../crates/lamelle-core/src/formats/vms/open.rs)): every image JPEG and the map
   are opened and their headers parsed (8 KiB, growing ×8 until SOS; no SOS in a 4 MiB read fails), with the
   requirements above plus `width % mcu_w == 0` (so that `tiles_across` is the true segment
   count). Grid checks are stricter than the format's: every JPEG must have JPEG 0's segment
@@ -403,7 +403,7 @@ None.
   records the JPEGs take (40 bytes per MCU row). Complete
   40-byte records are dealt out in cell order, `tiles_down` per JPEG; a JPEG that gets no record
   stops the deal (later JPEGs get none). An offset of 0 means "not given".
-- **Segment offsets** ([`crates/lamelle/src/formats/vms/segments.rs`](../crates/lamelle/src/formats/vms/segments.rs)): kept per MCU
+- **Segment offsets** ([`crates/lamelle-core/src/formats/vms/segments.rs`](../crates/lamelle-core/src/formats/vms/segments.rs)): kept per MCU
   row (`tiles_across + 1` offsets) in the slide's metadata cache. To read rows `r0..r1`, start
   from the nearest known row start at or before the first unknown row (row 0: `header_len`; the
   end of a scanned row; a `.opt` entry, which must be in `[header_len + 2, file_len)` and follow
@@ -411,7 +411,7 @@ None.
   then scan forward: in one read (at most 64 MiB) up to the `.opt` start of row `r1` when known,
   else in 1 MiB reads. The scan fails once more bytes than a segment can hold pass without a
   marker. `FF D9` also closes a segment; the last segment of a file may end at the file end.
-- **Blocks** ([`crates/lamelle/src/formats/vms/reader.rs`](../crates/lamelle/src/formats/vms/reader.rs)): with all components
+- **Blocks** ([`crates/lamelle-core/src/formats/vms/reader.rs`](../crates/lamelle-core/src/formats/vms/reader.rs)): with all components
   1×1, up to 32 segments of one column stacked (4096 × 256 on the sample), aligned to multiples of
   32 MCU rows within a JPEG and never crossing JPEGs; otherwise one segment per block. When every
   JPEG of the level has the same block height and the JPEGs above the last row hold whole
@@ -419,12 +419,12 @@ None.
   level's reported tile size is `seg_w/denom × 32·seg_h/denom` (or one segment). A block's markers are
   found again in the fetched data, must number exactly `k` with the last at the end, and are
   renumbered; then one JPEG call at `1/denom`
-  ([`crates/lamelle/src/codecs/jpeg/restart.rs`](../crates/lamelle/src/codecs/jpeg/restart.rs)).
+  ([`crates/lamelle-core/src/codecs/jpeg/restart.rs`](../crates/lamelle-core/src/codecs/jpeg/restart.rs)).
   Blocks of 256K pixels or more are handed to the decode pool
   ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)).
 - **Decoder**: lamelle-jpeg scales in the IDCT, to libjpeg-turbo's bytes.
-- **VMU** ([`crates/lamelle/src/formats/vms/vmu.rs`](../crates/lamelle/src/formats/vms/vmu.rs),
-  [`ngr.rs`](../crates/lamelle/src/formats/vms/ngr.rs)): the key file as above; `BitsPerPixel` and `PixelOrder`
+- **VMU** ([`crates/lamelle-core/src/formats/vms/vmu.rs`](../crates/lamelle-core/src/formats/vms/vmu.rs),
+  [`ngr.rs`](../crates/lamelle-core/src/formats/vms/ngr.rs)): the key file as above; `BitsPerPixel` and `PixelOrder`
   checked first, then both NGR headers read (28 bytes, in parallel on object stores) and
   checked: magic, positive sizes and offset, `width % column_width == 0`, a 64-row tile of at most
   64 MiB (columns up to 174,762 pixels) and `Limits::tile_bytes`, and the samples inside the file

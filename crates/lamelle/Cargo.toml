@@ -11,106 +11,38 @@ documentation = "https://docs.rs/lamelle"
 readme = "README.md"
 keywords = ["wsi", "pathology", "microscopy", "openslide", "dicom"]
 categories = ["multimedia::images", "science", "parser-implementations"]
-# What crates.io gets: the library's sources, its two documents and the licences (symlinks to
-# the repository's root files). Tests, benches, examples and fuzz inputs stay in the repository.
-include = [
-    "/src/**/*.rs",
-    "/README.md",
-    "/GUIDE.md",
-    "/LICENSE-APACHE",
-    "/LICENSE-MIT",
-    "/NOTICE",
-]
+include = ["/src/**/*.rs", "/README.md", "/GUIDE.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/NOTICE"]
 
-# docs.rs: the API with every optional part. Not `fuzzing` or `testing` (not part of the API).
 [package.metadata.docs.rs]
 features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "tracing"]
 
 [features]
-# The object-store back-end of the store: object_store, tokio, the disk tier, hedging.
-object-store = ["dep:object_store", "dep:tokio"]
-# Slides in S3 (and S3-compatible services), Google Cloud Storage, Azure, plain HTTP(S).
-s3 = ["object-store", "object_store/aws"]
-gcs = ["object-store", "object_store/gcp"]
-azure = ["object-store", "object_store/azure"]
-http = ["object-store", "object_store/http"]
-# Deep Zoom pyramids: geometry, resize, composed levels.
-deepzoom = ["dep:fast_image_resize"]
-# Events through the `tracing` crate: opens, engine settings, threads and caches started,
-# files skipped, one trace event per store request.
-tracing = ["dep:tracing"]
-# `lamelle::fuzzing`: entry points of the fuzz targets, not part of the API.
-fuzzing = []
-# Exposes the core to the test kit and to the tests in `tests/`. Not part of the API, and
-# nothing else may depend on it.
-testing = []
 default = ["tracing"]
+object-store = ["dep:object_store", "lamelle-core/object-store"]
+s3 = ["object-store", "lamelle-core/s3"]
+gcs = ["object-store", "lamelle-core/gcs"]
+azure = ["object-store", "lamelle-core/azure"]
+http = ["object-store", "lamelle-core/http"]
+deepzoom = ["lamelle-core/deepzoom"]
+tracing = ["lamelle-core/tracing"]
+# Only the integration tests access the implementation directly.
+testing = ["lamelle-core/testing"]
 
 [dependencies]
-# the bytes every blob hands out; the one dependency type of the public API. 1.9 for
-# `Bytes::from_owner` (a mapped local file handed out without a copy)
-bytes = { version = "1.9", default-features = false }
-# Deep Zoom resize (feature `deepzoom`)
-fast_image_resize = { version = "6", optional = true, default-features = false, features = ["std"] }
-# the `tracing` feature: the crate's events (`std`: a subscriber set for a thread works too)
-tracing = { version = "0.1", optional = true, default-features = false, features = ["std"] }
-# one range, or a handful, without a heap allocation on the warm path
-smallvec = { version = "1", default-features = false }
-# deflate TIFF samples
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-# joins, shared futures (the flights of the store) and select; `std` for the shared future
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-# std: run-time SIMD selection (JPEG markers in entropy-coded data)
-memchr = { version = "2", default-features = false, features = ["std"] }
-# MIRAX PNG images
-png = { version = "0.18", default-features = false }
-# LZW TIFF samples
-weezl = { version = "0.2", default-features = false, features = ["alloc"] }
-# The decoders, published on crates.io, one repository each (pure Rust; vector kernels chosen at
-# run time)
-# JPEG: byte-exact with libjpeg-turbo, DCT-scaled decodes, 12-bit and lossless streams
-lamelle-jpeg = "0.2.0"
-# JPEG 2000 and HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203), reduced resolutions by wavelet level
-lamelle-j2k = "0.1.0"
-# JPEG XR (Zeiss CZI): jxrlib's pixels
-lamelle-jxr = "0.1.0"
-# Zstandard TIFF samples (compression 50000) and CZI subblocks: libzstd's bytes
-lamelle-zstd = "0.1.0"
-# iSyntax: the base64 tables and images of the header
-base64 = { version = "0.23", default-features = false, features = ["alloc"] }
-# iSyntax: the XML header
-roxmltree = { version = "0.21", default-features = false, features = ["std", "positions"] }
-# the chunk cache and the block cache of the store: caches with a byte budget. Not its `stats`
-# feature: a counter written on every hit costs 1.4 times the hit path without it (measured on
-# the micro-benchmarks); the executor counts its hits once per read instead
-quick_cache = { version = "0.8", default-features = false, features = ["custom-hasher", "parking_lot"] }
+lamelle-core = { path = "../lamelle-core", version = "=0.2.0", default-features = false }
 
-# The decode pool on native targets (core/exec/native.rs). The browser runs a job on the calling
-# thread and does not link this. `tracing` is the only default feature, so the pool is not behind
-# a feature: rayon is a normal dependency on native targets.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# local files: the read-only file map, and O_NOFOLLOW and O_NONBLOCK for opens
-libc = { version = "0.2", default-features = false }
-memmap2 = { version = "0.9", default-features = false }
-rayon = { version = "1", default-features = false }
-# The store adapter (feature `object-store`): the clients of the object stores, and the private
-# I/O runtime their requests run on.
 object_store = { version = "0.14", optional = true, default-features = false }
-tokio = { version = "1", optional = true, default-features = false, features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]
-# Zstandard frames of the tests (libzstd's encoder)
-zstd = { version = "0.14", default-features = false }
-# synthetic slides and the golden corpus
 lamelle-testkit = { path = "../lamelle-testkit" }
-# table-driven unit tests
 rstest = { version = "0.29", default-features = false }
-# micro-benchmarks
-criterion = { version = "0.8", default-features = false }
-
-[[test]]
-name = "j2k_hostile"
-required-features = ["fuzzing"]
+fast_image_resize = { version = "6", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+png = { version = "0.18", default-features = false }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+object_store = { version = "0.14", default-features = false }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
 
 [[test]]
 name = "deepzoom"
@@ -143,11 +75,6 @@ required-features = ["object-store"]
 [[test]]
 name = "deepzoom_golden"
 required-features = ["deepzoom"]
-
-[[bench]]
-name = "hot"
-harness = false
-required-features = ["testing"]
 
 [[example]]
 name = "object_store"

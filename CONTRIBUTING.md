@@ -93,7 +93,7 @@ for speed says what it gains, measured.
 - **Untrusted input.** A slide may be hostile. Sizes, offsets and counts read from a file are
   checked before any arithmetic or allocation (checked math, caps from `Limits`), and a fix to a
   parser comes with a test on a crafted file. The fuzz targets are in
-  [crates/lamelle/fuzz/](crates/lamelle/fuzz/README.md).
+  [crates/lamelle-core/fuzz/](crates/lamelle-core/fuzz/README.md).
 - **32-bit targets.** `usize` is 32 bits on WebAssembly: a `u64` or `i64` becomes a `usize`
   through `core::cursor::to_usize` (an error past the address space) or
   `core::cursor::saturating_usize` (a bound, or a value checked after), never `as usize`

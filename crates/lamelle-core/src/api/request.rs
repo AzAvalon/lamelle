@@ -123,9 +123,9 @@ impl Image {
     /// `unsafe` cannot borrow them.
     ///
     /// ```no_run
-    /// # fn main() -> lamelle::Result<()> {
-    /// let slide = lamelle::Slide::open("slide.svs")?;
-    /// let image = slide.read(lamelle::Region::level(0, 0, 0, 16, 16))?;
+    /// # fn main() -> lamelle_core::Result<()> {
+    /// let slide = lamelle_core::Slide::open("slide.svs")?;
+    /// let image = slide.read(lamelle_core::Region::level(0, 0, 0, 16, 16))?;
     /// let _ = image.as_u16();
     /// # Ok(()) }
     /// ```

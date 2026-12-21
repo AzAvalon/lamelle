@@ -5,7 +5,7 @@
 | Format | TIFF 6.0 or BigTIFF container; images stored as tiles or strips; JPEG, JPEG 2000, LZW, Deflate, PackBits, Zstandard or uncompressed samples |
 | File extensions | `.tif`, `.tiff` (generic); the same container carries `.svs`, `.scn`, `.bif`, `.ndpi`, Philips `.tiff` and the `.vsi` index file |
 | Vendor / scanners | any writer of pyramidal tiled TIFF (converters, pyramid generators, some scanners); any TIFF writer for stripped images |
-| lamelle | flavor `generic-tiff` (`Container::Tiff`, no vendor), reader in [`crates/lamelle/src/formats/generic_tiff/`](../crates/lamelle/src/formats/generic_tiff/); container parser and tiled image shared by every TIFF-based reader in [`crates/lamelle/src/formats/tiff/`](../crates/lamelle/src/formats/tiff/) |
+| lamelle | flavor `generic-tiff` (`Container::Tiff`, no vendor), reader in [`crates/lamelle-core/src/formats/generic_tiff/`](../crates/lamelle-core/src/formats/generic_tiff/); container parser and tiled image shared by every TIFF-based reader in [`crates/lamelle-core/src/formats/tiff/`](../crates/lamelle-core/src/formats/tiff/) |
 | Support | classic TIFF and BigTIFF, both byte orders; tiled and stripped images; compressions 1, 5, 7, 8, 32773, 32946, 33003, 33005, 34712, 50000; 8-bit unsigned samples (16-bit with the sample codecs, reduced to 8), 1, 3 or 4+ samples per pixel, contiguous planes. Refused at open (`Error::Unsupported`): other compressions, bits per sample other than 8 or 16 (sample codecs; 8 for YCbCr), `BitsPerSample` differing between samples, predictor 3, 0 or 2 samples per pixel, `SampleFormat` other than 1, photometric other than 0, 1, 2, 6 (sample codecs and JPEG), generic TIFF `Orientation` other than 1; for YCbCr sample codecs also: samples per pixel other than 3, `YCbCrSubsampling` values other than 1, 2, 4, predictor 2 with subsampling, non-finite `YCbCrCoefficients` (or a green weight that is not positive), non-finite `ReferenceBlackWhite` (or a value beyond ±65535); generic TIFF compressed strips of more than `Limits::decode_pixels` (2²⁷ by default) pixels; `PlanarConfiguration` 2 with more than one sample (OME-TIFF 8-bit RGB reads it) |
 
 This document has two parts: the container, which every TIFF-based format in `specs/` builds on
@@ -476,13 +476,13 @@ when asked.
 
 ## How lamelle reads it
 
-- **Lazy directories** (`crates/lamelle/src/formats/tiff/parser.rs`): open reads the IFD entries only (one read of
+- **Lazy directories** (`crates/lamelle-core/src/formats/tiff/parser.rs`): open reads the IFD entries only (one read of
   2 KiB per IFD, a second when it has more entries). Out-of-line values (tile tables, ICC, XML,
   JPEG tables) stay on disk until a reader asks. On object stores the first IFD and, for files
   over 4 MiB, the last 1 MiB of the file are fetched together (writers often put small levels
   and associated directories at the end), and after the chain is walked every out-of-line value of 64 KiB or
   less is fetched in one batch.
-- **Tile tables** (`crates/lamelle/src/formats/tiff/image.rs`, `TiffImage`): `TileOffsets`/`TileByteCounts` (or
+- **Tile tables** (`crates/lamelle-core/src/formats/tiff/image.rs`, `TiffImage`): `TileOffsets`/`TileByteCounts` (or
   the strip tables, of stripped directories and of tiled ones without the tile tags) are loaded
   together on the first read of a level and kept in the slide's metadata cache (16 bytes per
   tile: a 100k-tile level costs 1.6 MB). Positional reads, no lock.

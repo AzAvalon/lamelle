@@ -126,7 +126,7 @@ pub struct DecodePool {
 /// not a [`DecodeJob`], so it cannot be submitted.
 ///
 /// ```compile_fail,E0308
-/// fn submit_a_closure(pool: &lamelle::core::exec::DecodePool) {
+/// fn submit_a_closure(pool: &lamelle_core::core::exec::DecodePool) {
 ///     let _ = pool.submit(|| ());
 /// }
 /// ```
@@ -134,7 +134,7 @@ pub struct DecodePool {
 /// The same function with a job compiles, so the error above is the closure's:
 ///
 /// ```
-/// use lamelle::core::exec::{DecodeJob, DecodePool, Ticket};
+/// use lamelle_core::core::exec::{DecodeJob, DecodePool, Ticket};
 ///
 /// fn submit_a_job(pool: &DecodePool, job: DecodeJob) -> Ticket {
 ///     pool.submit(job)

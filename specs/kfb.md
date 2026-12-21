@@ -5,7 +5,7 @@
 | Format | One file of tagged structures: a fixed head, the tile JPEGs, the macro and label images, a tile index (64 bytes a tile), the thumbnail |
 | File extensions | `.kfb`, `.kfbf` |
 | Writers | KFBio (Konfoong) scanners |
-| lamelle | `Container::Kfb`, `Vendor::Kfbio`, flavor `kfbio`; reader in [`crates/lamelle/src/formats/kfb/`](../crates/lamelle/src/formats/kfb/) |
+| lamelle | `Container::Kfb`, `Vendor::Kfbio`, flavor `kfbio`; reader in [`crates/lamelle-core/src/formats/kfb/`](../crates/lamelle-core/src/formats/kfb/) |
 | Support | brightfield, baseline JPEG tiles; sparse levels; macro, label and thumbnail. Refused: fluorescence files (`KFBF`), a tile codec other than JPEG, tiles off a regular grid, an index offset past 4 GiB |
 
 The KFB layout and reading rules follow petunia-kfbio from petunia 0.1.2 by ymvk

@@ -9,7 +9,7 @@
 
 use std::{error::Error, fs::File, io::BufWriter};
 
-use lamelle::Slide;
+use lamelle::blocking::Slide;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();

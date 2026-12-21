@@ -2,13 +2,13 @@
 //! (OpenSeadragon, ...) asks for, read from the slide's native levels and resized.
 //!
 //! ```no_run
-//! use lamelle::deepzoom::{DeepZoom, DeepZoomOptions};
+//! use lamelle_core::deepzoom::{DeepZoom, DeepZoomOptions};
 //!
-//! let slide = lamelle::Slide::open("slide.svs")?;
+//! let slide = lamelle_core::Slide::open("slide.svs")?;
 //! let dz = DeepZoom::new(&slide, DeepZoomOptions::default().with_overlap(1))?;
 //! let top = dz.level_count() - 1; // the full-resolution level
 //! let tile = dz.tile(top, 3, 2)?; // RGB, at most 256 x 256 px with the overlap
-//! # Ok::<(), lamelle::Error>(())
+//! # Ok::<(), lamelle_core::Error>(())
 //! ```
 //!
 //! The geometry is OpenSlide's `deepzoom.py`: level `n - 1` is the slide's level 0, each

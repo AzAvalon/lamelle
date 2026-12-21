@@ -5,7 +5,7 @@
 | Format | TIFF or BigTIFF whose first `ImageDescription` is OME-XML; each image's reduced levels in the `SubIFDs` (330) of its full-resolution directory |
 | File extensions | `.ome.tif`, `.ome.tiff`, `.ome.tf2`, `.ome.tf8`, `.ome.btf` |
 | Writers | Bio-Formats (`bfconvert -pyramid-resolutions`), QuPath, tifffile, Glencoe `raw2ometiff`; open specification of the Open Microscopy Environment |
-| lamelle | `Container::Tiff`, no vendor, flavor `ome-tiff`; reader in [`crates/lamelle/src/formats/ome_tiff/`](../crates/lamelle/src/formats/ome_tiff/); container in [tiff.md](tiff.md) |
+| lamelle | `Container::Tiff`, no vendor, flavor `ome-tiff`; reader in [`crates/lamelle-core/src/formats/ome_tiff/`](../crates/lamelle-core/src/formats/ome_tiff/); container in [tiff.md](tiff.md) |
 | Support | single-file, one plane of 8-bit RGB (interleaved or separate planes); levels from SubIFDs; label, macro and thumbnail images; `ome.*` properties. Refused (`Error::Unsupported`): other pixel types, Z or T stacks, channels stored as separate grey planes (fluorescence), planes in other files, a slide directory with an `Orientation` other than 1 |
 
 ## Overview

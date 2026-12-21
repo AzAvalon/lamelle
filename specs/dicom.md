@@ -5,7 +5,7 @@
 | Format | One series of DICOM Part-10 files; each file is one multi-frame image (a pyramid level, a part of one, or an associated image); frames are tiles, native RGB or encapsulated JPEG / JPEG Lossless / JPEG 2000 |
 | File extensions | `.dcm` (none required; detection is by content) |
 | Vendor / scanners | Vendor-neutral standard (DICOM Supplement 145); written natively by several scanners and by converters |
-| lamelle | `Container::Dicom` (no vendor), reader in [`crates/lamelle/src/formats/dicom/`](../crates/lamelle/src/formats/dicom/) |
+| lamelle | `Container::Dicom` (no vendor), reader in [`crates/lamelle-core/src/formats/dicom/`](../crates/lamelle-core/src/formats/dicom/) |
 | Support | RGB (3 samples) or MONOCHROME2 grey (1 sample, shown as RGB), 8-bit, or 16-bit allocated unsigned reduced to 8 bits (native and JPEG frames); Explicit and Implicit VR Little Endian; native, JPEG Baseline / Extended (8 and 12-bit), JPEG Lossless, JPEG 2000, HTJ2K frames; TILED_FULL and TILED_SPARSE; concatenations; label / overview / thumbnail. `Error::Unsupported`: any other transfer syntax, SamplesPerPixel other than 1 / 3, BitsAllocated other than 8 / 16, signed samples, 16-bit RLE / JPEG 2000 |
 
 ## Overview
@@ -24,7 +24,7 @@ offset table (Basic, or Extended for >4 GiB) or none at all.
 
 ## Detection
 
-lamelle (`crates/lamelle/src/formats/registry.rs`), in order:
+lamelle (`crates/lamelle-core/src/formats/registry.rs`), in order:
 
 1. The path is a directory (local `is_dir`, or on an object store a path that cannot be opened as
    an object but is a prefix): open it as a DICOM series.
@@ -452,7 +452,7 @@ API exposes only the slide profile.
 
 ## How lamelle reads it
 
-- **Parser** (`crates/lamelle/src/formats/dicom/part10.rs`): own Part-10 parser, explicit and implicit VR.
+- **Parser** (`crates/lamelle-core/src/formats/dicom/part10.rs`): own Part-10 parser, explicit and implicit VR.
   - Explicit header: long form for OB OD OF OL OV OW SQ SV UC UN UR UT UV, and for any VR whose two
     bytes are not uppercase ASCII; short form otherwise. The VR in the stream is trusted; reserved
     bytes are not checked.
@@ -468,7 +468,7 @@ API exposes only the slide profile.
     levels is an error, and so is a dataset of more than 2^20 elements and items.
   - Top-level parsing stops at the first tag >= (7FE0,0001); it does not stop at (0048,0200).
     Small reads go through a 64 KiB window.
-- **One file** (`crates/lamelle/src/formats/dicom/file.rs`), at open: file meta, dataset up to Pixel Data,
+- **One file** (`crates/lamelle-core/src/formats/dicom/file.rs`), at open: file meta, dataset up to Pixel Data,
   ExtendedOffsetTable / Lengths (used only if each has exactly NumberOfFrames entries), the Pixel
   Data header and the BOT (used only if `L0 == 4*N` and non-zero, wrap-repaired). An offset
   table (EOT or BOT) is used only when its offsets increase and the last points inside the
@@ -508,7 +508,7 @@ API exposes only the slide profile.
 - **Data regions** (`Slide::data_regions`, levels only): the tiles some part holds, from the
   sparse map of sparse parts and the frame range of full ones; the whole level when every tile is
   held.
-- **Series** (`crates/lamelle/src/formats/dicom/open.rs`): the directory is listed while the
+- **Series** (`crates/lamelle-core/src/formats/dicom/open.rs`): the directory is listed while the
   given file is parsed (a listing of more than 10,000 entries fails the open); the other entries
   are opened and parsed 32 at once, in listing order, and only those starting with the `DICM`
   preamble are parsed. A
@@ -525,7 +525,7 @@ API exposes only the slide profile.
   used. Tiles are heavy (handed to the decode pool) from 256K pixels, or 64K pixels for
   JPEG 2000.
   Decoded tiles go to the shared tile cache, keyed (slide, level, tile index).
-- **Decode** (`crates/lamelle/src/codecs/`): item headers are stripped (fast path when the range is one item). Native:
+- **Decode** (`crates/lamelle-core/src/codecs/`): item headers are stripped (fast path when the range is one item). Native:
   the first `Columns*Rows*SamplesPerPixel*BitsAllocated/8` bytes (16-bit and grey samples
   reduced / repeated into 8-bit RGB as in [Pixel data](#pixel-data); planar RGB, PlanarConfiguration
   1, interleaved; 8-bit RGB copied). JPEG: an Adobe APP14 segment is inserted after SOI with

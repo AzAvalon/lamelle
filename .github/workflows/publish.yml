@@ -1,18 +1,18 @@
 name: Publish
 
-# crates.io (the `lamelle` crate), PyPI (the `lamelle` package: lamelle-py's wheels and the
+# crates.io (`lamelle-core` and `lamelle`), PyPI (the `lamelle` package: lamelle-py's wheels and the
 # source distribution) and npm (the `lamelle` package: lamelle-wasm, the browser module) when
 # release.yml publishes a GitHub release, through AzAvalon/workflows' reusable workflows. All
-# three have the crate's version (Cargo.toml). On develop, on pull requests that touch
+# packages share one version. On develop, on pull requests that touch
 # packaging and by hand, everything is built and checked, nothing is uploaded.
 #
 # Setup: the GitHub App (variable CI_APP_CLIENT_ID, secret CI_APP_PRIVATE_KEY); environments
 # `crates-io`, `pypi` and `npm`, with required reviewers, each the environment of its registry's
 # trusted publisher (this repository, workflow publish.yml, that environment). crates.io and npm
-# create a trusted publisher on an existing package only: the first version is published with a
-# token, the repository secrets CARGO_REGISTRY_TOKEN and NPM_TOKEN (a reusable workflow's job
-# cannot take an environment's secrets), deleted once the trusted publishers exist. The
-# environments gate the uploads only: the dry runs of develop and pull requests run without them.
+# create a trusted publisher on an existing package only. For the first release use repository
+# secrets CARGO_REGISTRY_TOKEN (covering both crates) and NPM_TOKEN; a reusable workflow's job
+# cannot take an environment's secrets. Delete each token once its trusted publishers exist.
+# The environments gate uploads only: dry runs on develop and pull requests run without them.
 
 on:
   release:
@@ -28,6 +28,7 @@ on:
       - lamelle-py/Cargo.toml
       - lamelle-wasm/Cargo.toml
       - lamelle-wasm/npm/**
+      - crates/lamelle-core/Cargo.toml
       - crates/lamelle/Cargo.toml
   # by hand: a dry run of every package, nothing uploaded
   workflow_dispatch:
@@ -111,7 +112,9 @@ jobs:
       contents: read
       id-token: write  # crates.io trusted publishing, when no token is set
     with:
-      package: lamelle
+      # One cargo publish: Cargo orders dependencies and verifies the facade against the
+      # packaged core even on a dry run, before that version exists on crates.io.
+      extra-args: "-p lamelle-core -p lamelle"
       dry-run: ${{ github.event_name != 'release' }}
       environment: ${{ github.event_name == 'release' && 'crates-io' || '' }}
       github-client-id: ${{ vars.CI_APP_CLIENT_ID }}

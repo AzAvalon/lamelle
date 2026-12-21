@@ -15,7 +15,7 @@ cargo-fuzz = true
 members = ["."]
 
 [dependencies]
-lamelle = { path = "..", default-features = false, features = ["fuzzing"] }
+lamelle = { package = "lamelle-core", path = "..", default-features = false, features = ["fuzzing"] }
 libfuzzer-sys = "0.4"
 
 [profile.release]

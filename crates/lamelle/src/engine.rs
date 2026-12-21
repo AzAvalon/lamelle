@@ -1,0 +1,106 @@
+use crate::{Limits, LocalOptions, Location, OpenOptions, Result, Slide, Stats, StoreOptions};
+
+/// A cheap handle to shared workers, storage clients, caches and memory limits.
+/// On native platforms `default()` shares the process engine; use [`Self::builder`]
+/// for independent resources.
+#[derive(Clone)]
+pub struct Engine(pub(crate) lamelle_core::Engine);
+
+/// Configuration for a new independent engine.
+#[derive(Clone, Default)]
+#[must_use]
+pub struct EngineBuilder(lamelle_core::EngineBuilder);
+
+impl EngineBuilder {
+    /// Decode threads. Zero selects the engine default.
+    pub fn threads(self, n: usize) -> Self {
+        Self(self.0.threads(n))
+    }
+
+    /// Capacity in bytes for decoded tiles.
+    pub fn tile_cache(self, bytes: u64) -> Self {
+        Self(self.0.tile_cache(bytes))
+    }
+
+    /// Capacity in bytes for parsed tables and their source bytes.
+    pub fn metadata_cache(self, bytes: u64) -> Self {
+        Self(self.0.metadata_cache(bytes))
+    }
+
+    /// Capacity in bytes for composed Deep Zoom blocks.
+    pub fn deepzoom_cache(self, bytes: u64) -> Self {
+        Self(self.0.deepzoom_cache(bytes))
+    }
+
+    /// Set resource limits for opening and reading slides.
+    pub fn limits(self, limits: Limits) -> Self {
+        Self(self.0.limits(limits))
+    }
+
+    /// Configure local file access.
+    pub fn local(self, options: LocalOptions) -> Self {
+        Self(self.0.local(options))
+    }
+
+    /// Configure object storage clients and byte caching.
+    pub fn store(self, options: StoreOptions) -> Self {
+        Self(self.0.store(options))
+    }
+
+    /// Validate settings and start the engine's workers.
+    pub fn build(self) -> Result<Engine> {
+        self.0.build().map(Engine)
+    }
+}
+
+impl Engine {
+    /// Start configuring an independent engine.
+    pub fn builder() -> EngineBuilder {
+        EngineBuilder(lamelle_core::Engine::builder())
+    }
+
+    /// A handle to the default engine, shared with native blocking callers.
+    pub fn global() -> Self {
+        Self(lamelle_core::Engine::global().clone())
+    }
+
+    /// Install the default before first use, returning the handle if already set.
+    pub fn set_global(engine: Self) -> std::result::Result<(), Self> {
+        lamelle_core::Engine::set_global(engine.0).map_err(Self)
+    }
+
+    /// Resource limits configured for this engine.
+    pub fn limits(&self) -> Limits {
+        self.0.limits()
+    }
+
+    /// Open a slide with default preferences.
+    pub async fn open(&self, location: impl Into<Location>) -> Result<Slide> {
+        self.0.open_async(location).await.map(Slide)
+    }
+
+    /// Open a slide with its own preferences, without changing other handles.
+    pub async fn open_with(
+        &self,
+        location: impl Into<Location>,
+        options: OpenOptions,
+    ) -> Result<Slide> {
+        self.0.open_with_async(location, options).await.map(Slide)
+    }
+
+    /// Snapshot of shared resource usage and work.
+    pub fn stats(&self) -> Stats {
+        self.0.stats()
+    }
+
+    /// Clear caches and release idle buffers.
+    pub fn clear(&self) {
+        self.0.clear();
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::global()
+    }
+}

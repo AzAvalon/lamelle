@@ -11,7 +11,7 @@
 
 use std::{error::Error, path::Path, sync::Arc};
 
-use lamelle::{Region, Slide};
+use lamelle::{Region, blocking::Slide};
 use object_store::{ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 /// Puts every file under `dir` into `store`, at its path relative to `root`.

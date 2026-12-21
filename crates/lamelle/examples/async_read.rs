@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let location = std::env::args()
         .nth(1)
         .ok_or("usage: async_read SLIDE_OR_URL")?;
-    let slide = run_all(vec![Slide::open_async(&location)])
+    let slide = run_all(vec![Slide::open(&location)])
         .pop()
         .ok_or("the open did not run")??;
 
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for row in -2..3 {
         for col in -4..4 {
             let (x, y) = (cx.saturating_add(col * step), cy.saturating_add(row * step));
-            reads.push(slide.read_async(Region::level(0, x, y, TILE, TILE)));
+            reads.push(slide.read(Region::level(0, x, y, TILE, TILE)));
         }
     }
 

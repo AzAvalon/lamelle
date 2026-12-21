@@ -5,7 +5,7 @@
 | Format | A small TIFF (`.vsi`: previews plus a binary Olympus tag tree) next to a directory of ETS files, one tiled pyramid each (JPEG 2000, JPEG or raw tiles, levels halving) |
 | File extensions | `.vsi`, with `_<stem>_/stack*/frame_*.ets` |
 | Vendor / scanners | Olympus, now Evident: VS110, VS120, VS200 slide scanners, cellSens / VS-ASW software |
-| lamelle | `Container::Vsi`, vendor `Vendor::Olympus`, reader in [`crates/lamelle/src/formats/vsi/`](../crates/lamelle/src/formats/vsi/) |
+| lamelle | `Container::Vsi`, vendor `Vendor::Olympus`, reader in [`crates/lamelle-core/src/formats/vsi/`](../crates/lamelle-core/src/formats/vsi/) |
 | Support | Brightfield 8-bit RGB stacks (JPEG 2000, JPEG, raw); `macro` and `label` associated images. Refused with `Error::Unsupported`: a primary stack of 16-bit samples or not 3 channels (fluorescence, multi-channel, Z or T stacks). Stacks with another codec are skipped |
 
 All integers are little-endian. "Level coordinates" are pixels of the level being read
@@ -445,16 +445,16 @@ None is read.
 
 ## How lamelle reads it
 
-Open ([`open.rs`](../crates/lamelle/src/formats/vsi/open.rs)):
+Open ([`open.rs`](../crates/lamelle-core/src/formats/vsi/open.rs)):
 
 1. List `_<stem>_/`, then every `stack*` folder in it at once (a request each on an object
    store, at most 10,000 entries each; the listing gives every object's size: no HEAD). Keep `stack*/frame_*.ets` exactly
    two levels down; sort by path components.
 2. Read the `.vsi` in one read, at most its first 256 MiB, and parse the tag tree
-   ([`tags.rs`](../crates/lamelle/src/formats/vsi/tags.rs)): only the boundary (2053), pixel size (2019) and
+   ([`tags.rs`](../crates/lamelle-core/src/formats/vsi/tags.rs)): only the boundary (2053), pixel size (2019) and
    device name (34) are kept. When that read holds the whole `.vsi`, the same bytes serve the
    TIFF parse of step 5.
-3. Every ETS file is opened and parsed at once ([`ets.rs`](../crates/lamelle/src/formats/vsi/ets.rs)): read
+3. Every ETS file is opened and parsed at once ([`ets.rs`](../crates/lamelle-core/src/formats/vsi/ets.rs)): read
    the first 8 KiB (SIS header, ETS header and background must lie in it), then the whole tile
    table in one read, then, when the declared codec is JPEG or JPEG 2000, 16 bytes of the first payload for the
    codec check. Then, for every
@@ -469,7 +469,7 @@ Open ([`open.rs`](../crates/lamelle/src/formats/vsi/open.rs)):
 5. Open the `.vsi` as a TIFF for `macro` (directory 1) and `label` (directory 2); one that does
    not parse is left out.
 
-Read ([`reader.rs`](../crates/lamelle/src/formats/vsi/reader.rs)):
+Read ([`reader.rs`](../crates/lamelle-core/src/formats/vsi/reader.rs)):
 
 - Every read is planned ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)): one planned tile per
   grid cell present in the table, one byte range each, painted at its cell clipped to the level.

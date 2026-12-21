@@ -204,9 +204,9 @@ impl MemDir {
 ///
 /// ```
 /// let paths = ["slide/Data0000.dat", "slide/Slidedat.ini", "slide.mrxs"];
-/// assert_eq!(lamelle::slide_path(paths).as_deref(), Some("slide.mrxs"));
-/// assert_eq!(lamelle::slide_path(["s/a.dcm", "s/b.dcm"]).as_deref(), Some("s"));
-/// assert_eq!(lamelle::slide_path(["a.bin", "b.bin"]), None);
+/// assert_eq!(lamelle_core::slide_path(paths).as_deref(), Some("slide.mrxs"));
+/// assert_eq!(lamelle_core::slide_path(["s/a.dcm", "s/b.dcm"]).as_deref(), Some("s"));
+/// assert_eq!(lamelle_core::slide_path(["a.bin", "b.bin"]), None);
 /// ```
 pub fn slide_path<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let paths: Vec<&str> = paths.into_iter().collect();

@@ -163,8 +163,8 @@ impl Slide {
     /// The images of the slide. The first is the main image.
     ///
     /// ```no_run
-    /// # fn main() -> lamelle::Result<()> {
-    /// let slide = lamelle::Slide::open("slide.svs")?;
+    /// # fn main() -> lamelle_core::Result<()> {
+    /// let slide = lamelle_core::Slide::open("slide.svs")?;
     /// let main = &slide.images()[0];
     /// let _ = (main.plane, main.sample, main.levels.len());
     /// # Ok(()) }
@@ -600,8 +600,8 @@ impl Slide {
     /// The stored-chunk grid of `level`. `None` when `level` is not a level, or not a grid.
     ///
     /// ```no_run
-    /// # fn main() -> lamelle::Result<()> {
-    /// let slide = lamelle::Slide::open("slide.svs")?;
+    /// # fn main() -> lamelle_core::Result<()> {
+    /// let slide = lamelle_core::Slide::open("slide.svs")?;
     /// if let Some(grid) = slide.tiles(0) {
     ///     let _ = grid.rect(0, 0);
     /// }
@@ -667,4 +667,35 @@ fn fit(regions: Vec<Region>, w: u64, h: u64) -> Vec<Region> {
         }];
     }
     out
+}
+
+/// Whether the `w` x `h` window at (`x`, `y`) meets one of `regions`. An empty window meets
+/// none.
+pub(super) fn meets(regions: &[Region], x: i64, y: i64, w: u64, h: u64) -> bool {
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let x1 = x.saturating_add_unsigned(w);
+    let y1 = y.saturating_add_unsigned(h);
+    regions.iter().any(|r| {
+        r.x < x1
+            && x < r.x.saturating_add_unsigned(r.width)
+            && r.y < y1
+            && y < r.y.saturating_add_unsigned(r.height)
+    })
+}
+
+impl Slide {
+    /// Whether a window intersects any data at this level.
+    pub async fn has_data_async(
+        &self,
+        level: usize,
+        x: i64,
+        y: i64,
+        w: u64,
+        h: u64,
+    ) -> Result<bool> {
+        let regions = self.data_regions_async(level).await?;
+        Ok(meets(&regions, x, y, w, h))
+    }
 }

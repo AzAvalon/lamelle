@@ -12,7 +12,7 @@ use std::{
 };
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use lamelle::core::{
+use lamelle_core::core::{
     bench::{GridPlan, PlacedPlan, WarmRead},
     buf::PoolBuf,
     cache::{ChunkCache, Claimed},

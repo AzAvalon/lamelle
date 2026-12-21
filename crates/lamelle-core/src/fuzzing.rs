@@ -1,4 +1,4 @@
-//! Entry points of the fuzz targets in `crates/lamelle/fuzz/` (feature `fuzzing`; not part
+//! Entry points of the fuzz targets in `crates/lamelle-core/fuzz/` (feature `fuzzing`; not part
 //! of the API, no stability promise). Errors are fine; a panic, a hang, a large allocation or an
 //! error of kind [`ErrorKind::Internal`] (a panic the library caught) is a bug.
 //!
@@ -575,7 +575,7 @@ mod tests {
     }
 
     /// Each driver target has seeds of its own format in its own layout
-    /// (`crates/lamelle/fuzz/seeds/<target>/`, the CI fuzz job's seeds), and at least one
+    /// (`crates/lamelle-core/fuzz/seeds/<target>/`, the CI fuzz job's seeds), and at least one
     /// of them opens with that driver: the fuzzer starts past the probe.
     #[test]
     fn every_target_has_a_seed_that_opens() {
