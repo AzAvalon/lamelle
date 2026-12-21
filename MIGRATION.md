@@ -173,7 +173,10 @@ b = s.read(level=level, location_level0=(x0, y0), size=512, pixel_format="rgba")
 ### Deep Zoom
 
 `DeepZoom(slide, tile_size=...)`: the tile size is required (0.2 used 254 by default).
-`lamelle.compat.openslide.DeepZoomGenerator` keeps OpenSlide's 254.
+
+`lamelle.compat.openslide.DeepZoomGenerator` now takes all of OpenSlide's defaults: 254-pixel
+tiles and an overlap of 1. In 0.2 its overlap defaulted to 0, so its tiles differed from
+OpenSlide's. Pass `overlap=0` to keep the 0.2 tiles.
 
 ### `Engine` settings
 
@@ -276,6 +279,18 @@ await createEngine({ store: { diskCacheMiB: 2048, maxRequests: 32, blockCacheMiB
 - `deepZoom.tile(..., { as })` accepts `"bitmap"` and `"rgba"` only; 0.2 returned RGBA for any
   other value.
 - `as: null` means the default (`"bitmap"`), as `undefined` does; 0.2 returned RGBA pixels.
+- `store.maxRetries` must be 0 to 3, and now defaults to 3, as in Rust and Python. 0.2 defaulted
+  to 2 and quietly lowered larger values to 10.
+- `store.requestTimeoutMs` must be more than 0 and at most 120000. 0.2 took any value.
+- A `read` of size 0 returns empty pixels with a sample format (`as: "rgba"`, ...), as in Rust
+  and Python. With `as: "bitmap"` it throws, because an `ImageBitmap` can't be empty.
+
+### Renamed values
+
+- `slide.info().vendor` is `"3dhistech"` for MIRAX slides, as in Python. 0.2 returned
+  `"threedhistech"`.
+- `slide.iccProfile()` is the new name of `slide.icc()`, matching Python's `icc_profile()`.
+  `icc()` still works but is deprecated.
 
 ### `engine.stats()`
 
