@@ -80,10 +80,7 @@ impl Info {
 }
 
 fn vendor_name(v: Vendor) -> String {
-    match v {
-        Vendor::ThreeDHistech => "3dhistech".into(),
-        other => format!("{other:?}").to_lowercase(),
-    }
+    v.name().into()
 }
 
 fn container_name(c: Container) -> String {

@@ -378,8 +378,7 @@ impl JsSlide {
         set(
             &o,
             "vendor",
-            &m.vendor
-                .map_or(JsValue::NULL, |v| format!("{v:?}").to_lowercase().into()),
+            &m.vendor.map_or(JsValue::NULL, |v| v.name().into()),
         );
         set(&o, "flavor", &m.flavor.into());
         set(

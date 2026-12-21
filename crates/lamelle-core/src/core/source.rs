@@ -379,6 +379,28 @@ pub enum Vendor {
     Kfbio,
 }
 
+impl Vendor {
+    /// The vendor's lowercase name, as the Python and JavaScript bindings report it:
+    /// `"aperio"`, `"3dhistech"`, ...
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Vendor::Aperio => "aperio",
+            Vendor::Hamamatsu => "hamamatsu",
+            Vendor::Philips => "philips",
+            Vendor::Ventana => "ventana",
+            Vendor::Leica => "leica",
+            Vendor::Olympus => "olympus",
+            Vendor::Zeiss => "zeiss",
+            Vendor::ThreeDHistech => "3dhistech",
+            Vendor::Huron => "huron",
+            Vendor::Trestle => "trestle",
+            Vendor::Argos => "argos",
+            Vendor::Kfbio => "kfbio",
+        }
+    }
+}
+
 /// Typed metadata beside the OpenSlide property map.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
@@ -1338,6 +1360,32 @@ mod tests {
                 let got: Vec<usize> = index.query(rect, u64::MAX).unwrap().collect();
                 assert_eq!(got, scan, "seed {seed} window {rect:?}");
             }
+        }
+    }
+
+    #[test]
+    fn vendor_names_are_lowercase_and_3dhistech_keeps_its_digit() {
+        use super::Vendor;
+        let all = [
+            Vendor::Aperio,
+            Vendor::Hamamatsu,
+            Vendor::Philips,
+            Vendor::Ventana,
+            Vendor::Leica,
+            Vendor::Olympus,
+            Vendor::Zeiss,
+            Vendor::ThreeDHistech,
+            Vendor::Huron,
+            Vendor::Trestle,
+            Vendor::Argos,
+            Vendor::Kfbio,
+        ];
+        for v in all {
+            let want = match v {
+                Vendor::ThreeDHistech => "3dhistech".to_owned(),
+                other => format!("{other:?}").to_lowercase(),
+            };
+            assert_eq!(v.name(), want);
         }
     }
 }
