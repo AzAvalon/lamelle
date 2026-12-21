@@ -409,8 +409,16 @@ test("read, readAssociated and thumbnail take the Rust and Python API's argument
     { level: 0, location: [0, 0] },
     { level: 0, location: [0, 0], locationLevel0: [0, 0], size: 8 },
     { level: 0, location: [0], size: 8 },
-    { level: 0, location: [0, 0], size: [8, 0] },
+    { level: 0, location: [0, 0], size: [8, -1] },
+    { level: 0, location: [0, 0], size: [8, 1.5] },
+    { level: 0, location: [0, 0], size: [8, 2 ** 32] },
   ]) await assert.rejects(slide.read(invalid), { kind: "InvalidArgument" });
+  // an empty read is empty pixels, as in Rust and Python; an ImageBitmap cannot be empty
+  for (const size of [0, [8, 0], [0, 8]]) {
+    const { msg } = await slide.read({ level: 0, location: [0, 0], size, as: "rgba" });
+    assert.ok(msg.width === 0 || msg.height === 0);
+    await assert.rejects(slide.read({ level: 0, location: [0, 0], size }), { kind: "InvalidArgument", message: /read with as: "rgba"/ });
+  }
   // the arguments before location and size: rejected, never read as something else
   const xy = "x/y were replaced by location: [x, y]";
   const wh = "width/height were replaced by size: [width, height]";

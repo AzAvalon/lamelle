@@ -217,9 +217,14 @@ function deepZoomLevels(width, height) {
   return levels;
 }
 
+/** Whether `n` is a whole number of pixels the engine takes (a u32). */
+function dimension(n) {
+  return Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
+}
+
 /** Whether `n` is a whole number of pixels the engine takes (a u32), above 0. */
 function positiveDimension(n) {
-  return Number.isInteger(n) && n > 0 && n <= 0xffffffff;
+  return dimension(n) && n > 0;
 }
 
 /** The Deep Zoom options with their defaults; throws on a bad `tileSize` or `overlap`. */
@@ -429,16 +434,21 @@ export class Slide {
       throw new LamelleError({ kind: "InvalidArgument", message: "level must be a non-negative integer" });
     }
     const dims = Array.isArray(size) ? size : [size, size];
-    if (dims.length !== 2 || !positiveDimension(dims[0]) || !positiveDimension(dims[1])) {
-      throw new LamelleError({ kind: "InvalidArgument", message: "size must be a positive side or [width, height]" });
+    if (dims.length !== 2 || !dimension(dims[0]) || !dimension(dims[1])) {
+      throw new LamelleError({ kind: "InvalidArgument", message: "size must be a side or [width, height] of whole pixels" });
     }
     const [x, y] = origin;
     const [width, height] = dims;
+    as = imageAs(as);
+    if (as === "bitmap" && (width === 0 || height === 0)) {
+      // an empty read is empty pixels (as in Rust and Python); an ImageBitmap has a pixel at least
+      throw new LamelleError({ kind: "InvalidArgument", message: `an ImageBitmap of ${width}x${height} pixels: read with as: "rgba"` });
+    }
     const coords = location === undefined ? "level0" : "level";
     // Route by the origin in the selected level's pixels, truncating toward zero.
     const d = coords === "level0" ? (this.info.levels[level]?.downsample ?? 1) : 1;
     const route = this.#route(level, Math.trunc(x / d), Math.trunc(y / d));
-    return this.#request({ type: "read", level, x, y, width, height, coords, as: imageAs(as) }, signal, route);
+    return this.#request({ type: "read", level, x, y, width, height, coords, as }, signal, route);
   }
 
   /** An associated image (`info.associated`), `as` in `read`'s formats (opaque). */

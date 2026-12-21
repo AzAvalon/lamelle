@@ -131,7 +131,8 @@ export type Format16 = "gray16" | "rgb16";
 export type Point = readonly [x: number, y: number];
 export type ReadOptions = {
   level: number;
-  /** Square side or dimensions in the selected level's pixels. */
+  /** Square side or dimensions in the selected level's pixels. 0 reads no pixels: allowed
+   *  with a sample format (`as: "rgba"`...), refused for an `ImageBitmap`. */
   size: number | readonly [width: number, height: number];
   signal?: AbortSignal;
 } & (
