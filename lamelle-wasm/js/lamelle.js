@@ -42,7 +42,7 @@ export { LamelleError };
  * origin private file system, default 1024, 0 turns it off; only files whose responses carry a
  * strong ETag exposed to CORS are kept), and overrides of a worker's cache budgets
  * (`tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB`); requests under `store`:
- * `requestTimeoutMs` (default 30000), `maxRetries` (default 2, at most 10), `maxRequests`
+ * `requestTimeoutMs` (1 to 120000, default 30000), `maxRetries` (0 to 3, default 3), `maxRequests`
  * (per worker, default 64), `hedge` (a twin for a slow request, default true); engine `maxRegionMiB`
  * (the largest read, default 1024); `store.maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
  * default each format's own, 1 MiB for most); `logLevel` (lamelle's records on the console: "off", "error", "warn"

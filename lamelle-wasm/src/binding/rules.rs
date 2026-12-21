@@ -6,17 +6,14 @@ use std::{future::Future, sync::Arc};
 use futures_util::future::{Either, select};
 use lamelle::{Error, StorageClass, StorageError, Version};
 
-/// Tries of a request that met no answer, throttling or a server error.
-pub(super) const TRIES: u32 = 3;
+/// Tries of a request that met no answer, throttling or a server error: one more than the
+/// store's default retries.
+pub(super) const TRIES: u32 = 4;
 
-/// The most retries the page's `maxRetries` gives: a larger value is this one (a request is
-/// never asked again for ever; its pauses grow to 6.4 s).
-pub(super) const MAX_RETRIES: u32 = 10;
-
-/// The tries of a request for the page's `maxRetries`: one more than the retries, which are at
-/// most [`MAX_RETRIES`].
-pub(super) fn tries(retries: u64) -> u32 {
-    u32::try_from(retries.min(u64::from(MAX_RETRIES))).unwrap_or(MAX_RETRIES) + 1
+/// The tries of a request for the store's `max_retries` (the page's `maxRetries`, which the
+/// engine bounds): one more than the retries.
+pub(super) fn tries(retries: usize) -> u32 {
+    u32::try_from(retries).unwrap_or(u32::MAX).saturating_add(1)
 }
 
 pub(super) fn failure(
@@ -144,13 +141,13 @@ mod tests {
     use super::*;
 
     /// Asked again: no answer is an error marked retryable; throttling and server errors are
-    /// statuses. Three tries in all; other errors and statuses are not asked again.
+    /// statuses. Four tries in all; other errors and statuses are not asked again.
     #[test]
     fn what_is_asked_again() {
         for s in [429, 500, 502, 503, 504, 599] {
             assert!(again(Ok(s), 1, TRIES), "{s}");
-            assert!(again(Ok(s), 2, TRIES), "{s}");
-            assert!(!again(Ok(s), 3, TRIES), "{s}");
+            assert!(again(Ok(s), 3, TRIES), "{s}");
+            assert!(!again(Ok(s), 4, TRIES), "{s}");
         }
         for s in [200, 206, 304, 400, 401, 403, 404, 412, 416, 428] {
             assert!(!again(Ok(s), 1, TRIES), "{s}");
@@ -307,15 +304,13 @@ mod tests {
         assert_eq!(retry_pause_ms(u32::MAX), 6400);
     }
 
-    /// `maxRetries` gives one try more than its retries, at most [`MAX_RETRIES`] retries.
+    /// `maxRetries` gives one try more than its retries; the default is the store's.
     #[test]
-    fn retries_are_bounded() {
+    fn tries_are_one_more_than_retries() {
         assert_eq!(tries(0), 1);
-        assert_eq!(tries(2), TRIES);
-        assert_eq!(tries(u64::from(MAX_RETRIES)), MAX_RETRIES + 1);
-        assert_eq!(tries(u64::from(MAX_RETRIES) + 1), MAX_RETRIES + 1);
-        assert_eq!(tries(u64::MAX), MAX_RETRIES + 1);
-        let t = tries(u64::MAX);
+        assert_eq!(tries(lamelle::StoreOptions::default().max_retries), TRIES);
+        assert_eq!(tries(usize::MAX), u32::MAX);
+        let t = tries(3);
         assert!(again(Ok(503), t - 1, t));
         assert!(!again(Ok(503), t, t));
     }

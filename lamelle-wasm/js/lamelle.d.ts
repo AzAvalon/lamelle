@@ -33,9 +33,9 @@ export interface StoreOptions {
    *  (default 1024; 0 turns it off). Files whose responses carry no strong ETag (exposed to
    *  CORS) are not kept. */
   diskCacheMiB?: number;
-  /** Longest wait for one request, ms (default 30000). */
+  /** Longest wait for one request, ms: more than 0, at most 120000 (default 30000). */
   requestTimeoutMs?: number;
-  /** Tries again of a request that got no answer, 429 or 5xx (default 2, at most 10: a larger value is 10). */
+  /** Tries again of a request that got no answer, 429 or 5xx (default 3, at most 3). */
   maxRetries?: number;
   /** Requests in flight at once per worker, every slide's together (default 64). */
   maxRequests?: number;

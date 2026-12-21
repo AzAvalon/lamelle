@@ -79,9 +79,9 @@ impl JsEngine {
     /// An engine. `options` (every field optional, sizes in MiB): `tileCacheMiB`,
     /// `metadataCacheMiB`, `blockCacheMiB`, `deepZoomCacheMiB`, `diskCacheMiB` (ranges of URLs
     /// with a strong ETag kept across visits in the browser's private storage, every worker's
-    /// together; 0 or absent: off); `requestTimeoutMs` (one request's deadline, default
-    /// 30000), `maxRetries` (tries again of a request that met no answer, throttling or a
-    /// server error, default 2, at most 10: a larger value is 10), `maxRequests` (requests in
+    /// together; 0 or absent: off); `requestTimeoutMs` (one request's deadline, more than 0
+    /// and at most 120000, default 30000), `maxRetries` (tries again of a request that met no
+    /// answer, throttling or a server error, default 3, at most 3), `maxRequests` (requests in
     /// flight at once, every slide's together, default 64), `logLevel` (lamelle's records on
     /// the console, default "warn"), `hedge` (false: no twin of a slow request),
     /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a
@@ -114,16 +114,21 @@ impl JsEngine {
         if let Some(n) = num_field(&options, "maxRequests")? {
             store = store.max_requests(usize::try_from(n).unwrap_or(usize::MAX));
         }
-        b = b.store(store);
-        let mut how = Requests::default();
         if let Some(ms) = num_field(&options, "requestTimeoutMs")? {
-            how.timeout = std::time::Duration::from_millis(ms);
-        }
-        if Reflect::get(&options, &"hedge".into()).is_ok_and(|v| v.as_bool() == Some(false)) {
-            how.hedge = None;
+            store = store.request_timeout(std::time::Duration::from_millis(ms));
         }
         if let Some(n) = num_field(&options, "maxRetries")? {
-            how.tries = super::rules::tries(n);
+            store.max_retries = usize::try_from(n).unwrap_or(usize::MAX);
+        }
+        // the engine checks these as the store options it builds with (the core's bounds)
+        let mut how = Requests {
+            timeout: store.request_timeout,
+            tries: super::rules::tries(store.max_retries),
+            ..Requests::default()
+        };
+        b = b.store(store);
+        if Reflect::get(&options, &"hedge".into()).is_ok_and(|v| v.as_bool() == Some(false)) {
+            how.hedge = None;
         }
         if let Some(n) = mib(&options, "maxRegionMiB")? {
             let mut limits = lamelle::Limits::default();
