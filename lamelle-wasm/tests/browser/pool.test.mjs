@@ -404,6 +404,29 @@ test("read, readAssociated and thumbnail take the Rust and Python API's argument
     { level: 0, location: [0], size: 8 },
     { level: 0, location: [0, 0], size: [8, 0] },
   ]) await assert.rejects(slide.read(invalid), { kind: "InvalidArgument" });
+  // the arguments before location and size: rejected, never read as something else
+  const xy = "x/y were replaced by location: [x, y]";
+  const wh = "width/height were replaced by size: [width, height]";
+  for (const [old, message] of [
+    [{ level: 0, x: 1, y: 2, width: 8, height: 8 }, xy],
+    [{ level: 0, location: [0, 0], size: 8, x: 5 }, xy],
+    [{ level: 0, location: [0, 0], size: 8, y: undefined }, xy],
+    [{ level: 0, location: [1, 2], width: 8, height: 8 }, wh],
+    [{ level: 0, location: [0, 0], size: 8, height: 8 }, wh],
+    [{ level: 1, location: [400, 200], size: 8, coords: "level0" }, "coords: 'level0' was replaced by locationLevel0"],
+    [{ level: 0, location: [0, 0], size: 8, coords: "level" }, "coords was replaced by location (level pixels) or locationLevel0 (level-0 pixels)"],
+  ]) {
+    const p = slide.read(old);
+    assert.ok(p instanceof Promise);
+    await assert.rejects(p, { kind: "InvalidArgument", message });
+  }
+  // one origin given but not [x, y] of safe integers: named, not "supply exactly one"
+  for (const bad of [[1.5, 0], [NaN, 0], [2 ** 53, 0], [0], [0, 0, 0], [1n, 2n], null, { x: 1, y: 2 }]) {
+    await assert.rejects(slide.read({ level: 0, location: bad, size: 8 }), { kind: "InvalidArgument", message: "location must be two safe integers [x, y]" });
+    await assert.rejects(slide.read({ level: 0, locationLevel0: bad, size: 8 }), { kind: "InvalidArgument", message: "locationLevel0 must be two safe integers [x, y]" });
+  }
+  await assert.rejects(slide.read({ level: 0, size: 8 }), { message: "supply exactly one of location or locationLevel0 as [x, y]" });
+  await assert.rejects(slide.read({ level: 0, location: [0, 0], locationLevel0: [0, 0], size: 8 }), { message: "supply exactly one of location or locationLevel0 as [x, y]" });
   const { msg } = await slide.read({ level: 0, location: [-3, 5], size: [8, 4] });
   assert.deepEqual([msg.x, msg.y, msg.width, msg.height, msg.as], [-3, 5, 8, 4, "bitmap"]);
   // the fake slide's one level has a downsample of 1: level-0 coordinates route as level ones

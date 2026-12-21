@@ -42,6 +42,8 @@ The calls are those of the Rust and Python APIs, in camelCase:
   is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
   resamples at the fractional position instead, so when it is not a multiple of the
   downsample the window is shifted by a fraction of a pixel and the pixels differ.
+  The earlier arguments `x`, `y`, `width`, `height` and `coords` are rejected with an
+  `InvalidArgument` error naming their replacement.
 - `as` is `"bitmap"` (an `ImageBitmap`, the default; close it once drawn) or one of lamelle's
   pixel formats, which give `{ width, height, data }`: `"rgba"`, `"rgb"`, `"bgra"`, `"gray"`
   (`data` a `Uint8ClampedArray`), or `"gray16"` and `"rgb16"` for slides stored in 16 bits

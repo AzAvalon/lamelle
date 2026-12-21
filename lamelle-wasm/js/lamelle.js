@@ -196,16 +196,30 @@ function deepZoomLevels(width, height) {
   return levels;
 }
 
-/** The Deep Zoom options with their defaults. */
+/** Whether `n` is a whole number of pixels the engine takes (a u32), above 0. */
 function positiveDimension(n) {
   return Number.isInteger(n) && n > 0 && n <= 0xffffffff;
 }
 
+/** The Deep Zoom options with their defaults; throws on a bad `tileSize` or `overlap`. */
 function deepZoomOptions({ tileSize, overlap = 0, limitBounds = false, composedLevels = false } = {}) {
   if (!positiveDimension(tileSize)) {
     throw new LamelleError({ kind: "InvalidArgument", message: "tileSize must be a positive integer" });
   }
   return { tileSize, overlap, limitBounds, composedLevels };
+}
+
+/** `read`'s arguments before `location` and `size`, and what replaced each. */
+const REPLACED_READ_KEYS = {
+  x: "x/y were replaced by location: [x, y]",
+  y: "x/y were replaced by location: [x, y]",
+  width: "width/height were replaced by size: [width, height]",
+  height: "width/height were replaced by size: [width, height]",
+};
+
+/** Whether `p` is an origin `[x, y]` of two safe integers. */
+function point(p) {
+  return Array.isArray(p) && p.length === 2 && Number.isSafeInteger(p[0]) && Number.isSafeInteger(p[1]);
 }
 
 /**
@@ -362,12 +376,24 @@ export class Slide {
    * `"bgra"`, `"gray"` (a grey slide), `"gray16"` or `"rgb16"` (a slide stored in 16 bits;
    * `data` a `Uint16Array`). `signal` cancels the read.
    */
-  async read({ level, location, locationLevel0, size, as = "bitmap", signal } = {}) {
-    const origin = location === undefined ? locationLevel0 : location;
-    if ((location === undefined) === (locationLevel0 === undefined) ||
-        !Array.isArray(origin) || origin.length !== 2 ||
-        !Number.isSafeInteger(origin[0]) || !Number.isSafeInteger(origin[1])) {
+  async read({ level, location, locationLevel0, size, as = "bitmap", signal, ...rest } = {}) {
+    // the arguments of the API before: an error, not a read of other pixels
+    for (const key of Object.keys(rest)) {
+      if (key in REPLACED_READ_KEYS) throw new LamelleError({ kind: "InvalidArgument", message: REPLACED_READ_KEYS[key] });
+    }
+    if ("coords" in rest) {
+      const message = rest.coords === "level0"
+        ? "coords: 'level0' was replaced by locationLevel0"
+        : "coords was replaced by location (level pixels) or locationLevel0 (level-0 pixels)";
+      throw new LamelleError({ kind: "InvalidArgument", message });
+    }
+    if ((location === undefined) === (locationLevel0 === undefined)) {
       throw new LamelleError({ kind: "InvalidArgument", message: "supply exactly one of location or locationLevel0 as [x, y]" });
+    }
+    const origin = location === undefined ? locationLevel0 : location;
+    if (!point(origin)) {
+      const name = location === undefined ? "locationLevel0" : "location";
+      throw new LamelleError({ kind: "InvalidArgument", message: `${name} must be two safe integers [x, y]` });
     }
     if (!Number.isSafeInteger(level) || level < 0) {
       throw new LamelleError({ kind: "InvalidArgument", message: "level must be a non-negative integer" });
