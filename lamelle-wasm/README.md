@@ -50,7 +50,8 @@ The calls are those of the Rust and Python APIs, in camelCase:
   (`data` a `Uint16Array`). Areas outside the slide are transparent in RGBA and BGRA and the
   background colour in RGB. A format the slide's pixels cannot give (grey of a colour slide) is
   an `InvalidArgument` error. `read`, `readAssociated` and `thumbnail` take the same formats.
-- `slide.deepZoom` and `slide.tileSource` require `tileSize`. Overlap defaults to zero.
+- `slide.deepZoom` and `slide.tileSource` require `tileSize` (a positive integer). `overlap`
+  (a non-negative integer) defaults to zero.
   Use `{ tileSize: 254, overlap: 1 }` for OpenSlide's `deepzoom.py` geometry.
 
 The types are in `lamelle.d.ts`. Errors are `LamelleError`s with a `kind` (`"NotFound"`,

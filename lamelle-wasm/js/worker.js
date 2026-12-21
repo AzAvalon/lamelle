@@ -35,10 +35,10 @@ function opened(id) {
 }
 
 /** The Deep Zoom pyramid of slide `id` with `options` (`{ tileSize, overlap, limitBounds,
- *  composedLevels }`), made here on first use. */
+ *  composedLevels }`, validated by lamelle.js: `tileSize` always there), made here on first use. */
 function pyramid(id, options) {
   const slide = opened(id);
-  const o = { tileSize: 254, overlap: 0, limitBounds: false, composedLevels: false, ...options };
+  const o = { overlap: 0, limitBounds: false, composedLevels: false, ...options };
   const key = `${o.tileSize}/${o.overlap}/${o.limitBounds}/${o.composedLevels}`;
   let mine = pyramids.get(id);
   if (!mine) pyramids.set(id, (mine = new Map()));

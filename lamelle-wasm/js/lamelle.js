@@ -206,6 +206,9 @@ function deepZoomOptions({ tileSize, overlap = 0, limitBounds = false, composedL
   if (!positiveDimension(tileSize)) {
     throw new LamelleError({ kind: "InvalidArgument", message: "tileSize must be a positive integer" });
   }
+  if (!(overlap === 0 || positiveDimension(overlap))) {
+    throw new LamelleError({ kind: "InvalidArgument", message: "overlap must be a non-negative integer" });
+  }
   return { tileSize, overlap, limitBounds, composedLevels };
 }
 

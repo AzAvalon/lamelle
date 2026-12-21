@@ -387,6 +387,11 @@ test("Deep Zoom requires tile size and defaults to no overlap", async () => {
   assert.equal(ts.tileSize, 254);
   assert.equal(ts.tileOverlap, 0);
   assert.equal(slide.tileSource({ tileSize: 256, overlap: 1 }).tileOverlap, 1);
+  for (const overlap of [-1, "1", 1.5, NaN, null, 2 ** 32, 1n]) {
+    const message = "overlap must be a non-negative integer";
+    await assert.rejects(slide.deepZoom({ tileSize: 254, overlap }), { kind: "InvalidArgument", message });
+    assert.throws(() => slide.tileSource({ tileSize: 254, overlap }), { kind: "InvalidArgument", message });
+  }
   engine.dispose();
 });
 

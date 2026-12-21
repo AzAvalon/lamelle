@@ -47,8 +47,10 @@ export interface StoreOptions {
 }
 
 export interface DeepZoomOptions {
+  /** Tile side without the overlap, a positive integer (required). */
   tileSize: number;
-  /** Pixels each tile shares with each neighbour. Default 0 (OpenSlide's `deepzoom.py` has 1). */
+  /** Pixels each tile shares with each neighbour, a non-negative integer. Default 0 (OpenSlide's
+   *  `deepzoom.py` has 1). */
   overlap?: number;
   /** The slide's non-empty rectangle only (`openslide.bounds-*`). Default false. */
   limitBounds?: boolean;
@@ -122,7 +124,8 @@ export type Format8 = "rgba" | "rgb" | "bgra" | "gray";
 /** The native 16-bit formats, for slides stored in 16 bits. */
 export type Format16 = "gray16" | "rgb16";
 
-type Point = readonly [x: number, y: number];
+/** An origin `[x, y]` of two safe integers. */
+export type Point = readonly [x: number, y: number];
 export type ReadOptions = {
   level: number;
   /** Square side or dimensions in the selected level's pixels. */

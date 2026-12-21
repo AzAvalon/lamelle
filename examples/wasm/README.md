@@ -59,10 +59,10 @@ stores do.
   Give the viewer the manifest's URL (`.json`). Relative URLs in it are relative to the manifest.
 - **Slides of one level** (a CZI without a pyramid): add `?composed=1` to the page's address.
   The small Deep Zoom levels are then made from the finer ones in blocks
-  (`tileSource({ composedLevels: true })`), instead of each overview tile reading the whole
+  (`tileSource({ tileSize: 254, composedLevels: true })`), instead of each overview tile reading the whole
   slide; their pixels differ slightly (resized in steps).
 - Ranges of slides on HTTP servers are kept in the browser's private storage across visits
-  (`createEngine({ diskCacheMiB })`, default 1024 MiB; files whose responses carry a strong
+  (`createEngine({ store: { diskCacheMiB } })`, default 1024 MiB; files whose responses carry a strong
   `ETag` only).
 
 ## How the page uses the API

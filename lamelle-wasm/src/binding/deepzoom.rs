@@ -51,7 +51,8 @@ fn pairs(v: &[(u64, u64)]) -> Array {
 
 #[wasm_bindgen(js_class = DeepZoom)]
 impl JsDeepZoom {
-    /// The pyramid of `slide`. `options` (every field optional): `tileSize` (default 254),
+    /// The pyramid of `slide`. `options`: `tileSize` (required: lamelle.js validates it and
+    /// always sends it; 254 here only when a caller of the module itself leaves it out),
     /// `overlap` (default 0), `limitBounds` (the slide's non-empty rectangle only, default
     /// false), `composedLevels` (the small levels made from finer ones in blocks, for slides
     /// with one level or few; default false).
