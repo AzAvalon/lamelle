@@ -65,7 +65,7 @@ pub struct DeepZoom(lamelle_core::deepzoom::DeepZoom);
 impl DeepZoom {
     /// Validate options and derive the pyramid geometry.
     pub fn new(slide: &Slide, options: DeepZoomOptions) -> Result<Self> {
-        lamelle_core::deepzoom::DeepZoom::new(&slide.0, options).map(Self)
+        lamelle_core::deepzoom::DeepZoom::new(&slide.0, options.0).map(Self)
     }
 
     /// A handle to the underlying slide.
@@ -74,8 +74,8 @@ impl DeepZoom {
     }
 
     /// Settings used for this pyramid.
-    pub fn options(&self) -> &DeepZoomOptions {
-        self.0.options()
+    pub fn options(&self) -> DeepZoomOptions {
+        DeepZoomOptions(*self.0.options())
     }
 
     /// Number of levels, coarsest first.

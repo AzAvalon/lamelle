@@ -19,7 +19,6 @@ use crate::{
     api::{Engine, Location, Slide},
     core::{
         error::{Error, ErrorKind},
-        geom::Region,
         io::{Blob, MemBlob},
     },
 };
@@ -299,7 +298,9 @@ fn bad_codeblocks_fail_cleanly(#[case] base: u64, #[case] data: Vec<u8>, #[case]
     assert_eq!((l.width, l.height), (256, 256));
     assert_eq!(s.properties()["openslide.vendor"], "philips");
     let read = |s: &Slide| {
-        let e = s.read(Region::level(0, 0, 0, 64, 64)).unwrap_err();
+        let e = s
+            .read(crate::ReadRequest::level(0, 0, 0, 64, 64))
+            .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::BadInput, "{e}");
         assert!(e.to_string().ends_with(what), "{e}");
     };
@@ -312,7 +313,9 @@ fn bad_codeblocks_fail_cleanly(#[case] base: u64, #[case] data: Vec<u8>, #[case]
         }
     });
     // outside the level: background
-    let img = s.read(Region::level(0, 300, 300, 8, 8)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(0, 300, 300, 8, 8))
+        .unwrap();
     assert!(img.into_bytes().iter().all(|&v| v == 255));
     // as recorded: the same failure
     let (gold, _dir) = golden("codeblocks", &bytes);
@@ -343,13 +346,15 @@ fn padding_larger_than_the_image() {
     assert_eq!(levels, [(1, 1); 4]);
     // level 0's codeblock (offset 0: the header's own bytes) does not decode; the levels
     // without codeblocks are background
-    let e = s.read(Region::level(0, 0, 0, 4, 4)).unwrap_err();
+    let e = s
+        .read(crate::ReadRequest::level(0, 0, 0, 4, 4))
+        .unwrap_err();
     assert_eq!(
         e.to_string(),
         "Hulsken decode error: Hulsken: bad serialized length"
     );
     for i in 1..4 {
-        let img = s.read(Region::level(i, 0, 0, 4, 4)).unwrap();
+        let img = s.read(crate::ReadRequest::level(i, 0, 0, 4, 4)).unwrap();
         assert!(img.into_bytes().iter().all(|&v| v == 255), "level {i}");
     }
     let (gold, _dir) = golden("padding", &h.bytes());
@@ -470,7 +475,7 @@ fn reads_slide(s: &Slide) -> Vec<Option<Vec<u8>>> {
                 continue;
             }
             out.push(
-                s.read(Region::level(i, r.0, r.1, r.2, r.3))
+                s.read(crate::ReadRequest::level(i, r.0, r.1, r.2, r.3))
                     .ok()
                     .map(|img| img.into_bytes().to_vec()),
             );
@@ -582,7 +587,7 @@ fn a_seektable_file_cut_anywhere() {
     let bytes = seektable_file();
     let s = open(&bytes).unwrap();
     assert!(
-        s.read(Region::level(0, 0, 0, 200, 200))
+        s.read(crate::ReadRequest::level(0, 0, 0, 200, 200))
             .unwrap()
             .into_bytes()
             .iter()
@@ -623,7 +628,7 @@ fn codeblocks_at_the_limits(#[case] offset: u64, #[case] size: u64) {
     let (Ok(got), Ok(gold)) = (got, gold) else {
         return;
     };
-    let a = got.read(Region::level(0, 0, 0, 64, 64));
+    let a = got.read(crate::ReadRequest::level(0, 0, 0, 64, 64));
     let b = gold.read_region(0, 0, 0, 64, 64);
     match (a, b) {
         (Ok(a), Ok(b)) => assert!(a.into_bytes() == b.data[..]),
@@ -673,7 +678,7 @@ fn seektable_entries_at_the_limits(#[case] offset: u64, #[case] size: u64) {
     let (Ok(got), Ok(gold)) = (got, gold) else {
         return;
     };
-    let a = got.read(Region::level(0, 0, 0, 64, 64));
+    let a = got.read(crate::ReadRequest::level(0, 0, 0, 64, 64));
     let b = gold.read_region(0, 0, 0, 64, 64);
     match (a, b) {
         (Ok(a), Ok(b)) => assert!(a.into_bytes() == b.data[..]),

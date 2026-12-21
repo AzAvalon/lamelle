@@ -5,7 +5,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use lamelle_core::{
-    Engine, Location, MemDir, PixelFormat, ReadAt, ReadAtBlob, Region, Slide, slide_path,
+    Engine, Location, MemDir, PixelFormat, ReadAt, ReadAtBlob, ReadRequest, Slide, slide_path,
 };
 
 /// Bytes read for the library by the application: a reader of its own.
@@ -149,7 +149,7 @@ fn images_convert_between_formats() {
         .unwrap();
     let dir = scratch("convert");
     let slide = engine().open(s.write_to(&dir).unwrap()).unwrap();
-    let rgb = slide.read(Region::level(0, 0, 0, 33, 17)).unwrap();
+    let rgb = slide.read(ReadRequest::level(0, 0, 0, 33, 17)).unwrap();
     let rgba = rgb.clone().into_format(PixelFormat::Rgba8).unwrap();
     assert_eq!(rgba.as_bytes().len(), 33 * 17 * 4);
     assert!(rgba.as_bytes().chunks(4).all(|p| p[3] == 255));
@@ -191,7 +191,7 @@ fn slides_of_readers_read_as_files_on_disk() {
         for (level, l) in on_disk.levels().iter().enumerate() {
             let w = u32::try_from(l.width.min(300)).unwrap();
             let h = u32::try_from(l.height.min(200)).unwrap();
-            let r = || Region::level(level, 0, 0, w, h);
+            let r = || ReadRequest::level(level, 0, 0, w, h);
             let (want, got) = (on_disk.read(r()), of_readers.read(r()));
             match (&want, &got) {
                 (Ok(want), Ok(got)) => {
@@ -239,7 +239,7 @@ fn readers_open_alone_and_paths_are_normalised() {
     let mem = Arc::new(mem);
     let a = Slide::open(Location::Dir(mem.clone(), "a/b.svs".into())).unwrap();
     let c = Slide::open(Location::Dir(mem, "c/d.svs".into())).unwrap();
-    let r = || Region::level(0, 5, 5, 40, 30);
+    let r = || ReadRequest::level(0, 5, 5, 40, 30);
     assert_eq!(a.read(r()).unwrap(), c.read(r()).unwrap());
 }
 
@@ -304,7 +304,7 @@ fn tuning_changes_no_pixel() {
         for (level, l) in want_slide.levels().iter().enumerate() {
             let w = u32::try_from(l.width.min(400)).unwrap();
             let h = u32::try_from(l.height.min(300)).unwrap();
-            let r = || Region::level(level, -3, 2, w, h);
+            let r = || ReadRequest::level(level, -3, 2, w, h);
             let Ok(want) = want_slide.read(r()) else {
                 continue;
             };
@@ -337,13 +337,13 @@ fn opened_paths_are_normalised() {
     );
     let want = Slide::open(Location::Dir(mem.clone(), "x.svs".into()))
         .unwrap()
-        .read(Region::level(0, 0, 0, 32, 32))
+        .read(ReadRequest::level(0, 0, 0, 32, 32))
         .unwrap();
     for p in ["/x.svs", "./x.svs", "a\\b.svs", "/a/b.svs", "./a\\b.svs"] {
         let slide = Slide::open(Location::Dir(mem.clone(), p.into()))
             .unwrap_or_else(|e| panic!("{p}: {e}"));
         assert_eq!(
-            slide.read(Region::level(0, 0, 0, 32, 32)).unwrap(),
+            slide.read(ReadRequest::level(0, 0, 0, 32, 32)).unwrap(),
             want,
             "{p}"
         );
@@ -392,7 +392,7 @@ fn part_decodes_change_no_pixel_of_the_corpus() {
                         1 + (x + y * 3).rem_euclid(70),
                     );
                     let r = || {
-                        Region::level(
+                        ReadRequest::level(
                             level,
                             x,
                             y,
@@ -472,7 +472,7 @@ fn region_decodes_read_the_whole_decodes_pixels() {
                     }
                 }
                 for (x, y, ww, wh) in windows {
-                    let r = || Region::level(level, x, y, ww, wh).reduce(reduce);
+                    let r = || ReadRequest::level(level, x, y, ww, wh).reduce(reduce);
                     let want = slides[0].read(r());
                     for (s, e) in slides[1..].iter().zip(&engines[1..]) {
                         let got = s.read(r());

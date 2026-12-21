@@ -6,12 +6,9 @@ use std::path::{Path, PathBuf};
 
 use lamelle_testkit::slides::tiff_bytes;
 
-use crate::{
-    core::geom::Region,
-    store::{
-        StoreOptions,
-        adapter::faulty::{Faulty, engine_over},
-    },
+use crate::store::{
+    StoreOptions,
+    adapter::faulty::{Faulty, engine_over},
 };
 
 /// A scratch directory of its own per test, emptied.
@@ -49,7 +46,9 @@ fn opens_are_recorded_and_replayed() {
         let before = engine.stats().store.map_or(0, |s| s.requests);
         let slide = engine.open("mem://b/store/grid.tif").unwrap();
         let requests = engine.stats().store.unwrap().requests - before;
-        let img = slide.read(Region::level(0, 1000, 700, 600, 400)).unwrap();
+        let img = slide
+            .read(crate::ReadRequest::level(0, 1000, 700, 600, 400))
+            .unwrap();
         (requests, img.as_bytes().to_vec())
     };
     let (r1, h1) = open();
@@ -87,7 +86,9 @@ fn a_trace_in_memory_serves_the_next_open() {
         engine.clear();
         let gets = store.gets();
         let s = engine.open("mem://b/grid.tif").unwrap();
-        let img = s.read(Region::level(0, 10, 20, 300, 200)).unwrap();
+        let img = s
+            .read(crate::ReadRequest::level(0, 10, 20, 300, 200))
+            .unwrap();
         (store.gets() - gets, img.as_bytes().to_vec())
     };
     let (first, a) = open();

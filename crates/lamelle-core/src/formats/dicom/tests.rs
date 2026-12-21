@@ -44,7 +44,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(Region::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -1264,7 +1264,7 @@ fn same_as_recorded(dir: &Path, open: &Path, key: &str, opts: crate::OpenOptions
                     (-3, -5, 20, 30),
                     (w / 2 - 3, h / 2 - 7, 9, 17),
                 ] {
-                    let got = s.read(Region::level(l, x, y, rw, rh));
+                    let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh));
                     let want = gold.read_region(l, x, y, rw, rh);
                     match (got, want) {
                         (Ok(g), Ok(o)) => assert!(
@@ -1354,7 +1354,7 @@ fn a_long_walk_is_read_in_bounded_pieces() {
     }
     for (how, e, s) in opened {
         for (x, y) in [(2560 - 40, 2560 - 40), (0, 0), (1280, 1280)] {
-            let got = s.read(Region::level(0, x, y, 32, 32)).unwrap();
+            let got = s.read(crate::ReadRequest::level(0, x, y, 32, 32)).unwrap();
             let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
             assert!(got.as_bytes() == want, "{how} window {x},{y}");
         }
@@ -1603,7 +1603,7 @@ fn far_tile_on_pread(
         .open_with(p.as_path(), opts)
         .map_err(|e| e.to_string())?;
     let got = s
-        .read(Region::level(0, x, y, 32, 32))
+        .read(crate::ReadRequest::level(0, x, y, 32, 32))
         .map_err(|e| e.to_string())?;
     if got.as_bytes() == want {
         Ok(())
@@ -1629,7 +1629,7 @@ fn tiles_a_walk_went_past_read_from_its_blocks() {
     let requests = || e.stats().store.unwrap().requests;
     // the last tile: the walk goes over the whole pixel data
     let got = s
-        .read(Region::level(0, 2560 - 40, 2560 - 40, 32, 32))
+        .read(crate::ReadRequest::level(0, 2560 - 40, 2560 - 40, 32, 32))
         .unwrap();
     let want = gold
         .read_region(0, 2560 - 40, 2560 - 40, 32, 32)
@@ -1638,7 +1638,7 @@ fn tiles_a_walk_went_past_read_from_its_blocks() {
     assert!(got.as_bytes() == want);
     let walked = requests();
     for (x, y) in [(0, 0), (1280, 1280), (300, 2300)] {
-        let got = s.read(Region::level(0, x, y, 32, 32)).unwrap();
+        let got = s.read(crate::ReadRequest::level(0, x, y, 32, 32)).unwrap();
         let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
         assert!(got.as_bytes() == want, "{x},{y}");
     }
@@ -1697,7 +1697,7 @@ fn walk_pieces_are_cut_for_a_store_only(#[values(true, false)] local: bool) {
         .unwrap();
     blob.asked.lock().unwrap().clear();
     let far = s
-        .read(Region::level(0, 2560 - 40, 2560 - 40, 32, 32))
+        .read(crate::ReadRequest::level(0, 2560 - 40, 2560 - 40, 32, 32))
         .unwrap();
     let mapped = engine()
         .open(Location::Blob(Arc::new(crate::core::io::MemBlob::new(
@@ -1705,7 +1705,7 @@ fn walk_pieces_are_cut_for_a_store_only(#[values(true, false)] local: bool) {
         ))))
         .unwrap();
     let want = mapped
-        .read(Region::level(0, 2560 - 40, 2560 - 40, 32, 32))
+        .read(crate::ReadRequest::level(0, 2560 - 40, 2560 - 40, 32, 32))
         .unwrap();
     assert!(far.as_bytes() == want.as_bytes());
     let asked = blob.asked.lock().unwrap().clone();
@@ -1941,7 +1941,7 @@ fn a_slide_in_a_directory_of_many_files_holds_only_its_own(#[case] open: &str) {
     // 32 sniffed at once, the main file and the series' files held meanwhile
     assert!(dir.most() <= 34, "{} files open at once", dir.most());
     for l in 0..2 {
-        assert!(s.read(Region::level(l, 0, 0, 4, 4)).is_ok());
+        assert!(s.read(crate::ReadRequest::level(l, 0, 0, 4, 4)).is_ok());
     }
     drop(s);
     assert_eq!(dir.open_now(), 0);
@@ -2025,7 +2025,9 @@ fn a_frame_index_over_the_table_bytes_is_refused_before_its_walk() {
         .open_with(Location::Dir(Arc::new(dir), "a.dcm".into()), opts)
         .unwrap();
     views.lock().unwrap().clear();
-    let e = s.read(Region::level(0, 0, 0, 4, 4)).unwrap_err();
+    let e = s
+        .read(crate::ReadRequest::level(0, 0, 0, 4, 4))
+        .unwrap_err();
     assert!(
         matches!(
             inner(&e),
@@ -2193,7 +2195,7 @@ fn the_files_of_the_series_are_closed_as_they_are_found() {
             "{open}: {} files open at once",
             dir.most()
         );
-        assert!(s.read(Region::level(0, 0, 0, 8, 8)).is_ok());
+        assert!(s.read(crate::ReadRequest::level(0, 0, 0, 8, 8)).is_ok());
         drop(s);
         assert_eq!(dir.open_now(), 0);
     }

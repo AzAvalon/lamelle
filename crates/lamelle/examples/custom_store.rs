@@ -11,7 +11,7 @@
 
 use std::{error::Error, path::Path, sync::Arc};
 
-use lamelle::{Region, blocking::Slide};
+use lamelle::{ReadRequest, blocking::Slide};
 use object_store::{ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 /// Puts every file under `dir` into `store`, at its path relative to `root`.
@@ -53,7 +53,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         slide.info().flavor,
         slide.levels().len()
     );
-    let region = slide.read(Region::level(slide.levels().len() - 1, 0, 0, 512, 512))?;
+    let region = slide.read(
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(slide.levels().len() - 1)
+            .size(512, 512)
+            .build(),
+    )?;
     println!(
         "read {}×{} from the coarsest level",
         region.width(),

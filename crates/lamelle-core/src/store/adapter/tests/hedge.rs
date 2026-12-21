@@ -13,7 +13,7 @@ use rstest::rstest;
 
 use crate::{
     api::Engine,
-    core::{error::Result, geom::Region},
+    core::error::Result,
     store::{
         StoreOptions,
         adapter::faulty::{Fault, Faulty, engine_over},
@@ -46,7 +46,7 @@ fn warmed_with(
         e.clear();
         let slide = e.open(url.as_str())?;
         Ok(slide
-            .read(Region::level(0, 900, 700, 300, 200))?
+            .read(crate::ReadRequest::level(0, 900, 700, 300, 200))?
             .as_bytes()
             .to_vec())
     };
@@ -95,7 +95,7 @@ fn a_failed_hedge_does_not_fail_the_read() {
     store.arm(Fault::Slow(Duration::from_secs(2)), 1);
     store.fail_repeats(true);
     let got = s
-        .read(Region::level(0, 900, 700, 300, 200))
+        .read(crate::ReadRequest::level(0, 900, 700, 300, 200))
         .map(|img| img.as_bytes().to_vec());
     store.fail_repeats(false);
     assert!(hedges(&engine) > hedged, "the slow request was hedged");
@@ -125,7 +125,8 @@ fn no_hedge_when_they_are_off() {
     let read = || {
         engine.clear();
         let s = engine.open("mem://b/off.tif").unwrap();
-        s.read(Region::level(0, 900, 700, 300, 200)).unwrap();
+        s.read(crate::ReadRequest::level(0, 900, 700, 300, 200))
+            .unwrap();
     };
     for _ in 0..100 {
         read();
@@ -214,7 +215,9 @@ fn a_hedge_holds_its_request_slot() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let other = engine.open("mem://b/other.tif").unwrap();
-    other.read(Region::level(0, 0, 0, 64, 64)).unwrap();
+    other
+        .read(crate::ReadRequest::level(0, 0, 0, 64, 64))
+        .unwrap();
     assert_eq!(first.join().unwrap().unwrap(), want);
     // two at once, never more: the counter saw the hedge beside its request (a counter that
     // never counted would pass `<= 2`)

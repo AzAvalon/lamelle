@@ -10,7 +10,7 @@
 
 use std::error::Error;
 
-use lamelle::{Engine, Region, blocking::Slide, config::Limits};
+use lamelle::{ByteSize, Engine, ReadRequest, blocking::Slide, config::Limits};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let path = std::env::args().nth(1).ok_or("usage: settings SLIDE")?;
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     limits.read_bytes = 64 << 20;
     let engine = Engine::builder()
         // decoded tiles of every slide together (default 256 MiB)
-        .tile_cache(1 << 30)
+        .tile_cache(ByteSize::mib(1024))
         // decode threads: in a container, size them from the CPUs it is given, not the
         // machine's cores
         .threads(4)
@@ -30,7 +30,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let slide = Slide::open(&path)?;
     let level = slide.levels().len() - 1;
-    slide.read(Region::level(level, 0, 0, 1024, 1024))?;
+    slide.read(
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(level)
+            .size(1024, 1024)
+            .build(),
+    )?;
     let engine = slide.engine();
     println!(
         "tile cache in use: {} KiB",
@@ -40,7 +46,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("after clear: {} KiB", engine.stats().tiles.bytes >> 10);
 
     // too large for read_bytes: an error, nothing allocated
-    match slide.read(Region::level(0, 0, 0, 8192, 8192)) {
+    match slide.read(
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(0)
+            .size(8192, 8192)
+            .build(),
+    ) {
         Ok(_) => println!("read 8192×8192"),
         Err(e) => println!("8192×8192 refused: {e}"),
     }

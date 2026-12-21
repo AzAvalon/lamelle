@@ -5,7 +5,6 @@ use lamelle_testkit::slides::{pixel, tiff_bytes};
 
 use crate::{
     api::Engine,
-    core::geom::Region,
     core::{error::Error, task::block_on},
     store::adapter::faulty::{Faulty, counted, engine_over},
 };
@@ -19,7 +18,9 @@ fn in_memory_store_reads_like_a_file() {
     let engine = engine_over("b", store, counted());
     let s = engine.open("mem://b/dir/grid.tif").unwrap();
     assert_eq!((s.levels()[0].width, s.levels()[0].height), (700, 500));
-    let img = s.read(Region::level(0, 37, 61, 400, 300)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(0, 37, 61, 400, 300))
+        .unwrap();
     for (y, x) in [(0, 0), (299, 399), (150, 200), (12, 333)] {
         assert_eq!(
             &img.as_bytes()[(y * 400 + x) * 3..][..3],
@@ -40,9 +41,11 @@ fn in_memory_store_async_matches_blocking() {
     store.put("grid.tif", tiff_bytes(1000, 800, 128));
     let engine = engine_over("b", store, counted());
     let s = engine.open("mem://b/grid.tif").unwrap();
-    let want = s.read(Region::level(0, 100, 100, 600, 500)).unwrap();
+    let want = s
+        .read(crate::ReadRequest::level(0, 100, 100, 600, 500))
+        .unwrap();
     engine.clear();
-    let got = block_on(s.read_async(Region::level(0, 100, 100, 600, 500))).unwrap();
+    let got = block_on(s.read_async(crate::ReadRequest::level(0, 100, 100, 600, 500))).unwrap();
     assert_eq!(got.as_bytes(), want.as_bytes());
 }
 
@@ -60,7 +63,9 @@ fn a_slide_opened_again_costs_one_conditional_request() {
     let engine = engine_over("b", store.clone(), counted().readahead(false));
     let read = |engine: &Engine| {
         let s = engine.open("mem://b/grid.tif").unwrap();
-        let img = s.read(Region::level(0, 900, 700, 300, 200)).unwrap();
+        let img = s
+            .read(crate::ReadRequest::level(0, 900, 700, 300, 200))
+            .unwrap();
         (
             (s.levels()[0].width, s.levels()[0].height),
             img.as_bytes().to_vec(),

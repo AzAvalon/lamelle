@@ -301,7 +301,7 @@ mod tests {
                     if planned > 4 {
                         continue;
                     }
-                    let got = tight.read(Region::level(i, x, y, 512, 512));
+                    let got = tight.read(crate::ReadRequest::level(i, x, y, 512, 512));
                     assert!(got.is_ok(), "{rel} level {i} at {x},{y}: {:?}", got.err());
                     tight_reads += 1;
                 }

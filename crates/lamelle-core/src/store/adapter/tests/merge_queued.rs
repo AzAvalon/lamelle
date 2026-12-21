@@ -11,10 +11,7 @@ use rstest::rstest;
 
 use crate::{
     api::{Engine, Slide},
-    core::{
-        error::{Error, Result},
-        geom::Region,
-    },
+    core::error::{Error, Result},
     store::adapter::faulty::{Fault, Faulty, counted, engine_over},
 };
 
@@ -29,7 +26,7 @@ fn read_all(remote: &Slide, regions: &[(i64, i64)]) -> Vec<(usize, Result<u64>)>
                         .step_by(16)
                         .map(|i| {
                             let (x, y) = regions[i];
-                            let r = remote.read(Region::level(0, x, y, 200, 200));
+                            let r = remote.read(crate::ReadRequest::level(0, x, y, 200, 200));
                             (i, r.map(|img| hash(img.as_bytes())))
                         })
                         .collect::<Vec<_>>()
@@ -72,7 +69,9 @@ fn queued_requests_merge_and_reads_stay_exact(#[case] fault: Option<Fault>, #[ca
     let regions: Vec<(i64, i64)> = (0..96).map(|i| ((i % 12) * 160, (i / 12) * 170)).collect();
     let want = |i: usize| {
         let (x, y) = regions[i];
-        let img = local.read(Region::level(0, x, y, 200, 200)).unwrap();
+        let img = local
+            .read(crate::ReadRequest::level(0, x, y, 200, 200))
+            .unwrap();
         hash(img.as_bytes())
     };
     engine.clear();

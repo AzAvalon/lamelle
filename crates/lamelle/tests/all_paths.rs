@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lamelle::{Engine, PixelFormat, Region, blocking::Slide};
+use lamelle::{Engine, PixelFormat, ReadRequest, blocking::Slide};
 use lamelle_testkit::{
     golden::{Build, DzSet, DzSource, Failure, LevelGeom, Outcome, Pixels, Read, Source},
     probe::{describe, header, parse, resolve},
@@ -87,7 +87,14 @@ impl Source for New {
             PixelFormat::Rgb8
         };
         self.0
-            .read(Region::level(r.level, r.x, r.y, r.w, r.h).format(format))
+            .read(
+                ReadRequest::builder()
+                    .location(r.x, r.y)
+                    .level(r.level)
+                    .size(r.w, r.h)
+                    .pixel_format(format)
+                    .build(),
+            )
             .map(lamelle::Image::into_bytes)
             .map_err(|e| failure(&e))
     }

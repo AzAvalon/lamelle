@@ -8,7 +8,7 @@
 //! ```
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lamelle::{Engine, Region};
+use lamelle::{Engine, ReadRequest};
 
 fn hash(b: &[u8]) -> u64 {
     b.iter().fold(0xcbf29ce484222325u64, |h, &v| {
@@ -47,7 +47,12 @@ fn main() {
         .iter()
         .map(|&(l, x, y, w, h)| {
             engine.clear();
-            hash(slide.read(Region::level(l, x, y, w, h)).unwrap().as_bytes())
+            hash(
+                slide
+                    .read(ReadRequest::level(l, x, y, w, h))
+                    .unwrap()
+                    .as_bytes(),
+            )
         })
         .collect();
     let serial = t.elapsed();
@@ -66,7 +71,12 @@ fn main() {
                     // each region three times, interleaved
                     let k = (i * 7919) % n;
                     let (l, x, y, w, h) = regions[k];
-                    if hash(slide.read(Region::level(l, x, y, w, h)).unwrap().as_bytes()) != want[k]
+                    if hash(
+                        slide
+                            .read(ReadRequest::level(l, x, y, w, h))
+                            .unwrap()
+                            .as_bytes(),
+                    ) != want[k]
                     {
                         bad.fetch_add(1, Ordering::Relaxed);
                     }

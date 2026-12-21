@@ -12,7 +12,6 @@ use crate::{
     api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind, Limit},
-        geom::Region,
         limits::Limits,
         source::Vendor,
     },
@@ -93,7 +92,9 @@ fn overlapping_tiles_bottom_right_wins() {
     assert_eq!(s.info().background, [0xe0, 0xe0, 0xe1]);
     assert!(s.associated().is_empty());
 
-    let img = s.read(Region::level(0, -2, -1, 36, 41)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(0, -2, -1, 36, 41))
+        .unwrap();
     let data = img.as_bytes();
     for y in 0..41i64 {
         for x in 0..36i64 {
@@ -120,7 +121,7 @@ fn overlapping_tiles_bottom_right_wins() {
     );
     // a window inside one overlap band, and one on a corner where four tiles meet
     for (x, y, w, h) in [(13, 5, 2, 7), (11, 12, 3, 3)] {
-        let part = s.read(Region::level(0, x, y, w, h)).unwrap();
+        let part = s.read(crate::ReadRequest::level(0, x, y, w, h)).unwrap();
         let data = part.as_bytes();
         for yy in 0..i64::from(h) {
             for xx in 0..i64::from(w) {
@@ -143,7 +144,7 @@ fn without_overlaps_a_plain_grid() {
     assert_eq!(sizes(&s), [(40, 44)]);
     // not an integer: no objective power, as OpenSlide
     assert!(!s.properties().contains_key("openslide.objective-power"));
-    let img = s.read(Region::level(0, 0, 0, 40, 44)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 0, 0, 40, 44)).unwrap();
     assert_eq!(&img.as_bytes()[(43 * 40 + 39) * 3..][..3], [39, 43, 8]);
 }
 
@@ -213,7 +214,7 @@ fn macro_beside_the_slide(
             Err(Error::NoAssociatedImage(_))
         )),
     }
-    let img = s.read(Region::level(0, 0, 0, 40, 44)).unwrap();
+    let img = s.read(crate::ReadRequest::level(0, 0, 0, 40, 44)).unwrap();
     assert_eq!(&img.as_bytes()[(43 * 40 + 39) * 3..][..3], [39, 43, 8]);
 }
 
@@ -369,7 +370,9 @@ fn the_first_matching_vendor_wins(#[case] tags: Vec<Ent>, #[case] flavor: &str) 
     assert_eq!(sizes(&s), [(64, 48), (32, 24)]);
     for (level, scale) in [(0, 1), (1, 2)] {
         for (x, y, w, h) in [(0, 0, 64, 48), (-5, 7, 80, 50)] {
-            let img = s.read(Region::level(level, x, y, w, h)).unwrap();
+            let img = s
+                .read(crate::ReadRequest::level(level, x, y, w, h))
+                .unwrap();
             let lw = 64 / scale;
             let lh = 48 / scale;
             for (i, got) in img.as_bytes().chunks(3).enumerate() {
@@ -691,9 +694,9 @@ fn a_store_finds_the_macro_beside_the_file() {
     assert_eq!(names(&s), ["macro"]);
     let (p, _d) = write_slide("store", &bytes);
     let local = self::engine().open(&p).unwrap();
-    let r = Region::level(0, -3, 2, 40, 33);
+    let r = crate::ReadRequest::level(0, -3, 2, 40, 33);
     assert_eq!(
-        s.read(r.clone()).unwrap().as_bytes(),
+        s.read(r).unwrap().as_bytes(),
         local.read(r).unwrap().as_bytes()
     );
     let m = s.read_associated("macro").unwrap();
@@ -726,7 +729,7 @@ fn same_as_recorded(s: &Slide, p: &std::path::Path) {
             (cx - 37, cy - 21, 600, 400),
             (l.width as i64 - 300, l.height as i64 - 200, 320, 230),
         ] {
-            let got = s.read(Region::level(i, x, y, w, h)).unwrap();
+            let got = s.read(crate::ReadRequest::level(i, x, y, w, h)).unwrap();
             let want = gold.read_region(i, x, y, w, h).unwrap();
             assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
         }
@@ -819,6 +822,6 @@ fn sample_from_a_store_reads_like_the_file() {
         b.read_associated("macro").unwrap().as_bytes()
     );
     // across the seams of level 0 (every 384 x 288 pixels, from 64 x 64 overlaps)
-    let r = Region::level(0, 19900, 13700, 600, 400);
-    assert!(a.read(r.clone()).unwrap().as_bytes() == b.read(r).unwrap().as_bytes());
+    let r = crate::ReadRequest::level(0, 19900, 13700, 600, 400);
+    assert!(a.read(r).unwrap().as_bytes() == b.read(r).unwrap().as_bytes());
 }

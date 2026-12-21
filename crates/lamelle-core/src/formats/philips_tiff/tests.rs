@@ -12,7 +12,6 @@ use crate::{
     api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind},
-        geom::Region,
         source::{Container, Vendor},
     },
     formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
@@ -29,7 +28,9 @@ fn check_window(
     (x, y, w, h): (i64, i64, u32, u32),
     want: impl Fn(i64, i64) -> Option<[u8; 3]>,
 ) {
-    let img = s.read(Region::level(level, x, y, w, h)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::level(level, x, y, w, h))
+        .unwrap();
     let data = img.as_bytes();
     for yy in 0..i64::from(h) {
         for xx in 0..i64::from(w) {
@@ -495,7 +496,7 @@ fn philips_2() {
     assert!((s.info().mpp.unwrap().0 - 0.243094).abs() < 1e-6);
     for (i, l) in s.levels().iter().enumerate().take(4) {
         let img = s
-            .read(Region::level(
+            .read(crate::ReadRequest::level(
                 i,
                 l.width as i64 / 2,
                 l.height as i64 / 2,

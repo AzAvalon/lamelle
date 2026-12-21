@@ -12,7 +12,7 @@ use crate::{
         chunk::Chunk,
         error::{CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, refuses_reduce},
         exec::{DecodeJob, ExtraGroup, ExtraLevel, Mode, ReadJob, read_owned},
-        geom::{Extent, Rect, Region, Size},
+        geom::{Extent, Rect, Size},
         limits::Limits,
         pixel::PixelFormat,
         sync::lock,
@@ -335,7 +335,7 @@ impl DeepZoom {
             .get(r.level)
             .map(|l| (l.width, l.height));
         if let Some(q) = native.and_then(|n| reduced(self.options.reduced_decode, &r, n)) {
-            let request = Region::level(r.level, q.x, q.y, q.w, q.h)
+            let request = crate::ReadRequest::level(r.level, q.x, q.y, q.w, q.h)
                 .format(format)
                 .reduce(q.shift);
             match self.slide.read_in(request, mode).await {
@@ -352,7 +352,8 @@ impl DeepZoom {
                 Err(e) => return Err(e),
             }
         }
-        let request = Region::level(r.level, r.x, r.y, r.width, r.height).format(format);
+        let request =
+            crate::ReadRequest::level(r.level, r.x, r.y, r.width, r.height).format(format);
         let image = self.slide.read_in(request, mode).await?;
         self.resize(image, None, r.tile_width, r.tile_height, mode)
             .await?
@@ -968,7 +969,9 @@ mod tests {
             .open(&path)
             .unwrap();
         let dz = DeepZoom::new(&slide, DeepZoomOptions::default()).unwrap();
-        let image = slide.read(Region::level(0, 0, 0, 64, 64)).unwrap();
+        let image = slide
+            .read(crate::ReadRequest::level(0, 0, 0, 64, 64))
+            .unwrap();
         let gate = Arc::new(Gate {
             state: Mutex::new((false, false)),
             cv: std::sync::Condvar::new(),

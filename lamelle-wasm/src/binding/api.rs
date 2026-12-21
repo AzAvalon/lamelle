@@ -6,7 +6,7 @@ use std::{rc::Rc, sync::Arc};
 use bytes::Bytes;
 
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
-use lamelle::{Engine, Location, Region, Slide};
+use lamelle::{Engine, Location, ReadRequest, Slide};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use tracing_web::MakeWebConsoleWriter;
@@ -369,9 +369,9 @@ impl JsSlide {
             let (l, x, y) = (level(lvl)?, int(x, "x")?, int(y, "y")?);
             let (w, h) = (size(width, "width")?, size(height, "height")?);
             let req = if level0(coords)? {
-                Region::level0(l, x, y, w, h)
+                ReadRequest::level0(l, x, y, w, h)
             } else {
-                Region::level(l, x, y, w, h)
+                ReadRequest::level(l, x, y, w, h)
             }
             .format(pixel_format(format)?);
             let img = cancellable(signal.as_ref(), async {

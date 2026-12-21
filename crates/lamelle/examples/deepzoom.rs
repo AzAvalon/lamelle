@@ -27,9 +27,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let out = Path::new(&args[2]);
     let levels: usize = args.get(3).map_or(Ok(10), |s| s.parse())?;
 
-    let options = DeepZoomOptions::default()
-        .with_tile_size(TILE)
-        .with_overlap(OVERLAP);
+    let options = DeepZoomOptions::builder()
+        .tile_size(TILE)
+        .overlap(OVERLAP)
+        .build();
     let dz = DeepZoom::new(&slide, options)?;
     let (width, height) = dz.level_dimensions()[dz.level_count() - 1];
     std::fs::create_dir_all(out)?;

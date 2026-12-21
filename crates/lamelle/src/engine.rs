@@ -14,6 +14,31 @@ pub(crate) fn source(path: &Path) -> lamelle_core::Location {
     }
 }
 
+/// An exact cache capacity. `ByteSize::mib(1)` is 1,048,576 bytes.
+///
+/// ```compile_fail
+/// let _ = lamelle::Engine::builder().tile_cache(512);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ByteSize(u64);
+
+impl ByteSize {
+    /// Specify a capacity in bytes, including zero to disable a cache.
+    pub const fn bytes(bytes: u64) -> Self {
+        Self(bytes)
+    }
+
+    /// Specify a capacity in whole mebibytes. Widen before shifting to avoid overflow.
+    pub const fn mib(mib: u32) -> Self {
+        Self((mib as u64) << 20)
+    }
+
+    /// Exact number of bytes.
+    pub const fn as_bytes(self) -> u64 {
+        self.0
+    }
+}
+
 /// A cheap handle to shared workers, storage clients, caches and memory limits.
 /// On native platforms `default()` shares the process engine; use [`Self::builder`]
 /// for independent resources.
@@ -32,18 +57,18 @@ impl EngineBuilder {
     }
 
     /// Capacity in bytes for decoded tiles.
-    pub fn tile_cache(self, bytes: u64) -> Self {
-        Self(self.0.tile_cache(bytes))
+    pub fn tile_cache(self, size: ByteSize) -> Self {
+        Self(self.0.tile_cache(size.as_bytes()))
     }
 
     /// Capacity in bytes for parsed tables and their source bytes.
-    pub fn metadata_cache(self, bytes: u64) -> Self {
-        Self(self.0.metadata_cache(bytes))
+    pub fn metadata_cache(self, size: ByteSize) -> Self {
+        Self(self.0.metadata_cache(size.as_bytes()))
     }
 
     /// Capacity in bytes for composed Deep Zoom blocks.
-    pub fn deepzoom_cache(self, bytes: u64) -> Self {
-        Self(self.0.deepzoom_cache(bytes))
+    pub fn deepzoom_cache(self, size: ByteSize) -> Self {
+        Self(self.0.deepzoom_cache(size.as_bytes()))
     }
 
     /// Set resource limits for opening and reading slides.

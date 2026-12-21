@@ -11,7 +11,7 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
-use crate::{Error, api::Engine, core::geom::Region};
+use crate::{Error, api::Engine};
 
 /// An image as the adapter returns it.
 #[derive(Debug)]
@@ -30,7 +30,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(Region::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -855,7 +855,7 @@ fn same_as_recorded(p: &std::path::Path, d: &TempDir, key: &str) {
                     (w / 2 - 3, h / 2 - 7, 9, 17),
                     (w - 2, h - 2, 5, 5),
                 ] {
-                    let got = s.read(Region::level(l, x, y, rw, rh)).unwrap();
+                    let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh)).unwrap();
                     let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
                     assert!(
                         got.as_bytes() == want,
@@ -1010,7 +1010,7 @@ fn a_large_jpeg_without_opt_reads_cold_anywhere() {
     for (how, e, s) in opened {
         assert_eq!((s.levels()[0].width, s.levels()[0].height), (8192, 8192));
         for (x, y) in [(8192 - 40, 8192 - 40), (0, 0), (4000, 4100)] {
-            let got = s.read(Region::level(0, x, y, 32, 32)).unwrap();
+            let got = s.read(crate::ReadRequest::level(0, x, y, 32, 32)).unwrap();
             let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
             assert!(got.as_bytes() == want, "{how} window {x},{y}");
         }
@@ -1085,7 +1085,7 @@ fn several_jpegs_without_opt_scan_in_one_read() {
         .data;
     for (how, e, s) in cold_sources(&p, &dir, limits) {
         let got = s
-            .read(Region::level(0, 0, 8192 - 40, 5 * 8192, 32))
+            .read(crate::ReadRequest::level(0, 0, 8192 - 40, 5 * 8192, 32))
             .unwrap();
         assert!(got.as_bytes() == want, "{how}");
         let (held, _) = e.core().meta().usage();
@@ -1115,7 +1115,7 @@ fn misses_that_do_not_fit_together_are_served_in_turn() {
         .data;
     for (how, _e, s) in cold_sources(&p, &dir, limits) {
         let got = s
-            .read(Region::level(0, 0, 8192 - 40, 5 * 8192, 32))
+            .read(crate::ReadRequest::level(0, 0, 8192 - 40, 5 * 8192, 32))
             .unwrap_or_else(|e| panic!("{how}: {e}"));
         assert!(got.as_bytes() == want, "{how}");
     }
@@ -1145,7 +1145,7 @@ fn a_scan_resumes_across_rounds_and_reads() {
         .unwrap()
         .data;
     for (how, _e, s) in cold_sources(&p, &dir, limits) {
-        let region = || Region::level(0, 8192 - 40, 8192 - 40, 32, 32);
+        let region = || crate::ReadRequest::level(0, 8192 - 40, 8192 - 40, 32, 32);
         for read in ["cold", "again"] {
             let got = s
                 .read(region())
@@ -1199,7 +1199,7 @@ fn real_cmu_without_opt_reads_cold_anywhere() {
                 .open_with(&p, crate::OpenOptions::default().mmap(mmap))
                 .unwrap();
             let got = s
-                .read(Region::level(0, 0, y, 256, 256))
+                .read(crate::ReadRequest::level(0, 0, y, 256, 256))
                 .unwrap_or_else(|e| panic!("{how} y={y}: {e}"));
             let want = gold.read_region(0, 0, y, 256, 256).unwrap().data;
             assert!(got.as_bytes() == want, "{how} y={y}");
@@ -1281,7 +1281,7 @@ fn each_jpeg_decodes_with_its_own_header() {
         .data;
     let e = engine();
     let s = e.open(&p).unwrap();
-    let got = s.read(Region::level(0, 0, 0, w, 8)).unwrap();
+    let got = s.read(crate::ReadRequest::level(0, 0, 0, w, 8)).unwrap();
     let got = got.as_bytes();
     assert_eq!(got.len(), want.len());
     let bad: Vec<usize> = (0..want.len())
@@ -1316,7 +1316,7 @@ fn a_scan_under_tight_tables_reads_as_recorded() {
                 ..Default::default()
             };
             for (how, _e, s) in cold_sources(&p, &dir, limits) {
-                let got = s.read(Region::level(0, 8192 - 40, 8192 - 40, 32, 32));
+                let got = s.read(crate::ReadRequest::level(0, 8192 - 40, 8192 - 40, 32, 32));
                 let got = got.unwrap_or_else(|e| panic!("ttb={ttb} rounds={rounds} {how}: {e}"));
                 assert!(
                     got.as_bytes() == want,

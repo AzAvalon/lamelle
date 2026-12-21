@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::deepzoom::{DeepZoom, DeepZoomOptions, LevelSelection};
 use crate::{
     api::{Engine, Image, Location, Slide},
-    core::{error::Error, geom::Region, pixel::PixelFormat, task::block_on},
+    core::{error::Error, pixel::PixelFormat, task::block_on},
 };
 use lamelle_testkit::{
     corpus::synthetic,
@@ -114,7 +114,7 @@ impl Source for New {
         } else {
             PixelFormat::Rgb8
         };
-        let req = Region::level(r.level, r.x, r.y, r.w, r.h).format(format);
+        let req = crate::ReadRequest::level(r.level, r.x, r.y, r.w, r.h).format(format);
         let got = match self.how {
             How::Blocking => self.slide.read(req),
             How::Async => block_on(self.slide.read_async(req)),

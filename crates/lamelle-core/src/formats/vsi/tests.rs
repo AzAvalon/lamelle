@@ -31,7 +31,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(Region::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -838,7 +838,7 @@ fn same_as_recorded(p: &Path, d: &TempDir, key: &str) {
                     (w / 2 - 3, h / 2 - 7, 9, 17),
                     (w - 2, h - 2, 5, 5),
                 ] {
-                    let got = s.read(Region::level(l, x, y, rw, rh)).unwrap();
+                    let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh)).unwrap();
                     let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
                     assert!(
                         got.as_bytes() == want,

@@ -2,12 +2,11 @@
 
 use crate::core::{
     error::{InvalidRequest, Result},
-    geom::Region,
     pixel::{PixelFormat, rgb8_to},
 };
 
 /// One read: a window of a level, in that level's pixels, and the pixel format wanted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadRequest {
     pub(super) level: usize,
     pub(super) x: i64,
@@ -43,9 +42,7 @@ impl ReadRequest {
         self.reduce = shift;
         self
     }
-}
 
-impl Region {
     /// A `w` x `h` window of `level` whose top-left is (`x`, `y`) in that level's pixels.
     #[must_use]
     pub fn level(level: usize, x: i64, y: i64, w: u32, h: u32) -> ReadRequest {
@@ -73,7 +70,7 @@ impl Region {
     pub fn level0(level: usize, x0: i64, y0: i64, w: u32, h: u32) -> ReadRequest {
         ReadRequest {
             level0: true,
-            ..Region::level(level, x0, y0, w, h)
+            ..ReadRequest::level(level, x0, y0, w, h)
         }
     }
 }
@@ -125,7 +122,7 @@ impl Image {
     /// ```no_run
     /// # fn main() -> lamelle_core::Result<()> {
     /// let slide = lamelle_core::Slide::open("slide.svs")?;
-    /// let image = slide.read(lamelle_core::Region::level(0, 0, 0, 16, 16))?;
+    /// let image = slide.read(lamelle_core::ReadRequest::level(0, 0, 0, 16, 16))?;
     /// let _ = image.as_u16();
     /// # Ok(()) }
     /// ```

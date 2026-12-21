@@ -12,7 +12,7 @@ use std::{
 };
 
 use lamelle::{
-    DeepZoomOptions, Engine, Error, Region,
+    ByteSize, DeepZoomOptions, Engine, Error, ReadRequest,
     blocking::{DeepZoom, Slide},
     config::Limits,
 };
@@ -25,7 +25,13 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
 
+// Other tests may allocate concurrently under cargo test.
+thread_local! {
+    static ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn added(n: usize) {
+    ALLOCATIONS.set(ALLOCATIONS.get().wrapping_add(1));
     let live = LIVE.fetch_add(n, Relaxed) + n;
     PEAK.fetch_max(live, Relaxed);
     LARGEST.fetch_max(n, Relaxed);
@@ -73,6 +79,24 @@ unsafe impl GlobalAlloc for Counting {
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
+
+#[test]
+fn named_requests_are_built_without_heap_allocation() {
+    use std::hint::black_box;
+
+    let before = ALLOCATIONS.get();
+    let _ = black_box(
+        ReadRequest::builder()
+            .level(black_box(2))
+            .location_level0(-3, 10)
+            .size(512, 512)
+            .pixel_format(lamelle::PixelFormat::Rgba8)
+            .image(1)
+            .reduce(1)
+            .build(),
+    );
+    assert_eq!(ALLOCATIONS.get(), before);
+}
 
 const MAX_REGION: u64 = 4 << 20;
 const CACHE: u64 = 32 << 20;
@@ -134,8 +158,8 @@ fn limits() -> Limits {
 fn engine() -> Engine {
     Engine::builder()
         .limits(limits())
-        .tile_cache(CACHE)
-        .deepzoom_cache(BLOCKS)
+        .tile_cache(ByteSize::bytes(CACHE))
+        .deepzoom_cache(ByteSize::bytes(BLOCKS))
         .build()
         .unwrap()
 }
@@ -154,13 +178,27 @@ fn blocks_stay_out_of_the_tile_cache() {
     let cache_usage = || engine.stats().tiles.bytes;
     let (p, _dir) = single_level("dz-isolation", 1024);
     let s = engine.open_blocking(&p).unwrap();
-    let off = DeepZoom::new(&s, DeepZoomOptions::default()).unwrap();
-    let on = DeepZoom::new(&s, DeepZoomOptions::default().with_composed_levels(true)).unwrap();
+    let off = DeepZoom::new(&s, DeepZoomOptions::builder().tile_size(254).build()).unwrap();
+    let on = DeepZoom::new(
+        &s,
+        DeepZoomOptions::builder()
+            .tile_size(254)
+            .composed_levels(true)
+            .build(),
+    )
+    .unwrap();
     assert!(every_tile(&off, |_| true).unwrap() > 10);
     assert!((0..off.level_count()).all(|z| !off.composed(z)));
     assert_eq!(block_cache_usage(), 0, "no block without composed levels");
     // the native tiles cached (3 MiB): every read below hits them
-    s.read(Region::level(0, 0, 0, 1024, 1024)).unwrap();
+    s.read(
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(0)
+            .size(1024, 1024)
+            .build(),
+    )
+    .unwrap();
     let tiles = cache_usage();
     assert!(tiles >= 3 << 20, "{tiles}");
     let composed = every_tile(&on, |z| on.composed(z)).unwrap();
@@ -174,9 +212,10 @@ fn blocks_stay_out_of_the_tile_cache() {
     let again: Slide = engine.open_blocking(&p).unwrap();
     let other = DeepZoom::new(
         &again,
-        DeepZoomOptions::default()
-            .with_composed_levels(true)
-            .with_tile_size(512),
+        DeepZoomOptions::builder()
+            .composed_levels(true)
+            .tile_size(512)
+            .build(),
     )
     .unwrap();
     every_tile(&other, |z| other.composed(z)).unwrap();
@@ -196,8 +235,20 @@ fn direct_reads_are_refused_not_allocated() {
     let (p, _dir) = single_level("dz-direct", 4096);
     let s = engine.open_blocking(&p).unwrap();
     assert_eq!(s.levels().len(), 1);
-    assert!(over_the_limit(&s.read(Region::level(0, 0, 0, 4096, 4096))));
-    let off = DeepZoom::new(&s, DeepZoomOptions::default().with_overlap(1)).unwrap();
+    assert!(over_the_limit(
+        &s.read(
+            ReadRequest::builder()
+                .location(0, 0)
+                .level(0)
+                .size(4096, 4096)
+                .build()
+        )
+    ));
+    let off = DeepZoom::new(
+        &s,
+        DeepZoomOptions::builder().tile_size(254).overlap(1).build(),
+    )
+    .unwrap();
     let r = off.tile_region(0, 0, 0).unwrap();
     assert_eq!((r.width, r.height), (4096, 4096));
     LARGEST.store(0, Relaxed);
@@ -232,8 +283,14 @@ fn composed_reads_are_bounded() {
     let block_cache_usage = || engine.stats().deepzoom.bytes;
     let (p, _dir) = single_level("dz-bounded", 4096);
     let s = engine.open_blocking(&p).unwrap();
-    let options = DeepZoomOptions::default().with_composed_levels(true);
-    let dz = DeepZoom::new(&s, options.with_overlap(1)).unwrap();
+    let options = |tile_size, overlap| {
+        DeepZoomOptions::builder()
+            .tile_size(tile_size)
+            .overlap(overlap)
+            .composed_levels(true)
+            .build()
+    };
+    let dz = DeepZoom::new(&s, options(254, 1)).unwrap();
     let r = dz.tile_region(0, 0, 0).unwrap();
     assert_eq!((r.width, r.height), (4096, 4096));
 
@@ -270,7 +327,7 @@ fn composed_reads_are_bounded() {
         assert!(over_the_limit(&dz.thumbnail(w, h)), "{w}x{h}");
     }
     // a tile as large as its whole composed level: its blocks, never a larger read
-    let huge = DeepZoom::new(&s, options.with_tile_size(4096)).unwrap();
+    let huge = DeepZoom::new(&s, options(4096, 0)).unwrap();
     let z = (0..huge.level_count())
         .rev()
         .find(|&z| huge.composed(z))

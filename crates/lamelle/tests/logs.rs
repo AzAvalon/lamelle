@@ -215,7 +215,15 @@ fn presigned_urls_never_reach_the_logger() {
     let secret = "X-Amz-Signature=deadbeefsecret";
     let ok = format!("http://{addr}/slide.tif?{secret}");
     let slide = engine.open_blocking(ok.as_str()).unwrap();
-    slide.read(lamelle::Region::level(0, 0, 0, 64, 64)).unwrap();
+    slide
+        .read(
+            lamelle::ReadRequest::builder()
+                .location(0, 0)
+                .level(0)
+                .size(64, 64)
+                .build(),
+        )
+        .unwrap();
     let missing = format!("http://{addr}/none.tif?{secret}");
     assert!(engine.open_blocking(missing.as_str()).is_err());
     let records = RECORDS.lock().unwrap();
