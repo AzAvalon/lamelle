@@ -23,6 +23,9 @@ pub mod fuzzing;
 mod local;
 mod store;
 
+/// What a browser binding plugs in: the clock of its engines' durations (`performance.now()`);
+/// native targets have their own, and it does nothing there.
+pub use crate::core::telemetry::set_clock;
 pub use crate::{
     api::{
         AssociatedInfo, Engine, EngineBuilder, Image, ImageInfo, Level, Location, OpenOptions,
@@ -43,6 +46,7 @@ pub use crate::{
         limits::Limits,
         pixel::{Color, PixelFormat, SampleLayout, SampleType},
         source::{Container, Metadata, Plane, Vendor},
+        telemetry::{Histogram, ReadStats, SlideStats},
     },
     local::LocalOptions,
     store::{DiskCache, StoreOptions, StoreStats},

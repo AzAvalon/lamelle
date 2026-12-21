@@ -26,6 +26,7 @@ pub mod simd;
 pub mod source;
 pub(crate) mod sync;
 pub mod task;
+pub mod telemetry;
 #[cfg(test)]
 pub(crate) mod test_rng;
 pub mod tuning;

@@ -27,6 +27,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("codecs/j2k/codestream.rs", "REFUSED"),
     // a per-thread test switch of the store's tuning
     ("store/tuning.rs", "WHOLE_OFF"),
+    // Thread-to-shard selection and browser clock, never engine totals.
+    ("core/telemetry/mod.rs", "SHARD"),
+    ("core/telemetry/mod.rs", "NEXT_SHARD"),
+    ("core/telemetry/browser.rs", "CLOCK"),
     // per-thread test switches and counters of the part decodes (`#[cfg(test)]`)
     ("codecs/j2k/codestream.rs", "FAIL_NATIVE"),
     ("codecs/j2k/codestream.rs", "NATIVE_TRIES"),

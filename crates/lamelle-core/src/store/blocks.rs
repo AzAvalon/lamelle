@@ -3,7 +3,13 @@
 //! (`Policy::block_reads`). The readahead chunks of files that read exact ranges are kept
 //! there too, within a budget of their own.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
 
 use bytes::Bytes;
 use quick_cache::{Weighter, sync::Cache};
@@ -13,6 +19,7 @@ use super::{
     flights::{Flight, FlightKey, InAir, Part, flight},
     policy::Policy,
     request::{SPREAD_PIECE_BYTES, SPREAD_REQUESTS},
+    stats::Meter,
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
@@ -99,9 +106,60 @@ pub(super) struct BlockCache {
     cache: Option<ByteCache>,
     chunks: Option<ByteCache>,
     bytes: u64,
+    meter: Arc<Meter>,
 }
 
-type ByteCache = Cache<(u64, u64), Bytes, BlockWeight>;
+type ByteCache = Cache<(u64, u64), Block, BlockWeight>;
+
+#[derive(Clone)]
+struct Block {
+    bytes: Bytes,
+    ahead: Option<Arc<Speculated>>,
+}
+
+impl Block {
+    fn taken(&self) {
+        if let Some(s) = &self.ahead
+            && !s.taken.load(Relaxed)
+            && !s.taken.swap(true, Relaxed)
+        {
+            s.meter.prefetch_used(s.bytes);
+        }
+    }
+}
+
+/// Shared by cache lookups so eviction and first use count only one outcome.
+struct Speculated {
+    bytes: u64,
+    taken: AtomicBool,
+    meter: Arc<Meter>,
+}
+
+impl Drop for Speculated {
+    fn drop(&mut self) {
+        if !*self.taken.get_mut() {
+            self.meter.prefetch_unused(self.bytes);
+        }
+    }
+}
+
+/// A speculative run may include the current read's own blocks (`first..=last`).
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Spec {
+    Read,
+    Ahead { first: u64, last: u64 },
+}
+
+impl Spec {
+    pub(super) const AHEAD: Spec = Spec::Ahead { first: 1, last: 0 };
+
+    fn ahead(self, k: u64) -> bool {
+        match self {
+            Spec::Read => false,
+            Spec::Ahead { first, last } => !(first..=last).contains(&k),
+        }
+    }
+}
 
 /// A cache of `bytes` bytes, or none.
 fn byte_cache(bytes: u64) -> Option<ByteCache> {
@@ -113,21 +171,27 @@ fn byte_cache(bytes: u64) -> Option<ByteCache> {
 #[derive(Clone)]
 struct BlockWeight;
 
-impl Weighter<(u64, u64), Bytes> for BlockWeight {
-    fn weight(&self, _: &(u64, u64), v: &Bytes) -> u64 {
-        wide(v.len()) + 32
+impl Weighter<(u64, u64), Block> for BlockWeight {
+    fn weight(&self, _: &(u64, u64), v: &Block) -> u64 {
+        wide(v.bytes.len()) + 32
     }
 }
 
 impl BlockCache {
+    #[cfg(test)]
+    fn new(bytes: u64) -> BlockCache {
+        Self::with_meter(bytes, Arc::default())
+    }
+
     /// A cache of `bytes` bytes, readahead chunks of [`CHUNK_BYTES`] at most, half of it at
     /// most, included; 0 disables it.
-    pub(super) fn new(bytes: u64) -> BlockCache {
+    pub(super) fn with_meter(bytes: u64, meter: Arc<Meter>) -> BlockCache {
         let chunks = (bytes / 2).min(CHUNK_BYTES);
         BlockCache {
             cache: byte_cache(bytes - chunks),
             chunks: byte_cache(chunks),
             bytes,
+            meter,
         }
     }
 
@@ -146,24 +210,49 @@ impl BlockCache {
 
     /// Block `k` of the blocks `id`, counted as used.
     pub(super) fn get(&self, id: u64, k: u64) -> Option<Bytes> {
-        self.part(id)?.get(&(id, k))
+        Some(self.part(id)?.get(&(id, k))?.bytes)
     }
 
     /// Block `k` of the blocks `id`, not counted as used.
     pub(super) fn peek(&self, id: u64, k: u64) -> Option<Bytes> {
-        self.part(id)?.peek(&(id, k))
+        Some(self.part(id)?.peek(&(id, k))?.bytes)
     }
 
     /// Keeps `bytes`, a buffer of its own, as block `k` of the blocks `id`.
     pub(super) fn insert(&self, id: u64, k: u64, bytes: Bytes) {
+        self.insert_as(id, k, bytes, false);
+    }
+
+    fn insert_as(&self, id: u64, k: u64, bytes: Bytes, ahead: bool) {
         if let Some(c) = self.part(id) {
-            c.insert((id, k), bytes);
+            let ahead = ahead.then(|| {
+                let bytes = wide(bytes.len());
+                self.meter.prefetched(bytes);
+                Arc::new(Speculated {
+                    bytes,
+                    taken: AtomicBool::new(false),
+                    meter: Arc::clone(&self.meter),
+                })
+            });
+            c.insert((id, k), Block { bytes, ahead });
+        }
+    }
+
+    /// Mark an assembled read without changing cache recency.
+    pub(super) fn taken(&self, id: u64, k: u64) {
+        if let Some(b) = self.part(id).and_then(|c| c.peek(&(id, k))) {
+            b.taken();
         }
     }
 
     /// Keeps the bytes `at` of `reply` as block `k` of the blocks `id`: the reply itself when
     /// they are all of it, a copy otherwise.
     pub(super) fn insert_cut(&self, id: u64, k: u64, reply: &Bytes, at: Range<usize>) {
+        self.insert_cut_as(id, k, reply, at, false);
+    }
+
+    /// [`BlockCache::insert_cut`] of a block speculation brought (`ahead`) or a read's.
+    fn insert_cut_as(&self, id: u64, k: u64, reply: &Bytes, at: Range<usize>, ahead: bool) {
         let Some(part) = reply.get(at.clone()) else {
             return;
         };
@@ -172,7 +261,7 @@ impl BlockCache {
         } else {
             Bytes::copy_from_slice(part)
         };
-        self.insert(id, k, own);
+        self.insert_as(id, k, own, ahead);
     }
 
     #[cfg(test)]
@@ -210,7 +299,8 @@ impl BlockCache {
 
     /// The bytes of `r` of an object of `len` bytes from its blocks `id` of `block` bytes, when
     /// every block holding them is cached with the length that block has in such an object:
-    /// a slice of the block when they are in one, a copy otherwise.
+    /// a slice of the block when they are in one, a copy otherwise. A read takes them: the
+    /// blocks speculation brought are marked used.
     pub(super) fn range(&self, id: u64, block: u64, len: u64, r: &Range<u64>) -> Option<Bytes> {
         let cache = self.part(id)?;
         if r.start > r.end || r.end > len {
@@ -224,7 +314,7 @@ impl BlockCache {
         let part = |k: u64| {
             let span = block_span(k, block, len);
             let b = cache.get(&(id, k))?;
-            if wide(b.len()) != span.end.saturating_sub(span.start) {
+            if wide(b.bytes.len()) != span.end.saturating_sub(span.start) {
                 return None;
             }
             let a = saturating_usize(r.start.saturating_sub(span.start));
@@ -233,7 +323,8 @@ impl BlockCache {
         };
         if first == last {
             let (b, at) = part(first)?;
-            return Some(b.slice(at));
+            b.taken();
+            return Some(b.bytes.slice(at));
         }
         // every block first: nothing is allocated for a range the cache does not hold, however
         // long the range is (the object's length comes from the server), and the walk stops at
@@ -245,7 +336,8 @@ impl BlockCache {
         // the bytes are in memory already: the buffer is no larger than what the cache holds
         let mut out = Vec::with_capacity(usize::try_from(r.end - r.start).ok()?);
         for (b, at) in parts {
-            out.extend_from_slice(b.get(at)?);
+            b.taken();
+            out.extend_from_slice(b.bytes.get(at)?);
         }
         Some(Bytes::from(out))
     }
@@ -399,7 +491,8 @@ impl RemoteBlob {
     /// Starts a request for each run of consecutive `missing` blocks (sorted, cut as `at`),
     /// each run up to `max_run` bytes (one block at least), and records its flights in `air`;
     /// the new flights go to `started`, which the caller holds until somebody waits for them.
-    /// Returns the bytes asked for.
+    /// `spec` says which blocks are speculation's. Returns the requests and the bytes asked
+    /// for.
     pub(super) fn start_runs(
         &self,
         at: Blocks,
@@ -407,6 +500,7 @@ impl RemoteBlob {
         max_run: u64,
         air: &mut InAir,
         started: &mut Vec<Flight>,
+        spec: Spec,
     ) -> (u64, u64) {
         let store = &self.store;
         let (id, len, block) = (at.id, self.len, at.block);
@@ -434,7 +528,7 @@ impl RemoteBlob {
                 if let Some(b) = &got {
                     for k in first..=last {
                         if let Some(at) = cut(b, k, first, block) {
-                            inner.blocks.insert_cut(id, k, b, at);
+                            inner.blocks.insert_cut_as(id, k, b, at, spec.ahead(k));
                         }
                     }
                 }
@@ -469,15 +563,17 @@ impl RemoteBlob {
         ranges: &[Range<u64>],
         why: Access,
     ) -> Vec<Option<Vec<Part>>> {
-        self.blocks_started(at, ranges, why).0
+        self.blocks_started(at, ranges, why, Spec::Read).0
     }
 
-    /// [`blocks_of`](Self::blocks_of), and the requests it started.
+    /// [`blocks_of`](Self::blocks_of) for a read or for speculation (`spec`), and the
+    /// requests it started.
     pub(super) fn blocks_started(
         &self,
         at: Blocks,
         ranges: &[Range<u64>],
         why: Access,
+        spec: Spec,
     ) -> (Vec<Option<Vec<Part>>>, u64) {
         let store = &self.store;
         if self.profile.get().is_none() {
@@ -526,12 +622,14 @@ impl RemoteBlob {
             for run in missing.chunk_by(|a, b| *b == a + 1) {
                 let bytes = wide(run.len()).saturating_mul(block);
                 let max_run = spread_run(bytes, block, slots);
-                requests += self.start_runs(at, run, max_run, &mut air, &mut started).0;
+                requests += self
+                    .start_runs(at, run, max_run, &mut air, &mut started, spec)
+                    .0;
             }
         } else {
             // runs of consecutive blocks, each up to MAX_RUN_BYTES (one block at least)
             requests += self
-                .start_runs(at, &missing, MAX_RUN_BYTES, &mut air, &mut started)
+                .start_runs(at, &missing, MAX_RUN_BYTES, &mut air, &mut started, spec)
                 .0;
         }
         let out = ranges
@@ -607,10 +705,11 @@ mod tests {
     #[case::one_byte(1, 33)]
     #[case::a_block(1 << 20, (1 << 20) + 32)]
     fn block_weights(#[case] len: usize, #[case] weight: u64) {
-        assert_eq!(
-            BlockWeight.weight(&(0, 0), &Bytes::from(vec![0; len])),
-            weight
-        );
+        let block = Block {
+            bytes: Bytes::from(vec![0; len]),
+            ahead: None,
+        };
+        assert_eq!(BlockWeight.weight(&(0, 0), &block), weight);
     }
 
     /// A whole object from its cached blocks: all there with the object's length, or none.

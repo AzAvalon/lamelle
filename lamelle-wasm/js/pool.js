@@ -367,8 +367,10 @@ export class Pool {
     fresh.opening = true;
     this.workers[i] = fresh;
     try {
-      await fresh.ready;
-      for (const msg of this.slides.values()) await this.#send(fresh, msg);
+      fresh.reopening = fresh.ready.then(async () => {
+        for (const msg of this.slides.values()) await this.#send(fresh, msg);
+      });
+      await fresh.reopening;
     } catch (err) {
       for (const p of pending) p.reject(err instanceof LamelleError ? err : new LamelleError(error));
       // a slide that did not open again: started once more (a trap meanwhile already did)
@@ -533,9 +535,11 @@ export class Pool {
     }
   }
 
-  async stats() {
-    await Promise.all(this.workers.map((w) => w.ready));
-    return Promise.all(this.workers.map((w) => this.#send(w, { type: "stats" })));
+  async stats(slide) {
+    await this.ready();
+    const workers = this.workers.slice();
+    if (slide !== undefined) await Promise.all(workers.map((w) => w.reopening));
+    return Promise.all(workers.map((w) => this.#send(w, { type: "stats", slide })));
   }
 
   close(id) {

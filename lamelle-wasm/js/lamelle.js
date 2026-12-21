@@ -84,13 +84,69 @@ function withAbsoluteUrls(source) {
   return source;
 }
 
-/** `a` plus `b`, field by field, through nested objects of counters. */
+/** `a` plus `b`, field by field, through nested objects of counters; arrays (a histogram's
+ * buckets) element by element. */
 function add(a, b) {
   for (const [k, v] of Object.entries(b ?? {})) {
-    if (typeof v === "number") a[k] = (a[k] ?? 0) + v;
+    if (v === null) a[k] ??= null;
+    else if (["max", "maxMs", "peakBytes", "peakInFlight", "peakInFlightBytes"].includes(k)) {
+      a[k] = Math.max(a[k] ?? 0, v);
+    } else if (typeof v === "number") a[k] = (a[k] ?? 0) + v;
+    else if (Array.isArray(v)) a[k] = v.map((x, i) => (a[k]?.[i] ?? 0) + x);
     else if (v && typeof v === "object") a[k] = add(a[k] ?? {}, v);
   }
   return a;
+}
+
+/** The values of bucket `i` of lamelle's histograms (nanoseconds or bytes): under 1024, four
+ * per power of two up to 2^40, then the rest. */
+function bucketBounds(i) {
+  if (i === 0) return [0, 1024];
+  if (i >= 121) return [2 ** 40, 2 ** 40];
+  const k = i - 1;
+  const base = 2 ** (10 + (k >> 2));
+  const step = base / 4;
+  return [base + (k & 3) * step, base + ((k & 3) + 1) * step];
+}
+
+/** An estimate of the `q` quantile of the histogram of `counts` (0 without samples): the
+ * rank's place in its bucket, as lamelle's `Histogram::quantile`. */
+function quantile(counts, q) {
+  const n = counts.reduce((s, c) => s + c, 0);
+  if (n === 0) return 0;
+  const rank = Math.min(n, Math.max(1, Math.ceil(q * n)));
+  let below = 0;
+  for (let i = 0; i < counts.length; i++) {
+    const c = counts[i];
+    if (c === 0 || below + c < rank) {
+      below += c;
+      continue;
+    }
+    const [lo, hi] = bucketBounds(i);
+    if (hi === lo) return lo;
+    return lo + Math.min(Math.floor(((hi - lo) * (rank - below - 0.5)) / c), hi - lo - 1);
+  }
+  return 0;
+}
+
+/** `s` with the estimates of each histogram it holds (`{ count, sum | sumMs, buckets }`):
+ * `mean`, `p50`, `p90`, `p95`, `p99`, in milliseconds (`...Ms`) for durations. */
+function withQuantiles(s) {
+  for (const v of Object.values(s ?? {})) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+    if (!Array.isArray(v.buckets)) {
+      withQuantiles(v);
+      continue;
+    }
+    const ms = "sumMs" in v;
+    const unit = ms ? 1e-6 : 1;
+    const name = (k) => (ms ? `${k}Ms` : k);
+    v[name("mean")] = v.count ? (ms ? v.sumMs : v.sum) / v.count : 0;
+    for (const [k, q] of [["p50", 0.5], ["p90", 0.9], ["p95", 0.95], ["p99", 0.99]]) {
+      v[name(k)] = quantile(v.buckets, q) * unit;
+    }
+  }
+  return s;
 }
 
 export class Engine {
@@ -114,10 +170,10 @@ export class Engine {
     return new Slide(this.#pool, id, info);
   }
 
-  /** What the workers' engines hold and did, summed: `{ tiles, metadata, store, requests, disk }`. */
+  /** Current workers' totals. Peaks are the largest individual worker peaks. */
   async stats() {
     const all = await this.#pool.stats();
-    return all.reduce((sum, s) => add(sum, s), {});
+    return withQuantiles(all.reduce(add, {}));
   }
 
   /** Stops the workers. The engine and its slides cannot be used after. */
@@ -394,5 +450,10 @@ export class Slide {
   /** Closes the slide in every worker. */
   close() {
     this.#pool.close(this.#id);
+  }
+
+  /** Read outcomes for this open across its current worker replicas. */
+  async stats() {
+    return (await this.#pool.stats(this.#id)).reduce(add, {});
   }
 }

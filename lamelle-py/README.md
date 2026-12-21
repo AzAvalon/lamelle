@@ -96,6 +96,42 @@ written in Rust, as are the other codecs: the wheel holds no C decoder.
 Two engines share nothing. Each has its own threads, so several engines in one process may use
 more cores than you have unless you set `threads`.
 
+## Statistics
+
+`engine.stats()` returns a detached dictionary covering all slides, even closed ones.
+`slide.stats()` covers just that open; reopening the path starts fresh. A successful
+region read (including `out=`) or Deep Zoom tile counts once, with its returned pixels
+and elapsed time. Failures and cancellations count separately. Snapshots do no I/O;
+fields can change independently while workers run. `clear()` does not reset counters.
+
+Durations are seconds and sizes are bytes. Histograms report `count`, `sum`, `mean`,
+observed `max`, estimated `p50`, `p90`, `p95`, `p99` and nonempty `buckets` as
+`(lower bound, count)` pairs. Estimates use four buckets per doubling between 1,024
+and 2^40 nanoseconds or bytes; the first and overflow buckets are coarser. For intervals,
+subtract cumulative counters or matching bucket counts on the same instance, not
+percentiles, lifetime peaks or current gauges.
+
+`pixel_bytes` includes pooled buffers held by cached tiles. `peak_pixel_bytes` is its
+lifetime peak and `idle_pixel_bytes` counts reusable buffers separately. `pinned_slide_ids`
+and `retained_slide_ids` count versioned identities in use and kept after close.
+`pool.busy_seconds` sums decode and composition job times, including `caller_seconds`;
+parallel jobs overlap. Cache hits count ready reuse, misses count producer claims,
+and `uncached_regions` counts unkeyable regions. `store` is `None` until a remote
+store exists. Its `bytes_asked` includes cache hits, `bytes_requested` counts GET
+bytes including prefetch and hedges, and `bytes_refetched` estimates overlap per open.
+
+```python
+before = engine.stats()
+# ... reads ...
+after = engine.stats()
+reads = after["reads"]["reads"] - before["reads"]["reads"]
+after["reads"]["latency"]["p99"]  # reads and Deep Zoom tiles, call to result
+busy = after["pool"]["busy_seconds"] - before["pool"]["busy_seconds"]  # decode time
+s = after["store"]  # object storage: service, slot_wait, sizes, bytes_asked, bytes_refetched,
+                    # prefetched_bytes, prefetch_used_bytes, retries, throttled, ...
+slide.stats()       # this slide's reads, read_seconds, pixels, failed, cancelled
+```
+
 ## Threads and processes
 
 - A slide is shared by every thread. Reads release the GIL and run in parallel. To read many

@@ -138,18 +138,121 @@ export interface ImageOptions {
   signal?: AbortSignal;
 }
 
+/** Bucket counts merged before percentile estimation. Maxima are measured samples. */
+export interface DurationHistogram {
+  count: number;
+  buckets: number[];
+  sumMs: number;
+  meanMs: number;
+  p50Ms: number;
+  p90Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+}
+
+export interface SizeHistogram {
+  count: number;
+  buckets: number[];
+  sum: number;
+  mean: number;
+  p50: number;
+  p90: number;
+  p95: number;
+  p99: number;
+  max: number;
+}
+
+export type Histogram = DurationHistogram | SizeHistogram;
+
+export interface SlideStats {
+  reads: number;
+  readMs: number;
+  pixels: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface CacheStats {
+  bytes: number;
+  budget: number;
+  entries: number;
+  hits: number;
+  misses: number;
+  uncachedRegions: number;
+}
+
+export interface StoreStats {
+  requests: number;
+  bytesRequested: number;
+  bytesAsked: number;
+  bytesRefetched: number;
+  merged: number;
+  blockCacheBytes: number;
+  blockCacheBudget: number;
+  blocks: number;
+  hedges: number;
+  hedgesWon: number;
+  prefetches: number;
+  prefetchedBytes: number;
+  prefetchUsedBytes: number;
+  prefetchUnusedBytes: number;
+  inFlight: number;
+  inFlightBytes: number;
+  /** Largest single-worker peak, not simultaneous pool concurrency. */
+  peakInFlight: number;
+  /** Largest single-worker peak, not simultaneous pool bytes. */
+  peakInFlightBytes: number;
+  waiting: number;
+  failed: number;
+  cancelled: number;
+  service: DurationHistogram;
+  slotWait: DurationHistogram;
+  sizes: SizeHistogram;
+}
+
+export interface EngineStats {
+  pixels: {
+    bytes: number;
+    /** Largest single-worker peak, not simultaneous pool bytes. */
+    peakBytes: number;
+    idleBytes: number;
+  };
+  /** Worker-local counts summed across replicas, not distinct slide counts. */
+  pinnedSlideIds: number;
+  retainedSlideIds: number;
+  reads: Omit<SlideStats, "readMs"> & { latency: DurationHistogram };
+  tiles: CacheStats;
+  metadata: CacheStats;
+  deepzoom: CacheStats;
+  pool: {
+    threads: number;
+    queued: number;
+    reads: number;
+    callerJobs: number;
+    callerMs: number;
+    decode: DurationHistogram;
+    wait: DurationHistogram;
+  };
+  store: StoreStats | null;
+  requests: { hedges: number } | null;
+  disk: { hits: number; bytes: number; writes: number } | null;
+}
+
 export declare function createEngine(options?: EngineOptions): Promise<Engine>;
 
 export declare class Engine {
   readonly workers: number;
   open(source: Source, options?: { signal?: AbortSignal }): Promise<Slide>;
-  /** Counters of every worker summed: `{ tiles, metadata, store, requests, disk }`. */
-  stats(): Promise<Record<string, Record<string, number>>>;
+  /** Detached snapshot across current workers, including reads of closed slides. */
+  stats(): Promise<EngineStats>;
   dispose(): void;
 }
 
 export declare class Slide {
   readonly info: SlideInfo;
+  /** Read outcomes for this open across current workers, available until close. */
+  stats(): Promise<SlideStats>;
   read(r: ReadOptions & { as?: "bitmap" }): Promise<ImageBitmap>;
   read(r: ReadOptions & { as: Format8 }): Promise<Pixels>;
   read(r: ReadOptions & { as: Format16 }): Promise<Pixels16>;

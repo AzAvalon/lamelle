@@ -16,6 +16,7 @@ use super::{
     policy::Policy,
     readahead::Readahead,
     state::Inner,
+    stats::Seen,
     sync::Semaphore,
     trace::{Recorder, Session},
 };
@@ -142,7 +143,15 @@ impl RemoteDir {
         let opened = {
             let _slot = store.limiter.slot(self.slots.as_ref()).await;
             let unless = known.as_ref().map(|k| &k.version);
-            backend.open(&key, block, unless).await
+            let get = store.limiter.meter().get(block);
+            let opened = backend.open(&key, block, unless).await;
+            match &opened {
+                Ok(Opened::Fresh { first, .. }) => get.answered(wide(first.len())),
+                // not modified: no body
+                Ok(Opened::Unchanged) => get.answered(0),
+                Err(_) => get.failed(),
+            }
+            opened
         };
         let (meta, first) = match (opened, known) {
             (Ok(Opened::Fresh { meta, first }), _) => (meta, first),
@@ -192,6 +201,9 @@ impl RemoteDir {
             d.write(0, &first);
         }
         let first_len = wide(first.len());
+        // the first block, fetched by the open
+        let seen = Seen::new(meta.len);
+        seen.fetched(&(0..first_len));
         let blob = RemoteBlob {
             trace: Recorder::default(),
             store: store.clone(),
@@ -201,6 +213,7 @@ impl RemoteDir {
                 version: meta.version,
                 slots: self.slots.clone(),
                 disk,
+                seen: Some(Arc::new(seen)),
             },
             len: meta.len,
             id,
@@ -470,6 +483,7 @@ impl Blob for RemoteBlob {
         let at = self.blocks();
         let blocks = &self.store.blocks;
         if let Some(b) = blocks.range(at.id, at.block, self.len, &range) {
+            self.store.limiter.meter().asked(wide(b.len()));
             if self.ra.started()
                 && let Some(a) = self.ahead_of(at)
             {
@@ -483,6 +497,7 @@ impl Blob for RemoteBlob {
         }
         let a = self.ahead_of(at).filter(|a| a.chunks != at)?;
         let b = blocks.range(a.chunks.id, a.chunks.block, self.len, &range)?;
+        self.store.limiter.meter().asked(wide(b.len()));
         self.note_answered(a, &range, true, true);
         Some(b)
     }

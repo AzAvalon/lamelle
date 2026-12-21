@@ -39,6 +39,18 @@ use super::{
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
+    /// Outcomes of region reads and Deep Zoom tiles across all opens, including closed ones.
+    pub reads: crate::ReadStats,
+    /// Checked-out pixel buffer capacity in bytes, including pooled buffers in caches.
+    pub pixel_bytes: usize,
+    /// Lifetime maximum of `pixel_bytes`.
+    pub peak_pixel_bytes: usize,
+    /// Returned buffer capacity available for reuse, in bytes.
+    pub idle_pixel_bytes: usize,
+    /// Distinct versioned identities with at least one open handle.
+    pub pinned_slide_ids: usize,
+    /// Versioned identities kept for reuse after their last handle closed.
+    pub retained_slide_ids: usize,
     /// Decoded stored tiles.
     pub tiles: CacheStats,
     /// Parsed tables and the table bytes kept with them.
@@ -328,7 +340,17 @@ impl Engine {
     #[must_use]
     pub fn stats(&self) -> Stats {
         let core = self.core().stats();
+        let bufs = self.core().bufs();
+        let (pixel_bytes, peak_pixel_bytes) = bufs.live_and_peak();
+        let (pinned_slide_ids, retained_slide_ids) =
+            crate::core::sync::lock(&self.inner.ids).counts();
         Stats {
+            pixel_bytes,
+            peak_pixel_bytes,
+            idle_pixel_bytes: bufs.held(),
+            pinned_slide_ids,
+            retained_slide_ids,
+            reads: crate::core::telemetry::engine_reads(self.core().reads()),
             tiles: core.chunks,
             metadata: core.metadata,
             deepzoom: core.derived,

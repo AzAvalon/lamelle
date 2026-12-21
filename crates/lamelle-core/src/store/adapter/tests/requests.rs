@@ -133,9 +133,10 @@ fn a_store_that_never_answers_fails_within_the_timeouts() {
     let engine = Engine::builder().threads(1).store(opts).build().unwrap();
     let (tx, rx) = mpsc::channel();
     let url = format!("http://127.0.0.1:{port}/slide.svs");
+    let e = engine.clone();
     std::thread::spawn(move || {
         let t = Instant::now();
-        let r = engine.open(url.as_str()).map(|_| ());
+        let r = e.open(url.as_str()).map(|_| ());
         let _ = tx.send((r, t.elapsed()));
     });
     // a deadline or a retry count ignored keeps the open going long past this
@@ -161,6 +162,71 @@ fn a_store_that_never_answers_fails_within_the_timeouts() {
         took >= 9 * deadline,
         "failed after {took:?}, before nine deadlines of {deadline:?}: {e}"
     );
+    // nine attempts without an answer; the first block's GET counts its two retries (the HEAD
+    // and the listing carry no count of their attempts), and failed
+    let s = engine.stats().store.unwrap();
+    assert_eq!(
+        (s.transport_errors, s.retries, s.throttled, s.server_errors),
+        (9, 2, 0, 0)
+    );
+    assert_eq!((s.failed, s.in_flight), (1, 0));
+}
+
+/// The HTTP answers of the clients built from URLs are counted: a GET answered 503, 503, 500
+/// then 404 is tried four times (three retries), two answers throttled, one a server error;
+/// it fails (the slide is not found) and counts as failed. The requests after it (404) count
+/// nothing more.
+#[cfg(feature = "http")]
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn http_retries_throttling_and_errors_are_counted() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::Duration,
+    };
+
+    use crate::store::StoreOptions;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // one answer a connection, in turn, then 404 for the rest
+    std::thread::spawn(move || {
+        let mut answers = [
+            "503 Slow Down",
+            "503 Slow Down",
+            "500 Internal Server Error",
+        ]
+        .iter();
+        for s in listener.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && s.read(&mut byte).is_ok_and(|n| n == 1) {
+                head.push(byte[0]);
+            }
+            let status = answers.next().copied().unwrap_or("404 Not Found");
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+    let opts = StoreOptions::default()
+        .retries(3, Duration::from_secs(30))
+        .hedge(false);
+    let engine = Engine::builder().threads(1).store(opts).build().unwrap();
+    let url = format!("http://127.0.0.1:{port}/slide.svs");
+    assert!(engine.open(url.as_str()).is_err(), "nothing to open");
+    let s = engine.stats().store.unwrap();
+    assert_eq!(
+        (s.retries, s.throttled, s.server_errors, s.transport_errors),
+        (3, 2, 1, 0)
+    );
+    assert_eq!((s.failed, s.in_flight, s.service.count()), (1, 0, 0));
 }
 
 /// A long metadata read (exact, not kept in the block cache) keeps to the request deadline as

@@ -182,6 +182,70 @@ fn a_local_slide_reads_blocking_and_async_alike() {
     assert!(empty.as_bytes().is_empty());
 }
 
+/// The engine counts its reads and each slide its own: blocking and async, `read_into` too,
+/// those that returned pixels with their pixels and latency, those refused as failed.
+#[test]
+fn reads_are_counted_by_the_engine_and_each_slide() {
+    use crate::ReadRequest;
+    use crate::core::{exec::OutLayout, exec::Sink, telemetry::SlideStats};
+
+    /// Packed RGB rows of 40 x 24.
+    struct Rows(Vec<u8>);
+
+    impl Sink for Rows {
+        fn layout(&self) -> OutLayout {
+            OutLayout::new(PixelFormat::Rgb8, 40, 24, 40 * 3)
+        }
+
+        fn rows(&mut self, y: u32, n: u32) -> &mut [u8] {
+            let (a, z) = (y as usize * 120, (y + n) as usize * 120);
+            &mut self.0[a..z]
+        }
+    }
+
+    let dir = scratch("counted-reads");
+    let [plain, packed] = write_caller_and_lane_slides(&dir);
+    let engine = engine();
+    let (a, b) = (engine.open(&plain).unwrap(), engine.open(&packed).unwrap());
+    let before = engine.stats().reads;
+    a.read(ReadRequest::level(0, 0, 0, 40, 24)).unwrap();
+    block_on(a.read_async(ReadRequest::level(0, 5, 3, 20, 17))).unwrap();
+    block_on(b.read_async(ReadRequest::level(0, 0, 0, 16, 16))).unwrap();
+    let mut rows = Rows(vec![0; 40 * 24 * 3]);
+    b.read_into(ReadRequest::level(0, 0, 0, 40, 24), &mut rows)
+        .unwrap();
+    assert_eq!(rows.0, expected(0, 0, 40, 24, false));
+    assert!(
+        a.read(ReadRequest::level(7, 0, 0, 4, 4)).is_err(),
+        "no level 7"
+    );
+    let s = engine.stats().reads;
+    let reads = s.latency.since(&before.latency);
+    assert_eq!(reads.count(), 4);
+    assert!(reads.sum() > 0 && reads.quantile(1.0) > 0, "{reads:?}");
+    assert_eq!(
+        (s.pixels, s.failed, s.cancelled),
+        (960 + 340 + 256 + 960, 1, 0)
+    );
+    let (sa, sb) = (a.stats(), b.stats());
+    assert_eq!(
+        (sa.reads, sa.pixels, sa.failed, sa.cancelled),
+        (2, 960 + 340, 1, 0)
+    );
+    assert_eq!((sb.reads, sb.pixels, sb.failed), (2, 256 + 960, 0));
+    assert!(sa.read_ns > 0 && sa.read_ns + sb.read_ns == reads.sum());
+    // a clone counts with its slide; another open of the file apart
+    let again = engine.open(&plain).unwrap();
+    a.clone().read(ReadRequest::level(0, 0, 0, 4, 4)).unwrap();
+    assert_eq!(a.stats().reads, 3);
+    assert_eq!(again.stats(), SlideStats::default());
+    assert_eq!(engine.stats().pinned_slide_ids, 2);
+    drop((a, b, again));
+    let closed = engine.stats();
+    assert_eq!((closed.pinned_slide_ids, closed.retained_slide_ids), (0, 2));
+    assert_eq!(closed.reads.latency.count(), 5);
+}
+
 /// A local slide's async read runs whole on a lane (the PackBits slide), or on the
 /// caller (the uncompressed one). Dropped after its first poll, it is dropped on its
 /// lane too: once its lane task has ended no claim stays open, and the next read reads.
@@ -256,12 +320,16 @@ fn a_dropped_caller_read_waiting_on_a_claim_leaves_no_claim() {
     };
     let r = || crate::ReadRequest::level(0, 0, 0, 40, 24);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    drop(slide.read_async(r()));
+    assert_eq!(slide.stats(), crate::SlideStats::default());
     let mut read = Box::pin(slide.read_async(r()));
     assert!(
         read.as_mut().poll(&mut cx).is_pending(),
         "the read waits on the other claim"
     );
     drop(read);
+    assert_eq!(slide.stats().cancelled, 1);
+    assert_eq!(engine.stats().reads.cancelled, 1);
     assert_eq!(
         chunks.claimed(),
         1,
@@ -351,7 +419,13 @@ fn a_cleared_engine_empties_every_cache() {
         .unwrap();
     assert_eq!(engine.core().stats().derived.entries, 1);
 
+    let before = engine.stats();
     engine.clear();
+    let after = engine.stats();
+    assert_eq!(after.reads, before.reads);
+    assert_eq!(after.tiles.misses, before.tiles.misses);
+    assert_eq!(after.peak_pixel_bytes, before.peak_pixel_bytes);
+    assert!(after.peak_pixel_bytes >= before.pixel_bytes);
     let s = engine.core().stats();
     assert_eq!((s.chunks.entries, s.chunks.bytes), (0, 0), "tiles");
     assert_eq!(
