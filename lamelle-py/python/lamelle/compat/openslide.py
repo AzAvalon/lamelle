@@ -86,7 +86,7 @@ class OpenSlide:
         ``level``: OpenSlide resamples at the fractional position, so the pixels differ when
         ``location`` is not a multiple of the level's downsample."""
         x, y = location
-        rgba = self._slide.read(level=level, location_level0=(x, y), size=tuple(size), pixel_format="rgba")
+        rgba = self._slide.read(level=level, location_level0=(x, y), size=(int(size[0]), int(size[1])), pixel_format="rgba")
         return Image.fromarray(rgba, "RGBA")
 
     def get_thumbnail(self, size: tuple[int, int]) -> Image.Image:

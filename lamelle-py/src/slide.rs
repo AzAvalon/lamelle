@@ -6,16 +6,18 @@ use std::{
     sync::{PoisonError, RwLock},
 };
 
-use lamelle::{Container, ReadRequest, Vendor};
-use numpy::{PyArrayDyn, PyArrayMethods, PyReadwriteArrayDyn, PyUntypedArrayMethods};
+use lamelle::{Container, InvalidRequest, ReadRequest, Vendor};
+use numpy::{
+    PyArrayDyn, PyArrayMethods, PyReadwriteArrayDyn, PyUntypedArray, PyUntypedArrayMethods,
+};
 use pyo3::{
-    exceptions::PyValueError,
+    exceptions::{PyTypeError, PyValueError},
     prelude::*,
-    types::{PyBytes, PyDict, PyTuple},
+    types::{PyBytes, PyDict, PyInt, PyString, PyTuple},
 };
 
 use crate::{
-    error::OrRaise,
+    error::{OrRaise, to_py_err},
     pixels::{ArraySink, Pixels, pixel_format as parse_format, shape},
     wait::{Born, wait},
 };
@@ -87,17 +89,50 @@ fn container_name(c: Container) -> String {
     c.to_string()
 }
 
-/// A window's size: `(width, height)` or one number for a square.
-fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
+/// Two integers from any sequence of length 2: a tuple, a list, a NumPy row (NumPy integer
+/// scalars included); `None` for anything else (a `str` or `bytes` too).
+fn int_pair(v: &Bound<'_, PyAny>) -> Option<(i64, i64)> {
     // a tuple first: the usual form, and a failed extraction costs an exception object
     if v.is_instance_of::<PyTuple>()
-        && let Ok(wh) = v.extract::<(u32, u32)>()
+        && let Ok(pair) = v.extract::<(i64, i64)>()
     {
-        return Ok(wh);
+        return Some(pair);
     }
-    v.extract::<u32>()
-        .map(|n| (n, n))
-        .map_err(|_| PyValueError::new_err("size must be (width, height) or one number"))
+    if v.is_instance_of::<PyString>() || v.is_instance_of::<PyBytes>() || v.len().ok()? != 2 {
+        return None;
+    }
+    let item = |i: usize| v.get_item(i).ok()?.extract::<i64>().ok();
+    Some((item(0)?, item(1)?))
+}
+
+/// A window's origin, named `name` in the error.
+fn point_of(v: &Bound<'_, PyAny>, name: &str) -> PyResult<(i64, i64)> {
+    int_pair(v).ok_or_else(|| PyTypeError::new_err(format!("{name} must be a pair of ints (x, y)")))
+}
+
+/// A window's size: a pair `(width, height)` or one int for a square.
+fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
+    let wh = if v.is_instance_of::<PyInt>() {
+        None
+    } else {
+        int_pair(v)
+    };
+    let (w, h) = match wh {
+        Some(pair) => pair,
+        None => {
+            let n = v.extract::<i64>().map_err(|_| {
+                PyValueError::new_err("size must be an int or a pair of ints (width, height)")
+            })?;
+            (n, n)
+        }
+    };
+    match (u32::try_from(w), u32::try_from(h)) {
+        (Ok(w), Ok(h)) => Ok((w, h)),
+        _ => Err(PyValueError::new_err(format!(
+            "size must be from 0 to {} pixels a side, not ({w}, {h})",
+            u32::MAX
+        ))),
+    }
 }
 
 /// An image plane and its native sampling layout.
@@ -108,7 +143,8 @@ pub(crate) struct ImageInfo {
     channel: u16,
     time: u16,
     channels: u8,
-    bits_per_sample: usize,
+    /// Bytes per stored sample: 1, or 2 for a depth of 9 to 16 bits.
+    bytes_per_sample: usize,
     levels: Vec<Level>,
 }
 
@@ -147,6 +183,23 @@ fn out_bytes<'a>(
     }
     out.as_slice_mut()
         .map_err(|_| PyValueError::new_err("out must be C-contiguous"))
+}
+
+/// `out` as a `uint8` array, with an error naming what is wrong otherwise.
+fn out_array<'a, 'py>(out: &'a Bound<'py, PyAny>) -> PyResult<&'a Bound<'py, PyArrayDyn<u8>>> {
+    if let Ok(array) = out.cast::<PyArrayDyn<u8>>() {
+        return Ok(array);
+    }
+    let Ok(array) = out.cast::<PyUntypedArray>() else {
+        return Err(PyTypeError::new_err(format!(
+            "out must be a numpy.ndarray, got {}",
+            out.get_type().name()?
+        )));
+    };
+    Err(PyValueError::new_err(format!(
+        "out must be a uint8 array, got {}",
+        array.dtype()
+    )))
 }
 
 /// An open slide: a cheap handle on the library's slide, shared by every thread. Reads release
@@ -248,15 +301,22 @@ impl Slide {
                 channel: i.plane.channel,
                 time: i.plane.time,
                 channels: i.sample.channels,
-                bits_per_sample: i.sample.sample.bytes() * 8,
+                bytes_per_sample: i.sample.sample.bytes(),
                 levels: levels_of(&i.levels),
             })
             .collect())
     }
 
-    /// Native tile grid, if one is available.
+    /// The stored tile grid of `level` of the main image; `None` when that level is not
+    /// stored as a grid. `IndexError` for a level the slide does not have.
     fn tiles(&self, py: Python<'_>, level: usize) -> PyResult<Option<TileGrid>> {
-        Ok(self.get(py)?.tiles(level).map(|g| TileGrid {
+        let s = self.get(py)?;
+        let levels = s.levels().len();
+        if level >= levels {
+            let err = lamelle::Error::InvalidRequest(InvalidRequest::Level { level, levels });
+            return Err(to_py_err(py, err));
+        }
+        Ok(s.tiles(level).map(|g| TileGrid {
             cols: g.cols(),
             rows: g.rows(),
             tile_width: g.tile_width(),
@@ -270,15 +330,14 @@ impl Slide {
         &self,
         py: Python<'_>,
         level: usize,
-        location: (i64, i64),
+        location: &Bound<'_, PyAny>,
         size: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
         self.born.check_threads(py)?;
+        let ((x, y), (w, h)) = (point_of(location, "location")?, size_of(size)?);
         let s = self.get(py)?;
-        let (w, h) = size_of(size)?;
         wait(py, async move {
-            s.has_data_async(level, location.0, location.1, w.into(), h.into())
-                .await
+            s.has_data_async(level, x, y, w.into(), h.into()).await
         })?
         .or_raise(py)
     }
@@ -321,26 +380,32 @@ impl Slide {
         py: Python<'py>,
         level: usize,
         size: &Bound<'py, PyAny>,
-        location: Option<(i64, i64)>,
-        location_level0: Option<(i64, i64)>,
+        location: Option<&Bound<'py, PyAny>>,
+        location_level0: Option<&Bound<'py, PyAny>>,
         pixel_format: &str,
         image: usize,
         out: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let s = self.get(py)?;
         let (format, size) = (parse_format(pixel_format)?, size_of(size)?);
         let (w, h) = size;
         let req = match (location, location_level0) {
-            (Some((x, y)), None) => ReadRequest::level(level, x, y, w, h),
-            (None, Some((x, y))) => ReadRequest::level0(level, x, y, w, h),
+            (Some(at), None) => {
+                let (x, y) = point_of(at, "location")?;
+                ReadRequest::level(level, x, y, w, h)
+            }
+            (None, Some(at)) => {
+                let (x, y) = point_of(at, "location_level0")?;
+                ReadRequest::level0(level, x, y, w, h)
+            }
             _ => {
-                return Err(pyo3::exceptions::PyTypeError::new_err(
+                return Err(PyTypeError::new_err(
                     "specify exactly one of location or location_level0",
                 ));
             }
         }
         .format(format)
         .image(image);
+        let s = self.get(py)?;
         let Some(out) = out else {
             let image = if self.local {
                 py.detach(|| s.read(req))
@@ -350,7 +415,7 @@ impl Slide {
             return Ok(Pixels(image.or_raise(py)?).into_pyobject(py)?.into_any());
         };
         {
-            let array = out.cast::<PyArrayDyn<u8>>()?;
+            let array = out_array(&out)?;
             if !array.is_c_contiguous() {
                 return Err(PyValueError::new_err("out must be C-contiguous"));
             }

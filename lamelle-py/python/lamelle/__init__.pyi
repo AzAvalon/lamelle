@@ -70,9 +70,9 @@ __version__: str
 
 Pixels = npt.NDArray[np.uint8]
 Format = Literal["rgb", "rgba", "bgra", "gray"]
-Point = tuple[int, int]
+Point = tuple[int, int] | list[int] | npt.NDArray[np.integer[Any]]
 Location = str | os.PathLike[str]
-Size = int | tuple[int, int]
+Size = int | np.integer[Any] | Point
 Bytes = int | str
 Rect = tuple[int, int, int, int]
 
@@ -83,12 +83,26 @@ def default_engine() -> Engine:
     """The module's engine, made on first use in each process."""
 
 class LocalOptions:
-    def __init__(self, *, mmap: bool | None = None) -> None: ...
+    """Settings of local files, for ``Engine(local=...)``."""
+
+    def __init__(self, *, mmap: bool | None = None) -> None:
+        """``mmap``: map each local file read-only instead of reading it (on by default on
+        64-bit platforms); :meth:`Engine.open` overrides it per slide."""
 
 class DiskCache:
-    def __init__(self, *, directory: Location, max_size: Bytes | None = None, keep: bool | None = None) -> None: ...
+    """A cache on disk of the bytes fetched from object storage, for
+    ``StoreOptions(disk_cache=...)``."""
+
+    def __init__(self, *, directory: Location, max_size: Bytes | None = None, keep: bool | None = None) -> None:
+        """``directory``: a directory of the cache's own, used by one process at a time
+        (required). ``max_size``: its budget (16 GiB by default), past which the least
+        recently used objects are dropped. ``keep``: keep the cache for later processes
+        (off by default: its files are removed on first use)."""
 
 class StoreOptions:
+    """Settings of object storage, for ``Engine(store=...)``. Each one left out keeps its
+    default. Sizes are bytes or strings such as ``"1GiB"``; durations are seconds."""
+
     def __init__(
         self,
         *,
@@ -104,7 +118,21 @@ class StoreOptions:
         readahead: bool | None = None,
         disk_cache: DiskCache | None = None,
         open_traces_dir: os.PathLike[str] | str | None = None,
-    ) -> None: ...
+    ) -> None:
+        """``io_threads``: threads that send the requests (4). ``max_requests``: requests in
+        flight for the whole store (64). ``max_requests_per_backend``: requests in flight to
+        one bucket or host, 0 for no cap of its own (at most ``max_requests``).
+        ``request_timeout``: longest wait for one request (30 s, at most 120). ``retries``:
+        retries of a failed request (3); ``retry_timeout``: how long a request is retried for,
+        from its first try (30 s, at most 120; needs ``retries``). ``block_cache``: the
+        in-memory cache of fetched blocks (1 GiB). ``max_block``: the largest block a remote
+        read fetches, 0 for each format's own size (1 MiB for most), else 4 KiB to 64 MiB,
+        rounded down to a power of two; ``"64KiB"`` fetches much less on a slow link when
+        reads are random. ``hedge``: a slow request sends a second, identical one (on).
+        ``readahead``: a read continuing the last ones fetches the next bytes in the
+        background (on). ``disk_cache``: a :class:`DiskCache` (off). ``open_traces_dir``: a
+        directory where the opens of slides are traced, so the next open of a slide, in this
+        process or another, fetches what it needs at once (off: traces kept in memory)."""
 
 _Unit = TypeVar("_Unit", int, float)
 
@@ -216,12 +244,8 @@ class Engine:
         ``image_bytes``, ``decode_pixels``, ``planned_tiles``...); the others keep their
         defaults. ``metadata_cache``: the parsed tile tables and headers of the slides kept
         for their next reads and opens. ``deepzoom_cache``:
-        the composed Deep Zoom levels, apart from decoded tiles. ``max_requests_per_backend``:
-        requests in flight to one bucket or host, 0 for no cap of its own (at most
-        ``max_requests``). ``max_block``: the largest block a remote read fetches, 0 for each
-        format's own size (1 MiB for most), else 4 KiB to 64 MiB, rounded down to a power of
-        two; ``"64KiB"`` fetches much less on a slow link when
-        reads are random."""
+        the composed Deep Zoom levels, apart from decoded tiles. ``local``: a
+        :class:`LocalOptions`. ``store``: a :class:`StoreOptions`."""
 
     def open(self, location: Location, *, mmap: bool | None = None) -> Slide: ...
     def stats(self) -> _EngineStats:
@@ -262,19 +286,33 @@ class Info:
     background: tuple[int, int, int]
 
 class TileGrid:
+    """How a level is stored: ``cols`` x ``rows`` tiles of ``tile_width`` x ``tile_height``
+    pixels."""
+
     cols: int
     rows: int
     tile_width: int
     tile_height: int
 
 class ImageInfo:
+    """One image plane of the slide and how its samples are stored. Its index in
+    :attr:`Slide.images` is the ``image`` of :meth:`Slide.read`; ``images[0]`` is the main
+    image, the one :attr:`Slide.levels` describes."""
+
     scene: int
+    """Scene index."""
     z: int
+    """Focal plane (Z) index."""
     channel: int
+    """Channel index."""
     time: int
+    """Time point index."""
     channels: int
-    bits_per_sample: int
+    """Samples per pixel as stored (3 for RGB, 1 for grey)."""
+    bytes_per_sample: int
+    """Bytes per stored sample: 1, or 2 for a depth of 9 to 16 bits."""
     levels: list[Level]
+    """The plane's levels, finest first."""
 
 class Slide:
     """An open slide. Made by :func:`open` or :meth:`Engine.open`."""
@@ -300,9 +338,14 @@ class Slide:
     def best_level(self, downsample: float) -> int:
         """The level to read for ``downsample``, as OpenSlide picks it."""
     @property
-    def images(self) -> list[ImageInfo]: ...
-    def tiles(self, level: int) -> TileGrid | None: ...
-    def has_data(self, *, level: int, location: Point, size: Size) -> bool: ...
+    def images(self) -> list[ImageInfo]:
+        """The image planes, the main image first, in the order of ``read(image=...)``."""
+    def tiles(self, level: int) -> TileGrid | None:
+        """The stored tile grid of ``level`` of the main image; ``None`` when that level is not
+        stored as a grid. ``IndexError`` for a level the slide does not have."""
+    def has_data(self, *, level: int, location: Point, size: Size) -> bool:
+        """Whether the ``size`` window of ``level`` at ``location`` (level pixels) intersects
+        any data of the main image."""
     @overload
     def read(
         self, *, level: int, size: Size, location: Point, location_level0: None = None,

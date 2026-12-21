@@ -49,7 +49,10 @@ def test_metadata(grid: Path) -> None:
         assert s.levels[1].shape == (350, 500)
         assert s.levels[1].tile_width == 128
         assert s.images[0].channels == 3 and s.images[0].levels[1].width == 500
+        assert s.images[0].bytes_per_sample == 1
         assert (s.tiles(0).cols, s.tiles(0).rows) == (8, 6)
+        with pytest.raises(IndexError):
+            s.tiles(len(s.levels))
         assert s.has_data(level=0, location=(0, 0), size=32)
         assert not s.has_data(level=0, location=(1000, 700), size=32)
         assert s.location == str(grid)
@@ -113,6 +116,39 @@ def test_out_is_written_in_place(grid: Path) -> None:
         s.read(level=0, location=(0, 0), size=(96, 64), out=np.zeros((64, 96, 4), np.uint8))
     with pytest.raises(ValueError, match="contiguous"):
         s.read(level=0, location=(0, 0), size=(64, 96), out=np.zeros((64, 96, 3), np.uint8).transpose(1, 0, 2))
+    with pytest.raises(ValueError, match="out must be a uint8 array, got float32"):
+        s.read(level=0, location=(0, 0), size=(96, 64), out=np.zeros((64, 96, 3), np.float32))
+    with pytest.raises(TypeError, match="out must be a numpy.ndarray, got list"):
+        s.read(level=0, location=(0, 0), size=8, out=[0] * 192)
+
+
+def test_pairs_are_any_sequence_of_two_ints(grid: Path) -> None:
+    s = lamelle.open(grid)
+    want = expected(7, 9, 16, 12)
+    for at in ([7, 9], np.array([7, 9]), (np.int64(7), np.int32(9)), np.array([7, 9], np.uint16)):
+        np.testing.assert_array_equal(s.read(level=0, location=at, size=(16, 12)), want)
+    for size in ([16, 12], np.array([16, 12]), (np.int64(16), 12)):
+        np.testing.assert_array_equal(s.read(level=0, location=(7, 9), size=size), want)
+    assert s.read(level=0, location=(0, 0), size=np.int64(8)).shape == (8, 8, 3)
+    np.testing.assert_array_equal(
+        s.read(level=2, location_level0=[400, 200], size=[50, 40]), expected(100, 50, 50, 40)
+    )
+    assert s.has_data(level=0, location=[0, 0], size=[32, 32])
+    assert s.has_data(level=0, location=np.array([0, 0]), size=np.array([32, 32]))
+    for bad in ((1.5, 2), (1, 2, 3), [1], "ab", 7, np.array([1.0, 2.0]), np.array([[1, 2], [3, 4]])):
+        with pytest.raises(TypeError, match=r"location must be a pair of ints \(x, y\)"):
+            s.read(level=0, location=bad, size=8)
+    with pytest.raises(TypeError, match="location_level0 must be a pair of ints"):
+        s.read(level=0, location_level0=[1.0, 2.0], size=8)
+    with pytest.raises(TypeError, match="location must be a pair of ints"):
+        s.has_data(level=0, location=(0,), size=8)
+    for bad_size in ((1, 2, 3), [1.5, 2], "ab", 2.0):
+        with pytest.raises(ValueError, match="size must be"):
+            s.read(level=0, location=(0, 0), size=bad_size)
+    with pytest.raises(ValueError, match="size must be"):
+        s.read(level=0, location=(0, 0), size=-1)
+    with pytest.raises(ValueError, match="size must be"):
+        s.has_data(level=0, location=(0, 0), size=[1])
 
 
 def test_errors(grid: Path, tmp_path: Path) -> None:
