@@ -112,6 +112,28 @@ let bytes: u64 = engine.limits().read_bytes.as_bytes();
 Constructors are `ByteSize::bytes(u64)`, `kib(u32)`, `mib(u32)` and `gib(u32)`. Read the value
 with `.as_bytes()` or `u64::from(size)`.
 
+### Open options and memory mapping
+
+| 0.2 | 0.3 |
+|---|---|
+| `OpenOptions::default().limits(l).mmap(false)` | `OpenOptions::builder().limits(l).mmap(false).build()` |
+| `LocalOptions::default().map(false)`, field `map` | `LocalOptions::default().mmap(false)`, field `mmap` |
+
+`OpenOptions` has getters `limits() -> Option<Limits>` and `mmap() -> Option<bool>`;
+`ReadRequest` has `level()`, `size()`, `location()`, `location_level0()`, `pixel_format()`,
+`image()` and `reduce()`.
+
+### Types you can no longer build or match exhaustively
+
+`ErrorKind`, `CacheStats`, `StorageError`, `Plane`, `SampleLayout`, `SampleType` and `Color`
+are `#[non_exhaustive]`, so later releases can add variants or fields without breaking you:
+
+- a `match` on `ErrorKind`, `SampleType` or `Color` needs a `_ =>` arm;
+- struct literals of `Plane` or `SampleLayout` become `Plane::new(scene, z, channel, time)` and
+  `SampleLayout::new(channels, sample, color)`; fields stay readable.
+
+`lamelle::output::Size` names the type of `OutLayout::size`.
+
 ### Modules
 
 Specialized types moved out of the crate root:
@@ -177,6 +199,21 @@ engine = Engine(
 `Engine.config()` still returns the settings flat, under their 0.2 names. It is a read-out
 only: `Engine(**engine.config())` raises `TypeError`.
 
+### Errors for bad arguments
+
+One rule now: a wrong type or shape raises `TypeError`, a bad value raises `ValueError`, an
+index out of range raises `IndexError`.
+
+| Input | 0.2 | 0.3 |
+|---|---|---|
+| `size` of the wrong type or shape (`8.0`, `(8,)`) | `ValueError` | `TypeError` |
+| negative `level`, `image`, Deep Zoom `level`/`col`/`row` | `OverflowError` | `IndexError` |
+| negative `size`, `tile_size`, `overlap`, `threads`, thumbnail sizes, store counts | `OverflowError` | `ValueError` |
+| negative byte size (`tile_cache=-1`, `limits`, `max_size`, ...) | `TypeError` | `ValueError` |
+| `DeepZoom.composed(level)` past the last level | `False` | `IndexError` |
+
+`lamelle.open(location, *, mmap=None)` now takes `mmap`, like `Engine.open`.
+
 ### `Engine.stats()`
 
 The dictionary gained `reads` (counts and a latency histogram) and histogram fields in `pool`
@@ -230,6 +267,15 @@ await createEngine({ store: { diskCacheMiB: 2048, maxRequests: 32, blockCacheMiB
   the error says `use store.<key>`.
 - `workers`, `memoryMiB`, `inFlight`, `workerUrl`, `logLevel`, `maxRegionMiB`, `tileCacheMiB`,
   `metadataCacheMiB` and `deepZoomCacheMiB` stay at the top level.
+
+### Stricter checks
+
+- `createEngine` rejects `workers` or `inFlight` that are not positive integers and a
+  `memoryMiB` that is not a positive number (0.2 started an empty pool or hung every read). A
+  failed `createEngine` stops the workers it started.
+- `deepZoom.tile(..., { as })` accepts `"bitmap"` and `"rgba"` only; 0.2 returned RGBA for any
+  other value.
+- `as: null` means the default (`"bitmap"`), as `undefined` does; 0.2 returned RGBA pixels.
 
 ### `engine.stats()`
 
