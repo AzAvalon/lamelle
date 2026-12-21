@@ -85,10 +85,11 @@ def default_engine() -> Engine:
         return _engine
 
 
-def open(location: "str | os.PathLike[str]") -> Slide:  # noqa: A001 (the package's verb)
+def open(location: "str | os.PathLike[str]", *, mmap: bool | None = None) -> Slide:  # noqa: A001 (the package's verb)
     """Opens a slide on the module's engine: a path, or an ``s3://``, ``gs://``, ``az://``,
-    ``abfs(s)://`` or ``http(s)://`` URL."""
-    return default_engine().open(location)
+    ``abfs(s)://`` or ``http(s)://`` URL. ``mmap`` overrides the engine's choice for a local
+    slide, as :meth:`Engine.open`."""
+    return default_engine().open(location, mmap=mmap)
 
 
 # a child made by `fork` tells the native module, which then refuses the parent's engines

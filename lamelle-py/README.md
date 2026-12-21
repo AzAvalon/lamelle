@@ -195,6 +195,7 @@ Rust, Python and JavaScript.
   `StoreOptions(disk_cache=DiskCache(directory=..., max_size=..., keep=...))`.
 - `Engine.config()` still returns those settings flat, under their 0.2 names: it is a
   read-out, and `Engine(**engine.config())` raises `TypeError`.
+- `lamelle.open(location, *, mmap=None)` takes `mmap`, as `Engine.open` does.
 - Bad arguments raise the exception Python's conventions name (see Errors): a `size` of the
   wrong type or shape raises `TypeError` (it raised `ValueError`); a negative int raises
   `IndexError` for an index (`level`, `image`, a Deep Zoom `col` or `row`) and `ValueError`

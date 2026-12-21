@@ -76,8 +76,9 @@ Size = int | np.integer[Any] | Point
 Bytes = int | str
 Rect = tuple[int, int, int, int]
 
-def open(location: Location) -> Slide:
-    """Opens a slide on the module's engine (:func:`default_engine`)."""
+def open(location: Location, *, mmap: bool | None = None) -> Slide:
+    """Opens a slide on the module's engine (:func:`default_engine`). ``mmap`` overrides the
+    engine's choice for a local slide, as :meth:`Engine.open`."""
 
 def default_engine() -> Engine:
     """The module's engine, made on first use in each process."""
@@ -247,7 +248,9 @@ class Engine:
         the composed Deep Zoom levels, apart from decoded tiles. ``local``: a
         :class:`LocalOptions`. ``store``: a :class:`StoreOptions`."""
 
-    def open(self, location: Location, *, mmap: bool | None = None) -> Slide: ...
+    def open(self, location: Location, *, mmap: bool | None = None) -> Slide:
+        """Opens a slide: a path or a URL. ``mmap`` overrides the engine's choice for a local
+        slide."""
     def stats(self) -> _EngineStats:
         """Detached snapshot across all opens, including closed slides. Times are seconds,
         sizes are bytes. ``store`` is None until the engine creates a remote store."""

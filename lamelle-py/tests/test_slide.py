@@ -285,3 +285,11 @@ def test_a_non_utf8_path_is_refused(grid: Path, tmp_path: Path) -> None:
     odd.write_bytes(grid.read_bytes())
     with pytest.raises(lamelle.InvalidLocationError, match="UTF-8"):
         lamelle.open(odd)
+
+
+@pytest.mark.parametrize("mmap", [None, True, False])
+def test_open_takes_mmap(grid: Path, mmap: bool | None) -> None:
+    with lamelle.open(grid, mmap=mmap) as s:
+        np.testing.assert_array_equal(s.read(level=2, location=(10, 20), size=(30, 40)), expected(10, 20, 30, 40))
+    with pytest.raises(TypeError):
+        lamelle.open(grid, True)  # type: ignore[misc]
