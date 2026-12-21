@@ -8,28 +8,6 @@
 //!
 //! In the browser, use the `lamelle-wasm` package: this crate builds for `wasm32` but cannot
 //! start an engine there ([`Engine::global`] panics, [`EngineBuilder::build`] fails).
-//!
-//! Binding and benchmark hooks are not part of this API, even when another
-//! dependency enables internal features.
-//!
-//! ```compile_fail
-//! use lamelle::tuning::Tuning;
-//! ```
-//! ```compile_fail
-//! use lamelle::Backend;
-//! ```
-//! ```compile_fail
-//! use lamelle::Location;
-//! ```
-//! ```compile_fail
-//! use lamelle::MemDir;
-//! ```
-//! ```compile_fail
-//! let _ = lamelle::Engine::builder().tuning(Default::default());
-//! ```
-//! ```compile_fail
-//! let _ = lamelle::Engine::backend_dir;
-//! ```
 
 #![doc(html_logo_url = "https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/logo.svg")]
 #![deny(unsafe_code)]
@@ -53,6 +31,25 @@ pub mod blocking;
 mod pyramid;
 #[cfg(feature = "deepzoom")]
 pub use pyramid::DeepZoomOptions;
+
+/// The builders of [`ReadRequest`] and [`DeepZoomOptions`], and the type states that track
+/// which of their settings are given: name them to keep a partly built request, for example a
+/// level and a size reused at many origins.
+///
+/// ```
+/// use lamelle::{ReadRequest, builders::{ReadRequestBuilder, read_request_builder}};
+///
+/// type Patch = ReadRequestBuilder<read_request_builder::SetSize<read_request_builder::SetLevel>>;
+/// let patch: Patch = ReadRequest::builder().level(1).size(224, 224);
+/// let requests: Vec<ReadRequest> =
+///     [(0, 0), (224, 0)].map(|(x, y)| patch.clone().location(x, y).build()).into();
+/// assert_eq!(requests.len(), 2);
+/// ```
+pub mod builders {
+    #[cfg(feature = "deepzoom")]
+    pub use crate::pyramid::{DeepZoomOptionsBuilder, deep_zoom_options_builder};
+    pub use crate::request::{ReadRequestBuilder, read_request_builder};
+}
 
 /// Geometry and rendering choices for Deep Zoom pyramids.
 #[cfg(feature = "deepzoom")]
@@ -100,6 +97,30 @@ pub use lamelle_core::{Bytes, Error, Image, OpenOptions, PixelFormat, Region, Re
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
+
+/// Binding and benchmark hooks are not part of this API, even when another
+/// dependency enables internal features.
+///
+/// ```compile_fail
+/// use lamelle::tuning::Tuning;
+/// ```
+/// ```compile_fail
+/// use lamelle::Backend;
+/// ```
+/// ```compile_fail
+/// use lamelle::Location;
+/// ```
+/// ```compile_fail
+/// use lamelle::MemDir;
+/// ```
+/// ```compile_fail
+/// let _ = lamelle::Engine::builder().tuning(Default::default());
+/// ```
+/// ```compile_fail
+/// let _ = lamelle::Engine::backend_dir;
+/// ```
+#[cfg(doctest)]
+struct HiddenApi;
 
 #[cfg(all(doctest, feature = "deepzoom", feature = "s3"))]
 #[doc = include_str!("../GUIDE.md")]

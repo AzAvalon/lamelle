@@ -33,19 +33,24 @@ pub struct ReadRequest(pub(crate) lamelle_core::ReadRequest);
 #[bon::bon]
 impl ReadRequest {
     /// Describe a window. The slide validates its level, image and limits at read time.
-    #[builder]
+    #[builder(derive(Clone, Debug), state_mod(vis = "pub"))]
     pub fn new(
         #[builder(setters(vis = ""))] origin: (i64, i64, bool),
-        /// Width and height in selected-level pixels, regardless of origin units.
+        /// Width and height of the window in the pixels it is read in: the selected level's,
+        /// halved `reduce` times; never level-0 pixels, whatever the origin.
         #[builder(with = |width: u32, height: u32| (width, height))]
         size: (u32, u32),
         /// Pyramid level, starting at 0 for full resolution.
         level: usize,
-        #[builder(default = PixelFormat::Rgb8)] pixel_format: PixelFormat,
+        /// Pixel format of the image returned (default [`PixelFormat::Rgb8`]).
+        #[builder(default = PixelFormat::Rgb8)]
+        pixel_format: PixelFormat,
         /// Image index (0 for the main image).
         #[builder(default)]
         image: usize,
-        /// Request decoding at 1/2^shift resolution where supported.
+        /// Read the level at 1/2^`reduce` of its resolution, decoded smaller where the codec
+        /// can (default 0). The origin and the size are then in those reduced pixels: a
+        /// `location_level0` origin is divided by the downsample times `2^reduce`.
         #[builder(default)]
         reduce: u8,
     ) -> Self {
@@ -64,7 +69,8 @@ impl<S: read_request_builder::State> ReadRequestBuilder<S>
 where
     S::Origin: read_request_builder::IsUnset,
 {
-    /// Top-left pixel in the selected level.
+    /// Top-left pixel in the pixels the window is read in (the selected level's, halved
+    /// `reduce` times). Negative or past the level: those pixels are background.
     pub fn location(
         self,
         x: i64,
@@ -73,7 +79,9 @@ where
         self.origin((x, y, false))
     }
 
-    /// Full-resolution origin. Divide by the level downsample and truncate toward zero.
+    /// Top-left pixel in level-0 (full-resolution) pixels. It is divided by the level's
+    /// downsample times `2^reduce` and truncated toward zero to a whole pixel, unlike OpenSlide,
+    /// which resamples at the fractional position.
     pub fn location_level0(
         self,
         x: i64,

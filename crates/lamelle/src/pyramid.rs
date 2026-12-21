@@ -22,17 +22,35 @@ pub struct DeepZoomOptions(pub(crate) lamelle_core::deepzoom::DeepZoomOptions);
 #[bon::bon]
 impl DeepZoomOptions {
     /// Configure a pyramid. `DeepZoom::new` validates the settings against the slide.
-    #[builder]
+    #[builder(derive(Clone, Debug), state_mod(vis = "pub"))]
     pub fn new(
-        /// Width and height in pixels before overlap.
+        /// Width and height in pixels before overlap; required, at least 1.
         tile_size: u32,
-        #[builder(default)] overlap: u32,
-        #[builder(default)] limit_bounds: bool,
-        #[builder(default)] level_selection: LevelSelection,
-        #[builder(default)] resize_filter: ResizeFilter,
-        #[builder(default = PixelFormat::Rgb8)] pixel_format: PixelFormat,
-        #[builder(default)] reduced_decode: bool,
-        #[builder(default)] composed_levels: bool,
+        /// Pixels shared at each inner edge of a tile (default 0).
+        #[builder(default)]
+        overlap: u32,
+        /// Cover only the slide's non-empty bounds, as OpenSlide's `limit_bounds` (default
+        /// `false`).
+        #[builder(default)]
+        limit_bounds: bool,
+        /// How a Deep Zoom level picks the native level it is resized from (default
+        /// [`LevelSelection::default`]).
+        #[builder(default)]
+        level_selection: LevelSelection,
+        /// Resampling filter (default [`ResizeFilter::default`]).
+        #[builder(default)]
+        resize_filter: ResizeFilter,
+        /// Pixel format of the tiles (default [`PixelFormat::Rgb8`]).
+        #[builder(default = PixelFormat::Rgb8)]
+        pixel_format: PixelFormat,
+        /// Let codecs decode at a reduced resolution when a tile is downscaled (default
+        /// `false`).
+        #[builder(default)]
+        reduced_decode: bool,
+        /// Build coarse levels from finer composed blocks instead of a stored level (default
+        /// `false`).
+        #[builder(default)]
+        composed_levels: bool,
     ) -> Self {
         Self(
             lamelle_core::deepzoom::DeepZoomOptions::default()
