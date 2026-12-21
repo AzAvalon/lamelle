@@ -396,6 +396,9 @@ Problems with the disk cache are `warn` events. Nothing is logged per tile.
 
 ## Migrating from 0.2
 
+The changes are summarized here; [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) has every change, with examples, for
+Rust, Python and JavaScript.
+
 - **Two crates.** The implementation moved to `lamelle-core`, used by the Python and browser
   bindings; applications depend on `lamelle` only. The `fuzzing` feature is gone.
 - **Async and blocking handles.** The `_async` methods lost their suffix and live on

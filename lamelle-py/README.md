@@ -177,6 +177,9 @@ tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL image, RGBA, level-0 o
 
 ## Migrating from 0.2
 
+The changes are summarized here; [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) has every change, with examples, for
+Rust, Python and JavaScript.
+
 - `Slide.read` takes keyword arguments only: `s.read(level=level, location=(x, y), size=size)`
   replaces `s.read(level, x, y, size)`, and `location_level0=(x, y)` replaces
   `coords="level0"`. Level, size and exactly one of `location` and `location_level0` are

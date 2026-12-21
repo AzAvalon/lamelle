@@ -85,6 +85,7 @@ The default build reads local files. Each Cargo feature adds one thing:
 
 - [GUIDE.md](crates/lamelle/GUIDE.md): the Rust API, with examples. The API docs:
   `cargo doc --open -p lamelle --all-features`.
+- [MIGRATION.md](MIGRATION.md): upgrading from 0.2 to 0.3, for Rust, Python and JavaScript.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how lamelle works inside.
   [specs/design-notes.md](specs/design-notes.md): why it is built this way.
 - [specs/](specs/README.md): one file per slide format.

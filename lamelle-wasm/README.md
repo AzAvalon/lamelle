@@ -58,6 +58,10 @@ The types are in `lamelle.d.ts`. Errors are `LamelleError`s with a `kind` (`"Not
 `"UnknownFormat"`, `"Storage"`, `"Corrupt"`, ...). A cancelled read rejects with an
 `AbortError`. [examples/wasm](../examples/wasm/README.md) is a slide viewer built on this API.
 
+Upgrading from 0.2: `read` takes `level`, `size` and `location` or `locationLevel0`; `deepZoom`
+and `tileSource` need `tileSize`; storage settings moved under `store`. See
+[MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md).
+
 ## Install
 
 ```sh
