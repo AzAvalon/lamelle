@@ -367,3 +367,49 @@ fn open_options_read_back_and_apply() -> lamelle::Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn non_exhaustive_values_build_with_their_constructors() {
+    use lamelle::metadata::{Color, Plane, SampleLayout, SampleType};
+
+    let plane = Plane::new(1, 2, 3, 4);
+    assert_eq!(
+        (plane.scene, plane.z, plane.channel, plane.time),
+        (1, 2, 3, 4)
+    );
+    assert_eq!(Plane::new(0, 0, 0, 0), Plane::default());
+
+    let layout = SampleLayout::new(3, SampleType::U16, Color::Rgb);
+    assert_eq!(
+        (layout.channels, layout.sample, layout.color),
+        (3, SampleType::U16, Color::Rgb)
+    );
+}
+
+#[tokio::test]
+async fn engines_and_slides_debug_without_their_internals() -> lamelle::Result<()> {
+    let dir = TempDir::new("debug");
+    let path = dir.0.join("slide.tif");
+    std::fs::write(&path, lamelle_testkit::slides::tiff_bytes(64, 64, 16)).unwrap();
+    let engine = Engine::builder().threads(1).build()?;
+    let shown = format!("{engine:?}");
+    assert!(
+        shown.starts_with("Engine") && shown.contains("limits"),
+        "{shown}"
+    );
+
+    let slide: Slide = engine.open(&path).await?;
+    let shown = format!("{slide:?}");
+    assert!(
+        shown.starts_with("Slide") && shown.contains("levels: 1"),
+        "{shown}"
+    );
+
+    let blocking: blocking::Slide = engine.open_blocking(&path)?;
+    let shown = format!("{blocking:?}");
+    assert!(
+        shown.starts_with("Slide") && shown.contains("vendor"),
+        "{shown}"
+    );
+    Ok(())
+}
