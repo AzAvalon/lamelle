@@ -30,6 +30,7 @@ use crate::core::{
     owner::{Core, CoreParts},
     pixel::{PixelFormat, SampleLayout},
     plan::{self, MetaCache, PlanError, Tables},
+    size::ByteSize,
     source::{
         BlobId, CacheClass, ChunkIndex, Codec, Container, DecodeCx, DecodeReq, Decoders,
         DerivedKey, FrameInfo, ImageDesc, Input, Layout, LevelSource, Loc, Metadata, Missing,
@@ -559,7 +560,7 @@ fn nested_read_checks_read_bytes() {
         Bl::warm(),
     );
     let limits = Limits {
-        read_bytes: 4096,
+        read_bytes: ByteSize::bytes(4096),
         ..Limits::default()
     };
     let spawn = CountSpawn::new();
@@ -873,7 +874,7 @@ fn stored_input_locations_are_checked(
     #[case] want: Limit,
 ) {
     let limits = Limits {
-        tile_bytes,
+        tile_bytes: ByteSize::bytes(tile_bytes),
         decode_pixels: decode_pixels.min(Limits::default().decode_pixels),
         ..Limits::default()
     };
@@ -1145,7 +1146,7 @@ fn need_is_checked_before_it_is_fetched(
     );
     let spawn = CountSpawn::new();
     let limits = Limits {
-        tile_table_bytes: table_bytes,
+        tile_table_bytes: ByteSize::bytes(table_bytes),
         ..Limits::default()
     };
     let c = core(
@@ -1325,7 +1326,7 @@ mod tables {
             Bl::gated(9999),
         );
         let limits = Limits {
-            tile_table_bytes: 1000,
+            tile_table_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         };
         let c = core(

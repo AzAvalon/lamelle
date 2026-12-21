@@ -11,7 +11,7 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
-use crate::{Error, api::Engine};
+use crate::{ByteSize, Error, api::Engine};
 
 /// An image as the adapter returns it.
 #[derive(Debug)]
@@ -957,7 +957,7 @@ fn the_spatial_indices_are_charged(#[case] slide: (PathBuf, TempDir), #[case] pl
     let e = engine();
     let (least, s) = least_table_budget(|b| {
         let limits = Limits {
-            tile_table_bytes: b,
+            tile_table_bytes: ByteSize::bytes(b),
             ..Limits::DEFAULT
         };
         e.open_with(&p, OpenOptions::default().limits(limits))
@@ -1076,7 +1076,7 @@ fn cold_sources(
 fn several_jpegs_without_opt_scan_in_one_read() {
     let (p, dir, gold) = large_jpegs("vms-many", 5);
     let limits = crate::core::limits::Limits {
-        tile_table_bytes: 8 << 20,
+        tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
     let want = gold
@@ -1106,7 +1106,7 @@ fn several_jpegs_without_opt_scan_in_one_read() {
 fn misses_that_do_not_fit_together_are_served_in_turn() {
     let (p, dir, gold) = large_jpegs("vms-turns", 5);
     let limits = crate::core::limits::Limits {
-        tile_table_bytes: 4 << 20,
+        tile_table_bytes: ByteSize::mib(4),
         ..Default::default()
     };
     let want = gold
@@ -1136,7 +1136,7 @@ fn misses_that_do_not_fit_together_are_served_in_turn() {
 fn a_scan_resumes_across_rounds_and_reads() {
     let (p, dir, gold) = large_jpegs("vms-resume", 1);
     let limits = crate::core::limits::Limits {
-        tile_table_bytes: 4 << 20,
+        tile_table_bytes: ByteSize::mib(4),
         plan_rounds: 1,
         ..Default::default()
     };
@@ -1311,7 +1311,7 @@ fn a_scan_under_tight_tables_reads_as_recorded() {
     for ttb in [5u64 << 19, 3 << 20, 4 << 20] {
         for rounds in [1u64, 2, 8] {
             let limits = crate::core::limits::Limits {
-                tile_table_bytes: ttb,
+                tile_table_bytes: ByteSize::bytes(ttb),
                 plan_rounds: rounds,
                 ..Default::default()
             };
@@ -1359,7 +1359,7 @@ fn a_macro_header_past_tile_bytes_is_listed_empty() {
         },
     );
     let limits = crate::Limits {
-        tile_bytes: 100 << 10,
+        tile_bytes: ByteSize::kib(100),
         ..crate::Limits::DEFAULT
     };
     let s = engine()
@@ -1389,7 +1389,7 @@ fn a_macro_against_tile_bytes(#[case] off: i64, #[case] reads: bool) {
         },
     );
     let limits = crate::Limits {
-        tile_bytes,
+        tile_bytes: ByteSize::bytes(tile_bytes),
         ..crate::Limits::DEFAULT
     };
     let s = engine()

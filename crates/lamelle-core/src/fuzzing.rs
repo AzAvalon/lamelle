@@ -23,6 +23,7 @@ use crate::{
         io::{MemBlob, MemDir},
         limits::Limits,
         pixel::PixelFormat,
+        size::ByteSize,
         source::JpegColor,
         task::block_on,
     },
@@ -93,13 +94,13 @@ pub const DRIVER_TARGETS: &[(&str, &str, &[&str])] = &[
 #[must_use]
 pub fn engine() -> Engine {
     let mut limits = Limits::DEFAULT;
-    limits.read_bytes = 16 << 20;
-    limits.tile_bytes = 16 << 20;
-    limits.image_bytes = 16 << 20;
+    limits.read_bytes = ByteSize::mib(16);
+    limits.tile_bytes = ByteSize::mib(16);
+    limits.image_bytes = ByteSize::mib(16);
     limits.decode_pixels = 1 << 24;
-    limits.j2k_decoder_bytes = 64 << 20;
-    limits.tag_bytes = 4 << 20;
-    limits.tile_table_bytes = 16 << 20;
+    limits.j2k_decoder_bytes = ByteSize::mib(64);
+    limits.tag_bytes = ByteSize::mib(4);
+    limits.tile_table_bytes = ByteSize::mib(16);
     limits.planned_tiles = 1 << 14;
     Engine::builder()
         .tile_cache(32 << 20)

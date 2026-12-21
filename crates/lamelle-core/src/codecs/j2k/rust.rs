@@ -77,7 +77,7 @@ pub(super) fn decode_part(
     let convert = ycbcr && comps == 3;
     DECODER.with_borrow_mut(|dec| {
         dec.set_limits(Limits {
-            max_memory: env.limits.j2k_decoder_bytes,
+            max_memory: env.limits.j2k_decoder_bytes.as_bytes(),
             max_retained: RETAINED,
             ..Limits::default()
         });

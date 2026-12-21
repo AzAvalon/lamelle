@@ -4,7 +4,7 @@
 use std::{path::Path, time::Duration};
 
 use lamelle::{
-    DiskCache, EngineBuilder, LocalOptions, StoreOptions,
+    ByteSize, DiskCache, EngineBuilder, LocalOptions, StoreOptions,
     tuning::{DecodeOn, RegionDecode, Tuning},
 };
 
@@ -45,8 +45,8 @@ impl LamelleSettings {
                 "retry_timeout_ms" => s.store.retry_timeout = Duration::from_millis(num()?),
                 "max_clients" => s.store.max_clients = num()? as usize,
                 "max_listed" => s.store.max_listed = num()? as usize,
-                "block_cache_bytes" => s.store.block_cache_bytes = num()?,
-                "max_block_bytes" => s.store.max_block_bytes = num()?,
+                "block_cache_bytes" => s.store.block_cache_bytes = ByteSize::bytes(num()?),
+                "max_block_bytes" => s.store.max_block_bytes = ByteSize::bytes(num()?),
                 "hedge" => s.store.hedge = flag(kv, v)?,
                 "readahead" => s.store.readahead = flag(kv, v)?,
                 "open_traces" => s.store.open_traces = Some(v.into()),
@@ -54,7 +54,7 @@ impl LamelleSettings {
                     let Some(dc) = s.store.disk_cache.take() else {
                         return Err(format!("--os {kv}: needs --disk-cache DIR"));
                     };
-                    s.store.disk_cache = Some(dc.max_bytes(num()?));
+                    s.store.disk_cache = Some(dc.max_bytes(ByteSize::bytes(num()?)));
                 }
                 "local_mmap" => s.local.map = flag(kv, v)?,
                 _ => return Err(format!("--os {k}: not a setting of lamelle")),
@@ -155,11 +155,17 @@ mod tests {
             (st.max_retries, st.retry_timeout),
             (1, Duration::from_secs(2))
         );
-        assert_eq!((st.max_clients, st.block_cache_bytes), (4, 1 << 20));
+        assert_eq!(
+            (st.max_clients, st.block_cache_bytes),
+            (4, ByteSize::mib(1))
+        );
         assert_eq!(st.max_listed, 100);
         assert!(!st.hedge && !st.readahead);
         assert_eq!(st.open_traces.as_deref(), Some(Path::new("/x/traces")));
-        assert_eq!(st.disk_cache, Some(DiskCache::new("/x/dc").max_bytes(4096)));
+        assert_eq!(
+            st.disk_cache,
+            Some(DiskCache::new("/x/dc").max_bytes(ByteSize::kib(4)))
+        );
         assert!(!s.local.map);
         assert_eq!(
             s.tuning,

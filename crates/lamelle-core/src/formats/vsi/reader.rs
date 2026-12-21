@@ -123,10 +123,13 @@ mod tests {
                 origin: Point::default(),
                 clipped_edge: false,
             },
-            tile_bytes: Limits::DEFAULT.tile_bytes,
+            tile_bytes: Limits::DEFAULT.tile_bytes.as_bytes(),
         };
         assert_eq!(ix.location(0, 0), Some((100, 5000)));
         assert_eq!(ix.location(1, 0), None, "4 GiB");
-        assert_eq!(ix.location(2, 0), Some((300, Limits::DEFAULT.tile_bytes)));
+        assert_eq!(
+            ix.location(2, 0),
+            Some((300, Limits::DEFAULT.tile_bytes.as_bytes()))
+        );
     }
 }

@@ -43,30 +43,12 @@ macro_rules! sources {
 // lamelle_core::Location: a path stays a path; text that starts with `scheme://` is a URL.
 sources!(&Path, PathBuf, &PathBuf, &str, String, &String);
 
-/// An exact cache capacity. `ByteSize::mib(1)` is 1,048,576 bytes.
+/// An exact number of bytes. The engine's cache setters take one rather than a bare integer.
 ///
 /// ```compile_fail
 /// let _ = lamelle::Engine::builder().tile_cache(512);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ByteSize(u64);
-
-impl ByteSize {
-    /// Specify a capacity in bytes, including zero to disable a cache.
-    pub const fn bytes(bytes: u64) -> Self {
-        Self(bytes)
-    }
-
-    /// Specify a capacity in whole mebibytes. Widen before shifting to avoid overflow.
-    pub const fn mib(mib: u32) -> Self {
-        Self((mib as u64) << 20)
-    }
-
-    /// Exact number of bytes.
-    pub const fn as_bytes(self) -> u64 {
-        self.0
-    }
-}
+pub use lamelle_core::ByteSize;
 
 /// A cheap handle to shared workers, storage clients, caches and memory limits.
 /// On native platforms `default()` shares the process engine; use [`Self::builder`]

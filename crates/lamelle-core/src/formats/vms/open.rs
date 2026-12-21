@@ -358,7 +358,7 @@ pub(super) async fn macro_image(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Option
         Err(e) => return Err(e),
     };
     let len = cx.blob(id)?.len();
-    if len > MAX_MACRO_BYTES.min(cx.limits().image_bytes) {
+    if len > MAX_MACRO_BYTES.min(cx.limits().image_bytes.as_bytes()) {
         let e = corrupt(CorruptKind::Other, format!("macro JPEG of {len} bytes"));
         return Ok(Some(broken("macro", &e)));
     }

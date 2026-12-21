@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // a server whose clients choose the regions: refuse large ones
     let mut limits = Limits::default();
-    limits.read_bytes = 64 << 20;
+    limits.read_bytes = ByteSize::mib(64);
     let engine = Engine::builder()
         // decoded tiles of every slide together (default 256 MiB)
         .tile_cache(ByteSize::mib(1024))

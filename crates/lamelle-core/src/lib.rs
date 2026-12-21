@@ -45,6 +45,7 @@ pub use crate::{
         },
         limits::Limits,
         pixel::{Color, PixelFormat, SampleLayout, SampleType},
+        size::ByteSize,
         source::{Container, Metadata, Plane, Vendor},
         telemetry::{Histogram, ReadStats, SlideStats},
     },

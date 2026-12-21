@@ -607,6 +607,7 @@ mod tests {
             error::{CorruptKind, StorageClass},
             io::{Advice, Blob, ProfileId, read, read_many},
             limits::Limits,
+            size::ByteSize,
             task::block_on,
         },
         store::{
@@ -858,7 +859,7 @@ mod tests {
     fn blocks_capped_by_the_settings() {
         let data = pattern(saturating_usize(4 * MIB));
         let opts = StoreOptions::default()
-            .max_block_bytes(64 * KIB)
+            .max_block_bytes(ByteSize::bytes(64 * KIB))
             .readahead(false);
         let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
@@ -1351,7 +1352,7 @@ mod tests {
     #[test]
     fn reads_past_the_read_limit_are_refused() {
         let limits = Limits {
-            read_bytes: 64 << 10,
+            read_bytes: ByteSize::kib(64),
             ..Limits::default()
         };
         let rig = Rig::with(StoreOptions::default(), limits, Arc::new(Parked::default()));
@@ -1416,7 +1417,7 @@ mod tests {
         };
         let data = Bytes::from(pattern(8 << 20));
         let opts = StoreOptions {
-            block_cache_bytes: 64 << 20,
+            block_cache_bytes: ByteSize::mib(64),
             ..StoreOptions::default()
         };
         let (mut wrong, mut joined) = (0u32, 0u32);
@@ -1519,7 +1520,7 @@ mod tests {
         let rig = Rig::with(
             StoreOptions::default().max_requests(slots),
             Limits {
-                read_bytes: 1 << 30,
+                read_bytes: ByteSize::gib(1),
                 ..Limits::default()
             },
             Arc::new(Inline),
@@ -1874,7 +1875,7 @@ mod tests {
     fn reads_without_a_block_cache() {
         let data = pattern(saturating_usize(3 * BLOCK));
         let opts = StoreOptions {
-            block_cache_bytes: 0,
+            block_cache_bytes: ByteSize::ZERO,
             ..StoreOptions::default()
         };
         let rig = Rig::with(opts, Limits::default(), Arc::new(Parked::default()));

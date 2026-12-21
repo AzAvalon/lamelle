@@ -93,7 +93,8 @@ fn main() -> lamelle::Result<()> {
 
 Use `ByteSize::mib(512)` for 512 MiB or `ByteSize::bytes(n)` for an exact
 byte count. These units apply to `tile_cache`, `metadata_cache` and
-`deepzoom_cache`. Omitting the setters preserves the engine defaults.
+`deepzoom_cache`, and to every byte-valued setting of `Limits`, `StoreOptions` and
+`DiskCache`. Omitting the setters preserves the engine defaults.
 
 Every slide is opened on an engine. An engine owns the tile cache, the decode threads, the
 limits and the storage settings. `Slide::open` uses the global engine, made on first use with
@@ -104,7 +105,7 @@ use lamelle::{ByteSize, Engine, config::{Limits, LocalOptions}};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
-    limits.read_bytes = 256 << 20; // no read larger than 256 MiB
+    limits.read_bytes = ByteSize::mib(256); // no read larger than 256 MiB
 
     let engine = Engine::builder()
         .tile_cache(ByteSize::mib(1024)) // 1 GiB of decoded tiles
@@ -199,15 +200,15 @@ bytes a read needs are fetched.
 ```rust no_run
 use std::time::Duration;
 
-use lamelle::{config::DiskCache, Engine, config::StoreOptions};
+use lamelle::{ByteSize, config::DiskCache, Engine, config::StoreOptions};
 
 fn main() -> lamelle::Result<()> {
     let store = StoreOptions::default()
-        .block_cache_bytes(512 << 20) // fetched bytes kept in memory
-        .max_block_bytes(0) // each format's block size; 64 << 10 on a slow link
+        .block_cache_bytes(ByteSize::mib(512)) // fetched bytes kept in memory
+        .max_block_bytes(ByteSize::ZERO) // each format's own; ByteSize::kib(64) on a slow link
         .request_timeout(Duration::from_secs(10))
         .retries(3, Duration::from_secs(30))
-        .disk_cache(Some(DiskCache::new("/var/cache/lamelle").max_bytes(50 << 30)));
+        .disk_cache(Some(DiskCache::new("/var/cache/lamelle").max_bytes(ByteSize::gib(50))));
     let engine = Engine::builder().store(store).build()?;
     let slide = engine.open_blocking("s3://bucket/slides/CMU-1.svs")?;
     let _ = slide.levels();
@@ -314,11 +315,11 @@ again for one slide with `OpenOptions::limits`. A limit is never raised past its
 (`Limits::CEILING`).
 
 ```rust no_run
-use lamelle::{Engine, config::Limits, OpenOptions};
+use lamelle::{ByteSize, Engine, config::Limits, OpenOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
-    limits.read_bytes = 64 << 20; // this slide: no read larger than 64 MiB
+    limits.read_bytes = ByteSize::mib(64); // this slide: no read larger than 64 MiB
     let opts = OpenOptions::default().limits(limits).mmap(false);
     let slide = Engine::global().open_with_blocking("upload.svs", opts)?;
     let _ = slide.levels();
@@ -419,6 +420,11 @@ Problems with the disk cache are `warn` events. Nothing is logged per tile.
   the tile size is required and there is no `Default`. It is imported from the crate root.
 - **Engine caches.** `tile_cache`, `metadata_cache` and `deepzoom_cache` take a
   `lamelle::ByteSize`: `ByteSize::mib(512)` or `ByteSize::bytes(n)`.
+- **Byte-valued settings.** The byte fields of `Limits` (`read_bytes`, `tile_bytes`,
+  `image_bytes`, `j2k_decoder_bytes`, `tag_bytes`, `tile_table_bytes`), of `StoreOptions`
+  (`block_cache_bytes`, `max_block_bytes`) and of `DiskCache` (`max_bytes`), and their setters,
+  are now `ByteSize`: read them with `.as_bytes()`, set them with `ByteSize::mib(..)` or
+  `ByteSize::bytes(..)`. The count limits (`decode_pixels`, `j2k_tiles`, ...) stay `u64`.
 - **Modules.** Specialized types moved out of the root: `metadata` (`Metadata`, `Level`,
   `ImageInfo`, `TileGrid`, `AssociatedInfo`, `Vendor`, ...), `config` (`Limits`,
   `LocalOptions`, `StoreOptions`, `DiskCache`), `stats`, `error` (`ErrorKind`, `Corrupt`,

@@ -143,13 +143,14 @@ mod tests {
     use crate::core::{
         error::Error,
         geom::{Point, Rect},
+        size::ByteSize,
     };
 
     /// Items add up across levels; the call past the limit fails and charges nothing.
     #[test]
     fn items_are_charged_against_the_table_budget() {
         let limits = Limits {
-            tile_table_bytes: 10 * ITEM_BYTES,
+            tile_table_bytes: ByteSize::bytes(10 * ITEM_BYTES),
             ..Limits::DEFAULT
         };
         let mut items = Items::default();
@@ -188,7 +189,7 @@ mod tests {
         assert!(index >= 100 * 64 * 8, "{index}");
         let items = 100 * ITEM_BYTES;
         let limits = |max: u64| Limits {
-            tile_table_bytes: max,
+            tile_table_bytes: ByteSize::bytes(max),
             ..Limits::DEFAULT
         };
         let mut made = Items::default();
@@ -307,7 +308,7 @@ mod tests {
                 }
             }
             assert!(
-                charge < Limits::DEFAULT.tile_table_bytes / 10,
+                charge < Limits::DEFAULT.tile_table_bytes.as_bytes() / 10,
                 "{rel}: {charge}"
             );
         }

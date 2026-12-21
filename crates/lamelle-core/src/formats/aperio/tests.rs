@@ -8,6 +8,7 @@ use rstest::rstest;
 
 use super::reader::{AperioIndex, Chain, Rebuild, carries_nothing, cover, mark_coarser};
 use crate::{
+    ByteSize,
     api::{Engine, Slide},
     core::{
         chunk::{Chunk, SlideId},
@@ -673,15 +674,15 @@ fn each_limit_of_an_open_is_in_its_identity() {
     let (p, _dir) = rebuilt_file("every-limit.svs");
     let engine = engine();
     let lower: [fn(&mut Limits, u64); 13] = [
-        |l, by| l.read_bytes /= by,
-        |l, by| l.tile_bytes /= by,
-        |l, by| l.image_bytes /= by,
+        |l, by| l.read_bytes = ByteSize::bytes(l.read_bytes.as_bytes() / by),
+        |l, by| l.tile_bytes = ByteSize::bytes(l.tile_bytes.as_bytes() / by),
+        |l, by| l.image_bytes = ByteSize::bytes(l.image_bytes.as_bytes() / by),
         |l, by| l.decode_pixels /= by,
-        |l, by| l.j2k_decoder_bytes /= by,
+        |l, by| l.j2k_decoder_bytes = ByteSize::bytes(l.j2k_decoder_bytes.as_bytes() / by),
         |l, by| l.j2k_tiles /= by,
-        |l, by| l.tag_bytes /= by,
+        |l, by| l.tag_bytes = ByteSize::bytes(l.tag_bytes.as_bytes() / by),
         |l, by| l.tiff_entries /= by,
-        |l, by| l.tile_table_bytes /= by,
+        |l, by| l.tile_table_bytes = ByteSize::bytes(l.tile_table_bytes.as_bytes() / by),
         |l, by| l.planned_tiles /= by,
         |l, by| l.plan_rounds /= by,
         |l, by| l.derive_depth /= by,

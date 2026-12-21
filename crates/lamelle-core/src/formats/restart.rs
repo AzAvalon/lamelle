@@ -286,9 +286,11 @@ async fn jpeg_size(cx: &OpenCtx<'_>, blob: BlobId, range: &Range<u64>) -> Result
             ),
         ));
     }
-    let stop = range
-        .end
-        .min(range.start.saturating_add(cx.limits().tile_bytes));
+    let stop = range.end.min(
+        range
+            .start
+            .saturating_add(cx.limits().tile_bytes.as_bytes()),
+    );
     let mut want = FIRST_HEADER_READ;
     // each round reads only the bytes past the last one's: a long read is not kept by the
     // store

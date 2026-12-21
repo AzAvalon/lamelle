@@ -22,8 +22,8 @@ use rstest::rstest;
 
 use super::open::{i32_at, set_bounds};
 use crate::{
-    Access, Blob, BoxFut, Container, Error, ErrorKind, Level, Location, StorageClass, StorageError,
-    Version,
+    Access, Blob, BoxFut, ByteSize, Container, Error, ErrorKind, Level, Location, StorageClass,
+    StorageError, Version,
     api::Engine,
     core::io::{MemBlob, MemDir},
     formats::properties::Properties,
@@ -1979,7 +1979,7 @@ fn a_position_buffer_past_tile_bytes_is_refused(#[case] tile_bytes: u64, #[case]
     let d = TempDir::new("mrxs-pos-limit");
     let p = b.write(&d);
     let opts = crate::OpenOptions::default().limits(crate::Limits {
-        tile_bytes,
+        tile_bytes: ByteSize::bytes(tile_bytes),
         ..crate::Limits::DEFAULT
     });
     match engine().open_with(&p, opts) {
@@ -2388,7 +2388,7 @@ fn open_within(b: &Built, max: Option<u64>) -> crate::Result<crate::api::Slide> 
     let mut opts = crate::OpenOptions::default();
     if let Some(max) = max {
         opts = opts.limits(crate::Limits {
-            tile_table_bytes: max,
+            tile_table_bytes: ByteSize::bytes(max),
             ..crate::Limits::DEFAULT
         });
     }
@@ -2712,7 +2712,7 @@ fn a_huge_macro_fails_on_its_size() {
 #[case::over(1153, true)]
 fn image_bytes_on_the_first_read(#[case] image_bytes: u64, #[case] reads: bool) {
     let limits = crate::Limits {
-        image_bytes,
+        image_bytes: ByteSize::bytes(image_bytes),
         ..crate::Limits::DEFAULT
     };
     let b = macro_apart();
@@ -2768,7 +2768,7 @@ fn tile_bytes_on_the_first_read(#[case] off: i64, #[case] reads: bool) {
     }
     let e = store_engine(Arc::clone(&store), "mrxs-tile-bytes");
     let limits = crate::Limits {
-        tile_bytes,
+        tile_bytes: ByteSize::bytes(tile_bytes),
         ..crate::Limits::DEFAULT
     };
     let s = e

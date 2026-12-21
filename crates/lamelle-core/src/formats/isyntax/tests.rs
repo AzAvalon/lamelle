@@ -8,6 +8,7 @@ use bytes::Bytes;
 use lamelle_testkit::slides::TempDir;
 
 use crate::{
+    ByteSize,
     api::{Engine, Location, Slide},
     core::{
         error::{CodecName, Error, ErrorKind, Limit, Result},
@@ -463,7 +464,7 @@ fn pieces_of_a_read() {
 #[test]
 fn codeblocks_over_the_limit_are_refused() {
     let small = Limits {
-        tile_bytes: 7,
+        tile_bytes: ByteSize::bytes(7),
         ..Limits::DEFAULT
     };
     let s = open_with(tiny().bytes(), small).unwrap();
@@ -482,7 +483,7 @@ fn codeblocks_over_the_limit_are_refused() {
     // codeblocks at the limit pass the driver; the executor then holds the unit (three of them)
     // to `tile_bytes`
     let at = Limits {
-        tile_bytes: 8,
+        tile_bytes: ByteSize::bytes(8),
         ..Limits::DEFAULT
     };
     let s = open_with(tiny().bytes(), at).unwrap();
@@ -501,7 +502,7 @@ fn codeblocks_over_the_limit_are_refused() {
         "{e:?}"
     );
     let unit = Limits {
-        tile_bytes: 24,
+        tile_bytes: ByteSize::bytes(24),
         ..Limits::DEFAULT
     };
     let s = open_with(tiny().bytes(), unit).unwrap();
@@ -537,7 +538,7 @@ fn codeblocks_over_the_limit_are_refused() {
 fn kept_label_and_macro_text_is_charged_to_the_tables() {
     let kept = 2 * enc(JPEG).len() as u64;
     let under = Limits {
-        tile_table_bytes: kept - 1,
+        tile_table_bytes: ByteSize::bytes(kept - 1),
         ..Limits::DEFAULT
     };
     let Err(e) = open_with(tiny().bytes(), under) else {
@@ -555,7 +556,7 @@ fn kept_label_and_macro_text_is_charged_to_the_tables() {
         "{e:?}"
     );
     let at = Limits {
-        tile_table_bytes: kept,
+        tile_table_bytes: ByteSize::bytes(kept),
         ..Limits::DEFAULT
     };
     let s = open_with(tiny().bytes(), at).unwrap();

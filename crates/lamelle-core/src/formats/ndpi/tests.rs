@@ -8,7 +8,10 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
-use crate::api::{Engine, Slide};
+use crate::{
+    ByteSize,
+    api::{Engine, Slide},
+};
 
 const SOURCE_LENS: u16 = 65421;
 const FOCAL_PLANE: u16 = 65424;
@@ -427,7 +430,7 @@ fn a_long_strip_without_mcu_starts_is_scanned_in_bounded_pieces() {
     let gold = golden!("ndpi", &p).unwrap();
     let limits = crate::core::limits::Limits {
         plan_rounds: 1,
-        tile_table_bytes: 8 << 20,
+        tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
     let opts = crate::OpenOptions::default().limits(limits);

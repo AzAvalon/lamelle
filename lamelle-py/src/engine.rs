@@ -2,7 +2,9 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use lamelle::{DiskCache, Histogram, Limits, LocalOptions, Location, OpenOptions, StoreOptions};
+use lamelle::{
+    ByteSize, DiskCache, Histogram, Limits, LocalOptions, Location, OpenOptions, StoreOptions,
+};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
@@ -123,7 +125,7 @@ impl PyDisk {
     ) -> PyResult<Self> {
         let mut cache = DiskCache::new(directory);
         if let Some(size) = max_size {
-            cache = cache.max_bytes(bytes(&size, "max_size")?);
+            cache = cache.max_bytes(ByteSize::bytes(bytes(&size, "max_size")?));
         }
         if let Some(keep) = keep {
             cache = cache.keep(keep);
@@ -190,10 +192,10 @@ impl PyStore {
             }
         }
         if let Some(v) = block_cache {
-            store = store.block_cache_bytes(bytes(&v, "block_cache")?);
+            store = store.block_cache_bytes(ByteSize::bytes(bytes(&v, "block_cache")?));
         }
         if let Some(v) = max_block {
-            store = store.max_block_bytes(bytes(&v, "max_block")?);
+            store = store.max_block_bytes(ByteSize::bytes(bytes(&v, "max_block")?));
         }
         if let Some(on) = hedge {
             store = store.hedge(on);
@@ -391,26 +393,26 @@ impl Engine {
         d.set_item("request_timeout", st.request_timeout.as_secs_f64())?;
         d.set_item("retries", st.max_retries)?;
         d.set_item("retry_timeout", st.retry_timeout.as_secs_f64())?;
-        d.set_item("block_cache", st.block_cache_bytes)?;
-        d.set_item("max_block", st.max_block_bytes)?;
+        d.set_item("block_cache", st.block_cache_bytes.as_bytes())?;
+        d.set_item("max_block", st.max_block_bytes.as_bytes())?;
         d.set_item("hedge", st.hedge)?;
         d.set_item("readahead", st.readahead)?;
         let dc = st.disk_cache.as_ref();
         d.set_item("disk_cache_dir", dc.map(|c| c.dir.clone()))?;
-        d.set_item("disk_cache_max", dc.map(|c| c.max_bytes))?;
+        d.set_item("disk_cache_max", dc.map(|c| c.max_bytes.as_bytes()))?;
         d.set_item("disk_cache_keep", dc.map(|c| c.keep))?;
         d.set_item("open_traces_dir", st.open_traces.clone())?;
         let limits = PyDict::new(py);
         for (name, v) in [
-            ("read_bytes", l.read_bytes),
-            ("tile_bytes", l.tile_bytes),
-            ("image_bytes", l.image_bytes),
+            ("read_bytes", l.read_bytes.as_bytes()),
+            ("tile_bytes", l.tile_bytes.as_bytes()),
+            ("image_bytes", l.image_bytes.as_bytes()),
             ("decode_pixels", l.decode_pixels),
-            ("j2k_decoder_bytes", l.j2k_decoder_bytes),
+            ("j2k_decoder_bytes", l.j2k_decoder_bytes.as_bytes()),
             ("j2k_tiles", l.j2k_tiles),
-            ("tag_bytes", l.tag_bytes),
+            ("tag_bytes", l.tag_bytes.as_bytes()),
             ("tiff_entries", l.tiff_entries),
-            ("tile_table_bytes", l.tile_table_bytes),
+            ("tile_table_bytes", l.tile_table_bytes.as_bytes()),
             ("planned_tiles", l.planned_tiles),
             ("plan_rounds", l.plan_rounds),
             ("derive_depth", l.derive_depth),
@@ -503,23 +505,22 @@ fn limits_of(d: &Bound<'_, PyDict>) -> PyResult<Limits> {
     for (k, v) in d.iter() {
         let key: String = k.extract()?;
         let value = bytes(&v, &key)?;
-        let field = match key.as_str() {
-            "read_bytes" => &mut l.read_bytes,
-            "tile_bytes" => &mut l.tile_bytes,
-            "image_bytes" => &mut l.image_bytes,
-            "decode_pixels" => &mut l.decode_pixels,
-            "j2k_decoder_bytes" => &mut l.j2k_decoder_bytes,
-            "j2k_tiles" => &mut l.j2k_tiles,
-            "tag_bytes" => &mut l.tag_bytes,
-            "tiff_entries" => &mut l.tiff_entries,
-            "tile_table_bytes" => &mut l.tile_table_bytes,
-            "planned_tiles" => &mut l.planned_tiles,
-            "plan_rounds" => &mut l.plan_rounds,
-            "derive_depth" => &mut l.derive_depth,
-            "open_requests" => &mut l.open_requests,
+        match key.as_str() {
+            "read_bytes" => l.read_bytes = ByteSize::bytes(value),
+            "tile_bytes" => l.tile_bytes = ByteSize::bytes(value),
+            "image_bytes" => l.image_bytes = ByteSize::bytes(value),
+            "decode_pixels" => l.decode_pixels = value,
+            "j2k_decoder_bytes" => l.j2k_decoder_bytes = ByteSize::bytes(value),
+            "j2k_tiles" => l.j2k_tiles = value,
+            "tag_bytes" => l.tag_bytes = ByteSize::bytes(value),
+            "tiff_entries" => l.tiff_entries = value,
+            "tile_table_bytes" => l.tile_table_bytes = ByteSize::bytes(value),
+            "planned_tiles" => l.planned_tiles = value,
+            "plan_rounds" => l.plan_rounds = value,
+            "derive_depth" => l.derive_depth = value,
+            "open_requests" => l.open_requests = value,
             _ => return Err(PyValueError::new_err(format!("unknown limit {key:?}"))),
-        };
-        *field = value;
+        }
     }
     Ok(l)
 }

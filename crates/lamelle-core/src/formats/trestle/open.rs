@@ -279,7 +279,9 @@ async fn macro_image(cx: &OpenCtx<'_>, full: &str) -> Result<Option<AssociatedDe
         Err(_) => return Ok(None),
     };
     let len = file.view().len();
-    if len > MAX_MACRO_BYTES.min(cx.limits().image_bytes) || head.as_ref() != [0xff, 0xd8] {
+    if len > MAX_MACRO_BYTES.min(cx.limits().image_bytes.as_bytes())
+        || head.as_ref() != [0xff, 0xd8]
+    {
         return Ok(None);
     }
     let id = cx.keep(file);

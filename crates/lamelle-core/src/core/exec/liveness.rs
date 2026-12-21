@@ -35,6 +35,7 @@ use crate::core::{
     owner::{Core, CoreParts},
     pixel::{PixelFormat, SampleLayout},
     plan::{PlanError, Tables},
+    size::ByteSize,
     source::{
         BlobId, Codec, Container, DecodeCx, DecodeReq, Decoders, DerivedKey, FrameInfo, ImageDesc,
         Input, Layout, LevelSource, Metadata, Missing, Plane, SlideDesc, SlideIdentity, Synthesize,
@@ -645,7 +646,7 @@ fn a_nested_read_keeps_the_table_limit() {
     let slide = state(nested_needs(1000, remote));
     let core = Core::new(CoreParts {
         limits: Limits {
-            tile_table_bytes: 100,
+            tile_table_bytes: ByteSize::bytes(100),
             ..Limits::default()
         },
         chunk_cache: 1 << 20,

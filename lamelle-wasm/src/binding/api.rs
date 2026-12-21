@@ -106,10 +106,10 @@ impl JsEngine {
         }
         let mut store = lamelle::StoreOptions::default();
         if let Some(n) = mib(&options, "blockCacheMiB")? {
-            store = store.block_cache_bytes(n);
+            store = store.block_cache_bytes(lamelle::ByteSize::bytes(n));
         }
         if let Some(k) = num_field(&options, "maxBlockKiB")? {
-            store = store.max_block_bytes(k.saturating_mul(1 << 10));
+            store = store.max_block_bytes(lamelle::ByteSize::bytes(k.saturating_mul(1 << 10)));
         }
         if let Some(n) = num_field(&options, "maxRequests")? {
             store = store.max_requests(usize::try_from(n).unwrap_or(usize::MAX));
@@ -127,7 +127,7 @@ impl JsEngine {
         }
         if let Some(n) = mib(&options, "maxRegionMiB")? {
             let mut limits = lamelle::Limits::default();
-            limits.read_bytes = n;
+            limits.read_bytes = lamelle::ByteSize::bytes(n);
             b = b.limits(limits);
         }
         logger(&options)?;

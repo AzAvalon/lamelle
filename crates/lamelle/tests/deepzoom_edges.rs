@@ -12,8 +12,8 @@ use std::{
 };
 
 use lamelle_core::{
-    Backend, BoxFut, Bytes, Engine, Entry, Error, Image, Limits, Location, ObjectMeta, Opened,
-    Slide, StorageClass, StorageError, StoreOptions, Version,
+    Backend, BoxFut, ByteSize, Bytes, Engine, Entry, Error, Image, Limits, Location, ObjectMeta,
+    Opened, Slide, StorageClass, StorageError, StoreOptions, Version,
     core::{error::InvalidRequest, task::block_on},
     deepzoom::{DeepZoom, DeepZoomOptions},
 };
@@ -33,7 +33,7 @@ fn hash(b: &[u8]) -> u64 {
 /// The default limits, reads within [`MAX_REGION`].
 fn limits() -> Limits {
     let mut l = Limits::default();
-    l.read_bytes = MAX_REGION;
+    l.read_bytes = ByteSize::bytes(MAX_REGION);
     l
 }
 

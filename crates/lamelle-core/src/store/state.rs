@@ -55,11 +55,17 @@ impl Store {
         let limiter = Limiter::new(opts.max_requests, opts.max_requests_per_backend, MERGE_GAP);
         Ok(Store {
             inner: Arc::new(Inner {
-                blocks: BlockCache::with_meter(opts.block_cache_bytes, Arc::clone(limiter.meter())),
+                blocks: BlockCache::with_meter(
+                    opts.block_cache_bytes.as_bytes(),
+                    Arc::clone(limiter.meter()),
+                ),
                 flights: Flights::new(),
                 limiter,
                 // the rows of the formats whose fetches change with the disk tier
-                policy: PolicyTable::new(opts.disk_cache.is_some(), opts.max_block_bytes),
+                policy: PolicyTable::new(
+                    opts.disk_cache.is_some(),
+                    opts.max_block_bytes.as_bytes(),
+                ),
                 versions: Versions::new(),
                 limits,
                 readahead: opts.readahead,

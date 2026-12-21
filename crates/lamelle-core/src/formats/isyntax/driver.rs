@@ -60,7 +60,7 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
     let main = cx.main();
     let blob = cx.blob(main)?;
     let header = Arc::new(parse(blob.as_ref()).await?);
-    let max_codeblock = MAX_CODEBLOCK.min(cx.limits().tile_bytes);
+    let max_codeblock = MAX_CODEBLOCK.min(cx.limits().tile_bytes.as_bytes());
     let levels = header
         .dims
         .iter()

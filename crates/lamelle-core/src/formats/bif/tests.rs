@@ -10,6 +10,7 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 use crate::{
+    ByteSize,
     api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind, Limit},
@@ -460,7 +461,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
     );
     let (p, _dir) = write("items.bif", &stitched(4, 4, &encode));
     let at = |n: u64| Limits {
-        tile_table_bytes: n * ITEM_BYTES,
+        tile_table_bytes: ByteSize::bytes(n * ITEM_BYTES),
         ..Limits::DEFAULT
     };
     let open = |l: Limits| Engine::builder().limits(l).build().unwrap().open(&p);
@@ -479,7 +480,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
         );
     }
     let mut room = at(36);
-    room.tile_table_bytes += index_roof(36, 3);
+    room.tile_table_bytes = ByteSize::bytes(room.tile_table_bytes.as_bytes() + index_roof(36, 3));
     assert!(open(room).is_ok());
 }
 

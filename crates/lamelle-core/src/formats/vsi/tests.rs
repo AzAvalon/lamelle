@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use lamelle_testkit::slides::{Dir, TempDir, pixel, tiff_dirs};
 use rstest::rstest;
 
-use crate::{Error, api::Engine, core::geom::Region};
+use crate::{ByteSize, Error, api::Engine, core::geom::Region};
 
 /// An image as the adapter returns it.
 #[derive(Debug)]
@@ -977,7 +977,7 @@ fn a_slide_stack_over_the_table_bytes_fails_the_open() {
     );
     let open = |ttb| {
         let limits = crate::Limits {
-            tile_table_bytes: ttb,
+            tile_table_bytes: ByteSize::bytes(ttb),
             ..Default::default()
         };
         engine().open_with(p.as_path(), crate::OpenOptions::default().limits(limits))

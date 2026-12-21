@@ -1,7 +1,10 @@
 //! Safety limits on what a slide may declare: the sizes and counts checked before anything is
 //! read or allocated for them.
 
-use super::error::{Error, InvalidRequest, Limit, Result, exceeded};
+use super::{
+    error::{Error, InvalidRequest, Limit, Result, exceeded},
+    size::ByteSize,
+};
 
 /// Safety limits on what a slide may declare, checked before the library reads or allocates for
 /// it. A slide past one fails to open or to read with [`Error::LimitExceeded`], whatever it holds.
@@ -19,14 +22,14 @@ pub struct Limits {
     /// file's length from the server: within the file is not a bound there. Bounds NDPI blocks
     /// (the tiles of one read of a strip) too. Each of the other byte limits is also within
     /// this one.
-    pub read_bytes: u64,
+    pub read_bytes: ByteSize,
     /// Most compressed bytes of one chunk, every format (default 256 MiB, ceiling 1 GiB): real
     /// tiles are KiB to a few MiB, NDPI restart segments up to tens. VMS NGR tiles and iSyntax
     /// codeblocks stay within 64 MiB as well.
-    pub tile_bytes: u64,
+    pub tile_bytes: ByteSize,
     /// Most compressed bytes of an image read whole: an associated image, a DICOM frame of one
     /// (default 1 GiB, ceiling 4 GiB). VMS and Trestle macro JPEGs stay within 64 MiB as well.
-    pub image_bytes: u64,
+    pub image_bytes: ByteSize,
     /// Largest image a decoder writes, in pixels (default 2²⁷, 384 MiB of RGB; ceiling 2²⁹): far
     /// above any tile or associated image, and the largest NDPI JPEG without restart markers. A
     /// stream declaring more is refused before anything is allocated: a tile of a few hundred
@@ -36,7 +39,7 @@ pub struct Limits {
     /// Most bytes the JPEG 2000 decoder's planes of one codestream take, 4 a sample at full
     /// resolution (default 512 MiB, 3 components of 6688 x 6688; ceiling 2 GiB). Slide tiles and
     /// frames are 240 to 2048 pixels a side (48 MiB).
-    pub j2k_decoder_bytes: u64,
+    pub j2k_decoder_bytes: ByteSize,
     /// Most tiles one JPEG 2000 codestream holds (default 4096, ceiling 65536, the decoder's
     /// own bound): slide frames hold one or a few dozen. A few bytes of SIZ can declare 65536
     /// tiles, each set up by the decoder.
@@ -44,7 +47,7 @@ pub struct Limits {
     /// The largest text, XML, byte or integer tag read (TIFF descriptions with embedded images
     /// are megabytes) and the largest DICOM ICC profile (13 MiB in GT450 slides) (default 64 MiB,
     /// ceiling 256 MiB).
-    pub tag_bytes: u64,
+    pub tag_bytes: ByteSize,
     /// TIFF directory entries kept across every directory and SubIFD of a file (default 2²⁰,
     /// ceiling 2²²). Slides have about 20 a directory and fewer than 100 directories; without a
     /// total, directories that overlap made a 1 MB file hold gigabytes of entries.
@@ -52,7 +55,7 @@ pub struct Limits {
     /// Bytes of the lazily loaded tables of one slide kept at once (TIFF tile tables: 16 a
     /// tile) (default 1 GiB, ceiling 4 GiB). A slide's levels hold a few million tiles (a
     /// 200 000-pixel level 0 of 256-pixel tiles: 600 000, 10 MB).
-    pub tile_table_bytes: u64,
+    pub tile_table_bytes: ByteSize,
     /// Most steps one plan holds (default 2²⁰, a 16384 x 16384 region of 16-pixel tiles;
     /// ceiling 2²²). A plan holds tens of bytes a step before reading one: a level of 1-pixel
     /// tiles made a 1 GiB region plan 357 million.
@@ -74,15 +77,15 @@ pub struct Limits {
 impl Limits {
     /// The defaults.
     pub const DEFAULT: Limits = Limits {
-        read_bytes: 1 << 30,
-        tile_bytes: 256 << 20,
-        image_bytes: 1 << 30,
+        read_bytes: ByteSize::gib(1),
+        tile_bytes: ByteSize::mib(256),
+        image_bytes: ByteSize::gib(1),
         decode_pixels: 1 << 27,
-        j2k_decoder_bytes: 512 << 20,
+        j2k_decoder_bytes: ByteSize::mib(512),
         j2k_tiles: 4096,
-        tag_bytes: 64 << 20,
+        tag_bytes: ByteSize::mib(64),
         tiff_entries: 1 << 20,
-        tile_table_bytes: 1 << 30,
+        tile_table_bytes: ByteSize::gib(1),
         planned_tiles: 1 << 20,
         plan_rounds: 8,
         derive_depth: 16,
@@ -91,15 +94,15 @@ impl Limits {
 
     /// The highest value of each limit: [`Limits::check`] refuses more.
     pub const CEILING: Limits = Limits {
-        read_bytes: 4 << 30,
-        tile_bytes: 1 << 30,
-        image_bytes: 4 << 30,
+        read_bytes: ByteSize::gib(4),
+        tile_bytes: ByteSize::gib(1),
+        image_bytes: ByteSize::gib(4),
         decode_pixels: 1 << 29,
-        j2k_decoder_bytes: 2 << 30,
+        j2k_decoder_bytes: ByteSize::gib(2),
         j2k_tiles: 65536,
-        tag_bytes: 256 << 20,
+        tag_bytes: ByteSize::mib(256),
         tiff_entries: 1 << 22,
-        tile_table_bytes: 4 << 30,
+        tile_table_bytes: ByteSize::gib(4),
         planned_tiles: 1 << 22,
         plan_rounds: 32,
         derive_depth: 32,
@@ -109,15 +112,15 @@ impl Limits {
     /// Each field with its limit, in declaration order.
     fn fields(&self) -> [(Limit, u64); 13] {
         [
-            (Limit::ReadBytes, self.read_bytes),
-            (Limit::TileBytes, self.tile_bytes),
-            (Limit::ImageBytes, self.image_bytes),
+            (Limit::ReadBytes, self.read_bytes.as_bytes()),
+            (Limit::TileBytes, self.tile_bytes.as_bytes()),
+            (Limit::ImageBytes, self.image_bytes.as_bytes()),
             (Limit::DecodePixels, self.decode_pixels),
-            (Limit::J2kDecoderBytes, self.j2k_decoder_bytes),
+            (Limit::J2kDecoderBytes, self.j2k_decoder_bytes.as_bytes()),
             (Limit::J2kTiles, self.j2k_tiles),
-            (Limit::TagBytes, self.tag_bytes),
+            (Limit::TagBytes, self.tag_bytes.as_bytes()),
             (Limit::TiffEntries, self.tiff_entries),
-            (Limit::TileTableBytes, self.tile_table_bytes),
+            (Limit::TileTableBytes, self.tile_table_bytes.as_bytes()),
             (Limit::PlannedTiles, self.planned_tiles),
             (Limit::PlanRounds, self.plan_rounds),
             (Limit::DeriveDepth, self.derive_depth),
@@ -204,15 +207,15 @@ mod tests {
     fn defaults_are_the_former_constants() {
         let d = Limits::default();
         assert_eq!(d, Limits::DEFAULT);
-        assert_eq!(d.read_bytes, 1 << 30);
-        assert_eq!(d.tile_bytes, 256 << 20);
-        assert_eq!(d.image_bytes, 1 << 30);
+        assert_eq!(d.read_bytes, ByteSize::gib(1));
+        assert_eq!(d.tile_bytes, ByteSize::mib(256));
+        assert_eq!(d.image_bytes, ByteSize::gib(1));
         assert_eq!(d.decode_pixels, 1 << 27);
-        assert_eq!(d.j2k_decoder_bytes, 512 << 20);
+        assert_eq!(d.j2k_decoder_bytes, ByteSize::mib(512));
         assert_eq!(d.j2k_tiles, 4096);
-        assert_eq!(d.tag_bytes, 64 << 20);
+        assert_eq!(d.tag_bytes, ByteSize::mib(64));
         assert_eq!(d.tiff_entries, 1 << 20);
-        assert_eq!(d.tile_table_bytes, 1 << 30);
+        assert_eq!(d.tile_table_bytes, ByteSize::gib(1));
         assert_eq!(d.planned_tiles, 1 << 20);
         assert_eq!(d.plan_rounds, 8);
         assert_eq!(d.derive_depth, 16);
@@ -256,20 +259,21 @@ mod tests {
         }
     }
 
-    const FIELDS: [fn(&mut Limits) -> &mut u64; 13] = [
-        |l| &mut l.read_bytes,
-        |l| &mut l.tile_bytes,
-        |l| &mut l.image_bytes,
-        |l| &mut l.decode_pixels,
-        |l| &mut l.j2k_decoder_bytes,
-        |l| &mut l.j2k_tiles,
-        |l| &mut l.tag_bytes,
-        |l| &mut l.tiff_entries,
-        |l| &mut l.tile_table_bytes,
-        |l| &mut l.planned_tiles,
-        |l| &mut l.plan_rounds,
-        |l| &mut l.derive_depth,
-        |l| &mut l.open_requests,
+    /// Sets each field to a raw value, byte fields as that many bytes.
+    const FIELDS: [fn(&mut Limits, u64); 13] = [
+        |l, v| l.read_bytes = ByteSize::bytes(v),
+        |l, v| l.tile_bytes = ByteSize::bytes(v),
+        |l, v| l.image_bytes = ByteSize::bytes(v),
+        |l, v| l.decode_pixels = v,
+        |l, v| l.j2k_decoder_bytes = ByteSize::bytes(v),
+        |l, v| l.j2k_tiles = v,
+        |l, v| l.tag_bytes = ByteSize::bytes(v),
+        |l, v| l.tiff_entries = v,
+        |l, v| l.tile_table_bytes = ByteSize::bytes(v),
+        |l, v| l.planned_tiles = v,
+        |l, v| l.plan_rounds = v,
+        |l, v| l.derive_depth = v,
+        |l, v| l.open_requests = v,
     ];
 
     fn message(r: Result<()>) -> String {
@@ -286,7 +290,7 @@ mod tests {
     ) {
         let (limit, max) = Limits::CEILING.fields()[field];
         let mut l = Limits::default();
-        *FIELDS[field](&mut l) = if value == 1 { 1 } else { max };
+        FIELDS[field](&mut l, if value == 1 { 1 } else { max });
         assert!(l.check().is_ok(), "{limit:?} at {value}");
     }
 
@@ -300,7 +304,7 @@ mod tests {
         let (limit, max) = Limits::CEILING.fields()[field];
         let v = [0, max + 1, u64::MAX][bad];
         let mut l = Limits::default();
-        *FIELDS[field](&mut l) = v;
+        FIELDS[field](&mut l, v);
         assert_eq!(
             message(l.check()),
             format!(
@@ -320,7 +324,7 @@ mod tests {
     #[case::open_requests(12, "limits.open_requests is 0: it must be 1 to 65536 (its ceiling)")]
     fn messages_spell_the_ceiling(#[case] field: usize, #[case] want: &str) {
         let mut l = Limits::default();
-        *FIELDS[field](&mut l) = 0;
+        FIELDS[field](&mut l, 0);
         assert_eq!(message(l.check()), want);
     }
 
@@ -333,7 +337,7 @@ mod tests {
     fn the_first_bad_field_is_named(#[case] bad: &[usize], #[case] name: &str) {
         let mut l = Limits::default();
         for &f in bad {
-            *FIELDS[f](&mut l) = 0;
+            FIELDS[f](&mut l, 0);
         }
         let msg = message(l.check());
         assert!(msg.starts_with(&format!("limits.{name} is 0:")), "{msg}");
@@ -366,7 +370,7 @@ mod tests {
         );
         for (i, f) in FIELDS.iter().enumerate() {
             let mut l = Limits::DEFAULT;
-            *f(&mut l) = 12345;
+            f(&mut l, 12345);
             assert_eq!(l.fields()[i].1, 12345, "{}", names[i]);
             assert_eq!(l.get(l.fields()[i].0), Some(12345));
         }
@@ -399,7 +403,7 @@ mod tests {
     #[test]
     fn tightening_never_loosens() {
         let mut low = Limits::DEFAULT;
-        low.tile_bytes = 1 << 20;
+        low.tile_bytes = ByteSize::mib(1);
         low.open_requests = 10;
         let mut high = Limits::CEILING;
         high.plan_rounds = 2;
@@ -412,7 +416,7 @@ mod tests {
         }
         assert_eq!(
             (t.tile_bytes, t.open_requests, t.plan_rounds),
-            (1 << 20, 10, 2)
+            (ByteSize::mib(1), 10, 2)
         );
     }
 }

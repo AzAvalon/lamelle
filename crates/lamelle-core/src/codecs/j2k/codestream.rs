@@ -230,7 +230,7 @@ fn check(limits: &Limits, data: &[u8], declared: Option<(u32, u32)>) -> Result<(
     match components(data) {
         // the decoder holds every component as 4-byte samples: a few hundred bytes may declare 3 planes of 2^27 samples, 1.6 GB before a pixel is read
         Some(n @ 1..=MAX_COMPONENTS)
-            if w.saturating_mul(h).saturating_mul(n * 4) > limits.j2k_decoder_bytes =>
+            if w.saturating_mul(h).saturating_mul(n * 4) > limits.j2k_decoder_bytes.as_bytes() =>
         {
             return Err(decode_err(
                 CodecName::J2k,

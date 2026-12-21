@@ -9,6 +9,7 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 use crate::{
+    ByteSize,
     api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind, Limit},
@@ -289,7 +290,7 @@ fn a_macro_past_the_image_limit_is_left_out() {
     let (p, d) = write_slide("big-macro", &trestle("MedScan", "OverlapsXY=0 0", 0, 0));
     std::fs::write(d.0.join("slide.Full"), MACRO_JPEG).unwrap();
     let limits = Limits {
-        image_bytes: MACRO_JPEG.len() as u64 - 1,
+        image_bytes: ByteSize::bytes(MACRO_JPEG.len() as u64 - 1),
         ..Limits::DEFAULT
     };
     let e = Engine::builder().limits(limits).build().unwrap();
@@ -422,7 +423,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
     let (p, _dir) = write("items.tif", &bytes);
     // 4 x 3 tiles and 2 x 2 tiles: 16 items
     let at = |n: u64| Limits {
-        tile_table_bytes: n * ITEM_BYTES,
+        tile_table_bytes: ByteSize::bytes(n * ITEM_BYTES),
         ..Limits::DEFAULT
     };
     let open = |l: Limits| Engine::builder().limits(l).build().unwrap().open(&p);
@@ -441,7 +442,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
     }
     // the items and their indices, then the level's tile table when read (16 bytes a tile)
     let mut room = at(16 + 1);
-    room.tile_table_bytes += index_roof(16, 2);
+    room.tile_table_bytes = ByteSize::bytes(room.tile_table_bytes.as_bytes() + index_roof(16, 2));
     let s = open(room).unwrap();
     assert_eq!(sizes(&s), [(61, 46), (32, 24)]);
 }
@@ -462,7 +463,7 @@ fn each_level_charges_three_items_a_tile_then_its_index() {
     let open = |max: u64| {
         Engine::builder()
             .limits(Limits {
-                tile_table_bytes: max,
+                tile_table_bytes: ByteSize::bytes(max),
                 ..Limits::DEFAULT
             })
             .build()
@@ -589,7 +590,10 @@ fn the_spatial_index_is_charged_before_it_is_built(#[case] n: u32, #[case] opens
             ),
             "{e}"
         );
-        assert!(charged > Limits::DEFAULT.tile_table_bytes, "{charged}");
+        assert!(
+            charged > Limits::DEFAULT.tile_table_bytes.as_bytes(),
+            "{charged}"
+        );
         #[cfg(target_os = "linux")]
         assert!(grew < 64 << 20, "{grew} bytes");
     }

@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    ByteSize,
     api::{Engine, Location, Slide},
     core::{
         error::{Error, InvalidRequest, Limit},
@@ -590,7 +591,7 @@ fn bad_requests_are_refused() {
     let engine = Engine::builder()
         .threads(1)
         .limits(Limits {
-            read_bytes: 1000,
+            read_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         })
         .build()
@@ -1784,7 +1785,7 @@ fn an_icc_profile_past_tag_bytes_is_refused() {
     let small = Engine::builder()
         .threads(1)
         .limits(Limits {
-            tag_bytes: 99,
+            tag_bytes: ByteSize::bytes(99),
             ..Limits::default()
         })
         .build()
@@ -1987,7 +1988,7 @@ fn open_options_tighten_limits_and_choose_the_map() {
     let path = two_level_file(&dir);
     let engine = engine();
     let small = Limits {
-        read_bytes: 100,
+        read_bytes: ByteSize::bytes(100),
         ..Limits::default()
     };
     let tight = engine
@@ -2031,7 +2032,7 @@ fn open_options_tighten_limits_and_choose_the_map() {
             .is_err()
     );
     let zero = Limits {
-        read_bytes: 0,
+        read_bytes: ByteSize::ZERO,
         ..Limits::default()
     };
     assert!(
@@ -2144,7 +2145,7 @@ fn an_opens_limits_hold_for_its_decodes_and_its_icc() {
     let path = s.write_to(&dir).unwrap();
     let engine = engine();
     let tight = super::OpenOptions::default().limits(Limits {
-        j2k_decoder_bytes: 1000,
+        j2k_decoder_bytes: ByteSize::bytes(1000),
         ..Limits::default()
     });
     let r = || crate::ReadRequest::level(0, 0, 0, 64, 64);
@@ -2174,7 +2175,7 @@ fn an_opens_limits_hold_for_its_decodes_and_its_icc() {
         .open_with(
             &p,
             super::OpenOptions::default().limits(Limits {
-                tag_bytes: 1024,
+                tag_bytes: ByteSize::kib(1),
                 ..Limits::default()
             }),
         )

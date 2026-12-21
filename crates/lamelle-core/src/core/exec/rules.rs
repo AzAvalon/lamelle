@@ -25,6 +25,7 @@ use crate::core::{
     limits::Limits,
     owner::{Core, CoreParts},
     pixel::PixelFormat,
+    size::ByteSize,
     source::{Codec, DecodeCx, DecodeReq, Decoders, FrameInfo},
     task::block_on,
     tuning::Tuning,
@@ -204,7 +205,7 @@ fn a_read_past_read_bytes_is_refused_before_it_starts() {
     let (desc, _) = grid_slide(2, 2, 8);
     let slide = state(desc);
     let limits = Limits {
-        read_bytes: 16 * 8 * 3,
+        read_bytes: ByteSize::bytes(16 * 8 * 3),
         ..Limits::default()
     };
     for mode in [Mode::Caller, Mode::Pool] {

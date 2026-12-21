@@ -243,7 +243,7 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
         w: e.tile_w,
         h: e.tile_h,
     };
-    let tile_bytes = cx.limits().tile_bytes;
+    let tile_bytes = cx.limits().tile_bytes.as_bytes();
     let mut sources = Vec::with_capacity(levels.len());
     for (i, lv) in levels.into_iter().enumerate() {
         if i > 0 {

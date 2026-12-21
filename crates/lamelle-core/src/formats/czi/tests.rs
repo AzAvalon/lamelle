@@ -19,7 +19,7 @@ use lamelle_testkit::slides::{CziBlock, MACRO_JPEG, TempDir, czi_bytes, czi_xml}
 use rstest::rstest;
 
 use crate::{
-    Error, ErrorKind, Level, Location, OpenOptions,
+    ByteSize, Error, ErrorKind, Level, Location, OpenOptions,
     api::Engine,
     core::{
         error::{Limit, Result, StorageClass, StorageError},
@@ -985,8 +985,8 @@ fn hostile_fields(
 #[rstest]
 #[case::decode_pixels(Limits { decode_pixels: 16, ..Limits::DEFAULT }, true)]
 #[case::decode_pixels_one_over(Limits { decode_pixels: 15, ..Limits::DEFAULT }, false)]
-#[case::tile_bytes(Limits { tile_bytes: 347, ..Limits::DEFAULT }, true)]
-#[case::tile_bytes_one_over(Limits { tile_bytes: 346, ..Limits::DEFAULT }, false)]
+#[case::tile_bytes(Limits { tile_bytes: ByteSize::bytes(347), ..Limits::DEFAULT }, true)]
+#[case::tile_bytes_one_over(Limits { tile_bytes: ByteSize::bytes(346), ..Limits::DEFAULT }, false)]
 #[timeout(Duration::from_secs(30))]
 fn sizes_at_the_limits(#[case] limits: Limits, #[case] reads: bool) {
     let r = open_bytes(quad_bytes(), limits);
@@ -1153,7 +1153,7 @@ fn the_spatial_indices_are_charged(#[case] bytes: Vec<u8>, #[case] levels: usize
         open_bytes(
             bytes.clone(),
             Limits {
-                tile_table_bytes: b,
+                tile_table_bytes: ByteSize::bytes(b),
                 ..Limits::DEFAULT
             },
         )

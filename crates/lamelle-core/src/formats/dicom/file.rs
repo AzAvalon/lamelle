@@ -424,7 +424,7 @@ pub(super) async fn parse_file(
         let frame_len =
             (u64::from(tile_w) * u64::from(tile_h)).saturating_mul(samples.frame_bytes());
         let l = cx.limits();
-        if frame_len > l.image_bytes.max(l.tile_bytes) {
+        if frame_len > l.image_bytes.max(l.tile_bytes).as_bytes() {
             bail!(OutOfRange, "{}: {tile_w}x{tile_h} frames", path);
         }
         PixelData::Native {
@@ -1320,6 +1320,7 @@ mod shared_between_engines {
             io::{BoxFut, MemBlob, MemDir, Version},
             limits::Limits,
             plan::{MetaCache, SharedTables},
+            size::ByteSize,
             task::block_on,
         },
         formats::test_cx,
@@ -1448,7 +1449,7 @@ mod shared_between_engines {
         assert_eq!(*page.1.lock().unwrap(), 1, "given to the page");
         // 2 frames: 2 * 16 + 64 bytes of index
         let tight = Limits {
-            tile_table_bytes: 64,
+            tile_table_bytes: ByteSize::bytes(64),
             ..Limits::default()
         };
         match index_within(&page, a, "http://h/a.dcm", &v, &tight) {

@@ -565,7 +565,10 @@ fn zeiss_through_a_local_s3_server() {
 /// policy of the adapter on.
 #[cfg(feature = "s3")]
 fn through_s3(format: &str, at_least: usize) {
-    use crate::store::{DiskCache, StoreOptions};
+    use crate::{
+        ByteSize,
+        store::{DiskCache, StoreOptions},
+    };
     // the default store, cold
     check_with(Place::S3, format, at_least, &StoreOptions::default());
     // its two read modes with every policy of the adapter on: the disk tier, open traces,
@@ -580,7 +583,7 @@ fn through_s3(format: &str, at_least: usize) {
         Place::S3,
         format,
         at_least,
-        &opts.clone().block_cache_bytes(0),
+        &opts.clone().block_cache_bytes(ByteSize::ZERO),
     );
     let _ = std::fs::remove_dir_all(disk);
     let _ = std::fs::remove_dir_all(traces);

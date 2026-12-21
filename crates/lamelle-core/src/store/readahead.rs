@@ -607,6 +607,7 @@ mod tests {
         core::{
             io::{Access, Advice, Blob, BoxFut, ProfileId, Version, read},
             limits::Limits,
+            size::ByteSize,
             task::block_on,
         },
         store::{
@@ -1282,7 +1283,7 @@ mod tests {
         assert_eq!(budget, CHUNK_BYTES);
         let len = 24 * MIB;
         let data = pattern(len as usize);
-        let opts = StoreOptions::default().block_cache_bytes(8 * MIB);
+        let opts = StoreOptions::default().block_cache_bytes(ByteSize::bytes(8 * MIB));
         let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
         rig.mem.put("g", data.clone());

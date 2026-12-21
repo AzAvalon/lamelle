@@ -1186,13 +1186,16 @@ impl<'a> Tables<'a> {
     /// The read's [`Limits::tile_table_bytes`].
     #[must_use]
     pub(crate) fn table_bytes_limit(&self) -> u64 {
-        self.limits.tile_table_bytes
+        self.limits.tile_table_bytes.as_bytes()
     }
 
     /// Bytes this read may still add to the slide's tables before [`Limits::tile_table_bytes`].
     #[must_use]
     pub(crate) fn room(&self) -> u64 {
-        self.limits.tile_table_bytes.saturating_sub(self.used())
+        self.limits
+            .tile_table_bytes
+            .as_bytes()
+            .saturating_sub(self.used())
     }
 
     /// The slide's table bytes as this read counts them: the parsed tables in the metadata
@@ -1921,6 +1924,7 @@ mod tests {
         geom::Extent,
         io::{Access, Blob, BoxFut},
         pixel::SampleLayout,
+        size::ByteSize,
         source::{Codec, ImageDesc, Metadata, Missing, Plane, SlideIdentity},
         test_rng::Rng,
     };
@@ -2294,7 +2298,7 @@ mod tests {
             })),
         };
         let limits = Limits {
-            tile_bytes: 16,
+            tile_bytes: ByteSize::bytes(16),
             decode_pixels: 16,
             ..Limits::default()
         };
@@ -2719,7 +2723,7 @@ mod tests {
         let meta = MetaCache::new(1 << 30);
         let limits = Limits {
             plan_rounds: 1,
-            tile_table_bytes: 1000,
+            tile_table_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         };
         let t = Tables::new(&blobs, &meta, SlideId(1), &limits);
@@ -2944,7 +2948,7 @@ mod tests {
         let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Far(1 << 20))];
         let meta = MetaCache::new(0);
         let limits = Limits {
-            tile_table_bytes: 100,
+            tile_table_bytes: ByteSize::bytes(100),
             ..Limits::default()
         };
         let t = Tables::new(&blobs, &meta, SlideId(1), &limits);
@@ -2976,7 +2980,7 @@ mod tests {
     fn a_read_counts_the_tables_it_holds_whatever_the_cache_keeps() {
         let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Far(1 << 20))];
         let limits = Limits {
-            tile_table_bytes: 1000,
+            tile_table_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         };
         for budget in [0u64, 100, 1 << 20] {
@@ -3017,7 +3021,7 @@ mod tests {
     fn a_table_cached_and_held_counts_once() {
         let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Far(1 << 20))];
         let limits = Limits {
-            tile_table_bytes: 1000,
+            tile_table_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         };
         let meta = MetaCache::new(1000);
@@ -3073,7 +3077,7 @@ mod tests {
     fn a_waited_table_counts_once_whatever_the_cache_keeps() {
         let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Far(1 << 20))];
         let limits = Limits {
-            tile_table_bytes: 1000,
+            tile_table_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         };
         let b = BlobId(0);
@@ -3100,7 +3104,7 @@ mod tests {
     fn a_held_table_counts_after_the_cache_is_cleared() {
         let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Far(1 << 20))];
         let limits = Limits {
-            tile_table_bytes: 1000,
+            tile_table_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         };
         let meta = MetaCache::new(1 << 20);
@@ -3122,7 +3126,7 @@ mod tests {
         let meta = MetaCache::new(1 << 30);
         let limits = Limits {
             plan_rounds: 8,
-            tile_table_bytes: 1000,
+            tile_table_bytes: ByteSize::bytes(1000),
             ..Limits::default()
         };
         let b = BlobId(0);
@@ -3504,7 +3508,7 @@ mod tests {
     fn unbounded_rounds() -> Limits {
         Limits {
             plan_rounds: u64::MAX,
-            tile_table_bytes: 1 << 40,
+            tile_table_bytes: ByteSize::bytes(1 << 40),
             ..Limits::default()
         }
     }

@@ -149,7 +149,7 @@ fn every_tile(dz: &DeepZoom, pick: impl Fn(usize) -> bool) -> lamelle::Result<us
 /// The default limits, reads within [`MAX_REGION`].
 fn limits() -> Limits {
     let mut l = Limits::default();
-    l.read_bytes = MAX_REGION;
+    l.read_bytes = ByteSize::bytes(MAX_REGION);
     l
 }
 

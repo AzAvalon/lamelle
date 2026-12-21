@@ -34,6 +34,7 @@ use crate::core::{
     owner::CoreParts,
     pixel::{PixelFormat, SampleLayout},
     plan::{Need, PlanError},
+    size::ByteSize,
     source::{
         BlobId, CacheClass, ChunkIndex, Codec, Container, DecodeCx, DecodeReq, Decoders,
         DerivedKey, FrameInfo, ImageDesc, Input, Layout, LevelSource, Loc, Metadata, Missing,
@@ -891,7 +892,7 @@ fn scan_rounds_are_judged_on_the_pieces_as_fetched() {
     };
     let limits = |plan_rounds| Limits {
         plan_rounds,
-        tile_table_bytes: 150,
+        tile_table_bytes: ByteSize::bytes(150),
         ..Limits::default()
     };
     assert!(plan_loop(read_under(steps(5000), 6000, limits(1))));
@@ -914,7 +915,7 @@ fn scan_rounds_are_judged_on_the_pieces_as_fetched() {
             6000,
             Limits {
                 plan_rounds: 1,
-                tile_table_bytes: 150,
+                tile_table_bytes: ByteSize::bytes(150),
                 ..Limits::default()
             }
         )
@@ -974,7 +975,7 @@ fn scan_pieces_of_a_round_are_shortened_to_fit_the_table_bytes() {
         ]])
     };
     let limits = |ttb| Limits {
-        tile_table_bytes: ttb,
+        tile_table_bytes: ByteSize::bytes(ttb),
         ..Limits::default()
     };
     assert!(read_under(three(), 4096, limits(1000)).is_ok());
@@ -3264,7 +3265,7 @@ fn a_compose_runs_under_the_slides_limits() {
 #[test]
 fn scan_pieces_fit_the_room_left_by_other_wants_and_pins() {
     let limits = |ttb| Limits {
-        tile_table_bytes: ttb,
+        tile_table_bytes: ByteSize::bytes(ttb),
         ..Limits::default()
     };
     // a table range and two scan pieces in one round that must be shortened

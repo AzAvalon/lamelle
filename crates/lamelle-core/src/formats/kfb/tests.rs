@@ -12,8 +12,8 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 use crate::{
-    Container, Engine, Error, ErrorKind, Limit, Limits, Location, MemBlob, MemDir, OpenOptions,
-    Slide, Vendor,
+    ByteSize, Container, Engine, Error, ErrorKind, Limit, Limits, Location, MemBlob, MemDir,
+    OpenOptions, Slide, Vendor,
 };
 
 fn engine() -> Engine {
@@ -436,7 +436,7 @@ fn a_huge_tile_count_fails_on_the_limit() {
         "{e}"
     );
     let tight = Limits {
-        tile_table_bytes: 1024,
+        tile_table_bytes: ByteSize::kib(1),
         ..Limits::DEFAULT
     };
     let e = open_in(&engine(), kfb_sample().bytes(), Some(tight))

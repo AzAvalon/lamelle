@@ -156,7 +156,7 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
     }
     tiff_resolution_mpp(&tiff, blob, ifd0, &mut props).await?;
     // scans are sparse: the rectangle of the level-0 tiles present (reads that tile table)
-    let tile_bytes = cx.limits().tile_bytes;
+    let tile_bytes = cx.limits().tile_bytes.as_bytes();
     if let Some(regions) = levels[0].regions_now(&tiff, blob, cx.limits()).await?
         && let Some(b) = region_bounds(&regions)
     {

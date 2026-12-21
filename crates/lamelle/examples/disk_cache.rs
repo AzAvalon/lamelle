@@ -8,7 +8,7 @@
 
 use std::error::Error;
 
-use lamelle::{Engine, ReadRequest, config::DiskCache, config::StoreOptions};
+use lamelle::{ByteSize, Engine, ReadRequest, config::DiskCache, config::StoreOptions};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let dir = std::path::Path::new(&args[2]);
 
     let disk_cache = DiskCache::new(dir.join("bytes"))
-        .max_bytes(16 << 30)
+        .max_bytes(ByteSize::gib(16))
         .keep(true);
     let store = StoreOptions::default()
         .disk_cache(Some(disk_cache))

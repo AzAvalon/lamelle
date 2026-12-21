@@ -19,7 +19,7 @@ use lamelle_testkit::{dicom::*, slides::TempDir};
 use rstest::{fixture, rstest};
 
 use crate::{
-    Error, Location,
+    ByteSize, Error, Location,
     api::Engine,
     core::{
         geom::Region,
@@ -840,7 +840,7 @@ fn icc_profiles_are_bounded(
     let s = series("icc", &[("a.dcm", d.bytes())]);
     let mut limits = crate::core::limits::Limits::default();
     if let Some(n) = tag_bytes {
-        limits.tag_bytes = n;
+        limits.tag_bytes = ByteSize::bytes(n);
     }
     let slide = engine()
         .open_with(
@@ -1335,7 +1335,7 @@ fn a_long_walk_is_read_in_bounded_pieces() {
     std::fs::write(dir.0.join("a.dcm"), &bytes).unwrap();
     let limits = crate::core::limits::Limits {
         plan_rounds: 1,
-        tile_table_bytes: 8 << 20,
+        tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
     let opts = crate::OpenOptions::default().limits(limits);
@@ -1730,7 +1730,7 @@ fn a_walk_resumes_without_the_metadata_cache(#[case] meta: u64) {
         .build()
         .unwrap();
     let limits = crate::Limits {
-        tile_table_bytes: 8 << 20,
+        tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
     assert_eq!(far_tile_on_pread(&d, "d1", &e, limits), Ok(()));
@@ -1750,7 +1750,7 @@ fn pieces_that_end_inside_an_item_header_are_free_rounds(#[case] rounds: u64) {
     assert_eq!((4u64 << 20) % item, 4, "a piece ends 4 bytes into a header");
     let limits = crate::Limits {
         plan_rounds: rounds,
-        tile_table_bytes: 8 << 20,
+        tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
     assert_eq!(far_tile_on_pread(&d, "d2", &engine(), limits), Ok(()));
@@ -2017,7 +2017,7 @@ fn a_frame_index_over_the_table_bytes_is_refused_before_its_walk() {
         views: Arc::clone(&views),
     };
     let limits = crate::Limits {
-        tile_table_bytes: 65_536,
+        tile_table_bytes: ByteSize::kib(64),
         ..Default::default()
     };
     let opts = crate::OpenOptions::default().limits(limits);
@@ -2049,7 +2049,7 @@ fn open_reads_are_within_read_bytes_on_local_files() {
     assert!(d.bytes().len() > 64 << 10);
     let s = series("read-bytes", &[("a.dcm", d.bytes())]);
     let limits = crate::Limits {
-        read_bytes: 32 << 10,
+        read_bytes: ByteSize::kib(32),
         ..Default::default()
     };
     for mmap in [true, false] {

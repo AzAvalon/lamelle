@@ -188,7 +188,7 @@ mod remotes {
             let runtime = IoRuntime::new(self.opts.io_threads)?;
             if let Some(dc) = &self.opts.disk_cache {
                 let mut o = DiskOptions::new(dc.dir.clone());
-                o.max_bytes = dc.max_bytes;
+                o.max_bytes = dc.max_bytes.as_bytes();
                 o.keep = dc.keep;
                 store.set_disk(Arc::new(OnRuntime::new(Disk::new(o), runtime.handle())));
             }
