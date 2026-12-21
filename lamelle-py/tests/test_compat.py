@@ -24,3 +24,19 @@ def test_openslide_interface(grid: Path) -> None:
         np.testing.assert_array_equal(np.asarray(tile)[..., :3], expected(100, 50, 50, 40))
         thumb = s.get_thumbnail((100, 100))
         assert thumb.size == (100, 70)
+
+
+def test_images_without_deprecated_pillow_arguments(grid: Path) -> None:
+    import warnings
+
+    from lamelle.compat.openslide import DeepZoomGenerator
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with OpenSlide(grid) as s:
+            assert s.read_region((0, 0), 0, (8, 8)).mode == "RGBA"
+            assert s.get_thumbnail((50, 50)).mode == "RGB"
+            dz = DeepZoomGenerator(s)
+            tile = dz.get_tile(dz.level_count - 1, (0, 0))
+            assert tile.mode == "RGB" and tile.size == (254, 254)
+            np.testing.assert_array_equal(np.asarray(tile), expected(0, 0, 254, 254))
