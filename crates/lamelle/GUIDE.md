@@ -170,7 +170,10 @@ For async code import `Slide` and `DeepZoom` from `lamelle`, drop the `_async`
 suffix and keep `.await`. On native targets, import synchronous `Slide` and
 `DeepZoom` from `lamelle::blocking` and use `engine.open_blocking(path)` or
 `engine.open_with_blocking(path, options)`. Both modes share the engine's
-resources, requests, images and errors. Browser WASM exposes only async I/O.
+resources, requests, images and errors. In the browser, use the
+[`lamelle-wasm`](https://github.com/AzAvalon/lamelle/blob/main/lamelle-wasm/README.md) package:
+this crate builds for `wasm32` but cannot start an engine there, since a browser engine needs
+the spawner its binding provides.
 
 The async API never blocks the caller's executor: a local
 slide is read on the engine's own threads.

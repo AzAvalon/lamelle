@@ -45,8 +45,16 @@ impl ByteSize {
 #[derive(Clone)]
 pub struct Engine(pub(crate) lamelle_core::Engine);
 
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("limits", &self.0.limits())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Configuration for a new independent engine.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 #[must_use]
 pub struct EngineBuilder(lamelle_core::EngineBuilder);
 
@@ -99,6 +107,11 @@ impl Engine {
     }
 
     /// A handle to the default engine, shared with native blocking callers.
+    ///
+    /// # Panics
+    ///
+    /// On `wasm32`, when no binding installed a default engine: a browser engine needs the
+    /// spawner of its binding, which this crate does not expose. Use `lamelle-wasm` there.
     pub fn global() -> Self {
         Self(lamelle_core::Engine::global().clone())
     }

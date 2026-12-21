@@ -61,42 +61,6 @@ mod calls {
             Engine::global().open(loc)
         }
 
-        /// Opens the slide at `path` in an object store you built and configured yourself
-        /// (credentials, endpoint, middleware, an in-memory or local store), with the default
-        /// engine. The other files of a slide of several files are found in the same store.
-        /// The client keeps its own settings: the client settings of
-        /// [`StoreOptions`](crate::StoreOptions) do not apply to it. Each open is a slide of its
-        /// own: two opens of one object share no decoded tiles.
-        ///
-        /// ```no_run
-        /// use std::sync::Arc;
-        ///
-        /// # fn main() -> lamelle_core::Result<()> {
-        /// let store = Arc::new(object_store::memory::InMemory::new());
-        /// let slide = lamelle_core::Slide::open_store(store, "slides/slide.svs")?;
-        /// # let _ = slide;
-        /// # Ok(()) }
-        /// ```
-        ///
-        /// # Errors
-        ///
-        /// As [`Engine::open`], and a `path` that names no object.
-        #[cfg(feature = "object-store")]
-        pub fn open_store(store: Arc<dyn object_store::ObjectStore>, path: &str) -> Result<Slide> {
-            let engine = Engine::global();
-            engine.open(engine.store_location(store, path)?)
-        }
-
-        /// Open a caller-supplied object store through the asynchronous engine path.
-        #[cfg(feature = "object-store")]
-        pub async fn open_store_async(
-            store: Arc<dyn object_store::ObjectStore>,
-            path: &str,
-        ) -> Result<Slide> {
-            let engine = Engine::global();
-            engine.open_async(engine.store_location(store, path)?).await
-        }
-
         /// Reads on the calling thread, which decodes and fetches; pixels outside the level
         /// are the background (`Rgb8`) or transparent (`Rgba8`).
         ///

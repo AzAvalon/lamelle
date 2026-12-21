@@ -14,6 +14,15 @@ use crate::{DeepZoomOptions, deepzoom::TileRegion};
 #[derive(Clone)]
 pub struct Slide(pub(crate) lamelle_core::Slide);
 
+impl std::fmt::Debug for Slide {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Slide")
+            .field("vendor", &self.0.info().vendor)
+            .field("levels", &self.0.levels().len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Slide {
     /// Detached totals for this open and its clones. Opening the same path again starts at zero.
     pub fn stats(&self) -> crate::stats::SlideStats {
@@ -63,7 +72,7 @@ impl Slide {
 
 #[cfg(feature = "deepzoom")]
 /// A pyramid backed by the slide's existing engine.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DeepZoom(lamelle_core::deepzoom::DeepZoom);
 
 #[cfg(feature = "deepzoom")]

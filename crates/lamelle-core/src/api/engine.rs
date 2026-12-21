@@ -564,7 +564,7 @@ impl Engine {
         self.adopt(desc, true, false, None)
     }
 
-    /// The engine's object stores: [`Slide::open_store`] adds a caller's client to them, and
+    /// The engine's object stores: [`Engine::store_location`] adds a caller's client to them, and
     /// the tests put a store in memory behind a URL.
     #[cfg_attr(
         not(feature = "object-store"),

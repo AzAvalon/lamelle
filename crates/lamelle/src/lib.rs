@@ -6,6 +6,9 @@
 //! One engine supports both `engine.open(path).await` and, on native targets,
 //! `engine.open_blocking(path)` for synchronous I/O.
 //!
+//! In the browser, use the `lamelle-wasm` package: this crate builds for `wasm32` but cannot
+//! start an engine there ([`Engine::global`] panics, [`EngineBuilder::build`] fails).
+//!
 //! Binding and benchmark hooks are not part of this API, even when another
 //! dependency enables internal features.
 //!
