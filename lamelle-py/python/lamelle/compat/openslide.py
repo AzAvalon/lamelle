@@ -6,7 +6,7 @@ Needs Pillow (``pip install pillow``), which lamelle itself does not depend on.
 
     with OpenSlide("CMU-1.svs") as s:
         tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL.Image, RGBA
-        dz = DeepZoomGenerator(s)                           # 254 px tiles, no overlap
+        dz = DeepZoomGenerator(s)                           # 254 px tiles, overlap 1
         top = dz.get_tile(dz.level_count - 1, (0, 0))       # PIL.Image, RGB
 """
 
@@ -120,11 +120,11 @@ class OpenSlide:
 class DeepZoomGenerator:
     """``openslide.deepzoom.DeepZoomGenerator`` over an :class:`OpenSlide`.
 
-    ``overlap`` defaults to 0, as everywhere in lamelle, where OpenSlide's default is 1: pass
-    ``overlap=1`` for OpenSlide's tiles (``DeepZoomGenerator(s, overlap=1)``)."""
+    Its defaults are OpenSlide's: 254-pixel tiles with an overlap of 1 (256-pixel tiles inside
+    the grid). Native :class:`lamelle.DeepZoom` has no overlap unless asked."""
 
     def __init__(
-        self, osr: OpenSlide, tile_size: int = 254, overlap: int = 0, limit_bounds: bool = False
+        self, osr: OpenSlide, tile_size: int = 254, overlap: int = 1, limit_bounds: bool = False
     ) -> None:
         self._dz = DeepZoom(
             osr._slide, tile_size=tile_size, overlap=overlap, limit_bounds=limit_bounds

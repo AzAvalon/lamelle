@@ -83,16 +83,19 @@ def test_openslide_generator(grid: Path) -> None:
     assert 'TileSize="254"' in dz.get_dzi("jpeg") and 'Width="1000"' in dz.get_dzi("jpeg")
 
 
-def test_overlap_defaults_to_zero(grid: Path) -> None:
+def test_compat_overlap_defaults_to_openslides(grid: Path) -> None:
     pytest.importorskip("PIL")
     from lamelle.compat.openslide import DeepZoomGenerator, OpenSlide
 
     s = lamelle.open(grid)
-    dz = lamelle.DeepZoom(s, tile_size=254)
-    top = dz.level_count - 1
-    region = dz.tile_region(top, 1, 1)
+    native = lamelle.DeepZoom(s, tile_size=254)
+    top = native.level_count - 1
+    region = native.tile_region(top, 1, 1)
+    # native Deep Zoom has no overlap unless asked
     assert (region.x, region.y, region.width, region.height) == (254, 254, 254, 254)
+    # the compat generator takes OpenSlide's defaults: 254-pixel tiles, an overlap of 1
+    dz = lamelle.DeepZoom(s, tile_size=254, overlap=1)
     gen = DeepZoomGenerator(OpenSlide(grid))
-    assert 'Overlap="0"' in gen.get_dzi("jpeg")
+    assert 'Overlap="1"' in gen.get_dzi("jpeg")
     assert gen.level_tiles == tuple(dz.level_tiles)
     np.testing.assert_array_equal(np.asarray(gen.get_tile(top, (1, 1))), dz.tile(top, 1, 1))

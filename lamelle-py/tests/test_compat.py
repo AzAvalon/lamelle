@@ -38,5 +38,6 @@ def test_images_without_deprecated_pillow_arguments(grid: Path) -> None:
             assert s.get_thumbnail((50, 50)).mode == "RGB"
             dz = DeepZoomGenerator(s)
             tile = dz.get_tile(dz.level_count - 1, (0, 0))
-            assert tile.mode == "RGB" and tile.size == (254, 254)
-            np.testing.assert_array_equal(np.asarray(tile), expected(0, 0, 254, 254))
+            # OpenSlide's default overlap of 1: a corner tile overlaps on its two inner sides
+            assert tile.mode == "RGB" and tile.size == (255, 255)
+            np.testing.assert_array_equal(np.asarray(tile), expected(0, 0, 255, 255))
