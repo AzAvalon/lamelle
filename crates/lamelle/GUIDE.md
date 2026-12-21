@@ -75,7 +75,7 @@ limits and the storage settings. `Slide::open` uses the global engine, made on f
 the defaults. Build your own to choose the settings:
 
 ```rust no_run
-use lamelle::{Engine, Limits, LocalOptions};
+use lamelle::{Engine, config::Limits, config::LocalOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
@@ -110,7 +110,7 @@ open: `Engine::set_global(engine)`. It fails once the global engine exists.
 the rows the read writes.
 
 ```rust no_run
-use lamelle::{OutLayout, PixelFormat, Region, Sink, blocking::Slide};
+use lamelle::{output::OutLayout, PixelFormat, Region, output::Sink, blocking::Slide};
 
 /// Packed RGB rows in a caller's buffer.
 struct Rows<'a> {
@@ -172,7 +172,7 @@ bytes a read needs are fetched.
 ```rust no_run
 use std::time::Duration;
 
-use lamelle::{DiskCache, Engine, StoreOptions};
+use lamelle::{config::DiskCache, Engine, config::StoreOptions};
 
 fn main() -> lamelle::Result<()> {
     let store = StoreOptions::default()
@@ -196,39 +196,6 @@ A build without the feature returns `Error::FeatureDisabled` for such a URL.
 client you built yourself, with its own credentials, endpoint or middleware. It uses the global
 engine. To use your own engine, call `engine.open_store(store, path).await`
 or `engine.open_store_blocking(store, path)`.
-
-## Files you provide
-
-A slide can also come from bytes your application holds. `MemDir` is a directory in memory. Name
-each file by its `/`-separated path, the companion files of MIRAX, VMS, VSI and DICOM too:
-
-```rust no_run
-use std::sync::Arc;
-
-use lamelle::{Engine, Location, MemDir};
-
-fn main() -> lamelle::Result<()> {
-    let dir = MemDir::new()
-        .with("slide.mrxs", std::fs::read("slide.mrxs").unwrap())?
-        .with("slide/Slidedat.ini", std::fs::read("slide/Slidedat.ini").unwrap())?
-        .with("slide/Data0000.dat", std::fs::read("slide/Data0000.dat").unwrap())?;
-    let path = dir.slide_path().expect("one slide among the files");
-    let slide = Engine::global().open_blocking(Location::Dir(Arc::new(dir), path))?;
-    let _ = slide.levels();
-    Ok(())
-}
-```
-
-`slide_path` picks the file to open among the paths, as the main file of a multi-file format.
-Other ways in:
-
-- `Location::Blob(Arc::new(MemBlob::new(bytes)))`: one file in memory. A format that needs
-  companion files cannot find them this way.
-- `ReadAtBlob::new(reader)`: a file read through `ReadAt` (`len` and `read_exact_at`), for a
-  storage lamelle has no client for. Put it in a `MemDir` with `MemDir::insert`, or open it
-  alone as a `Location::Blob`.
-- Your own `Dir` and `Blob`: the async traits lamelle reads through, for full control over the
-  requests.
 
 ## Tiles
 
@@ -260,7 +227,7 @@ OpenSeadragon asks for. The geometry is OpenSlide's `deepzoom.py`.
 
 ```rust no_run
 use lamelle::blocking::Slide;
-use lamelle::{blocking::DeepZoom, deepzoom::DeepZoomOptions};
+use lamelle::{blocking::DeepZoom, DeepZoomOptions};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -288,7 +255,7 @@ the resize filter, RGB or RGBA, and two opt-ins that change pixels: `reduced_dec
 Every call returns `lamelle::Result`. `Error::kind` says what a caller can do about it:
 
 ```rust no_run
-use lamelle::{ErrorKind, Region, blocking::Slide};
+use lamelle::{error::ErrorKind, Region, blocking::Slide};
 
 fn main() {
     let read = Slide::open("slide.svs").and_then(|s| s.read(Region::level(0, 0, 0, 256, 256)));
@@ -318,7 +285,7 @@ again for one slide with `OpenOptions::limits`. A limit is never raised past its
 (`Limits::CEILING`).
 
 ```rust no_run
-use lamelle::{Engine, Limits, OpenOptions};
+use lamelle::{Engine, config::Limits, OpenOptions};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;

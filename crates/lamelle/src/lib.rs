@@ -1,4 +1,4 @@
-//! Read whole-slide images from local files, object storage or your own source.
+//! Read whole-slide images from local files, URLs or a caller-configured object store.
 //!
 //! Open a [`Slide`] on the default engine with [`Slide::open`] or share an
 //! [`Engine`] across slides. Use [`Region::level`] or [`Region::level0`] to
@@ -14,6 +14,12 @@
 //! ```
 //! ```compile_fail
 //! use lamelle::Backend;
+//! ```
+//! ```compile_fail
+//! use lamelle::Location;
+//! ```
+//! ```compile_fail
+//! use lamelle::MemDir;
 //! ```
 //! ```compile_fail
 //! let _ = lamelle::Engine::builder().tuning(Default::default());
@@ -38,21 +44,50 @@ pub use engine::{Engine, EngineBuilder};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blocking;
 
-/// Shared Deep Zoom geometry and settings.
+#[cfg(feature = "deepzoom")]
+pub use lamelle_core::deepzoom::DeepZoomOptions;
+
+/// Geometry and rendering choices for Deep Zoom pyramids.
 #[cfg(feature = "deepzoom")]
 pub mod deepzoom {
-    pub use crate::DeepZoom;
     pub use lamelle_core::deepzoom::{
-        DeepZoomOptions, LevelSelection, MAX_THUMBNAIL_PIXELS, ResizeFilter, TileRegion,
+        LevelSelection, MAX_THUMBNAIL_PIXELS, ResizeFilter, TileRegion,
     };
 }
+
+/// Slide descriptions, image planes and native tile grids.
+pub mod metadata {
+    pub use lamelle_core::{
+        AssociatedInfo, Color, Container, ImageInfo, Level, Metadata, Plane, SampleLayout,
+        SampleType, TileGrid, Vendor,
+    };
+}
+
+/// Engine limits, local file access and remote storage configuration.
+pub mod config {
+    pub use lamelle_core::{DiskCache, Limits, LocalOptions, StoreOptions};
+}
+
+/// Engine resource snapshots.
+pub mod stats {
+    pub use lamelle_core::{CacheStats, PoolStats, Stats, StoreStats};
+}
+
+/// Details for classifying and inspecting errors.
+pub mod error {
+    pub use lamelle_core::{
+        ChunkAt, CodecName, Corrupt, CorruptKind, ErrorKind, Feature, InvalidRequest, Limit,
+        StorageClass, StorageError,
+    };
+}
+
+/// Direct pixel writes into application-owned storage.
+pub mod output {
+    pub use lamelle_core::{OutLayout, Sink};
+}
+
 pub use lamelle_core::{
-    Access, Advice, AssociatedInfo, Blob, BoxFut, Bytes, CacheStats, ChunkAt, CodecName, Color,
-    Container, Corrupt, CorruptKind, Dir, DiskCache, Entry, Error, ErrorKind, Feature, Image,
-    ImageInfo, InvalidRequest, Level, Limit, Limits, LocalOptions, Location, MaybeSend, MaybeSync,
-    MemBlob, MemDir, Metadata, OpenOptions, OutLayout, PixelFormat, Plane, PoolStats, ReadAt,
-    ReadAtBlob, ReadRequest, Region, Result, SampleLayout, SampleType, Sink, Stats, StorageClass,
-    StorageError, StoreOptions, StoreStats, TileGrid, Vendor, Version, slide_path,
+    Bytes, Error, Image, OpenOptions, PixelFormat, ReadRequest, Region, Result,
 };
 
 #[cfg(doctest)]
