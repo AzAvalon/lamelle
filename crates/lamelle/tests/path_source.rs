@@ -26,10 +26,8 @@ fn paths_that_look_like_urls_stay_local() {
         engine.open_blocking(PathBuf::from(path)).unwrap().levels()[0].width,
         64
     );
-    assert_eq!(
-        engine.open_blocking(&path.to_path_buf()).unwrap().levels()[0].width,
-        64
-    );
+    let owned = path.to_path_buf();
+    assert_eq!(engine.open_blocking(&owned).unwrap().levels()[0].width, 64);
     // the same text as a string is a URL of an unknown scheme
     let err = engine.open_blocking("a://b/slide.tif").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Caller, "{err}");

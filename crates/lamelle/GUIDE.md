@@ -58,7 +58,7 @@ picks a level as OpenSlide does.
 ## What the slide is
 
 ```rust no_run
-use lamelle::{PixelFormat, blocking::Slide};
+use lamelle::{PixelFormat, ReadRequest, blocking::Slide};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -79,7 +79,9 @@ fn main() -> lamelle::Result<()> {
     }
     let _icc = slide.icc_profile()?; // read from the file only when asked
     let _where = slide.data_regions(0)?; // the areas of level 0 that hold data
-    let _tissue = slide.has_data(0, 0, 0, 4096, 4096)?; // false: the window is background only
+    // false when this read would be background only: a tile or a patch to skip
+    let window = ReadRequest::builder().level(0).location(0, 0).size(4096, 4096).build();
+    let _tissue = slide.has_data(window)?;
     Ok(())
 }
 ```
@@ -165,12 +167,11 @@ fn main() -> lamelle::Result<()> {
 
 ## Async
 
-Migrating from 0.2.0: use `lamelle::Engine` for both calling conventions.
-For async code import `Slide` and `DeepZoom` from `lamelle`, drop the `_async`
-suffix and keep `.await`. On native targets, import synchronous `Slide` and
-`DeepZoom` from `lamelle::blocking` and use `engine.open_blocking(path)` or
-`engine.open_with_blocking(path, options)`. Both modes share the engine's
-resources, requests, images and errors. In the browser, use the
+One `lamelle::Engine` serves both calling conventions. Async code uses `Slide` and `DeepZoom`
+from `lamelle`; on native targets, the synchronous `Slide` and `DeepZoom` are in
+`lamelle::blocking`, opened with `engine.open_blocking(path)` or
+`engine.open_with_blocking(path, options)`. Both modes share the engine's resources, requests,
+images and errors. In the browser, use the
 [`lamelle-wasm`](https://github.com/AzAvalon/lamelle/blob/main/lamelle-wasm/README.md) package:
 this crate builds for `wasm32` but cannot start an engine there, since a browser engine needs
 the spawner its binding provides.
@@ -391,3 +392,34 @@ With the feature `tracing` (on by default), lamelle sends its events to the
 plain sentence with the values in its message, without fields. `debug` events say what an
 open, an engine or a store did once. `trace` events name each request sent to a store.
 Problems with the disk cache are `warn` events. Nothing is logged per tile.
+
+## Migrating from 0.2
+
+- **Two crates.** The implementation moved to `lamelle-core`, used by the Python and browser
+  bindings; applications depend on `lamelle` only. The `fuzzing` feature is gone.
+- **Async and blocking handles.** The `_async` methods lost their suffix and live on
+  `lamelle::Slide` and `lamelle::DeepZoom` (keep `.await`). The synchronous handles are
+  `lamelle::blocking::Slide` and `lamelle::blocking::DeepZoom`; `Engine::open` and
+  `Engine::open_with` became `open_blocking` and `open_with_blocking`.
+- **What opens a slide.** `open` and its variants take `lamelle::Source`: a `Path` or
+  `PathBuf` is always a local file, a `&str` or `String` is a URL when it starts with
+  `scheme://`. `Location`, `slide_path`, the in-memory sources (`MemDir`, `MemBlob`,
+  `ReadAtBlob`) and the custom file system traits (`Dir`, `Blob`, `Entry`, `ReadAt`, `Access`)
+  are no longer public. To read bytes you hold, or a source of your own, put them behind an
+  `object_store::ObjectStore` (`object_store::memory::InMemory` for bytes in memory) and open it
+  with `Slide::open_store` or `Engine::open_store` (feature `object-store`).
+- **Reads.** `Region::level(level, x, y, w, h)` and `Region::level0(...)` became
+  `ReadRequest::builder().level(level).location(x, y).size(w, h).build()` and
+  `.location_level0(x0, y0)`; `.format(f)` became `.pixel_format(f)`. `Region` remains the
+  geometry `data_regions` returns. `has_data(level, x, y, w, h)` takes a `ReadRequest`.
+- **A level-0 origin with `reduce`.** A `location_level0` origin is now divided by the level's
+  downsample times `2^reduce`, the grid the read is made in; 0.2 divided by the downsample
+  only, so a reduced read landed `2^reduce` times too far.
+- **Deep Zoom.** `DeepZoomOptions` is built with `DeepZoomOptions::builder().tile_size(254)`:
+  the tile size is required and there is no `Default`. It is imported from the crate root.
+- **Engine caches.** `tile_cache`, `metadata_cache` and `deepzoom_cache` take a
+  `lamelle::ByteSize`: `ByteSize::mib(512)` or `ByteSize::bytes(n)`.
+- **Modules.** Specialized types moved out of the root: `metadata` (`Metadata`, `Level`,
+  `ImageInfo`, `TileGrid`, `AssociatedInfo`, `Vendor`, ...), `config` (`Limits`,
+  `LocalOptions`, `StoreOptions`, `DiskCache`), `stats`, `error` (`ErrorKind`, `Corrupt`,
+  `InvalidRequest`, ...) and `output` (`Sink`, `OutLayout`).
