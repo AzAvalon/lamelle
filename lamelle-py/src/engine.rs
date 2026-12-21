@@ -12,6 +12,7 @@ use pyo3::{
 };
 
 use crate::{
+    args::Int,
     error::OrRaise,
     slide::Slide,
     wait::{Born, wait},
@@ -33,10 +34,11 @@ struct Settings {
     store: StoreOptions,
 }
 
-/// A size in bytes: an integer, or a string such as `"512MiB"`, `"1GiB"`, `"2GB"`.
+/// A size in bytes: an integer, or a string such as `"512MiB"`, `"1GiB"`, `"2GB"`. A negative
+/// integer raises `ValueError`; another type, `TypeError`.
 fn bytes(v: &Bound<'_, PyAny>, name: &str) -> PyResult<u64> {
-    if let Ok(n) = v.extract::<u64>() {
-        return Ok(n);
+    if let Ok(n) = v.extract::<Int>() {
+        return n.count(name);
     }
     let s: String = v.extract().map_err(|_| {
         PyTypeError::new_err(format!(
@@ -156,11 +158,11 @@ impl PyStore {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        io_threads: Option<usize>,
-        max_requests: Option<usize>,
-        max_requests_per_backend: Option<usize>,
+        io_threads: Option<Int>,
+        max_requests: Option<Int>,
+        max_requests_per_backend: Option<Int>,
         request_timeout: Option<f64>,
-        retries: Option<usize>,
+        retries: Option<Int>,
         retry_timeout: Option<f64>,
         block_cache: Option<Bound<'_, PyAny>>,
         max_block: Option<Bound<'_, PyAny>>,
@@ -171,13 +173,13 @@ impl PyStore {
     ) -> PyResult<Self> {
         let mut store = StoreOptions::default();
         if let Some(n) = io_threads {
-            store = store.io_threads(n);
+            store = store.io_threads(n.count("io_threads")?);
         }
         if let Some(n) = max_requests {
-            store = store.max_requests(n);
+            store = store.max_requests(n.count("max_requests")?);
         }
         if let Some(n) = max_requests_per_backend {
-            store = store.max_requests_per_backend(n);
+            store = store.max_requests_per_backend(n.count("max_requests_per_backend")?);
         }
         if let Some(t) = request_timeout {
             store = store.request_timeout(seconds(t, "request_timeout")?);
@@ -185,6 +187,7 @@ impl PyStore {
         match (retries, retry_timeout) {
             (None, None) => {}
             (Some(n), t) => {
+                let n = n.count("retries")?;
                 store = store.retries(n, seconds(t.unwrap_or(30.0), "retry_timeout")?);
             }
             (None, Some(_)) => {
@@ -233,7 +236,7 @@ impl Engine {
         tile_cache: Option<Bound<'_, PyAny>>,
         metadata_cache: Option<Bound<'_, PyAny>>,
         deepzoom_cache: Option<Bound<'_, PyAny>>,
-        threads: Option<usize>,
+        threads: Option<Int>,
         local: Option<&PyLocal>,
         store: Option<&PyStore>,
         limits: Option<Bound<'_, PyDict>>,
@@ -250,7 +253,7 @@ impl Engine {
             b = b.deepzoom_cache(bytes(&v, "deepzoom_cache")?);
         }
         if let Some(n) = threads {
-            b = b.threads(n);
+            b = b.threads(n.count("threads")?);
         }
         let local = local.map(|v| v.0).unwrap_or_default();
         let store = store.map(|v| v.0.clone()).unwrap_or_default();

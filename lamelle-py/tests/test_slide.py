@@ -142,12 +142,13 @@ def test_pairs_are_any_sequence_of_two_ints(grid: Path) -> None:
         s.read(level=0, location_level0=[1.0, 2.0], size=8)
     with pytest.raises(TypeError, match="location must be a pair of ints"):
         s.has_data(level=0, location=(0,), size=8)
-    for bad_size in ((1, 2, 3), [1.5, 2], "ab", 2.0):
-        with pytest.raises(ValueError, match="size must be"):
+    # the wrong type or shape: TypeError; a negative side: ValueError
+    for bad_size in ((1, 2, 3), [1.5, 2], "ab", 2.0, np.array([[1, 2], [3, 4]])):
+        with pytest.raises(TypeError, match="size must be"):
             s.read(level=0, location=(0, 0), size=bad_size)
     with pytest.raises(ValueError, match="size must be"):
         s.read(level=0, location=(0, 0), size=-1)
-    with pytest.raises(ValueError, match="size must be"):
+    with pytest.raises(TypeError, match="size must be"):
         s.has_data(level=0, location=(0, 0), size=[1])
 
 

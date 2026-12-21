@@ -2,7 +2,8 @@
 //!
 //! Errors about a slide raise the classes of `lamelle.errors` (defined in Python, so that
 //! `SlideNotFoundError` is also a `FileNotFoundError` and `StorageError` an `OSError`); bad
-//! arguments raise Python's own `IndexError`, `KeyError` or `ValueError`.
+//! arguments raise Python's own `TypeError`, `IndexError`, `KeyError` or `ValueError` (the
+//! integer arguments are checked in `args`).
 
 use lamelle::{Error, ErrorKind, InvalidRequest};
 use pyo3::{

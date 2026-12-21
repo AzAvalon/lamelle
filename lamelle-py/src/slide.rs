@@ -17,6 +17,7 @@ use pyo3::{
 };
 
 use crate::{
+    args::Int,
     error::{OrRaise, to_py_err},
     pixels::{ArraySink, Pixels, pixel_format as parse_format, shape},
     wait::{Born, wait},
@@ -98,11 +99,16 @@ fn int_pair(v: &Bound<'_, PyAny>) -> Option<(i64, i64)> {
     {
         return Some(pair);
     }
+    let (a, b) = pair_items(v)?;
+    Some((a.extract::<i64>().ok()?, b.extract::<i64>().ok()?))
+}
+
+/// The two items of a sequence of length 2 that is not a `str` or `bytes`.
+fn pair_items<'py>(v: &Bound<'py, PyAny>) -> Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     if v.is_instance_of::<PyString>() || v.is_instance_of::<PyBytes>() || v.len().ok()? != 2 {
         return None;
     }
-    let item = |i: usize| v.get_item(i).ok()?.extract::<i64>().ok();
-    Some((item(0)?, item(1)?))
+    Some((v.get_item(0).ok()?, v.get_item(1).ok()?))
 }
 
 /// A window's origin, named `name` in the error.
@@ -110,29 +116,19 @@ fn point_of(v: &Bound<'_, PyAny>, name: &str) -> PyResult<(i64, i64)> {
     int_pair(v).ok_or_else(|| PyTypeError::new_err(format!("{name} must be a pair of ints (x, y)")))
 }
 
-/// A window's size: a pair `(width, height)` or one int for a square.
+/// A window's size: a pair `(width, height)` (any sequence of two ints) or one int for a
+/// square. Another type or shape raises `TypeError`; a side negative or past `u32`,
+/// `ValueError`.
 fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
-    let wh = if v.is_instance_of::<PyInt>() {
-        None
-    } else {
-        int_pair(v)
-    };
-    let (w, h) = match wh {
-        Some(pair) => pair,
-        None => {
-            let n = v.extract::<i64>().map_err(|_| {
-                PyValueError::new_err("size must be an int or a pair of ints (width, height)")
-            })?;
-            (n, n)
-        }
-    };
-    match (u32::try_from(w), u32::try_from(h)) {
-        (Ok(w), Ok(h)) => Ok((w, h)),
-        _ => Err(PyValueError::new_err(format!(
-            "size must be from 0 to {} pixels a side, not ({w}, {h})",
-            u32::MAX
-        ))),
+    let shape = || PyTypeError::new_err("size must be an int or a pair of ints (width, height)");
+    let side = |v: &Bound<'_, PyAny>| v.extract::<Int>().map_err(|_| shape())?.count("size");
+    // one int (NumPy integer scalars included) before a sequence
+    if v.is_instance_of::<PyInt>() || !v.is_instance_of::<PyTuple>() && v.len().is_err() {
+        let n = side(v)?;
+        return Ok((n, n));
     }
+    let (w, h) = pair_items(v).ok_or_else(shape)?;
+    Ok((side(&w)?, side(&h)?))
 }
 
 /// An image plane and its native sampling layout.
@@ -309,8 +305,9 @@ impl Slide {
 
     /// The stored tile grid of `level` of the main image; `None` when that level is not
     /// stored as a grid. `IndexError` for a level the slide does not have.
-    fn tiles(&self, py: Python<'_>, level: usize) -> PyResult<Option<TileGrid>> {
+    fn tiles(&self, py: Python<'_>, level: Int) -> PyResult<Option<TileGrid>> {
         let s = self.get(py)?;
+        let level: usize = level.index("level")?;
         let levels = s.levels().len();
         if level >= levels {
             let err = lamelle::Error::InvalidRequest(InvalidRequest::Level { level, levels });
@@ -329,11 +326,12 @@ impl Slide {
     fn has_data(
         &self,
         py: Python<'_>,
-        level: usize,
+        level: Int,
         location: &Bound<'_, PyAny>,
         size: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
         self.born.check_threads(py)?;
+        let level = level.index("level")?;
         let ((x, y), (w, h)) = (point_of(location, "location")?, size_of(size)?);
         let s = self.get(py)?;
         wait(py, async move {
@@ -373,19 +371,20 @@ impl Slide {
 
     /// Read a window. Specify exactly one of location (level pixels) or location_level0
     /// (full-resolution pixels). Size is always in selected-level pixels.
-    #[pyo3(signature = (*, level, size, location = None, location_level0 = None, pixel_format = "rgb", image = 0, out = None))]
+    #[pyo3(signature = (*, level, size, location = None, location_level0 = None, pixel_format = "rgb", image = Int::ZERO, out = None))]
     #[allow(clippy::too_many_arguments)]
     fn read<'py>(
         &self,
         py: Python<'py>,
-        level: usize,
+        level: Int,
         size: &Bound<'py, PyAny>,
         location: Option<&Bound<'py, PyAny>>,
         location_level0: Option<&Bound<'py, PyAny>>,
         pixel_format: &str,
-        image: usize,
+        image: Int,
         out: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let (level, image) = (level.index("level")?, image.index("image")?);
         let (format, size) = (parse_format(pixel_format)?, size_of(size)?);
         let (w, h) = size;
         let req = match (location, location_level0) {
@@ -448,10 +447,14 @@ impl Slide {
     fn thumbnail<'py>(
         &self,
         py: Python<'py>,
-        max_width: u32,
-        max_height: u32,
+        max_width: Int,
+        max_height: Int,
     ) -> PyResult<Bound<'py, PyAny>> {
         let s = self.get(py)?;
+        let (max_width, max_height) = (
+            max_width.count("max_width")?,
+            max_height.count("max_height")?,
+        );
         let image = if self.local {
             py.detach(|| s.thumbnail(max_width, max_height))
         } else {
@@ -473,9 +476,10 @@ impl Slide {
     }
 
     /// The areas of `level` that hold data, each `(x, y, width, height)` in its pixels.
-    fn data_regions(&self, py: Python<'_>, level: usize) -> PyResult<Vec<(i64, i64, u64, u64)>> {
+    fn data_regions(&self, py: Python<'_>, level: Int) -> PyResult<Vec<(i64, i64, u64, u64)>> {
         self.born.check_threads(py)?;
         let s = self.get(py)?;
+        let level = level.index("level")?;
         let regions = wait(py, async move { s.data_regions_async(level).await })?.or_raise(py)?;
         Ok(regions
             .iter()

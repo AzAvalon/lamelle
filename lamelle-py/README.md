@@ -41,7 +41,7 @@ are small programs you can run.
 
 `s.read(level=level, location=(x, y), size=size)` returns a NumPy array of shape
 `(height, width, channels)`. Arguments are keyword-only. Level, size and one origin are required.
-`size` is `(width, height)`, or one number for a square. A location or size pair may be a
+`size` is `(width, height)`, or one int for a square. A location or size pair may be a
 tuple, a list or a NumPy array of two integers.
 
 - `location=(x, y)` uses pixels of the level read. Use `location_level0=(x, y)` instead for level-0
@@ -195,6 +195,11 @@ Rust, Python and JavaScript.
   `StoreOptions(disk_cache=DiskCache(directory=..., max_size=..., keep=...))`.
 - `Engine.config()` still returns those settings flat, under their 0.2 names: it is a
   read-out, and `Engine(**engine.config())` raises `TypeError`.
+- Bad arguments raise the exception Python's conventions name (see Errors): a `size` of the
+  wrong type or shape raises `TypeError` (it raised `ValueError`); a negative int raises
+  `IndexError` for an index (`level`, `image`, a Deep Zoom `col` or `row`) and `ValueError`
+  for a size, count or number of bytes (it raised `OverflowError`, or `TypeError` for a number
+  of bytes).
 
 ## Errors
 
@@ -202,8 +207,12 @@ Errors about a slide raise subclasses of `lamelle.LamelleError`: `SlideNotFoundE
 `FileNotFoundError`), `InvalidLocationError` (also a `ValueError`: an unknown URL scheme, a bad
 store configuration), `StorageError` (also an `OSError`), `UnknownFormatError`,
 `UnsupportedError`, `CorruptSlideError`, `DecodeError`, `LimitExceededError`, `ForkError`.
-Bad arguments raise `IndexError` (a level out of range), `KeyError` (no such associated image)
-or `ValueError`.
+Bad arguments raise Python's own exceptions: `TypeError` for the wrong type or shape (a `size`
+that is neither an int nor a pair of ints, a float where an int is expected),
+`IndexError` for an index negative or out of range (`level`, `image`, a Deep Zoom `col` or
+`row`), `KeyError` for an associated image the slide does not have, `ValueError` for a value of
+the right type that is not allowed (a negative size, count or number of bytes, a read larger
+than the limits, invalid settings, a closed slide).
 
 ## Logging
 

@@ -1,8 +1,16 @@
 """The exceptions lamelle raises about slides.
 
-Bad arguments raise Python's own exceptions instead: ``IndexError`` (a level out of range),
-``KeyError`` (an associated image the slide does not have), ``ValueError`` (a read larger than
-the limits, an array of the wrong shape, invalid settings, a closed slide).
+Bad arguments raise Python's own exceptions instead:
+
+- ``TypeError``: an argument of the wrong type or shape (a ``size`` that is neither an int nor
+  a pair, a float where an int is expected, a size in bytes that is neither an int nor a
+  string);
+- ``IndexError``: an index negative or out of range (``level``, ``image``, a Deep Zoom
+  ``level``, ``col`` or ``row``);
+- ``KeyError``: an associated image the slide does not have;
+- ``ValueError``: a value of the right type that is not allowed (a negative size, count or
+  number of bytes, a read larger than the limits, an array of the wrong shape, invalid
+  settings, a closed slide).
 """
 
 

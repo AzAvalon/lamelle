@@ -5,6 +5,7 @@
 
 #![deny(unsafe_code)]
 
+mod args;
 mod deepzoom;
 mod engine;
 mod error;
