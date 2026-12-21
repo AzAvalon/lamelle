@@ -740,7 +740,9 @@ impl Slide {
         ))
     }
 
-    /// [`Slide::has_data_in`] of a request, from async code.
+    /// Whether the window a read request reads meets a data region of its level, from async
+    /// code: `false` means the read would be background only. The window is placed as
+    /// [`Slide::read`] places it (level-0 origin, `reduce`); the pixel format is ignored.
     ///
     /// # Errors
     ///
