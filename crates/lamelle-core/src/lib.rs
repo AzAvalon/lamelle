@@ -38,7 +38,7 @@ pub use crate::{
             Limit, Result, StorageClass, StorageError,
         },
         exec::{OutLayout, PoolStats, Sink},
-        geom::Region,
+        geom::{Region, Size},
         io::{
             Access, Advice, Blob, BoxFut, Dir, Entry, MaybeSend, MaybeSync, MemBlob, MemDir,
             ReadAt, ReadAtBlob, Version, slide_path,

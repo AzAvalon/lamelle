@@ -91,8 +91,16 @@ pub mod error {
 }
 
 /// Direct pixel writes into application-owned storage.
+///
+/// ```
+/// use lamelle::{PixelFormat, output::{OutLayout, Size}};
+///
+/// let layout = OutLayout::new(PixelFormat::Rgb8, 4, 2, 12);
+/// let Size { w, h } = layout.size;
+/// assert_eq!((w, h), (4, 2));
+/// ```
 pub mod output {
-    pub use lamelle_core::{OutLayout, Sink};
+    pub use lamelle_core::{OutLayout, Sink, Size};
 }
 
 pub use lamelle_core::{Bytes, Error, Image, PixelFormat, Region, Result};
