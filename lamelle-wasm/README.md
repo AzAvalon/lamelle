@@ -26,7 +26,7 @@ const px = await slide.read({ level: 2, locationLevel0: [40000, 32000], size: 51
 const label = await slide.readAssociated("label");    // or { as: "rgb" }, any format of read
 const thumb = await slide.thumbnail(512, 512);       // within 512 x 512, aspect kept
 const regions = await slide.dataRegions(0);          // [[x, y, width, height], ...]
-const icc = await slide.icc();                       // Uint8Array or null
+const icc = await slide.iccProfile();                // Uint8Array or null
 viewer.addTiledImage({ tileSource: slide.tileSource({ tileSize: 254 }) });
 const dz = await slide.deepZoom({ tileSize: 254, limitBounds: true }); // dz.levels, dz.tiles, dz.tile(level, col, row) (as "bitmap" or "rgba"), dz.tileSource()
 slide.close();

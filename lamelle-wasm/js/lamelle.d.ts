@@ -269,6 +269,9 @@ export declare class Slide {
   readAssociated(name: string, options: ImageOptions & { as: Format8 }): Promise<Pixels>;
   readAssociated(name: string, options: ImageOptions & { as: Format16 }): Promise<Pixels16>;
   dataRegions(level: number, options?: { signal?: AbortSignal }): Promise<[number, number, number, number][]>;
+  /** The ICC profile's bytes, or `null` (Python's `icc_profile()`). */
+  iccProfile(options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
+  /** @deprecated Use `iccProfile()`. */
   icc(options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
   /** The Deep Zoom pyramid of the slide. */
   deepZoom(options: DeepZoomOptions, call?: { signal?: AbortSignal }): Promise<DeepZoom>;

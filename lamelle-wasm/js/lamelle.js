@@ -461,9 +461,14 @@ export class Slide {
     return this.#request({ type: "regions", level }, signal);
   }
 
-  /** The ICC profile's bytes, or `null`. */
-  icc({ signal } = {}) {
+  /** The ICC profile's bytes, or `null` (Python's `icc_profile()`, Rust's `icc_profile`). */
+  iccProfile({ signal } = {}) {
     return this.#request({ type: "icc" }, signal);
+  }
+
+  /** @deprecated Use `iccProfile()`. */
+  icc(options) {
+    return this.iccProfile(options);
   }
 
   /**

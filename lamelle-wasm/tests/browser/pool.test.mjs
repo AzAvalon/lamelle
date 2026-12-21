@@ -63,7 +63,7 @@ class FakeWorker {
       }
       reply({ id: m.id, result: this.stats?.(m.slide) ?? {} });
     } else if (m.type === "deepzoom") reply({ id: m.id, result: { levels: [[1, 1]], tiles: [[1, 1]], routes: [], msg: m } });
-    else if (m.type === "thumbnail" || m.type === "associated" || m.type === "tile") reply({ id: m.id, result: { worker: this.n, msg: m } });
+    else if (m.type === "thumbnail" || m.type === "associated" || m.type === "tile" || m.type === "icc") reply({ id: m.id, result: { worker: this.n, msg: m } });
   }
   release() {
     for (const [k, f] of this.hold) {
@@ -461,6 +461,9 @@ test("read, readAssociated and thumbnail take the Rust and Python API's argument
   await assert.rejects(slide.thumbnail(300, { as: "rgb" }), { kind: "InvalidArgument" });
   const label = await slide.readAssociated("label", { as: "gray" });
   assert.deepEqual([label.msg.name, label.msg.as], ["label", "gray"]);
+  // iccProfile, as Python's icc_profile; icc stays as its deprecated name
+  assert.equal((await slide.iccProfile()).msg.type, "icc");
+  assert.equal((await slide.icc()).msg.type, "icc");
   engine.dispose();
 });
 
