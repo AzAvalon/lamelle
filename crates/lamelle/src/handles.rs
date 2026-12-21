@@ -1,5 +1,5 @@
 // Included by both facades: identical non-I/O operations, distinct handle types.
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use crate::{
     Bytes, Engine, Image, ReadRequest, Region, Result,

@@ -43,7 +43,7 @@ mod native;
 #[cfg(feature = "deepzoom")]
 pub use asynchronous::DeepZoom;
 pub use asynchronous::Slide;
-pub use engine::{ByteSize, Engine, EngineBuilder};
+pub use engine::{ByteSize, Engine, EngineBuilder, Source};
 
 /// Native handles that perform I/O on the calling thread.
 #[cfg(not(target_arch = "wasm32"))]

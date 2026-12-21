@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{
     OpenOptions, Result, Slide,
@@ -6,13 +6,42 @@ use crate::{
     stats::Stats,
 };
 
-// Only Unicode paths can be URLs. Never replace invalid bytes in a local filename.
-pub(crate) fn source(path: &Path) -> lamelle_core::Location {
-    match path.to_str() {
-        Some(text) => text.into(),
-        None => path.into(),
-    }
+mod sealed {
+    pub trait Sealed {}
 }
+
+/// What [`Engine::open`] and [`Slide::open`] accept.
+///
+/// A [`Path`] or [`PathBuf`] is always a local file, whatever its text: a file named
+/// `a://b/slide.svs` opens from disk. Text (`&str`, [`String`]) is a URL when it starts with
+/// `scheme://` (`https`, `s3`, `gs`, `az`, ... with the matching feature) and a local path
+/// otherwise.
+///
+/// ```no_run
+/// # async fn f(engine: lamelle::Engine) -> lamelle::Result<()> {
+/// use std::path::{Path, PathBuf};
+/// let local = engine.open(Path::new("slides/slide.svs")).await?;
+/// let remote = engine.open("s3://bucket/slide.svs").await?;
+/// # Ok(()) }
+/// ```
+pub trait Source: sealed::Sealed {
+    #[doc(hidden)]
+    fn into_location(self) -> lamelle_core::Location;
+}
+
+macro_rules! sources {
+    ($($t:ty),*) => {$(
+        impl sealed::Sealed for $t {}
+        impl Source for $t {
+            fn into_location(self) -> lamelle_core::Location {
+                self.into()
+            }
+        }
+    )*};
+}
+
+// lamelle_core::Location: a path stays a path; text that starts with `scheme://` is a URL.
+sources!(&Path, PathBuf, &PathBuf, &str, String, &String);
 
 /// An exact cache capacity. `ByteSize::mib(1)` is 1,048,576 bytes.
 ///
@@ -127,21 +156,14 @@ impl Engine {
     }
 
     /// Open a local path or a remote URL with default preferences.
-    pub async fn open(&self, location: impl AsRef<Path>) -> Result<Slide> {
-        self.0
-            .open_async(source(location.as_ref()))
-            .await
-            .map(Slide)
+    pub async fn open(&self, location: impl Source) -> Result<Slide> {
+        self.0.open_async(location.into_location()).await.map(Slide)
     }
 
     /// Open a slide with its own preferences, without changing other handles.
-    pub async fn open_with(
-        &self,
-        location: impl AsRef<Path>,
-        options: OpenOptions,
-    ) -> Result<Slide> {
+    pub async fn open_with(&self, location: impl Source, options: OpenOptions) -> Result<Slide> {
         self.0
-            .open_with_async(source(location.as_ref()), options)
+            .open_with_async(location.into_location(), options)
             .await
             .map(Slide)
     }

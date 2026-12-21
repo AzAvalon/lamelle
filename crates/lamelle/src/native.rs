@@ -1,20 +1,19 @@
-use crate::{Engine, OpenOptions, Result, blocking, engine::source};
-use std::path::Path;
+use crate::{Engine, OpenOptions, Result, Source, blocking};
 
 impl Engine {
     /// Open on the calling thread, sharing resources with async slides on this engine.
-    pub fn open_blocking(&self, location: impl AsRef<Path>) -> Result<blocking::Slide> {
-        self.0.open(source(location.as_ref())).map(blocking::Slide)
+    pub fn open_blocking(&self, location: impl Source) -> Result<blocking::Slide> {
+        self.0.open(location.into_location()).map(blocking::Slide)
     }
 
     /// Open on the calling thread with per-slide options.
     pub fn open_with_blocking(
         &self,
-        location: impl AsRef<Path>,
+        location: impl Source,
         options: OpenOptions,
     ) -> Result<blocking::Slide> {
         self.0
-            .open_with(source(location.as_ref()), options)
+            .open_with(location.into_location(), options)
             .map(blocking::Slide)
     }
 }
