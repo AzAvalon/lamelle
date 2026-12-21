@@ -6,7 +6,7 @@ use std::{
     sync::{PoisonError, RwLock},
 };
 
-use lamelle::{Container, PixelFormat, ReadRequest, Vendor};
+use lamelle::{Container, ReadRequest, Vendor};
 use numpy::{PyArrayDyn, PyArrayMethods, PyReadwriteArrayDyn, PyUntypedArrayMethods};
 use pyo3::{
     exceptions::PyValueError,
@@ -16,12 +16,13 @@ use pyo3::{
 
 use crate::{
     error::OrRaise,
-    pixels::{ArraySink, Pixels, pixel_format, shape},
+    pixels::{ArraySink, Pixels, pixel_format as parse_format, shape},
     wait::{Born, wait},
 };
 
 /// One resolution of the pyramid.
 #[pyclass(frozen, get_all, module = "lamelle")]
+#[derive(Clone)]
 pub(crate) struct Level {
     width: u64,
     height: u64,
@@ -99,25 +100,38 @@ fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
         .map_err(|_| PyValueError::new_err("size must be (width, height) or one number"))
 }
 
-/// A read of `level` at (`x`, `y`): in the level's pixels (`coords="level"`), or with the
-/// origin in level-0 pixels as OpenSlide takes it (`coords="level0"`).
-fn request(
-    level: usize,
-    (x, y): (i64, i64),
-    (w, h): (u32, u32),
-    coords: &str,
-    format: PixelFormat,
-) -> PyResult<ReadRequest> {
-    let r = match coords {
-        "level" => ReadRequest::level(level, x, y, w, h),
-        "level0" => ReadRequest::level0(level, x, y, w, h),
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "coords must be \"level\" or \"level0\", not {coords:?}"
-            )));
-        }
-    };
-    Ok(r.format(format))
+/// An image plane and its native sampling layout.
+#[pyclass(frozen, get_all, module = "lamelle")]
+pub(crate) struct ImageInfo {
+    scene: u16,
+    z: u16,
+    channel: u16,
+    time: u16,
+    channels: u8,
+    bits_per_sample: usize,
+    levels: Vec<Level>,
+}
+
+/// Stored chunk geometry for one level.
+#[pyclass(frozen, get_all, module = "lamelle")]
+pub(crate) struct TileGrid {
+    cols: u64,
+    rows: u64,
+    tile_width: u32,
+    tile_height: u32,
+}
+
+fn levels_of(levels: &[lamelle::Level]) -> Vec<Level> {
+    levels
+        .iter()
+        .map(|l| Level {
+            width: l.width,
+            height: l.height,
+            downsample: l.downsample,
+            tile_width: l.tile_width,
+            tile_height: l.tile_height,
+        })
+        .collect()
 }
 
 /// The C-contiguous bytes of `out`, after checking its shape is `want`.
@@ -218,18 +232,55 @@ impl Slide {
     /// The levels, finest first.
     #[getter]
     fn levels(&self, py: Python<'_>) -> PyResult<Vec<Level>> {
+        Ok(levels_of(self.get(py)?.levels()))
+    }
+
+    /// Image planes in read index order.
+    #[getter]
+    fn images(&self, py: Python<'_>) -> PyResult<Vec<ImageInfo>> {
         Ok(self
             .get(py)?
-            .levels()
+            .images()
             .iter()
-            .map(|l| Level {
-                width: l.width,
-                height: l.height,
-                downsample: l.downsample,
-                tile_width: l.tile_width,
-                tile_height: l.tile_height,
+            .map(|i| ImageInfo {
+                scene: i.plane.scene,
+                z: i.plane.z,
+                channel: i.plane.channel,
+                time: i.plane.time,
+                channels: i.sample.channels,
+                bits_per_sample: i.sample.sample.bytes() * 8,
+                levels: levels_of(&i.levels),
             })
             .collect())
+    }
+
+    /// Native tile grid, if one is available.
+    fn tiles(&self, py: Python<'_>, level: usize) -> PyResult<Option<TileGrid>> {
+        Ok(self.get(py)?.tiles(level).map(|g| TileGrid {
+            cols: g.cols(),
+            rows: g.rows(),
+            tile_width: g.tile_width(),
+            tile_height: g.tile_height(),
+        }))
+    }
+
+    /// Does this window intersect data? Coordinates are in the selected level.
+    #[pyo3(signature = (*, level, location, size))]
+    fn has_data(
+        &self,
+        py: Python<'_>,
+        level: usize,
+        location: (i64, i64),
+        size: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        self.born.check_threads(py)?;
+        let s = self.get(py)?;
+        let (w, h) = size_of(size)?;
+        wait(py, async move {
+            s.has_data_async(level, location.0, location.1, w.into(), h.into())
+                .await
+        })?
+        .or_raise(py)
     }
 
     /// Level-0 `(width, height)`.
@@ -261,27 +312,35 @@ impl Slide {
         Ok(self.get(py)?.best_level(downsample))
     }
 
-    /// A window of `level`: `size` is `(width, height)`; the result is a `(height, width,
-    /// channels)` `uint8` array. With `out`, the pixels go into that array (C-contiguous, the
-    /// same shape), which is returned. `coords="level0"` takes `x` and `y` in level-0 pixels,
-    /// as OpenSlide does, truncated to a whole level pixel (OpenSlide resamples at a
-    /// fractional position). `format`: `"rgb"`, `"rgba"`, `"bgra"` or `"gray"`.
-    #[pyo3(signature = (level, x, y, size, *, out = None, coords = "level", format = "rgb"))]
+    /// Read a window. Specify exactly one of location (level pixels) or location_level0
+    /// (full-resolution pixels). Size is always in selected-level pixels.
+    #[pyo3(signature = (*, level, size, location = None, location_level0 = None, pixel_format = "rgb", image = 0, out = None))]
     #[allow(clippy::too_many_arguments)]
     fn read<'py>(
         &self,
         py: Python<'py>,
         level: usize,
-        x: i64,
-        y: i64,
         size: &Bound<'py, PyAny>,
-        out: Option<Bound<'py, PyArrayDyn<u8>>>,
-        coords: &str,
-        format: &str,
+        location: Option<(i64, i64)>,
+        location_level0: Option<(i64, i64)>,
+        pixel_format: &str,
+        image: usize,
+        out: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let s = self.get(py)?;
-        let (format, size) = (pixel_format(format)?, size_of(size)?);
-        let req = request(level, (x, y), size, coords, format)?;
+        let (format, size) = (parse_format(pixel_format)?, size_of(size)?);
+        let (w, h) = size;
+        let req = match (location, location_level0) {
+            (Some((x, y)), None) => ReadRequest::level(level, x, y, w, h),
+            (None, Some((x, y))) => ReadRequest::level0(level, x, y, w, h),
+            _ => {
+                return Err(pyo3::exceptions::PyTypeError::new_err(
+                    "specify exactly one of location or location_level0",
+                ));
+            }
+        }
+        .format(format)
+        .image(image);
         let Some(out) = out else {
             let image = if self.local {
                 py.detach(|| s.read(req))
@@ -291,7 +350,13 @@ impl Slide {
             return Ok(Pixels(image.or_raise(py)?).into_pyobject(py)?.into_any());
         };
         {
-            let mut rw = out.readwrite();
+            let array = out.cast::<PyArrayDyn<u8>>()?;
+            if !array.is_c_contiguous() {
+                return Err(PyValueError::new_err("out must be C-contiguous"));
+            }
+            let mut rw = array
+                .try_readwrite()
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
             let data = out_bytes(&mut rw, &shape(format, size)?)?;
             let mut sink = ArraySink::new(format, size, data)?;
             if self.local {
@@ -301,7 +366,7 @@ impl Slide {
             }
             .or_raise(py)?;
         }
-        Ok(out.into_any())
+        Ok(out)
     }
 
     /// An associated image (see `associated`), RGB.

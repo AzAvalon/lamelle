@@ -31,7 +31,7 @@ import lamelle
 with lamelle.open("CMU-1.svs") as s:               # or "s3://bucket/CMU-1.svs"
     print(s.info.vendor, s.info.mpp, s.dimensions)
     level = s.best_level(4.0)
-    a = s.read(level, 1024, 2048, (512, 512))      # (512, 512, 3) uint8
+    a = s.read(level=level, location=(1024, 2048), size=512)  # (512, 512, 3) uint8
 ```
 
 The [examples](https://github.com/AzAvalon/lamelle/blob/main/examples/README.md#python-python)
@@ -39,17 +39,21 @@ are small programs you can run.
 
 ## Reading
 
-`s.read(level, x, y, size)` returns a NumPy array of shape `(height, width, channels)`.
+`s.read(level=level, location=(x, y), size=size)` returns a NumPy array of shape
+`(height, width, channels)`. Arguments are keyword-only. Level, size and one origin are required.
 `size` is `(width, height)`, or one number for a square.
 
-- `x` and `y` are in pixels of the level read. With `coords="level0"` they are in level-0
+- `location=(x, y)` uses pixels of the level read. Use `location_level0=(x, y)` instead for level-0
   pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels. The origin
   is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
   resamples at the fractional position instead, so when it is not a multiple of the
   downsample the window is shifted by a fraction of a pixel and the pixels differ.
-- `format` is `"rgb"` (the default), `"rgba"`, `"bgra"` or `"gray"`. Areas outside the slide
+- `pixel_format` replaces `format`: `"rgb"` (default), `"rgba"`, `"bgra"` or `"gray"`.
+  The output dtype is `numpy.uint8`. Areas outside the slide
   are the background colour in RGB and transparent in RGBA.
-- `out=array` writes into an array of yours (C-contiguous, the same shape) and returns it.
+- `out=array` writes into your writable C-contiguous array of matching shape and dtype and returns it.
+- `image=0` selects the main image. Inspect `s.images` for other planes. `s.tiles(level)` and
+  `s.has_data(level=level, location=(x, y), size=224)` describe the main image.
 - `s.read_associated("label")`, `s.icc_profile()`, `s.data_regions(level)`, `s.properties`
   (OpenSlide's property names) and `s.levels` give the rest.
 
@@ -58,7 +62,7 @@ NumPy arrays export DLPack, so `torch.from_dlpack(a)` takes a window without a c
 ## Deep Zoom
 
 ```python
-dz = lamelle.DeepZoom(s)                             # 254 px tiles, no overlap (overlap=1: deepzoom.py's)
+dz = lamelle.DeepZoom(s, tile_size=254)               # required; overlap defaults to zero
 tile = dz.tile(dz.level_count - 1, 0, 0)             # (h, w, 3) uint8
 thumb = s.thumbnail(512, 512)
 ```
@@ -73,7 +77,15 @@ An engine holds the tile cache, the decode threads, the limits and the storage s
 `lamelle.open` uses the module's engine. Make your own to choose the settings:
 
 ```python
-engine = lamelle.Engine(tile_cache="1GiB", threads=8)
+engine = lamelle.Engine(
+    tile_cache="1GiB",
+    threads=8,
+    local=lamelle.LocalOptions(mmap=True),
+    store=lamelle.StoreOptions(
+        max_requests=32,
+        disk_cache=lamelle.DiskCache(directory="/tmp/slides", max_size="1GiB"),
+    ),
+)
 s = engine.open("slide.svs")
 engine.stats()      # cache bytes, hits and misses, store requests
 ```
@@ -108,8 +120,8 @@ more cores than you have unless you set `threads`.
 
 Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
 `AWS_REGION`, `AWS_ENDPOINT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_STORAGE_*` and so on).
-The engine's `block_cache`, `max_block`, `readahead`, `hedge`, `request_timeout`, `retries`
-and `disk_cache_dir` settings tune how a slide in a store is read. Reads fetch whole blocks,
+`StoreOptions` groups `io_threads`, `block_cache`, `max_block`, `readahead`, `hedge`,
+`request_timeout`, `retries` and `disk_cache`. Reads fetch whole blocks,
 1 MiB for most formats, which suits a store close by. On a slow link with random reads,
 `max_block="64KiB"` fetches much less. `request_timeout` and `retry_timeout` default to
 30 seconds and go up to 120 for large reads on a slow link.

@@ -14,11 +14,11 @@ Quick start
 
     with lamelle.open("CMU-1.svs") as s:                  # or "s3://bucket/CMU-1.svs"
         level = s.best_level(4.0)
-        a = s.read(level, 1024, 2048, (512, 512))         # (512, 512, 3) uint8
+        a = s.read(level=level, location=(1024, 2048), size=(512, 512))         # (512, 512, 3) uint8
 
 Coordinates
 -----------
-``x`` and ``y`` are in pixels of the level read. ``coords="level0"`` takes them in level-0
+``location=(x, y)`` coordinates are in pixels of the level read. ``location_level0=(x, y)`` takes them in level-0
 pixels, as OpenSlide's ``read_region`` does; the size stays in the level's pixels. The origin
 is divided by the level's downsample and truncated to a whole level pixel. OpenSlide resamples
 at the fractional position instead, so when ``x`` or ``y`` is not a multiple of the downsample
@@ -48,7 +48,7 @@ Credentials and endpoints come from the usual environment variables (``AWS_ACCES
 """
 
 import os
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -70,7 +70,7 @@ __version__: str
 
 Pixels = npt.NDArray[np.uint8]
 Format = Literal["rgb", "rgba", "bgra", "gray"]
-Coords = Literal["level", "level0"]
+Point = tuple[int, int]
 Location = str | os.PathLike[str]
 Size = int | tuple[int, int]
 Bytes = int | str
@@ -81,6 +81,30 @@ def open(location: Location) -> Slide:
 
 def default_engine() -> Engine:
     """The module's engine, made on first use in each process."""
+
+class LocalOptions:
+    def __init__(self, *, mmap: bool | None = None) -> None: ...
+
+class DiskCache:
+    def __init__(self, *, directory: Location, max_size: Bytes | None = None, keep: bool | None = None) -> None: ...
+
+class StoreOptions:
+    def __init__(
+        self,
+        *,
+        io_threads: int | None = None,
+        max_requests: int | None = None,
+        max_requests_per_backend: int | None = None,
+        request_timeout: float | None = None,
+        retries: int | None = None,
+        retry_timeout: float | None = None,
+        block_cache: Bytes | None = None,
+        max_block: Bytes | None = None,
+        hedge: bool | None = None,
+        readahead: bool | None = None,
+        disk_cache: DiskCache | None = None,
+        open_traces_dir: os.PathLike[str] | str | None = None,
+    ) -> None: ...
 
 class Engine:
     """Caches, decode threads, limits and storage settings. Two engines share nothing: each
@@ -93,21 +117,8 @@ class Engine:
         metadata_cache: Bytes | None = None,
         deepzoom_cache: Bytes | None = None,
         threads: int | None = None,
-        mmap: bool | None = None,
-        io_threads: int | None = None,
-        max_requests: int | None = None,
-        max_requests_per_backend: int | None = None,
-        request_timeout: float | None = None,
-        retries: int | None = None,
-        retry_timeout: float | None = None,
-        block_cache: Bytes | None = None,
-        max_block: Bytes | None = None,
-        hedge: bool | None = None,
-        readahead: bool | None = None,
-        disk_cache_dir: os.PathLike[str] | str | None = None,
-        disk_cache_max: Bytes | None = None,
-        disk_cache_keep: bool | None = None,
-        open_traces_dir: os.PathLike[str] | str | None = None,
+        local: LocalOptions | None = None,
+        store: StoreOptions | None = None,
         limits: dict[str, Bytes] | None = None,
     ) -> None:
         """``limits``: the library's ``Limits`` fields (``read_bytes``, ``tile_bytes``,
@@ -129,7 +140,7 @@ class Engine:
         disk_hit_bytes, disk_bytes, disk_skipped_bytes; ``None`` before the first slide of a
         store)."""
     def config(self) -> dict[str, Any]:
-        """The settings in force, with the names ``Engine()`` takes: sizes in bytes,
+        """The settings in force, as a flat diagnostic snapshot: sizes in bytes,
         durations in seconds, ``limits`` as a dict of every limit."""
     def clear(self) -> None:
         """Empties every cache; threads and open slides stay."""
@@ -162,6 +173,21 @@ class Info:
     """The scanned area in level-0 pixels."""
     background: tuple[int, int, int]
 
+class TileGrid:
+    cols: int
+    rows: int
+    tile_width: int
+    tile_height: int
+
+class ImageInfo:
+    scene: int
+    z: int
+    channel: int
+    time: int
+    channels: int
+    bits_per_sample: int
+    levels: list[Level]
+
 class Slide:
     """An open slide. Made by :func:`open` or :meth:`Engine.open`."""
 
@@ -185,19 +211,20 @@ class Slide:
         """Names of the associated images (``label``, ``macro``, ``thumbnail``...)."""
     def best_level(self, downsample: float) -> int:
         """The level to read for ``downsample``, as OpenSlide picks it."""
+    @property
+    def images(self) -> list[ImageInfo]: ...
+    def tiles(self, level: int) -> TileGrid | None: ...
+    def has_data(self, *, level: int, location: Point, size: Size) -> bool: ...
+    @overload
     def read(
-        self,
-        level: int,
-        x: int,
-        y: int,
-        size: Size,
-        *,
-        out: Pixels | None = None,
-        coords: Coords = "level",
-        format: Format = "rgb",
-    ) -> Pixels:
-        """A window of ``level``; ``size`` is ``(width, height)``. With ``out`` (C-contiguous,
-        ``(height, width, channels)``) the pixels go there and ``out`` is returned."""
+        self, *, level: int, size: Size, location: Point, location_level0: None = None,
+        pixel_format: Format = "rgb", image: int = 0, out: Pixels | None = None,
+    ) -> Pixels: ...
+    @overload
+    def read(
+        self, *, level: int, size: Size, location_level0: Point, location: None = None,
+        pixel_format: Format = "rgb", image: int = 0, out: Pixels | None = None,
+    ) -> Pixels: ...
     def read_associated(self, name: str) -> Pixels:
         """An associated image, RGB. ``KeyError`` if the slide has none of that name."""
     def thumbnail(self, max_width: int, max_height: int) -> Pixels:
@@ -231,7 +258,7 @@ class DeepZoom:
         self,
         slide: Slide,
         *,
-        tile_size: int = 254,
+        tile_size: int,
         overlap: int = 0,
         limit_bounds: bool = False,
         level_selection: Literal["finer", "finer_within", "closest"] = "finer_within",

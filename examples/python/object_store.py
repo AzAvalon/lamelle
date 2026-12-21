@@ -13,14 +13,19 @@ import lamelle
 
 def main() -> None:
     url, cache_dir = sys.argv[1], sys.argv[2]
-    engine = lamelle.Engine(disk_cache_dir=cache_dir, disk_cache_keep=True, open_traces_dir=f"{cache_dir}/traces")
+    engine = lamelle.Engine(
+        store=lamelle.StoreOptions(
+            disk_cache=lamelle.DiskCache(directory=cache_dir, keep=True),
+            open_traces_dir=f"{cache_dir}/traces",
+        ),
+    )
 
     before = 0
     for attempt in ("first", "second"):
         start = time.perf_counter()
         slide = engine.open(url)
         level = len(slide.levels) // 2
-        slide.read(level, 0, 0, 2048)
+        slide.read(level=level, location=(0, 0), size=2048)
         slide.close()
         engine.clear()  # the memory caches too: the second pass reads the bytes again
         elapsed = (time.perf_counter() - start) * 1e3

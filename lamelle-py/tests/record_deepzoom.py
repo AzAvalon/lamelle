@@ -17,12 +17,12 @@ from conftest import LEVELS, grid_tiff  # noqa: E402
 
 # the option sets compared, as keyword arguments of DeepZoom
 OPTIONS = {
-    "default": {},
-    "overlap1": {"overlap": 1},
-    "rgba_bilinear": {"pixel_format": "rgba", "resize_filter": "bilinear"},
+    "default": {"tile_size": 254},
+    "overlap1": {"tile_size": 254, "overlap": 1},
+    "rgba_bilinear": {"tile_size": 254, "pixel_format": "rgba", "resize_filter": "bilinear"},
     "tile100_closest": {"tile_size": 100, "level_selection": "closest"},
-    "composed": {"composed_levels": True},
-    "reduced": {"reduced_decode": True},
+    "composed": {"tile_size": 254, "composed_levels": True},
+    "reduced": {"tile_size": 254, "reduced_decode": True},
 }
 
 

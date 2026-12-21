@@ -81,7 +81,7 @@ impl DeepZoom {
     #[pyo3(signature = (
         slide,
         *,
-        tile_size = 254,
+        tile_size,
         overlap = 0,
         limit_bounds = false,
         level_selection = "finer_within",

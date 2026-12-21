@@ -34,7 +34,7 @@ def _in_child(target, *args) -> object:  # type: ignore[no-untyped-def]
 
 def _use_parent_slide() -> str:
     try:
-        _PARENT[0].read(0, 0, 0, 8)
+        _PARENT[0].read(level=0, location=(0, 0), size=8)
     except lamelle.ForkError as e:
         return f"ForkError: {e}"
     return "no error"
@@ -50,7 +50,7 @@ def _use_parent_engine() -> str:
 
 def _open_in_child(path: str) -> bool:
     s = lamelle.open(path)
-    return bool(np.array_equal(s.read(0, 3, 3, 8), expected(3, 3, 8, 8)))
+    return bool(np.array_equal(s.read(level=0, location=(3, 3), size=8), expected(3, 3, 8, 8)))
 
 
 _PARENT: list = []
@@ -61,23 +61,23 @@ _PARENT_ENGINE: list = []
 def test_a_parent_slide_in_a_forked_child_raises(grid: Path) -> None:
     _PARENT[:] = [lamelle.open(grid)]
     _PARENT_ENGINE[:] = [lamelle.default_engine()]
-    _PARENT[0].read(0, 0, 0, 8)  # the parent's engine is running
+    _PARENT[0].read(level=0, location=(0, 0), size=8)  # the parent's engine is running
     got = _in_child(_use_parent_slide)
     assert got.startswith("ForkError") and "worker" in got
     assert _in_child(_use_parent_engine) == "ForkError"
     # the parent goes on
-    np.testing.assert_array_equal(_PARENT[0].read(0, 1, 2, 4), expected(1, 2, 4, 4))
+    np.testing.assert_array_equal(_PARENT[0].read(level=0, location=(1, 2), size=4), expected(1, 2, 4, 4))
 
 
 @fork_new_engine
 def test_open_in_a_forked_child_works(grid: Path) -> None:
-    lamelle.open(grid).read(0, 0, 0, 8)
+    lamelle.open(grid).read(level=0, location=(0, 0), size=8)
     assert _in_child(_open_in_child, str(grid)) is True
 
 
 def _read_pickled(blob: bytes) -> bool:
     s = pickle.loads(blob)
-    return bool(np.array_equal(s.read(0, 9, 9, 4), expected(9, 9, 4, 4)))
+    return bool(np.array_equal(s.read(level=0, location=(9, 9), size=4), expected(9, 9, 4, 4)))
 
 
 @fork_new_engine
