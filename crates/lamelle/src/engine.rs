@@ -145,7 +145,7 @@ impl Engine {
     /// Open a slide with its own preferences, without changing other handles.
     pub async fn open_with(&self, location: impl Source, options: OpenOptions) -> Result<Slide> {
         self.0
-            .open_with_async(location.into_location(), options)
+            .open_with_async(location.into_location(), options.0)
             .await
             .map(Slide)
     }

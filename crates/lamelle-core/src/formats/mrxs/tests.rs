@@ -46,7 +46,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -1605,7 +1605,7 @@ fn a_fault_at_each_read_of_the_open(#[values(false, true)] short: bool) {
             Err(e) => assert_eq!(e.kind(), ErrorKind::Retryable, "read {fail_at}: {e}"),
             Ok(s) => {
                 for l in 0..s.levels().len() {
-                    let _ = s.read(crate::ReadRequest::level(l, 0, 0, 8, 8));
+                    let _ = s.read(crate::ReadRequest::at_level(l, 0, 0, 8, 8));
                 }
                 for a in s.associated().to_vec() {
                     let _ = s.read_associated(&a.name);
@@ -1745,7 +1745,7 @@ fn same_as_recorded(p: &Path, d: &TempDir, b: &Built) {
                     (w - 2, h - 2, 5, 5),
                     (0, 0, w as u32, (h / 2) as u32),
                 ] {
-                    let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh));
+                    let got = s.read(crate::ReadRequest::at_level(l, x, y, rw, rh));
                     let want = gold.read_region(l, x, y, rw, rh);
                     let what = format!("{how} {pass} level {l} window {x},{y} {rw}x{rh}");
                     match (got, want) {
@@ -1930,7 +1930,7 @@ fn the_opens_of_data_files_count_against_open_requests() {
     let p = b.write(&d);
     let mut needed = None;
     for max in 1..64 {
-        let opts = crate::OpenOptions::default().limits(crate::Limits {
+        let opts = crate::OpenOptions::default().with_limits(crate::Limits {
             open_requests: max,
             ..crate::Limits::DEFAULT
         });
@@ -1978,7 +1978,7 @@ fn a_position_buffer_past_tile_bytes_is_refused(#[case] tile_bytes: u64, #[case]
     let b = build(&grid_positions());
     let d = TempDir::new("mrxs-pos-limit");
     let p = b.write(&d);
-    let opts = crate::OpenOptions::default().limits(crate::Limits {
+    let opts = crate::OpenOptions::default().with_limits(crate::Limits {
         tile_bytes: ByteSize::bytes(tile_bytes),
         ..crate::Limits::DEFAULT
     });
@@ -2387,7 +2387,7 @@ fn with_level_2(b: &mut Built) {
 fn open_within(b: &Built, max: Option<u64>) -> crate::Result<crate::api::Slide> {
     let mut opts = crate::OpenOptions::default();
     if let Some(max) = max {
-        opts = opts.limits(crate::Limits {
+        opts = opts.with_limits(crate::Limits {
             tile_table_bytes: ByteSize::bytes(max),
             ..crate::Limits::DEFAULT
         });
@@ -2720,7 +2720,7 @@ fn image_bytes_on_the_first_read(#[case] image_bytes: u64, #[case] reads: bool) 
     let p = b.write(&d);
     for loc in [Location::from(&p), b.in_memory()] {
         let s = engine()
-            .open_with(loc, crate::OpenOptions::default().limits(limits))
+            .open_with(loc, crate::OpenOptions::default().with_limits(limits))
             .unwrap();
         for _ in 0..2 {
             match s.read_associated("macro") {
@@ -2774,7 +2774,7 @@ fn tile_bytes_on_the_first_read(#[case] off: i64, #[case] reads: bool) {
     let s = e
         .open_with(
             Location::Url("mem://mrxs-tile-bytes/s.mrxs".into()),
-            crate::OpenOptions::default().limits(limits),
+            crate::OpenOptions::default().with_limits(limits),
         )
         .unwrap();
     let requests = || store.all_gets() + store.heads();

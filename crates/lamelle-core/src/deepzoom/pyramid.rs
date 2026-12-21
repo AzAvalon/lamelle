@@ -14,7 +14,7 @@ pub(crate) struct NativeLevel {
 }
 
 /// What a Deep Zoom tile is made of: the region of a native level to read (level coordinates,
-/// as [`ReadRequest::level`](crate::ReadRequest::level) takes them) and the size it is resized to.
+/// as [`ReadRequest::at_level`](crate::ReadRequest::at_level) takes them) and the size it is resized to.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TileRegion {

@@ -842,7 +842,7 @@ pub enum Input {
     /// compose can leave out what is not there.
     ///
     /// With `reduce` above 0, `rect` is in the level's pixels divided by 2^`reduce` and its
-    /// chunks are decoded at that scale, as `ReadRequest::reduce` reads. A level that refuses
+    /// chunks are decoded at that scale, as `ReadRequest::with_reduce` reads. A level that refuses
     /// such a read (its codecs do not decode reduced, or a chunk of the rectangle is missing
     /// and rebuilt) gives [`Chunk::Absent`] instead of failing the piece.
     ///

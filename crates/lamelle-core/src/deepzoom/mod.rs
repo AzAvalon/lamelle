@@ -29,7 +29,7 @@
 //! appear in this API), on the calling thread for the blocking calls and on the engine's decode
 //! pool for the async ones. With [`DeepZoomOptions::reduced_decode`], a level read from a
 //! native level at least twice as fine decodes JPEG and JPEG 2000 tiles at 1/2, 1/4 or 1/8 of
-//! their size first ([`ReadRequest::reduce`](crate::ReadRequest::reduce)). With
+//! their size first ([`ReadRequest::with_reduce`](crate::ReadRequest::with_reduce)). With
 //! [`DeepZoomOptions::composed_levels`] (off by default), the overview levels are made from the
 //! next finer level through cached blocks ([`DeepZoom::composed`]), in bounded memory whatever
 //! the slide; without it, every tile is its native region read whole and resized once.

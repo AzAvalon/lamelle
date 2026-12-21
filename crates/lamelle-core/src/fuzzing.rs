@@ -179,9 +179,9 @@ fn exercise(s: &Slide) {
         let w = i64::try_from(l.width).unwrap_or(i64::MAX);
         let h = i64::try_from(l.height).unwrap_or(i64::MAX);
         for (x, y) in [(0, 0), (w / 3, h / 3), (w - 100, h - 60), (-50, -50)] {
-            ok(s.read(crate::ReadRequest::level(i, x, y, 256, 192)));
+            ok(s.read(crate::ReadRequest::at_level(i, x, y, 256, 192)));
         }
-        ok(s.read(crate::ReadRequest::level(i, 0, 0, 64, 64).format(PixelFormat::Rgba8)));
+        ok(s.read(crate::ReadRequest::at_level(i, 0, 0, 64, 64).with_format(PixelFormat::Rgba8)));
         ok(s.data_regions(i));
     }
     let _ = s.best_level(4.0);
@@ -191,7 +191,7 @@ fn exercise(s: &Slide) {
     // the first stored chunk, read whole: the path of a viewer that reads tile by tile
     if let Some(r) = s.tiles(0).and_then(|g| g.rect(0, 0)) {
         let side = |n: u64| u32::try_from(n.min(1024)).unwrap_or(1024);
-        ok(s.read(crate::ReadRequest::level(
+        ok(s.read(crate::ReadRequest::at_level(
             0,
             r.x,
             r.y,

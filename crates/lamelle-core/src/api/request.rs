@@ -23,14 +23,14 @@ pub struct ReadRequest {
 impl ReadRequest {
     /// The pixel format; `Rgb8` by default.
     #[must_use]
-    pub fn format(mut self, format: PixelFormat) -> ReadRequest {
+    pub fn with_format(mut self, format: PixelFormat) -> ReadRequest {
         self.format = format;
         self
     }
 
     /// The image of the slide; 0, the main image, by default.
     #[must_use]
-    pub fn image(mut self, image: usize) -> ReadRequest {
+    pub fn with_image(mut self, image: usize) -> ReadRequest {
         self.image = image;
         self
     }
@@ -38,14 +38,14 @@ impl ReadRequest {
     /// Decoded at 1/2^`shift` of the level's resolution, where the codec can: opt-in, as the
     /// pixels differ from a full decode scaled down.
     #[must_use]
-    pub fn reduce(mut self, shift: u8) -> ReadRequest {
+    pub fn with_reduce(mut self, shift: u8) -> ReadRequest {
         self.reduce = shift;
         self
     }
 
     /// A `w` x `h` window of `level` whose top-left is (`x`, `y`) in that level's pixels.
     #[must_use]
-    pub fn level(level: usize, x: i64, y: i64, w: u32, h: u32) -> ReadRequest {
+    pub fn at_level(level: usize, x: i64, y: i64, w: u32, h: u32) -> ReadRequest {
         ReadRequest {
             level,
             x,
@@ -67,11 +67,55 @@ impl ReadRequest {
     /// multiple of the downsample, its window is shifted by a fraction of a level pixel and
     /// the pixels differ. Origins that are multiples of the downsample give the same pixels.
     #[must_use]
-    pub fn level0(level: usize, x0: i64, y0: i64, w: u32, h: u32) -> ReadRequest {
+    pub fn at_level0(level: usize, x0: i64, y0: i64, w: u32, h: u32) -> ReadRequest {
         ReadRequest {
             level0: true,
-            ..ReadRequest::level(level, x0, y0, w, h)
+            ..ReadRequest::at_level(level, x0, y0, w, h)
         }
+    }
+
+    /// The pyramid level read, 0 for full resolution.
+    #[must_use]
+    pub fn level(self) -> usize {
+        self.level
+    }
+
+    /// Width and height of the window, in the pixels it is read in.
+    #[must_use]
+    pub fn size(self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+
+    /// The origin in the level's pixels, as given to [`at_level`](Self::at_level); `None`
+    /// when it is in level-0 pixels.
+    #[must_use]
+    pub fn location(self) -> Option<(i64, i64)> {
+        (!self.level0).then_some((self.x, self.y))
+    }
+
+    /// The origin in level-0 pixels, as given to [`at_level0`](Self::at_level0); `None` when
+    /// it is in the level's pixels.
+    #[must_use]
+    pub fn location_level0(self) -> Option<(i64, i64)> {
+        self.level0.then_some((self.x, self.y))
+    }
+
+    /// The pixel format of the image returned.
+    #[must_use]
+    pub fn pixel_format(self) -> PixelFormat {
+        self.format
+    }
+
+    /// The image of the slide read; 0 for the main image.
+    #[must_use]
+    pub fn image(self) -> usize {
+        self.image
+    }
+
+    /// The reduction: the level is read at 1/2^`reduce` of its resolution.
+    #[must_use]
+    pub fn reduce(self) -> u8 {
+        self.reduce
     }
 }
 
@@ -127,7 +171,7 @@ impl Image {
     /// ```no_run
     /// # fn main() -> lamelle_core::Result<()> {
     /// let slide = lamelle_core::Slide::open("slide.svs")?;
-    /// let image = slide.read(lamelle_core::ReadRequest::level(0, 0, 0, 16, 16))?;
+    /// let image = slide.read(lamelle_core::ReadRequest::at_level(0, 0, 0, 16, 16))?;
     /// let _ = image.as_u16();
     /// # Ok(()) }
     /// ```

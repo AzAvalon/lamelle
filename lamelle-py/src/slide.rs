@@ -390,11 +390,11 @@ impl Slide {
         let req = match (location, location_level0) {
             (Some(at), None) => {
                 let (x, y) = point_of(at, "location")?;
-                ReadRequest::level(level, x, y, w, h)
+                ReadRequest::at_level(level, x, y, w, h)
             }
             (None, Some(at)) => {
                 let (x, y) = point_of(at, "location_level0")?;
-                ReadRequest::level0(level, x, y, w, h)
+                ReadRequest::at_level0(level, x, y, w, h)
             }
             _ => {
                 return Err(PyTypeError::new_err(
@@ -402,8 +402,8 @@ impl Slide {
                 ));
             }
         }
-        .format(format)
-        .image(image);
+        .with_format(format)
+        .with_image(image);
         let s = self.get(py)?;
         let Some(out) = out else {
             let image = if self.local {

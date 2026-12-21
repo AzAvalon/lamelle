@@ -285,7 +285,9 @@ impl Engine {
         crate::logs::refresh(py);
         let (loc, shown) = self::location(location)?;
         let local = matches!(loc, Location::Path(_));
-        let opts = mmap.map_or_else(OpenOptions::default, |on| OpenOptions::default().mmap(on));
+        let opts = mmap.map_or_else(OpenOptions::default, |on| {
+            OpenOptions::default().with_mmap(on)
+        });
         let engine = self.inner.clone();
         let inner =
             wait(py, async move { engine.open_with_async(loc, opts).await })?.or_raise(py)?;

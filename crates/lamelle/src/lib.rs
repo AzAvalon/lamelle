@@ -14,7 +14,9 @@
 
 mod asynchronous;
 mod engine;
+mod options;
 mod request;
+pub use options::OpenOptions;
 pub use request::ReadRequest;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -32,7 +34,7 @@ mod pyramid;
 #[cfg(feature = "deepzoom")]
 pub use pyramid::DeepZoomOptions;
 
-/// The builders of [`ReadRequest`] and [`DeepZoomOptions`], and the type states that track
+/// The builders of [`ReadRequest`], [`OpenOptions`] and [`DeepZoomOptions`], and the type states that track
 /// which of their settings are given: name them to keep a partly built request, for example a
 /// level and a size reused at many origins.
 ///
@@ -46,6 +48,7 @@ pub use pyramid::DeepZoomOptions;
 /// assert_eq!(requests.len(), 2);
 /// ```
 pub mod builders {
+    pub use crate::options::{OpenOptionsBuilder, open_options_builder};
     #[cfg(feature = "deepzoom")]
     pub use crate::pyramid::{DeepZoomOptionsBuilder, deep_zoom_options_builder};
     pub use crate::request::{ReadRequestBuilder, read_request_builder};
@@ -92,7 +95,7 @@ pub mod output {
     pub use lamelle_core::{OutLayout, Sink};
 }
 
-pub use lamelle_core::{Bytes, Error, Image, OpenOptions, PixelFormat, Region, Result};
+pub use lamelle_core::{Bytes, Error, Image, PixelFormat, Region, Result};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

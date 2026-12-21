@@ -29,7 +29,7 @@ fn check_window(
     want: impl Fn(i64, i64) -> Option<[u8; 3]>,
 ) {
     let img = s
-        .read(crate::ReadRequest::level(level, x, y, w, h))
+        .read(crate::ReadRequest::at_level(level, x, y, w, h))
         .unwrap();
     let data = img.as_bytes();
     for yy in 0..i64::from(h) {
@@ -496,7 +496,7 @@ fn philips_2() {
     assert!((s.info().mpp.unwrap().0 - 0.243094).abs() < 1e-6);
     for (i, l) in s.levels().iter().enumerate().take(4) {
         let img = s
-            .read(crate::ReadRequest::level(
+            .read(crate::ReadRequest::at_level(
                 i,
                 l.width as i64 / 2,
                 l.height as i64 / 2,

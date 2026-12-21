@@ -47,7 +47,7 @@ fn opens_are_recorded_and_replayed() {
         let slide = engine.open("mem://b/store/grid.tif").unwrap();
         let requests = engine.stats().store.unwrap().requests - before;
         let img = slide
-            .read(crate::ReadRequest::level(0, 1000, 700, 600, 400))
+            .read(crate::ReadRequest::at_level(0, 1000, 700, 600, 400))
             .unwrap();
         (requests, img.as_bytes().to_vec())
     };
@@ -87,7 +87,7 @@ fn a_trace_in_memory_serves_the_next_open() {
         let gets = store.gets();
         let s = engine.open("mem://b/grid.tif").unwrap();
         let img = s
-            .read(crate::ReadRequest::level(0, 10, 20, 300, 200))
+            .read(crate::ReadRequest::at_level(0, 10, 20, 300, 200))
             .unwrap();
         (store.gets() - gets, img.as_bytes().to_vec())
     };

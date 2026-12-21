@@ -378,7 +378,7 @@ the pixels one decoder writes, the planes of the JPEG 2000 decoder, the TIFF dir
 the steps and table rounds of one plan, the depth of derived chunks, the requests of one open.
 Each has a default and a ceiling (`Limits::DEFAULT`, `Limits::CEILING`).
 
-`Limits` belongs to the engine, which may raise a limit up to its ceiling. `OpenOptions::limits`
+`Limits` belongs to the engine, which may raise a limit up to its ceiling. The `limits` of an `OpenOptions`
 can tighten it for one slide; a limit can be lowered, never disabled.
 
 A size or offset from a file becomes a `usize` through `core::cursor::to_usize` or

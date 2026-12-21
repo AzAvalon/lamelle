@@ -36,7 +36,7 @@ fn url(name: &str) -> String {
 }
 
 fn read(s: &Slide, x: i64, y: i64, w: u32, h: u32) -> Result<Image> {
-    s.read(crate::ReadRequest::level(0, x, y, w, h))
+    s.read(crate::ReadRequest::at_level(0, x, y, w, h))
 }
 
 /// Every pixel of a region read at (`x`, `y`) of level 0 is the slide's.
@@ -208,7 +208,7 @@ fn reads_dropped_mid_request_leave_nothing_behind() {
     let dropped = rt.block_on(async {
         tokio::time::timeout(
             Duration::from_millis(100),
-            s.read_async(crate::ReadRequest::level(0, 400, 300, 256, 256)),
+            s.read_async(crate::ReadRequest::at_level(0, 400, 300, 256, 256)),
         )
         .await
     });
@@ -216,7 +216,7 @@ fn reads_dropped_mid_request_leave_nothing_behind() {
     store.disarm();
     let t = Instant::now();
     let img = rt
-        .block_on(s.read_async(crate::ReadRequest::level(0, 400, 300, 256, 256)))
+        .block_on(s.read_async(crate::ReadRequest::at_level(0, 400, 300, 256, 256)))
         .unwrap();
     assert_exact(&img, 400, 300, "read again after a dropped read");
     assert!(

@@ -49,7 +49,8 @@ fn gets_are_timed_and_sized() {
     store.put("grid.tif", tiff_bytes(2000, 1500, 64));
     let engine = engine_over("b", store.clone(), counted().readahead(false));
     let s = engine.open("mem://b/grid.tif").unwrap();
-    s.read(ReadRequest::level(0, 900, 700, 300, 200)).unwrap();
+    s.read(ReadRequest::at_level(0, 900, 700, 300, 200))
+        .unwrap();
     settle(&engine, &store);
     let st = stats(&engine);
     assert!(st.requests > 0);
@@ -78,7 +79,7 @@ fn bytes_fetched_again_are_counted() {
     let store = Faulty::new();
     store.put("grid.tif", tiff_bytes(2000, 1500, 64));
     let engine = engine_over("b", store.clone(), counted().readahead(false));
-    let region = || ReadRequest::level(0, 900, 700, 300, 200);
+    let region = || ReadRequest::at_level(0, 900, 700, 300, 200);
     let s = engine.open("mem://b/grid.tif").unwrap();
     s.read(region()).unwrap();
     let first = stats(&engine);
@@ -108,7 +109,7 @@ fn prefetched_blocks_are_used_or_unused() {
     // a scan of rows of tiles, stored row after row: readahead follows it
     for y in (0..1024).step_by(64) {
         for x in (0..2048).step_by(512) {
-            s.read(ReadRequest::level(0, x, y, 512, 64)).unwrap();
+            s.read(ReadRequest::at_level(0, x, y, 512, 64)).unwrap();
         }
     }
     settle(&engine, &store);
@@ -170,9 +171,9 @@ fn joined_reads_share_a_producer_but_not_an_outcome() {
     let engine = engine_over("b", store.clone(), counted().readahead(false));
     let slide = engine.open("mem://b/grid.tif").unwrap();
     // Load the tile table before holding the pixel GET.
-    slide.read(ReadRequest::level(0, 0, 0, 64, 64)).unwrap();
+    slide.read(ReadRequest::at_level(0, 0, 0, 64, 64)).unwrap();
     let before = engine.stats();
-    let request = ReadRequest::level(0, 896, 704, 64, 64);
+    let request = ReadRequest::at_level(0, 896, 704, 64, 64);
     store.arm(Fault::Hang, 1);
     let mut first = pin!(slide.read_async(request));
     let mut second = pin!(slide.read_async(request));
@@ -204,7 +205,7 @@ fn dropped_reads_and_failed_gets_are_counted() {
     let (reads, gets) = (engine.stats().reads, stats(&engine));
     store.arm(Fault::Hang, 1);
     {
-        let mut read = pin!(s.read_async(ReadRequest::level(0, 900, 700, 300, 200)));
+        let mut read = pin!(s.read_async(ReadRequest::at_level(0, 900, 700, 300, 200)));
         let mut cx = Context::from_waker(Waker::noop());
         wait_for("the read's GET hung", || {
             assert!(read.as_mut().poll(&mut cx).is_pending());
@@ -215,10 +216,10 @@ fn dropped_reads_and_failed_gets_are_counted() {
     assert_eq!(s.stats().cancelled, 1);
     store.release();
     settle(&engine, &store);
-    let request = ReadRequest::level(0, 0, 0, 16, 8);
+    let request = ReadRequest::at_level(0, 0, 0, 16, 8);
     s.read(request).unwrap();
     s.clone().read(request).unwrap();
-    assert!(s.read(ReadRequest::level(99, 0, 0, 16, 8)).is_err());
+    assert!(s.read(ReadRequest::at_level(99, 0, 0, 16, 8)).is_err());
     let totals = s.stats();
     assert_eq!(
         (totals.reads, totals.pixels, totals.failed, totals.cancelled),
@@ -238,7 +239,7 @@ fn dropped_reads_and_failed_gets_are_counted() {
     store.faults_from(0);
     store.sticky(Some(Fault::Fail));
     engine.clear();
-    assert!(s.read(ReadRequest::level(0, 0, 0, 64, 64)).is_err());
+    assert!(s.read(ReadRequest::at_level(0, 0, 0, 64, 64)).is_err());
     store.disarm();
     let st = stats(&engine);
     assert!(st.failed > gets.failed, "{st:?}");

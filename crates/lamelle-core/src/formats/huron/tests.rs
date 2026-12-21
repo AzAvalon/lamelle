@@ -89,7 +89,7 @@ fn make_huron_is_a_huron_slide() {
     assert!(!props.contains_key("openslide.objective-power"));
     assert_eq!(s.info().objective_power, None);
     let img = s
-        .read(crate::ReadRequest::level(0, 250, 150, 50, 50))
+        .read(crate::ReadRequest::at_level(0, 250, 150, 50, 50))
         .unwrap();
     assert_eq!(&img.as_bytes()[(49 * 50 + 49) * 3..][..3], &pixel(299, 199));
 }
@@ -130,7 +130,9 @@ const PHILIPS_XML: &str = r#"<?xml version="1.0"?><DataObject ObjectType="DPUfsI
 fn the_first_matching_vendor_wins(#[case] tags: Vec<Ent>, #[case] flavor: &str) {
     let (s, _dir) = open_ok("detect.tif", &two_levels(tags));
     assert_eq!(s.info().flavor, flavor);
-    let img = s.read(crate::ReadRequest::level(0, 0, 0, 64, 48)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 64, 48))
+        .unwrap();
     for (i, got) in img.as_bytes().chunks(3).enumerate() {
         let (x, y) = (i as u32 % 64, i as u32 / 64);
         assert_eq!(got, px(x, y), "pixel {x},{y}");
@@ -223,7 +225,7 @@ fn sample(rel: &str, levels: &[(u64, u64)], mpp: f64, windows: [((i64, i64, u32,
     // answers
     let raw = rel.contains("Uncompressed");
     for ((x, y, w, h), want) in windows {
-        let img = s.read(crate::ReadRequest::level(0, x, y, w, h)).unwrap();
+        let img = s.read(crate::ReadRequest::at_level(0, x, y, w, h)).unwrap();
         assert_eq!(img.as_bytes().len(), (w * h * 3) as usize, "{rel}");
         if raw {
             assert_eq!(hash(img.as_bytes()), want, "{rel} window at ({x}, {y})");

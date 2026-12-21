@@ -376,7 +376,7 @@ fn hamamatsu_vms() {
     let levels = LamelleSlide(local.clone()).levels();
     for level in 0..levels.len() {
         for r in regions(&levels, level, slide.centre, false) {
-            let w = || lamelle::ReadRequest::level(level, r.x, r.y, r.w, r.h);
+            let w = || lamelle::ReadRequest::at_level(level, r.x, r.y, r.w, r.h);
             let (a, b) = (remote.read(w()).unwrap(), local.read(w()).unwrap());
             assert!(
                 a == b,

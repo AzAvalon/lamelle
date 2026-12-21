@@ -19,7 +19,7 @@ fn in_memory_store_reads_like_a_file() {
     let s = engine.open("mem://b/dir/grid.tif").unwrap();
     assert_eq!((s.levels()[0].width, s.levels()[0].height), (700, 500));
     let img = s
-        .read(crate::ReadRequest::level(0, 37, 61, 400, 300))
+        .read(crate::ReadRequest::at_level(0, 37, 61, 400, 300))
         .unwrap();
     for (y, x) in [(0, 0), (299, 399), (150, 200), (12, 333)] {
         assert_eq!(
@@ -42,10 +42,10 @@ fn in_memory_store_async_matches_blocking() {
     let engine = engine_over("b", store, counted());
     let s = engine.open("mem://b/grid.tif").unwrap();
     let want = s
-        .read(crate::ReadRequest::level(0, 100, 100, 600, 500))
+        .read(crate::ReadRequest::at_level(0, 100, 100, 600, 500))
         .unwrap();
     engine.clear();
-    let got = block_on(s.read_async(crate::ReadRequest::level(0, 100, 100, 600, 500))).unwrap();
+    let got = block_on(s.read_async(crate::ReadRequest::at_level(0, 100, 100, 600, 500))).unwrap();
     assert_eq!(got.as_bytes(), want.as_bytes());
 }
 
@@ -64,7 +64,7 @@ fn a_slide_opened_again_costs_one_conditional_request() {
     let read = |engine: &Engine| {
         let s = engine.open("mem://b/grid.tif").unwrap();
         let img = s
-            .read(crate::ReadRequest::level(0, 900, 700, 300, 200))
+            .read(crate::ReadRequest::at_level(0, 900, 700, 300, 200))
             .unwrap();
         (
             (s.levels()[0].width, s.levels()[0].height),

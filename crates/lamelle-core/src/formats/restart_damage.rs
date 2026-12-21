@@ -68,7 +68,7 @@ pub(crate) fn exercise(engine: &Engine, files: Vec<(String, Vec<u8>)>, name: &st
     let _ = s.properties().len();
     for (i, l) in s.levels().iter().enumerate() {
         let (x, y) = (l.width as i64 / 3, l.height as i64 / 3);
-        let _ = s.read(crate::ReadRequest::level(i, x, y, 300, 200));
+        let _ = s.read(crate::ReadRequest::at_level(i, x, y, 300, 200));
     }
     for a in s.associated().to_vec() {
         let _ = s.read_associated(&a.name);

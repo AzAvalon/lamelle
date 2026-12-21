@@ -64,7 +64,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> Result<Image> {
-        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -106,7 +106,10 @@ fn unshared(e: &Error) -> &Error {
 /// `bytes` opened as a blob of the caller's, on an engine of its own, under `limits`.
 fn open_bytes(bytes: Vec<u8>, limits: Limits) -> Result<crate::api::Slide> {
     let blob: Arc<dyn Blob> = Arc::new(MemBlob::new(bytes));
-    engine().open_with(Location::Blob(blob), OpenOptions::default().limits(limits))
+    engine().open_with(
+        Location::Blob(blob),
+        OpenOptions::default().with_limits(limits),
+    )
 }
 
 // --- CZI cases ---
@@ -1185,9 +1188,11 @@ fn a_read_beside_a_pile_planning_few_tiles_reads() {
         ..Limits::DEFAULT
     };
     let s = open_bytes(bytes, tight).unwrap();
-    let beside = s.read(crate::ReadRequest::level(0, 8, 0, 8, 4)).unwrap();
+    let beside = s.read(crate::ReadRequest::at_level(0, 8, 0, 8, 4)).unwrap();
     assert!(beside.as_bytes().iter().all(|&b| b == 255));
-    let far = s.read(crate::ReadRequest::level(0, 600, 0, 4, 4)).unwrap();
+    let far = s
+        .read(crate::ReadRequest::at_level(0, 600, 0, 4, 4))
+        .unwrap();
     assert_eq!(&far.as_bytes()[..3], &GREEN);
 }
 
@@ -1226,7 +1231,7 @@ fn a_read_of_a_pile_of_large_subblocks_is_bounded() {
         (n, n * 64)
     );
     let e = s
-        .read(crate::ReadRequest::level(0, 0, 0, 4096, 4096))
+        .read(crate::ReadRequest::at_level(0, 0, 0, 4096, 4096))
         .unwrap_err();
     assert!(
         matches!(
@@ -1281,7 +1286,8 @@ fn a_large_subblock_reads_without_a_map() {
     let e = engine();
     let opened = vec![(
         "pread",
-        e.open_with(&p, OpenOptions::default().mmap(false)).unwrap(),
+        e.open_with(&p, OpenOptions::default().with_mmap(false))
+            .unwrap(),
     )];
     #[cfg(feature = "object-store")]
     let opened = {
@@ -1295,7 +1301,7 @@ fn a_large_subblock_reads_without_a_map() {
     let _ = &d;
     for (how, s) in opened {
         for (x, y, w, h) in [(0, 0, 1040, 1040), (500, 500, 64, 64), (1030, 1020, 20, 20)] {
-            let got = s.read(crate::ReadRequest::level(0, x, y, w, h)).unwrap();
+            let got = s.read(crate::ReadRequest::at_level(0, x, y, w, h)).unwrap();
             let want = gold.read_region(0, x, y, w, h).unwrap().data;
             assert!(got.as_bytes() == want, "{how} window {x},{y} {w}x{h}");
         }
@@ -1404,7 +1410,9 @@ fn compare(gold: &Stored, s: &crate::api::Slide, how: &str, whole: bool) {
                 windows.extend([(0, 0, 512, 512), (w / 3, h / 3, 512, 512)]);
             }
             for (x, y, rw, rh) in windows {
-                let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh)).unwrap();
+                let got = s
+                    .read(crate::ReadRequest::at_level(l, x, y, rw, rh))
+                    .unwrap();
                 let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
                 assert!(
                     got.as_bytes() == want,

@@ -311,7 +311,7 @@ or do: the largest read, tile, image and table, the pixels one decode may produc
 tiles one read may plan, the requests one open may make. A file past a limit fails with
 `Error::LimitExceeded`; nothing is allocated for it. A server that opens files from users should
 keep the defaults or lower them (`Limits::DEFAULT`, `EngineBuilder::limits`), and may lower them
-again for one slide with `OpenOptions::limits`. A limit is never raised past its ceiling
+again for one slide with `OpenOptions::builder().limits(...)`. A limit is never raised past its ceiling
 (`Limits::CEILING`).
 
 ```rust no_run
@@ -320,7 +320,7 @@ use lamelle::{ByteSize, Engine, config::Limits, OpenOptions};
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
     limits.read_bytes = ByteSize::mib(64); // this slide: no read larger than 64 MiB
-    let opts = OpenOptions::default().limits(limits).mmap(false);
+    let opts = OpenOptions::builder().limits(limits).mmap(false).build();
     let slide = Engine::global().open_with_blocking("upload.svs", opts)?;
     let _ = slide.levels();
     Ok(())
@@ -329,7 +329,7 @@ fn main() -> lamelle::Result<()> {
 
 Local files are mapped into memory by default on 64-bit targets. If another process truncates a mapped file
 while it is open, a read of the missing part ends the process with `SIGBUS`. Turn mapping off
-(`OpenOptions::mmap(false)`, or `LocalOptions::mmap(false)` for an engine) when files may
+(`OpenOptions::builder().mmap(false)`, or `LocalOptions::mmap(false)` for an engine) when files may
 change while they are open.
 
 ## Statistics

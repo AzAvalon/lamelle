@@ -461,11 +461,11 @@ impl JsSlide {
             let (l, x, y) = (level(lvl)?, int(x, "x")?, int(y, "y")?);
             let (w, h) = (size(width, "width")?, size(height, "height")?);
             let req = if level0(coords)? {
-                ReadRequest::level0(l, x, y, w, h)
+                ReadRequest::at_level0(l, x, y, w, h)
             } else {
-                ReadRequest::level(l, x, y, w, h)
+                ReadRequest::at_level(l, x, y, w, h)
             }
-            .format(pixel_format(format)?);
+            .with_format(pixel_format(format)?);
             let img = cancellable(signal.as_ref(), async {
                 slide.read_async(req).await.map_err(err)
             })

@@ -44,7 +44,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -845,7 +845,7 @@ fn icc_profiles_are_bounded(
     let slide = engine()
         .open_with(
             s.first.as_path(),
-            crate::OpenOptions::default().limits(limits),
+            crate::OpenOptions::default().with_limits(limits),
         )
         .unwrap();
     match slide.icc_profile() {
@@ -1203,10 +1203,13 @@ fn same_as_recorded(dir: &Path, open: &Path, key: &str, opts: crate::OpenOptions
     golden_summary!("dicom", open);
     let gold = golden!("dicom", open).unwrap();
     let e = engine();
-    let opened = vec![("file", e.open_with(open, opts.mmap(true)).unwrap())];
+    let opened = vec![("file", e.open_with(open, opts.with_mmap(true)).unwrap())];
     let pread = engine();
     let mut opened = opened;
-    opened.push(("pread", pread.open_with(open, opts.mmap(false)).unwrap()));
+    opened.push((
+        "pread",
+        pread.open_with(open, opts.with_mmap(false)).unwrap(),
+    ));
     #[cfg(feature = "object-store")]
     {
         let e = engine();
@@ -1264,7 +1267,7 @@ fn same_as_recorded(dir: &Path, open: &Path, key: &str, opts: crate::OpenOptions
                     (-3, -5, 20, 30),
                     (w / 2 - 3, h / 2 - 7, 9, 17),
                 ] {
-                    let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh));
+                    let got = s.read(crate::ReadRequest::at_level(l, x, y, rw, rh));
                     let want = gold.read_region(l, x, y, rw, rh);
                     match (got, want) {
                         (Ok(g), Ok(o)) => assert!(
@@ -1338,12 +1341,14 @@ fn a_long_walk_is_read_in_bounded_pieces() {
         tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
-    let opts = crate::OpenOptions::default().limits(limits);
+    let opts = crate::OpenOptions::default().with_limits(limits);
     golden_summary!("dicom", dir.0.join("a.dcm"));
     let gold = golden!("dicom", dir.0.join("a.dcm")).unwrap();
     let mut opened = Vec::new();
     let e = engine();
-    let s = e.open_with(dir.0.join("a.dcm"), opts.mmap(false)).unwrap();
+    let s = e
+        .open_with(dir.0.join("a.dcm"), opts.with_mmap(false))
+        .unwrap();
     opened.push(("pread", e, s));
     #[cfg(feature = "object-store")]
     {
@@ -1354,7 +1359,9 @@ fn a_long_walk_is_read_in_bounded_pieces() {
     }
     for (how, e, s) in opened {
         for (x, y) in [(2560 - 40, 2560 - 40), (0, 0), (1280, 1280)] {
-            let got = s.read(crate::ReadRequest::level(0, x, y, 32, 32)).unwrap();
+            let got = s
+                .read(crate::ReadRequest::at_level(0, x, y, 32, 32))
+                .unwrap();
             let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
             assert!(got.as_bytes() == want, "{how} window {x},{y}");
         }
@@ -1598,12 +1605,14 @@ fn far_tile_on_pread(
     let gold = golden!("dicom", p.as_path()).unwrap();
     let (x, y) = (i64::from(d.total.0) - 40, i64::from(d.total.1) - 40);
     let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
-    let opts = crate::OpenOptions::default().limits(limits).mmap(false);
+    let opts = crate::OpenOptions::default()
+        .with_limits(limits)
+        .with_mmap(false);
     let s = engine
         .open_with(p.as_path(), opts)
         .map_err(|e| e.to_string())?;
     let got = s
-        .read(crate::ReadRequest::level(0, x, y, 32, 32))
+        .read(crate::ReadRequest::at_level(0, x, y, 32, 32))
         .map_err(|e| e.to_string())?;
     if got.as_bytes() == want {
         Ok(())
@@ -1629,7 +1638,13 @@ fn tiles_a_walk_went_past_read_from_its_blocks() {
     let requests = || e.stats().store.unwrap().requests;
     // the last tile: the walk goes over the whole pixel data
     let got = s
-        .read(crate::ReadRequest::level(0, 2560 - 40, 2560 - 40, 32, 32))
+        .read(crate::ReadRequest::at_level(
+            0,
+            2560 - 40,
+            2560 - 40,
+            32,
+            32,
+        ))
         .unwrap();
     let want = gold
         .read_region(0, 2560 - 40, 2560 - 40, 32, 32)
@@ -1638,7 +1653,9 @@ fn tiles_a_walk_went_past_read_from_its_blocks() {
     assert!(got.as_bytes() == want);
     let walked = requests();
     for (x, y) in [(0, 0), (1280, 1280), (300, 2300)] {
-        let got = s.read(crate::ReadRequest::level(0, x, y, 32, 32)).unwrap();
+        let got = s
+            .read(crate::ReadRequest::at_level(0, x, y, 32, 32))
+            .unwrap();
         let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
         assert!(got.as_bytes() == want, "{x},{y}");
     }
@@ -1697,7 +1714,13 @@ fn walk_pieces_are_cut_for_a_store_only(#[values(true, false)] local: bool) {
         .unwrap();
     blob.asked.lock().unwrap().clear();
     let far = s
-        .read(crate::ReadRequest::level(0, 2560 - 40, 2560 - 40, 32, 32))
+        .read(crate::ReadRequest::at_level(
+            0,
+            2560 - 40,
+            2560 - 40,
+            32,
+            32,
+        ))
         .unwrap();
     let mapped = engine()
         .open(Location::Blob(Arc::new(crate::core::io::MemBlob::new(
@@ -1705,7 +1728,13 @@ fn walk_pieces_are_cut_for_a_store_only(#[values(true, false)] local: bool) {
         ))))
         .unwrap();
     let want = mapped
-        .read(crate::ReadRequest::level(0, 2560 - 40, 2560 - 40, 32, 32))
+        .read(crate::ReadRequest::at_level(
+            0,
+            2560 - 40,
+            2560 - 40,
+            32,
+            32,
+        ))
         .unwrap();
     assert!(far.as_bytes() == want.as_bytes());
     let asked = blob.asked.lock().unwrap().clone();
@@ -1941,7 +1970,7 @@ fn a_slide_in_a_directory_of_many_files_holds_only_its_own(#[case] open: &str) {
     // 32 sniffed at once, the main file and the series' files held meanwhile
     assert!(dir.most() <= 34, "{} files open at once", dir.most());
     for l in 0..2 {
-        assert!(s.read(crate::ReadRequest::level(l, 0, 0, 4, 4)).is_ok());
+        assert!(s.read(crate::ReadRequest::at_level(l, 0, 0, 4, 4)).is_ok());
     }
     drop(s);
     assert_eq!(dir.open_now(), 0);
@@ -2020,13 +2049,13 @@ fn a_frame_index_over_the_table_bytes_is_refused_before_its_walk() {
         tile_table_bytes: ByteSize::kib(64),
         ..Default::default()
     };
-    let opts = crate::OpenOptions::default().limits(limits);
+    let opts = crate::OpenOptions::default().with_limits(limits);
     let s = engine()
         .open_with(Location::Dir(Arc::new(dir), "a.dcm".into()), opts)
         .unwrap();
     views.lock().unwrap().clear();
     let e = s
-        .read(crate::ReadRequest::level(0, 0, 0, 4, 4))
+        .read(crate::ReadRequest::at_level(0, 0, 0, 4, 4))
         .unwrap_err();
     assert!(
         matches!(
@@ -2053,7 +2082,9 @@ fn open_reads_are_within_read_bytes_on_local_files() {
         ..Default::default()
     };
     for mmap in [true, false] {
-        let opts = crate::OpenOptions::default().limits(limits).mmap(mmap);
+        let opts = crate::OpenOptions::default()
+            .with_limits(limits)
+            .with_mmap(mmap);
         let e = engine().open_with(s.first.as_path(), opts).err().unwrap();
         assert!(
             matches!(
@@ -2195,7 +2226,7 @@ fn the_files_of_the_series_are_closed_as_they_are_found() {
             "{open}: {} files open at once",
             dir.most()
         );
-        assert!(s.read(crate::ReadRequest::level(0, 0, 0, 8, 8)).is_ok());
+        assert!(s.read(crate::ReadRequest::at_level(0, 0, 0, 8, 8)).is_ok());
         drop(s);
         assert_eq!(dir.open_now(), 0);
     }

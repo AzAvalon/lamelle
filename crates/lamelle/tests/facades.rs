@@ -278,3 +278,92 @@ fn deepzoom_options_read_back() {
         )
     );
 }
+
+/// Every setting given to the request builder reads back; the ones left out are the defaults,
+/// and only the origin given is `Some`.
+#[test]
+fn read_request_reads_back() {
+    let defaults = ReadRequest::builder()
+        .level(2)
+        .location(-3, 5)
+        .size(7, 9)
+        .build();
+    assert_eq!(
+        (
+            defaults.level(),
+            defaults.size(),
+            defaults.location(),
+            defaults.location_level0(),
+            defaults.pixel_format(),
+            defaults.image(),
+            defaults.reduce(),
+        ),
+        (2, (7, 9), Some((-3, 5)), None, PixelFormat::Rgb8, 0, 0)
+    );
+    let set = ReadRequest::builder()
+        .location_level0(40, 60)
+        .size(1, 2)
+        .level(1)
+        .pixel_format(PixelFormat::Rgba8)
+        .image(3)
+        .reduce(2)
+        .build();
+    assert_eq!(
+        (
+            set.level(),
+            set.size(),
+            set.location(),
+            set.location_level0(),
+            set.pixel_format(),
+            set.image(),
+            set.reduce(),
+        ),
+        (1, (1, 2), None, Some((40, 60)), PixelFormat::Rgba8, 3, 2)
+    );
+}
+
+/// Options left out of the builder keep the engine's settings, as the default does; the ones
+/// given read back and apply to the open.
+#[test]
+fn open_options_read_back_and_apply() -> lamelle::Result<()> {
+    use lamelle::{
+        OpenOptions,
+        builders::{OpenOptionsBuilder, open_options_builder},
+        config::Limits,
+    };
+
+    let none = OpenOptions::builder().build();
+    assert_eq!(none, OpenOptions::default());
+    assert_eq!((none.limits(), none.mmap()), (None, None));
+
+    let mut limits = Limits::DEFAULT;
+    limits.read_bytes = ByteSize::bytes(16);
+    let partial: OpenOptionsBuilder<open_options_builder::SetMmap> =
+        OpenOptions::builder().mmap(false);
+    assert!(format!("{partial:?}").contains("mmap"));
+    let set = partial.clone().limits(limits).build();
+    assert_eq!((set.limits(), set.mmap()), (Some(limits), Some(false)));
+    assert_eq!(partial.build().limits(), None);
+
+    let dir = TempDir::new("open-options");
+    let path = dir.0.join("slide.tif");
+    std::fs::write(&path, lamelle_testkit::slides::tiff_bytes(64, 64, 16)).unwrap();
+    let engine = Engine::builder().threads(1).build()?;
+    let request = ReadRequest::builder()
+        .level(0)
+        .location(0, 0)
+        .size(8, 8)
+        .build();
+    assert!(
+        engine
+            .open_with_blocking(&path, none)?
+            .read(request)
+            .is_ok()
+    );
+    let tight = engine.open_with_blocking(&path, set)?;
+    assert!(matches!(
+        tight.read(request),
+        Err(Error::LimitExceeded { .. })
+    ));
+    Ok(())
+}

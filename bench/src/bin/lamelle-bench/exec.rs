@@ -395,7 +395,7 @@ pub fn run_async(
                             let t = Instant::now();
                             let res = match &slides[slide] {
                                 Some(s) => s
-                                    .read_async(ReadRequest::level(
+                                    .read_async(ReadRequest::at_level(
                                         r.level as usize,
                                         r.x,
                                         r.y,

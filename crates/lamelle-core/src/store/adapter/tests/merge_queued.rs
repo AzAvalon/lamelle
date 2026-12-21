@@ -26,7 +26,7 @@ fn read_all(remote: &Slide, regions: &[(i64, i64)]) -> Vec<(usize, Result<u64>)>
                         .step_by(16)
                         .map(|i| {
                             let (x, y) = regions[i];
-                            let r = remote.read(crate::ReadRequest::level(0, x, y, 200, 200));
+                            let r = remote.read(crate::ReadRequest::at_level(0, x, y, 200, 200));
                             (i, r.map(|img| hash(img.as_bytes())))
                         })
                         .collect::<Vec<_>>()
@@ -70,7 +70,7 @@ fn queued_requests_merge_and_reads_stay_exact(#[case] fault: Option<Fault>, #[ca
     let want = |i: usize| {
         let (x, y) = regions[i];
         let img = local
-            .read(crate::ReadRequest::level(0, x, y, 200, 200))
+            .read(crate::ReadRequest::at_level(0, x, y, 200, 200))
             .unwrap();
         hash(img.as_bytes())
     };

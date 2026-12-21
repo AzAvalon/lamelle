@@ -57,11 +57,53 @@ impl ReadRequest {
         let (x, y, level0) = origin;
         let (w, h) = size;
         let request = if level0 {
-            lamelle_core::ReadRequest::level0(level, x, y, w, h)
+            lamelle_core::ReadRequest::at_level0(level, x, y, w, h)
         } else {
-            lamelle_core::ReadRequest::level(level, x, y, w, h)
+            lamelle_core::ReadRequest::at_level(level, x, y, w, h)
         };
-        Self(request.format(pixel_format).image(image).reduce(reduce))
+        Self(
+            request
+                .with_format(pixel_format)
+                .with_image(image)
+                .with_reduce(reduce),
+        )
+    }
+
+    /// Pyramid level, 0 for full resolution.
+    pub fn level(self) -> usize {
+        self.0.level()
+    }
+
+    /// Width and height of the window, in the pixels it is read in.
+    pub fn size(self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    /// The origin given with `location`, in the pixels the window is read in; `None` when the
+    /// request was built with `location_level0`.
+    pub fn location(self) -> Option<(i64, i64)> {
+        self.0.location()
+    }
+
+    /// The origin given with `location_level0`, in level-0 pixels; `None` when the request was
+    /// built with `location`.
+    pub fn location_level0(self) -> Option<(i64, i64)> {
+        self.0.location_level0()
+    }
+
+    /// Pixel format of the image returned.
+    pub fn pixel_format(self) -> PixelFormat {
+        self.0.pixel_format()
+    }
+
+    /// Image index, 0 for the main image.
+    pub fn image(self) -> usize {
+        self.0.image()
+    }
+
+    /// The level is read at 1/2^`reduce` of its resolution.
+    pub fn reduce(self) -> u8 {
+        self.0.reduce()
     }
 }
 

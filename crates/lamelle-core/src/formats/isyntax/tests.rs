@@ -76,7 +76,7 @@ fn read(s: &Slide, how: How, level: usize, r: (i64, i64, u32, u32), rgba: bool) 
     } else {
         PixelFormat::Rgb8
     };
-    let req = crate::ReadRequest::level(level, r.0, r.1, r.2, r.3).format(format);
+    let req = crate::ReadRequest::at_level(level, r.0, r.1, r.2, r.3).with_format(format);
     let img = match how {
         How::Blocking => s.read(req),
         How::Async => block_on(s.read_async(req)),
@@ -469,13 +469,13 @@ fn codeblocks_over_the_limit_are_refused() {
     };
     let s = open_with(tiny().bytes(), small).unwrap();
     let e = s
-        .read(crate::ReadRequest::level(0, 300, 150, 4, 4))
+        .read(crate::ReadRequest::at_level(0, 300, 150, 4, 4))
         .unwrap_err();
     assert!(
         e.to_string().contains("iSyntax: codeblock of 8 bytes"),
         "{e}"
     );
-    let e = block_on(s.read_async(crate::ReadRequest::level(1, 0, 0, 4, 4))).unwrap_err();
+    let e = block_on(s.read_async(crate::ReadRequest::at_level(1, 0, 0, 4, 4))).unwrap_err();
     assert!(
         e.to_string().contains("iSyntax: codeblock of 8 bytes"),
         "{e}"
@@ -488,7 +488,7 @@ fn codeblocks_over_the_limit_are_refused() {
     };
     let s = open_with(tiny().bytes(), at).unwrap();
     let e = s
-        .read(crate::ReadRequest::level(0, 300, 150, 1, 1))
+        .read(crate::ReadRequest::at_level(0, 300, 150, 1, 1))
         .unwrap_err();
     assert!(
         matches!(
@@ -507,7 +507,7 @@ fn codeblocks_over_the_limit_are_refused() {
     };
     let s = open_with(tiny().bytes(), unit).unwrap();
     assert_eq!(
-        s.read(crate::ReadRequest::level(0, 300, 150, 1, 1))
+        s.read(crate::ReadRequest::at_level(0, 300, 150, 1, 1))
             .unwrap()
             .as_bytes(),
         [0, 0, 0]
@@ -519,7 +519,7 @@ fn codeblocks_over_the_limit_are_refused() {
     };
     let s = open_with(big.bytes(), Limits::DEFAULT).unwrap();
     let e = s
-        .read(crate::ReadRequest::level(0, 300, 150, 4, 4))
+        .read(crate::ReadRequest::at_level(0, 300, 150, 4, 4))
         .unwrap_err();
     assert!(
         e.to_string().contains(&format!(
@@ -590,7 +590,7 @@ fn a_damaged_label_leaves_the_slide_readable() {
         assert!(block_on(s.read_associated_async("label")).is_err());
         assert_eq!(s.read_associated("macro").unwrap().width(), 24);
         assert_eq!(
-            s.read(crate::ReadRequest::level(0, 300, 150, 1, 1))
+            s.read(crate::ReadRequest::at_level(0, 300, 150, 1, 1))
                 .unwrap()
                 .as_bytes(),
             [0, 0, 0]
@@ -1011,7 +1011,7 @@ fn a_label_changed_after_the_open() {
             Err(e) => eprintln!("{what}: {e}"),
         }
         assert!(
-            s.read(crate::ReadRequest::level(0, 0, 0, 4, 4)).is_ok(),
+            s.read(crate::ReadRequest::at_level(0, 0, 0, 4, 4)).is_ok(),
             "{what}"
         );
     }
@@ -1103,8 +1103,13 @@ fn real_slides_match_the_golden_answers(
             .take(4)
             .enumerate()
             .map(|(i, l)| {
-                let r =
-                    crate::ReadRequest::level(i, l.width as i64 / 2, l.height as i64 / 2, 300, 200);
+                let r = crate::ReadRequest::at_level(
+                    i,
+                    l.width as i64 / 2,
+                    l.height as i64 / 2,
+                    300,
+                    200,
+                );
                 s.read(r).unwrap().into_bytes().to_vec()
             })
             .collect()

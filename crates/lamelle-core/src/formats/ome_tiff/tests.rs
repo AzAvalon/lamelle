@@ -70,7 +70,7 @@ fn pyramid(w: u32, h: u32, planar: bool) -> Dir {
 /// Every pixel of a level region against the pattern, sampled every `scale` level-0 pixels.
 fn check_region(s: &Slide, level: usize, scale: i64, (x, y, w, h): (i64, i64, u32, u32)) {
     let img = s
-        .read(crate::ReadRequest::level(level, x, y, w, h))
+        .read(crate::ReadRequest::at_level(level, x, y, w, h))
         .unwrap();
     let data = img.as_bytes();
     for yy in 0..i64::from(h) {
@@ -289,7 +289,7 @@ fn ome_at(xml: &str, subs: &[Option<u64>], main_at: u64) -> (Vec<u8>, u64) {
 /// Every pixel of a window of `level`: the pattern sampled every `scale` pixels.
 fn check_window(s: &Slide, level: usize, (w, h): (u32, u32), scale: u32) {
     let img = s
-        .read(crate::ReadRequest::level(level, 0, 0, w, h))
+        .read(crate::ReadRequest::at_level(level, 0, 0, w, h))
         .unwrap();
     for (i, got) in img.as_bytes().chunks(3).enumerate() {
         let (x, y) = (i as u32 % w, i as u32 / w);
@@ -461,7 +461,7 @@ fn separate_planes_read_as_recorded() {
             let (w, h) = (l.width as u32, l.height as u32);
             for _ in 0..2 {
                 let got = s
-                    .read(crate::ReadRequest::level(level, -5, 3, w, h))
+                    .read(crate::ReadRequest::at_level(level, -5, 3, w, h))
                     .unwrap();
                 let want = gold.read_region(level, -5, 3, w, h).unwrap();
                 assert_eq!(
@@ -523,12 +523,12 @@ fn ome_tiff_leica() {
     assert_eq!(s.properties()["openslide.objective-power"], "20");
     let gold = golden!("ome_tiff", &p).unwrap();
     assert_eq!(s.properties(), gold.properties());
-    s.read(crate::ReadRequest::level(0, 15360, 20480, 4096, 512))
+    s.read(crate::ReadRequest::at_level(0, 15360, 20480, 4096, 512))
         .unwrap();
     for (i, l) in s.levels().iter().enumerate() {
         let (x, y) = (l.width as i64 / 2, l.height as i64 / 2);
         let got = s
-            .read(crate::ReadRequest::level(i, x, y, 300, 200))
+            .read(crate::ReadRequest::at_level(i, x, y, 300, 200))
             .unwrap();
         let want = gold.read_region(i, x, y, 300, 200).unwrap();
         assert_eq!(got.as_bytes(), &want.data[..], "level {i}");

@@ -13,7 +13,7 @@ impl Engine {
         options: OpenOptions,
     ) -> Result<blocking::Slide> {
         self.0
-            .open_with(location.into_location(), options)
+            .open_with(location.into_location(), options.0)
             .map(blocking::Slide)
     }
 }

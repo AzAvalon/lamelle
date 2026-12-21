@@ -76,7 +76,7 @@ fn open(engine: &Engine, name: &str) -> Slide {
 }
 
 fn read(s: &Slide, x: i64, y: i64, w: u32, h: u32) -> Result<Image> {
-    s.read(crate::ReadRequest::level(0, x, y, w, h))
+    s.read(crate::ReadRequest::at_level(0, x, y, w, h))
 }
 
 /// Every pixel of a region read at (`x`, `y`) of level 0 is the slide's.
