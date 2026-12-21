@@ -252,8 +252,11 @@ class Engine:
         """Detached snapshot across all opens, including closed slides. Times are seconds,
         sizes are bytes. ``store`` is None until the engine creates a remote store."""
     def config(self) -> dict[str, Any]:
-        """The settings in force, as a flat diagnostic snapshot: sizes in bytes,
-        durations in seconds, ``limits`` as a dict of every limit."""
+        """The settings in force, as a flat read-out for diagnosis: sizes in bytes, durations
+        in seconds, ``limits`` as a dict of every limit. It is not a set of keyword arguments
+        of ``Engine()``: ``Engine(**engine.config())`` raises ``TypeError``, since
+        ``Engine()`` takes the storage settings grouped in :class:`LocalOptions`,
+        :class:`StoreOptions` and :class:`DiskCache`."""
     def clear(self) -> None:
         """Empties every cache; threads and open slides stay."""
 

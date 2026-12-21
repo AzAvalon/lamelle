@@ -47,6 +47,12 @@ def test_defaults() -> None:
     assert cfg["disk_cache_dir"] is None and cfg["open_traces_dir"] is None
 
 
+def test_config_is_a_read_out_not_engine_arguments() -> None:
+    # the storage settings are read out flat but given grouped (README, "Migrating from 0.2")
+    with pytest.raises(TypeError):
+        lamelle.Engine(**lamelle.Engine().config())
+
+
 def test_settings_are_read_back(tmp_path: Path) -> None:
     cfg = lamelle.Engine(
         tile_cache="8MiB",

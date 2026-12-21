@@ -372,8 +372,9 @@ impl Engine {
         Ok(out)
     }
 
-    /// The settings in force, with the names `Engine()` takes: sizes in bytes, durations in
-    /// seconds, the limits as a dict.
+    /// The settings in force, as a flat read-out: sizes in bytes, durations in seconds, the
+    /// limits as a dict. Not keyword arguments of `Engine()`: the storage settings it reads out
+    /// are given to `Engine()` grouped in `LocalOptions`, `StoreOptions` and `DiskCache`.
     fn config<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         self.born.check(py)?;
         let s = self.inner.stats();

@@ -175,6 +175,24 @@ s = OpenSlide("CMU-1.svs")
 tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL image, RGBA, level-0 origin
 ```
 
+## Migrating from 0.2
+
+- `Slide.read` takes keyword arguments only: `s.read(level=level, location=(x, y), size=size)`
+  replaces `s.read(level, x, y, size)`, and `location_level0=(x, y)` replaces
+  `coords="level0"`. Level, size and exactly one of `location` and `location_level0` are
+  required.
+- `pixel_format=` replaces `format=`, in `Slide.read` and in `lamelle.torch.PatchDataset`.
+- `DeepZoom(slide, tile_size=...)`: `tile_size` is required (it was 254 by default).
+  `lamelle.compat.openslide.DeepZoomGenerator` keeps OpenSlide's 254.
+- `Engine()` no longer takes the storage settings as keywords: `mmap` goes in
+  `local=LocalOptions(...)`; `io_threads`, `max_requests`, `max_requests_per_backend`,
+  `request_timeout`, `retries`, `retry_timeout`, `block_cache`, `max_block`, `hedge`,
+  `readahead` and `open_traces_dir` go in `store=StoreOptions(...)`; `disk_cache_dir`,
+  `disk_cache_max` and `disk_cache_keep` become
+  `StoreOptions(disk_cache=DiskCache(directory=..., max_size=..., keep=...))`.
+- `Engine.config()` still returns those settings flat, under their 0.2 names: it is a
+  read-out, and `Engine(**engine.config())` raises `TypeError`.
+
 ## Errors
 
 Errors about a slide raise subclasses of `lamelle.LamelleError`: `SlideNotFoundError` (also a
