@@ -61,7 +61,7 @@ mod files {
             })?;
             let meta = file.metadata()?;
             let len = meta.len();
-            let (map, mmap) = match (opts.map && len > 0).then(|| map_file(&file)).flatten() {
+            let (map, mmap) = match (opts.mmap && len > 0).then(|| map_file(&file)).flatten() {
                 Some((bytes, mmap)) => (Some(bytes), Some(mmap)),
                 None => (None, None),
             };
@@ -1720,11 +1720,11 @@ mod files {
                     .filter(|(_, why)| *why == Sent::Ahead)
                     .count()
             };
-            let b = LocalBlob::open(&f, true, LocalOptions { map: true }).unwrap();
+            let b = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
             let got = block_on(read_many(&b, &ranges, Access::Tiles)).unwrap();
             assert_eq!(got.len(), 32);
             assert_eq!(ahead(&b), 0, "{:?}", lock(&b.sent));
-            let b = LocalBlob::open(&f, true, LocalOptions { map: true }).unwrap();
+            let b = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
             for r in &ranges {
                 block_on(read(&b, r.clone(), Access::Tiles)).unwrap();
             }
@@ -1869,7 +1869,7 @@ mod files {
             let len: u64 = 4 << 20;
             File::create(&f).unwrap().set_len(len).unwrap();
             for map in [true, false] {
-                let b = Arc::new(LocalBlob::open(&f, true, LocalOptions { map }).unwrap());
+                let b = Arc::new(LocalBlob::open(&f, true, LocalOptions { mmap: map }).unwrap());
                 // the reader starts on one thread (in order, as one read's batch is fetched),
                 // then eight threads finish their views in any order within a round
                 for i in 0..THREADS as u64 {
@@ -1969,7 +1969,7 @@ mod files {
             let level = row_major(1 << 20, 6, 40, 30_000);
             let len = level.last().unwrap().last().unwrap().end + (1 << 20);
             File::create(&f).unwrap().set_len(len as u64).unwrap();
-            let b = LocalBlob::open(&f, true, LocalOptions { map: true }).unwrap();
+            let b = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
             let mut late = Vec::new();
             for col in 0..6 {
                 for (row, tiles) in level.iter().enumerate() {
@@ -1992,7 +1992,7 @@ mod files {
             let dir = scratch("pieces");
             let f = dir.join("f.bin");
             File::create(&f).unwrap().set_len(2 << 20).unwrap();
-            let b = LocalBlob::open(&f, true, LocalOptions { map: true }).unwrap();
+            let b = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
             let tile = 100_000..100_000 + 196_608;
             assert!(b.try_get(tile.start as u64..tile.end as u64).is_some());
             let sent: Vec<_> = lock(&b.sent).iter().map(|(w, _)| w.clone()).collect();
@@ -2240,7 +2240,7 @@ mod files {
             let dir = scratch("bottom-up");
             let f = dir.join("f.bin");
             File::create(&f).unwrap().set_len(2 << 20).unwrap();
-            let b = LocalBlob::open(&f, true, LocalOptions { map: true }).unwrap();
+            let b = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
             let col = bottom_up(1_000_000, 70);
             assert!(col[0].end > 1_310_720 && col.last().unwrap().start < 1_048_576);
             let mut late = Vec::new();
@@ -2388,7 +2388,7 @@ mod files {
             let f = dir.join("f.bin");
             write(&f, &data);
             for map in [true, false] {
-                let b = LocalBlob::open(&f, true, LocalOptions { map }).unwrap();
+                let b = LocalBlob::open(&f, true, LocalOptions { mmap: map }).unwrap();
                 b.advise(Advice::WillNeed(vec![
                     0..10,
                     5..5,
@@ -2410,8 +2410,8 @@ mod files {
             let data = pattern(100_003);
             let f = dir.join("f.bin");
             write(&f, &data);
-            let mapped = LocalBlob::open(&f, true, LocalOptions { map: true }).unwrap();
-            let plain = LocalBlob::open(&f, true, LocalOptions { map: false }).unwrap();
+            let mapped = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
+            let plain = LocalBlob::open(&f, true, LocalOptions { mmap: false }).unwrap();
             assert_eq!(mapped.len(), 100_003);
             for r in [0..0, 0..1, 12_345..52_345, 100_000..100_003] {
                 let want = &data[r.start as usize..r.end as usize];
@@ -2433,7 +2433,7 @@ mod files {
             let f = dir.join("f.bin");
             write(&f, &pattern(1000));
             for map in [true, false] {
-                let b = LocalBlob::open(&f, true, LocalOptions { map }).unwrap();
+                let b = LocalBlob::open(&f, true, LocalOptions { mmap: map }).unwrap();
                 assert!(b.try_get(990..1001).is_none());
                 #[allow(clippy::reversed_empty_ranges)]
                 for r in [990..1001, u64::MAX - 1..u64::MAX, 20..10] {

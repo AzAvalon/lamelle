@@ -1648,7 +1648,7 @@ fn only_small_uncompressed_local_reads_skip_the_lane() {
     let engine = Engine::builder()
         .threads(2)
         .spawner(Arc::clone(&counting) as Arc<dyn Spawn>)
-        .local(LocalOptions::default().map(true))
+        .local(LocalOptions::default().mmap(true))
         .build()
         .unwrap();
     let lane_tasks = || counting.blocking.load(Ordering::SeqCst);

@@ -295,7 +295,7 @@ code is written once.
 
 `local/native.rs` opens each file once (a file another file names through a symbolic link is
 refused with `O_NOFOLLOW`), reads with `pread` on the shared descriptor, and maps the whole file
-read-only (`LocalOptions::map`, on by default on 64-bit targets). With the map, `try_get`
+read-only (`LocalOptions::mmap`, on by default on 64-bit targets). With the map, `try_get`
 answers every range as a slice of the map, without a copy. The blob also asks the kernel to read
 ahead (`MADV_WILLNEED`) in 128 KiB windows, following readers that go forward, backward or at a
 stride through the file. A slide opened from a path is marked `blocking_io`, so its async reads

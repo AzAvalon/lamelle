@@ -56,7 +56,7 @@ impl LamelleSettings {
                     };
                     s.store.disk_cache = Some(dc.max_bytes(ByteSize::bytes(num()?)));
                 }
-                "local_mmap" => s.local.map = flag(kv, v)?,
+                "local_mmap" => s.local.mmap = flag(kv, v)?,
                 _ => return Err(format!("--os {k}: not a setting of lamelle")),
             }
         }
@@ -166,7 +166,7 @@ mod tests {
             st.disk_cache,
             Some(DiskCache::new("/x/dc").max_bytes(ByteSize::kib(4)))
         );
-        assert!(!s.local.map);
+        assert!(!s.local.mmap);
         assert_eq!(
             s.tuning,
             Tuning {

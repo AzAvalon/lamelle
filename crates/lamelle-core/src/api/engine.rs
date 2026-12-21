@@ -469,7 +469,7 @@ impl Engine {
         match loc {
             Location::Path(p) => {
                 let local = LocalOptions {
-                    map: opts.mmap.unwrap_or(self.inner.local.map),
+                    mmap: opts.mmap.unwrap_or(self.inner.local.mmap),
                 };
                 let (dir, name) = slide_dir(&p, local)?;
                 Ok(Place {

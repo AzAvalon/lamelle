@@ -111,7 +111,7 @@ fn main() -> lamelle::Result<()> {
         .tile_cache(ByteSize::mib(1024)) // 1 GiB of decoded tiles
         .threads(8) // decode threads
         .limits(limits)
-        .local(LocalOptions::default().map(true)) // map local files
+        .local(LocalOptions::default().mmap(true)) // map local files
         .build()?;
 
     let slide = engine.open_blocking("slide.svs")?;
@@ -329,7 +329,7 @@ fn main() -> lamelle::Result<()> {
 
 Local files are mapped into memory by default on 64-bit targets. If another process truncates a mapped file
 while it is open, a read of the missing part ends the process with `SIGBUS`. Turn mapping off
-(`OpenOptions::mmap(false)`, or `LocalOptions::map(false)` for an engine) when files may
+(`OpenOptions::mmap(false)`, or `LocalOptions::mmap(false)` for an engine) when files may
 change while they are open.
 
 ## Statistics

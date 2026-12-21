@@ -108,7 +108,7 @@ impl PyLocal {
     #[pyo3(signature = (*, mmap = None))]
     fn new(mmap: Option<bool>) -> Self {
         let local = LocalOptions::default();
-        Self(mmap.map_or(local, |on| local.map(on)))
+        Self(mmap.map_or(local, |on| local.mmap(on)))
     }
 }
 
@@ -389,7 +389,7 @@ impl Engine {
         d.set_item("metadata_cache", s.metadata.budget)?;
         d.set_item("deepzoom_cache", s.deepzoom.budget)?;
         d.set_item("threads", s.pool.threads)?;
-        d.set_item("mmap", self.settings.local.map)?;
+        d.set_item("mmap", self.settings.local.mmap)?;
         d.set_item("io_threads", st.io_threads)?;
         d.set_item("max_requests", st.max_requests)?;
         d.set_item("max_requests_per_backend", st.max_requests_per_backend)?;

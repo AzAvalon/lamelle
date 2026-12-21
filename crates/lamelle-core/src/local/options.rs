@@ -6,7 +6,7 @@
 pub struct LocalOptions {
     /// Map each file read-only, so `try_get` answers every range without a copy. On by default
     /// on 64-bit targets, where the address space is not a limit.
-    pub map: bool,
+    pub mmap: bool,
 }
 
 #[allow(
@@ -16,7 +16,7 @@ pub struct LocalOptions {
 impl Default for LocalOptions {
     fn default() -> LocalOptions {
         LocalOptions {
-            map: cfg!(target_pointer_width = "64"),
+            mmap: cfg!(target_pointer_width = "64"),
         }
     }
 }
@@ -24,8 +24,8 @@ impl Default for LocalOptions {
 impl LocalOptions {
     /// Whether local files are mapped.
     #[must_use]
-    pub fn map(mut self, on: bool) -> LocalOptions {
-        self.map = on;
+    pub fn mmap(mut self, on: bool) -> LocalOptions {
+        self.mmap = on;
         self
     }
 }
