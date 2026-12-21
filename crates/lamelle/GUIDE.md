@@ -431,4 +431,15 @@ Rust, Python and JavaScript.
 - **Modules.** Specialized types moved out of the root: `metadata` (`Metadata`, `Level`,
   `ImageInfo`, `TileGrid`, `AssociatedInfo`, `Vendor`, ...), `config` (`Limits`,
   `LocalOptions`, `StoreOptions`, `DiskCache`), `stats`, `error` (`ErrorKind`, `Corrupt`,
-  `InvalidRequest`, ...) and `output` (`Sink`, `OutLayout`).
+  `InvalidRequest`, ...) and `output` (`Sink`, `OutLayout`, `Size`).
+- **Open options.** `OpenOptions` is built like a request:
+  `OpenOptions::default().limits(l).mmap(false)` became
+  `OpenOptions::builder().limits(l).mmap(false).build()`; both are optional and
+  `OpenOptions::default()` still overrides nothing. `limits()` and `mmap()` read them back,
+  as `ReadRequest`'s getters (`level()`, `size()`, `location()`, ...) read a request.
+- **Memory mapping.** `LocalOptions::map`, the field and its setter, is now `mmap`, the name
+  `OpenOptions` and Python use: `LocalOptions::default().mmap(false)`.
+- **Types that can grow.** `ErrorKind`, `SampleType`, `Color`, `StorageError`, `CacheStats`,
+  `Plane` and `SampleLayout` are `#[non_exhaustive]`: struct literals of them and exhaustive
+  `match`es on them no longer compile. Add a `_ =>` arm; build values with `Plane::new`,
+  `SampleLayout::new` or `StorageError::new`. Their fields stay readable.
