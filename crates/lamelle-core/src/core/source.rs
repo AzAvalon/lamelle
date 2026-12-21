@@ -412,12 +412,26 @@ pub struct SlideIdentity {
 }
 
 /// One scene, Z, channel and time of an image.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Plane {
     pub scene: u16,
     pub z: u16,
     pub channel: u16,
     pub time: u16,
+}
+
+impl Plane {
+    /// The plane of `scene`, `z`, `channel` and `time`.
+    #[must_use]
+    pub const fn new(scene: u16, z: u16, channel: u16, time: u16) -> Plane {
+        Plane {
+            scene,
+            z,
+            channel,
+            time,
+        }
+    }
 }
 
 /// Index of [`SlideDesc::blobs`].

@@ -54,6 +54,7 @@ pub enum Error {
 }
 
 /// What a caller can do about an error.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     /// The slide or one of its files does not exist.
@@ -196,6 +197,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// A failed object-store request: its status class, whether the same request may succeed
 /// when sent again, and where, redacted.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct StorageError {
     pub class: StorageClass,

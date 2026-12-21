@@ -65,6 +65,7 @@ struct Large {
 }
 
 /// What a cache counts and holds.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
     /// Bytes held, entries' overhead included.
