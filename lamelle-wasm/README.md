@@ -28,7 +28,7 @@ const thumb = await slide.thumbnail(512, 512);       // within 512 x 512, aspect
 const regions = await slide.dataRegions(0);          // [[x, y, width, height], ...]
 const icc = await slide.icc();                       // Uint8Array or null
 viewer.addTiledImage({ tileSource: slide.tileSource({ tileSize: 254 }) });
-const dz = await slide.deepZoom({ tileSize: 254, limitBounds: true }); // dz.levels, dz.tiles, dz.tile(level, col, row), dz.tileSource()
+const dz = await slide.deepZoom({ tileSize: 254, limitBounds: true }); // dz.levels, dz.tiles, dz.tile(level, col, row) (as "bitmap" or "rgba"), dz.tileSource()
 slide.close();
 await engine.stats();
 engine.dispose();
@@ -88,9 +88,9 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `workers` | one per core except one, as many as get 128 MiB each | Web Workers that read side by side |
-| `memoryMiB` | a quarter of the device's memory, 512 to 2048 | the caches of all workers together |
-| `inFlight` | 4 | reads sent to one worker at once |
+| `workers` | one per core except one, as many as get 128 MiB each | Web Workers that read side by side; a positive integer |
+| `memoryMiB` | a quarter of the device's memory, 512 to 2048 | the caches of all workers together; a positive number |
+| `inFlight` | 4 | reads sent to one worker at once; a positive integer |
 | `workerUrl` | the package's `worker.js` | where the worker script is |
 | `store.diskCacheMiB` | 1024 | ranges of files on HTTP servers kept across visits in the browser's private storage (files with a strong `ETag` only); 0 turns it off |
 | `store.requestTimeoutMs` | 30000 | the longest wait for one request |
@@ -101,6 +101,9 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | `store.maxBlockKiB` | 0: each format's own (1024 for most) | the largest block a read fetches, 4 to 65536, rounded down to a power of two; smaller blocks fetch less on a slow link, in more requests |
 | `logLevel` | `"warn"` | lamelle's records on the console: `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"` |
 | `tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
+
+A setting out of range makes `createEngine` reject (`workers`, `inFlight` and `memoryMiB` with an
+`InvalidArgument` `LamelleError` before any worker starts); no worker is left running.
 
 An engine is a JavaScript object: a page may have several, and each has its own workers and
 caches.

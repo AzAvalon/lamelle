@@ -34,9 +34,10 @@ import { Pool } from "./pool.js";
 export { LamelleError };
 
 /**
- * A set of workers and their engines. `options`: `workers` (default cores - 1, as many as get
- * 128 MiB of `memoryMiB` each), `memoryMiB` (every worker's caches together; default a quarter
- * of the device's memory, within 512 to 2048), `inFlight` (reads per worker at once, default 4),
+ * A set of workers and their engines. `options`: `workers` (a positive integer, default cores - 1,
+ * as many as get 128 MiB of `memoryMiB` each), `memoryMiB` (a positive number: every worker's
+ * caches together; default a quarter of the device's memory, within 512 to 2048), `inFlight`
+ * (a positive integer: reads per worker at once, default 4),
  * `workerUrl`, `store.diskCacheMiB` (ranges of files on HTTP servers kept across visits in the
  * origin private file system, default 1024, 0 turns it off; only files whose responses carry a
  * strong ETag exposed to CORS are kept), and overrides of a worker's cache budgets
@@ -45,7 +46,8 @@ export { LamelleError };
  * (per worker, default 64), `hedge` (a twin for a slow request, default true); engine `maxRegionMiB`
  * (the largest read, default 1024); `store.maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
  * default each format's own, 1 MiB for most); `logLevel` (lamelle's records on the console: "off", "error", "warn"
- * (default), "info", "debug").
+ * (default), "info", "debug"). A setting out of range rejects with an `InvalidArgument`
+ * `LamelleError`, and no worker is left running.
  */
 export async function createEngine({ store = {}, ...options } = {}) {
   const keys = ["diskCacheMiB", "blockCacheMiB", "requestTimeoutMs", "maxRetries", "maxRequests", "hedge", "maxBlockKiB"];
@@ -55,10 +57,29 @@ export async function createEngine({ store = {}, ...options } = {}) {
   for (const key of Object.keys(store)) {
     if (!keys.includes(key)) throw new LamelleError({ kind: "InvalidArgument", message: `unknown store option: ${key}` });
   }
+  for (const key of ["workers", "inFlight"]) {
+    const n = options[key];
+    if (n !== undefined && !(Number.isSafeInteger(n) && n > 0)) {
+      throw new LamelleError({ kind: "InvalidArgument", message: `${key} must be a positive integer` });
+    }
+  }
+  const memoryMiB = options.memoryMiB;
+  if (memoryMiB !== undefined && !(typeof memoryMiB === "number" && Number.isFinite(memoryMiB) && memoryMiB > 0)) {
+    throw new LamelleError({ kind: "InvalidArgument", message: "memoryMiB must be a positive number" });
+  }
   const pool = new Pool({ ...options, ...store });
-  await pool.ready();
+  try {
+    await pool.ready();
+  } catch (err) {
+    // a worker refused its settings (a bad `logLevel`, `store.maxRequests: 0`): none left running
+    pool.dispose();
+    throw err;
+  }
   return new Engine(pool);
 }
+
+/** `as` of a read: `undefined` and `null` are the default, an ImageBitmap. */
+const imageAs = (as) => as ?? "bitmap";
 
 /** `url` against the page's address; as is when not a URL. */
 function absolute(url) {
@@ -300,10 +321,16 @@ export class DeepZoom {
 
   /**
    * The tile (`col`, `row`) of `level`, with its overlap. `as`: `"bitmap"` (an ImageBitmap,
-   * the default; close it once drawn) or `"rgba"` (`{ width, height, data }`). `signal` cancels
-   * it.
+   * the default, also for `undefined` and `null`; close it once drawn) or `"rgba"`
+   * (`{ width, height, data }`): the pyramid is made of RGBA, any other `as` rejects with an
+   * `InvalidArgument` `LamelleError`. `signal` cancels it.
    */
-  tile(level, col, row, { as = "bitmap", signal } = {}) {
+  tile(level, col, row, { as, signal } = {}) {
+    as = imageAs(as);
+    // the pyramid is made of RGBA: no other format would be honoured
+    if (as !== "bitmap" && as !== "rgba") {
+      return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: `Deep Zoom tiles are "bitmap" or "rgba", not ${JSON.stringify(as)}` }));
+    }
     // the worker that owns the first stored chunk the tile reads
     const r = this.#routes[level];
     const route = r ? this.#route(r[0], Math.floor(r[1] + col * this.tileSize * r[3]), Math.floor(r[2] + row * this.tileSize * r[3])) : undefined;
@@ -374,12 +401,12 @@ export class Slide {
    * `size` is [width, height] or a square side. Supply `level` and one [x, y] pair:
    * `location` in the level's pixels or `locationLevel0` (in level-0 pixels, as OpenSlide's
    * `read_region`; the size stays in the level's pixels). `as`: `"bitmap"` (an ImageBitmap,
-   * the default; close it once drawn), or `{ width, height, data }` in a pixel format of
+   * the default, also for `undefined` and `null`; close it once drawn), or `{ width, height, data }` in a pixel format of
    * lamelle's: `"rgba"` (alpha 0 where the slide has no data), `"rgb"` (the background there),
    * `"bgra"`, `"gray"` (a grey slide), `"gray16"` or `"rgb16"` (a slide stored in 16 bits;
    * `data` a `Uint16Array`). `signal` cancels the read.
    */
-  async read({ level, location, locationLevel0, size, as = "bitmap", signal, ...rest } = {}) {
+  async read({ level, location, locationLevel0, size, as, signal, ...rest } = {}) {
     // the arguments of the API before: an error, not a read of other pixels
     for (const key of Object.keys(rest)) {
       if (key in REPLACED_READ_KEYS) throw new LamelleError({ kind: "InvalidArgument", message: REPLACED_READ_KEYS[key] });
@@ -411,12 +438,12 @@ export class Slide {
     // Route by the origin in the selected level's pixels, truncating toward zero.
     const d = coords === "level0" ? (this.info.levels[level]?.downsample ?? 1) : 1;
     const route = this.#route(level, Math.trunc(x / d), Math.trunc(y / d));
-    return this.#request({ type: "read", level, x, y, width, height, coords, as }, signal, route);
+    return this.#request({ type: "read", level, x, y, width, height, coords, as: imageAs(as) }, signal, route);
   }
 
   /** An associated image (`info.associated`), `as` in `read`'s formats (opaque). */
-  readAssociated(name, { as = "bitmap", signal } = {}) {
-    return this.#request({ type: "associated", name, as }, signal);
+  readAssociated(name, { as, signal } = {}) {
+    return this.#request({ type: "associated", name, as: imageAs(as) }, signal);
   }
 
   /** The regions of `level` that hold data: `[[x, y, width, height], ...]`. */
@@ -469,11 +496,11 @@ export class Slide {
    * The whole slide within `maxWidth` x `maxHeight` pixels, its aspect ratio kept, `as` in
    * `read`'s formats (opaque).
    */
-  thumbnail(maxWidth, maxHeight, { as = "bitmap", signal } = {}) {
+  thumbnail(maxWidth, maxHeight, { as, signal } = {}) {
     if (typeof maxWidth !== "number" || typeof maxHeight !== "number") {
       return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: "thumbnail(maxWidth, maxHeight, { as, signal })" }));
     }
-    return this.#request({ type: "thumbnail", maxWidth, maxHeight, as }, signal);
+    return this.#request({ type: "thumbnail", maxWidth, maxHeight, as: imageAs(as) }, signal);
   }
 
   /** Closes the slide in every worker. */

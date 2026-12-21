@@ -84,7 +84,16 @@ export class Pool {
     this.sharedBytes = 0;
     /** Messages sent outside the queue and not answered yet: `dispose` fails them. */
     this.direct = new Set();
-    this.workers = Array.from({ length: this.size }, () => this.#start());
+    this.workers = [];
+    try {
+      for (let i = 0; i < this.size; i++) this.workers.push(this.#start());
+    } catch (err) {
+      // a worker that could not start (a bad `workerUrl`): those started stop, their init
+      // failed unheard
+      for (const w of this.workers) w.ready.catch(() => {});
+      this.dispose();
+      throw err;
+    }
   }
 
   #start() {

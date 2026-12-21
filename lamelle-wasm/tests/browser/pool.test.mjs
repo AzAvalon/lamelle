@@ -10,6 +10,7 @@ let made = [];
 /** A worker that answers as worker.js does, with knobs: open delay, reads held. */
 class FakeWorker {
   constructor() {
+    if (FakeWorker.failAt === made.length) throw new TypeError("bad worker URL");
     this.n = made.length;
     this.terminated = false;
     this.slides = new Set();
@@ -29,7 +30,8 @@ class FakeWorker {
     const reply = (d, ms = 0) => setTimeout(() => !this.terminated && this.onmessage?.({ data: d }), ms);
     if (m.type === "init") {
       this.options = m.options;
-      reply({ id: m.id, result: true });
+      if (FakeWorker.initError) reply({ id: m.id, error: FakeWorker.initError });
+      else reply({ id: m.id, result: true });
     } else if (m.type === "open") {
       setTimeout(() => {
         if (this.terminated) return;
@@ -655,4 +657,86 @@ test("two slides open in one worker: their asks at once each get their own file'
   delete globalThis.addEventListener;
   delete globalThis.postMessage;
   p.dispose();
+});
+
+test("Deep Zoom tiles are bitmap or rgba; any other format rejects before a worker sees it", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  const dz = await slide.deepZoom({ tileSize: 254 });
+  for (const as of ["rgb", "bgra", "gray", "gray16", "rgb16", "RGBA", "bitmapp", 0]) {
+    const sent = made[0].reads;
+    await assert.rejects(dz.tile(0, 0, 0, { as }), (e) => e.kind === "InvalidArgument" && /"bitmap" or "rgba"/.test(e.message), `as ${as}`);
+    assert.equal(made[0].reads, sent);
+  }
+  for (const [as, want] of [[undefined, "bitmap"], [null, "bitmap"], ["bitmap", "bitmap"], ["rgba", "rgba"]]) {
+    assert.equal((await dz.tile(0, 0, 0, { as })).msg.as, want, `as ${as}`);
+  }
+  assert.equal((await dz.tile(0, 0, 0)).msg.as, "bitmap");
+  engine.dispose();
+});
+
+test("as: null reads an ImageBitmap, as when absent", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  assert.equal((await slide.read({ level: 0, location: [0, 0], size: 8, as: null })).msg.as, "bitmap");
+  assert.equal((await slide.readAssociated("label", { as: null })).msg.as, "bitmap");
+  assert.equal((await slide.thumbnail(64, 64, { as: null })).msg.as, "bitmap");
+  engine.dispose();
+});
+
+test("createEngine refuses workers, inFlight and memoryMiB out of range before starting a worker", async () => {
+  for (const [options, message] of [
+    [{ workers: 0 }, "workers must be a positive integer"],
+    [{ workers: -1 }, "workers must be a positive integer"],
+    [{ workers: 1.5 }, "workers must be a positive integer"],
+    [{ workers: "2" }, "workers must be a positive integer"],
+    [{ workers: NaN }, "workers must be a positive integer"],
+    [{ workers: null }, "workers must be a positive integer"],
+    [{ inFlight: 0 }, "inFlight must be a positive integer"],
+    [{ inFlight: 2.5 }, "inFlight must be a positive integer"],
+    [{ inFlight: Infinity }, "inFlight must be a positive integer"],
+    [{ memoryMiB: 0 }, "memoryMiB must be a positive number"],
+    [{ memoryMiB: -512 }, "memoryMiB must be a positive number"],
+    [{ memoryMiB: Infinity }, "memoryMiB must be a positive number"],
+    [{ memoryMiB: "512" }, "memoryMiB must be a positive number"],
+  ]) {
+    made = [];
+    await assert.rejects(createEngine({ workerUrl: "x", ...options }), { kind: "InvalidArgument", message }, JSON.stringify(options));
+    assert.equal(made.length, 0, `no worker started for ${JSON.stringify(options)}`);
+  }
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 2, inFlight: 1, memoryMiB: 256.5, workerUrl: "x" });
+  assert.equal(engine.workers, 2);
+  engine.dispose();
+});
+
+test("createEngine stops its workers when one refuses its settings", async () => {
+  made = [];
+  FakeWorker.initError = { name: "LamelleError", kind: "InvalidArgument", message: "unknown logLevel: loud" };
+  try {
+    await assert.rejects(createEngine({ workers: 3, workerUrl: "x", logLevel: "loud" }), { kind: "InvalidArgument", message: "unknown logLevel: loud" });
+  } finally {
+    FakeWorker.initError = undefined;
+  }
+  assert.equal(made.length, 3);
+  assert.ok(made.every((w) => w.terminated), "every worker terminated");
+});
+
+test("a worker that cannot start stops those started before it", async () => {
+  made = [];
+  FakeWorker.failAt = 2;
+  try {
+    await assert.rejects(createEngine({ workers: 4, workerUrl: "x" }), { name: "TypeError" });
+  } finally {
+    FakeWorker.failAt = undefined;
+  }
+  assert.equal(made.length, 2);
+  assert.ok(made.every((w) => w.terminated), "every worker started is terminated");
 });

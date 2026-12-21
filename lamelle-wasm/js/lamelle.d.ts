@@ -8,11 +8,13 @@ export declare class LamelleError extends Error {
 }
 
 export interface EngineOptions {
-  /** Workers, each with an engine of its own (default cores - 1, within the memory). */
+  /** Workers, each with an engine of its own: a positive integer (default cores - 1, within
+   *  the memory). Another value rejects `createEngine` with an `InvalidArgument`. */
   workers?: number;
-  /** Every worker's caches together (default a quarter of the device's memory, 512 to 2048). */
+  /** Every worker's caches together, a positive number (default a quarter of the device's
+   *  memory, 512 to 2048). */
   memoryMiB?: number;
-  /** Reads per worker at once (default 4). */
+  /** Reads per worker at once, a positive integer (default 4). */
   inFlight?: number;
   workerUrl?: string | URL;
   store?: StoreOptions;
@@ -69,8 +71,9 @@ export declare class DeepZoom {
   readonly levels: [number, number][];
   /** `[columns, rows]` of tiles of each level. */
   readonly tiles: [number, number][];
-  /** The tile (`col`, `row`) of `level`, with its overlap. */
-  tile(level: number, col: number, row: number, options?: { as?: "bitmap"; signal?: AbortSignal }): Promise<ImageBitmap>;
+  /** The tile (`col`, `row`) of `level`, with its overlap. `as`: `"bitmap"` (the default) or
+   *  `"rgba"` only, the pyramid being RGBA; any other value rejects with an `InvalidArgument`. */
+  tile(level: number, col: number, row: number, options?: { as?: "bitmap" | null; signal?: AbortSignal }): Promise<ImageBitmap>;
   tile(level: number, col: number, row: number, options: { as: "rgba"; signal?: AbortSignal }): Promise<Pixels>;
   /** An OpenSeadragon tile source of this pyramid. */
   tileSource(): object;
@@ -256,11 +259,12 @@ export declare class Slide {
   readonly info: SlideInfo;
   /** Read outcomes for this open across current workers, available until close. */
   stats(): Promise<SlideStats>;
-  read(r: ReadOptions & { as?: "bitmap" }): Promise<ImageBitmap>;
+  /** `as` absent or `null`: an ImageBitmap. */
+  read(r: ReadOptions & { as?: "bitmap" | null }): Promise<ImageBitmap>;
   read(r: ReadOptions & { as: Format8 }): Promise<Pixels>;
   read(r: ReadOptions & { as: Format16 }): Promise<Pixels16>;
   /** An associated image (`info.associated`), in `read`'s formats (opaque). */
-  readAssociated(name: string, options?: ImageOptions & { as?: "bitmap" }): Promise<ImageBitmap>;
+  readAssociated(name: string, options?: ImageOptions & { as?: "bitmap" | null }): Promise<ImageBitmap>;
   readAssociated(name: string, options: ImageOptions & { as: Format8 }): Promise<Pixels>;
   readAssociated(name: string, options: ImageOptions & { as: Format16 }): Promise<Pixels16>;
   dataRegions(level: number, options?: { signal?: AbortSignal }): Promise<[number, number, number, number][]>;
@@ -271,7 +275,7 @@ export declare class Slide {
    *  `deepZoom(options)` then its `tileSource()`). */
   tileSource(options: DeepZoomOptions): object;
   /** The whole slide within `maxWidth` x `maxHeight`, aspect kept, in `read`'s formats (opaque). */
-  thumbnail(maxWidth: number, maxHeight: number, options?: ImageOptions & { as?: "bitmap" }): Promise<ImageBitmap>;
+  thumbnail(maxWidth: number, maxHeight: number, options?: ImageOptions & { as?: "bitmap" | null }): Promise<ImageBitmap>;
   thumbnail(maxWidth: number, maxHeight: number, options: ImageOptions & { as: Format8 }): Promise<Pixels>;
   thumbnail(maxWidth: number, maxHeight: number, options: ImageOptions & { as: Format16 }): Promise<Pixels16>;
   close(): void;
