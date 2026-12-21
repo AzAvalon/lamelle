@@ -408,9 +408,10 @@ impl Slide {
         got
     }
 
-    /// The window of `r` in the level's pixels: a level-0 origin divided by the level's
-    /// downsample, truncated toward zero to a whole level pixel (OpenSlide resamples at the
-    /// fractional position instead, but for its Leica reader).
+    /// The window of `r` in the pixels it is read in (the level's, halved `reduce` times): a
+    /// level-0 origin divided by the level's downsample times `2^reduce`, truncated toward zero
+    /// to a whole pixel (OpenSlide resamples at the fractional position instead, but for its
+    /// Leica reader).
     fn rect_of(&self, r: &ReadRequest) -> Result<Rect> {
         if !r.level0 {
             return Ok(Rect::new(r.x, r.y, r.w, r.h));
@@ -430,6 +431,7 @@ impl Slide {
             clippy::cast_precision_loss,
             reason = "a double divided, truncated to a whole level pixel"
         )]
+        let ds = ds * 2f64.powi(i32::from(r.reduce));
         let to_level = |v: i64| (v as f64 / ds) as i64;
         Ok(Rect::new(to_level(r.x), to_level(r.y), r.w, r.h))
     }
@@ -714,6 +716,39 @@ pub(super) fn meets(regions: &[Region], x: i64, y: i64, w: u64, h: u64) -> bool 
 }
 
 impl Slide {
+    /// Whether the window `r` reads meets a data region of its level: `false` means the read
+    /// would be background only. The window is taken as [`Slide::read`] places it (a level-0
+    /// origin, `reduce`); the pixel format is ignored. Only the main image has data regions.
+    pub(super) async fn has_data_in(&self, r: ReadRequest) -> Result<bool> {
+        if r.image != 0 {
+            return Err(InvalidRequest::Settings(
+                "data regions describe the main image only (image 0)".into(),
+            )
+            .into());
+        }
+        let rect = self.rect_of(&r)?;
+        let regions = self.regions_in(r.level).await?;
+        // a reduced read's window is in pixels 2^reduce level pixels wide
+        let scale = |v: i64| v.saturating_mul(1i64 << r.reduce.min(62));
+        let side = |v: u32| u64::from(v).saturating_mul(1u64 << r.reduce.min(63));
+        Ok(meets(
+            &regions,
+            scale(rect.x),
+            scale(rect.y),
+            side(rect.w),
+            side(rect.h),
+        ))
+    }
+
+    /// [`Slide::has_data_in`] of a request, from async code.
+    ///
+    /// # Errors
+    ///
+    /// As [`Slide::data_regions_async`], and a request of another image than the main one.
+    pub async fn has_data_of_async(&self, r: impl Into<ReadRequest>) -> Result<bool> {
+        self.has_data_in(r.into()).await
+    }
+
     /// Whether a window intersects any data at this level.
     pub async fn has_data_async(
         &self,

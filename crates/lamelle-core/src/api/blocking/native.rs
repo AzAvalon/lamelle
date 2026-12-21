@@ -112,6 +112,16 @@ mod calls {
             Ok(crate::api::slide::meets(&regions, x, y, w, h))
         }
 
+        /// Whether the window of `r` meets a data region of its level, placed as
+        /// [`Slide::read`] places it; `false` means the read would be background only.
+        ///
+        /// # Errors
+        ///
+        /// As [`Slide::data_regions`], and a request of another image than the main one.
+        pub fn has_data_of(&self, r: impl Into<ReadRequest>) -> Result<bool> {
+            block_on(self.has_data_in(r.into()))
+        }
+
         /// The pixels of the associated image `name` (a label, a macro), RGB.
         ///
         /// # Errors

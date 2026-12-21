@@ -31,9 +31,14 @@ impl Slide {
         self.0.read_into(request.0, out)
     }
 
-    /// Does this window intersect any data on the level?
-    pub fn has_data(&self, level: usize, x: i64, y: i64, w: u64, h: u64) -> Result<bool> {
-        self.0.has_data(level, x, y, w, h)
+    /// Would this read paint any data? `false` means the window is background only (blank
+    /// tiles of a viewer, patches of a training set): a read to skip. The window is placed as
+    /// [`Slide::read`] places it; the pixel format is ignored. Same cost as
+    /// [`Slide::data_regions`].
+    ///
+    /// Data regions describe the main image: a request with another `image` is an error.
+    pub fn has_data(&self, request: ReadRequest) -> Result<bool> {
+        self.0.has_data_of(request.0)
     }
 
     /// Fit a thumbnail within the given bounds.

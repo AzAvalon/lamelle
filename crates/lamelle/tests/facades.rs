@@ -122,10 +122,7 @@ async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lame
             .build()
     };
     assert_eq!(a.read(region()).await?, b.read(region())?);
-    assert_eq!(
-        a.has_data(0, 7, 9, 32, 24).await?,
-        b.has_data(0, 7, 9, 32, 24)?
-    );
+    assert_eq!(a.has_data(region()).await?, b.has_data(region())?);
     assert_eq!(a.icc_profile().await?, b.icc_profile()?);
     let name = &a.associated().first().unwrap().name;
     assert_eq!(a.read_associated(name).await?, b.read_associated(name)?);
@@ -160,4 +157,124 @@ async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lame
         assert_eq!(a.thumbnail(24, 24).await?, b.thumbnail(24, 24)?);
     }
     Ok(())
+}
+
+/// A level-0 origin lands where the same point is in the pixels the read is made of: a reduced
+/// read divides it by the level's downsample times `2^reduce`. `has_data` places its window as
+/// the read does, and refuses another image than the main one.
+#[test]
+fn level0_origins_and_has_data_follow_reduce() -> lamelle::Result<()> {
+    let dir = TempDir::new("level0-reduce");
+    let path = dir.0.join("slide.svs");
+    let bytes = lamelle_testkit::deepzoom17::aperio_jpeg_at(
+        usize::MAX,
+        u32::MAX,
+        u32::MAX,
+        &[(1024, 1024), (256, 256)],
+    );
+    std::fs::write(&path, bytes).unwrap();
+    let engine = Engine::builder().threads(1).build()?;
+    let slide = engine.open_blocking(&path)?;
+    assert_eq!(slide.levels()[1].downsample, 4.0);
+    let at = |x: i64, y: i64| {
+        ReadRequest::builder()
+            .level(1)
+            .location(x, y)
+            .size(8, 8)
+            .reduce(1)
+            .build()
+    };
+    let at0 = |x0: i64, y0: i64| {
+        ReadRequest::builder()
+            .level(1)
+            .location_level0(x0, y0)
+            .size(8, 8)
+            .reduce(1)
+            .build()
+    };
+    // level 0 (128, 128) is level 1 (32, 32), reduced once (16, 16)
+    let expected = slide.read(at(16, 16))?;
+    assert_ne!(expected, slide.read(at(32, 32))?);
+    assert_eq!(slide.read(at0(128, 128))?, expected);
+
+    // the reduced level is 128 px wide: a window past it holds no data
+    assert!(slide.has_data(at(120, 120))?);
+    assert!(!slide.has_data(at(128, 0))?);
+    assert!(slide.has_data(at0(1016, 0))?);
+    assert!(!slide.has_data(at0(1024, 0))?);
+    let other = ReadRequest::builder()
+        .level(0)
+        .location(0, 0)
+        .size(8, 8)
+        .image(1)
+        .build();
+    assert!(slide.has_data(other).is_err());
+    Ok(())
+}
+
+/// Every setting given to the builder reads back; the ones left out are core's defaults.
+#[cfg(feature = "deepzoom")]
+#[test]
+fn deepzoom_options_read_back() {
+    use lamelle::{
+        DeepZoomOptions,
+        deepzoom::{LevelSelection, ResizeFilter},
+    };
+
+    let defaults = DeepZoomOptions::builder().tile_size(254).build();
+    assert_eq!(
+        (
+            defaults.tile_size(),
+            defaults.overlap(),
+            defaults.limit_bounds(),
+            defaults.level_selection(),
+            defaults.resize_filter(),
+            defaults.pixel_format(),
+            defaults.reduced_decode(),
+            defaults.composed_levels(),
+        ),
+        (
+            254,
+            0,
+            false,
+            LevelSelection::default(),
+            ResizeFilter::default(),
+            PixelFormat::Rgb8,
+            false,
+            false,
+        )
+    );
+    let partial = DeepZoomOptions::builder().overlap(2).limit_bounds(true);
+    let set = partial
+        .clone()
+        .tile_size(512)
+        .level_selection(LevelSelection::Finer)
+        .resize_filter(ResizeFilter::Bilinear)
+        .pixel_format(PixelFormat::Rgba8)
+        .reduced_decode(true)
+        .composed_levels(true)
+        .build();
+    assert!(format!("{partial:?}").contains("overlap"));
+    assert_eq!(
+        (
+            set.tile_size(),
+            set.overlap(),
+            set.limit_bounds(),
+            set.level_selection(),
+            set.resize_filter(),
+            set.pixel_format(),
+            set.reduced_decode(),
+            set.composed_levels(),
+        ),
+        (
+            512,
+            2,
+            true,
+            LevelSelection::Finer,
+            ResizeFilter::Bilinear,
+            PixelFormat::Rgba8,
+            true,
+            true,
+        )
+    );
 }

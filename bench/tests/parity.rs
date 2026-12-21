@@ -359,7 +359,14 @@ fn hamamatsu_vms() {
         .unwrap();
     }
     let name = key.file_name().unwrap().to_str().unwrap();
-    let remote = lamelle::Slide::open_store(store, &format!("/slides/vms0/{name}")).unwrap();
+    let engine = lamelle::Engine::global();
+    let remote = engine
+        .open(
+            engine
+                .store_location(store, &format!("/slides/vms0/{name}"))
+                .unwrap(),
+        )
+        .unwrap();
     let local = lamelle::Engine::builder()
         .build()
         .unwrap()
