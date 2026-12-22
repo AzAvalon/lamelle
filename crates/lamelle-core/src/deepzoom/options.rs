@@ -86,6 +86,7 @@ pub enum ResizeFilter {
     Nearest,
     /// Box (area average): fast, blocky.
     Box,
+    /// Linear interpolation: smooth, a little soft.
     Bilinear,
     /// Bilinear speed, bicubic-like downscaling.
     Hamming,
@@ -170,48 +171,56 @@ impl Default for DeepZoomOptions {
 }
 
 impl DeepZoomOptions {
+    /// Sets [`tile_size`](Self::tile_size).
     #[must_use]
     pub fn with_tile_size(mut self, tile_size: u32) -> Self {
         self.tile_size = tile_size;
         self
     }
 
+    /// Sets [`overlap`](Self::overlap).
     #[must_use]
     pub fn with_overlap(mut self, overlap: u32) -> Self {
         self.overlap = overlap;
         self
     }
 
+    /// Sets [`limit_bounds`](Self::limit_bounds).
     #[must_use]
     pub fn with_limit_bounds(mut self, limit_bounds: bool) -> Self {
         self.limit_bounds = limit_bounds;
         self
     }
 
+    /// Sets [`level_selection`](Self::level_selection).
     #[must_use]
     pub fn with_level_selection(mut self, level_selection: LevelSelection) -> Self {
         self.level_selection = level_selection;
         self
     }
 
+    /// Sets [`resize_filter`](Self::resize_filter).
     #[must_use]
     pub fn with_resize_filter(mut self, resize_filter: ResizeFilter) -> Self {
         self.resize_filter = resize_filter;
         self
     }
 
+    /// Sets [`pixel_format`](Self::pixel_format).
     #[must_use]
     pub fn with_pixel_format(mut self, pixel_format: PixelFormat) -> Self {
         self.pixel_format = pixel_format;
         self
     }
 
+    /// Sets [`reduced_decode`](Self::reduced_decode).
     #[must_use]
     pub fn with_reduced_decode(mut self, reduced_decode: bool) -> Self {
         self.reduced_decode = reduced_decode;
         self
     }
 
+    /// Sets [`composed_levels`](Self::composed_levels).
     #[must_use]
     pub fn with_composed_levels(mut self, composed_levels: bool) -> Self {
         self.composed_levels = composed_levels;

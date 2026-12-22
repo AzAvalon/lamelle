@@ -33,6 +33,12 @@ import { Pool } from "./pool.js";
 
 export { LamelleError };
 
+/** `createEngine`'s options but `store`. */
+const ENGINE_OPTIONS = [
+  "workers", "memoryMiB", "inFlight", "workerUrl", "logLevel", "maxRegionMiB",
+  "tileCacheMiB", "metadataCacheMiB", "deepZoomCacheMiB",
+];
+
 /**
  * A set of workers and their engines. `options`: `workers` (a positive integer, default cores - 1,
  * as many as get 128 MiB of `memoryMiB` each), `memoryMiB` (a positive number: every worker's
@@ -49,13 +55,21 @@ export { LamelleError };
  * (default), "info", "debug"). A setting out of range rejects with an `InvalidArgument`
  * `LamelleError`, and no worker is left running.
  */
-export async function createEngine({ store = {}, ...options } = {}) {
+export async function createEngine({ store, ...options } = {}) {
+  store ??= {};
+  for (const key of Object.keys(options)) {
+    // `null` is the default, as absent
+    if (options[key] === null) delete options[key];
+  }
   const keys = ["diskCacheMiB", "blockCacheMiB", "requestTimeoutMs", "maxRetries", "maxRequests", "hedge", "maxBlockKiB"];
   for (const key of keys) {
     if (key in options) throw new LamelleError({ kind: "InvalidArgument", message: `use store.${key}` });
   }
   for (const key of Object.keys(store)) {
     if (!keys.includes(key)) throw new LamelleError({ kind: "InvalidArgument", message: `unknown store option: ${key}` });
+  }
+  for (const key of Object.keys(options)) {
+    if (!ENGINE_OPTIONS.includes(key)) throw new LamelleError({ kind: "InvalidArgument", message: `unknown option: ${key}` });
   }
   for (const key of ["workers", "inFlight"]) {
     const n = options[key];
@@ -90,8 +104,10 @@ function absolute(url) {
   }
 }
 
-/** `source` with its URLs (`url`, a manifest's) relative to the page made absolute. */
+/** `source` with its URLs (`url`, a manifest's) relative to the page made absolute, and a
+ *  `FileList` of `files` as an array. */
 function withAbsoluteUrls(source) {
+  if (source?.files && !Array.isArray(source.files)) return { ...source, files: Array.from(source.files) };
   if (typeof source?.url === "string") return { ...source, url: absolute(source.url) };
   if (source?.manifest && typeof source.manifest === "object") {
     const manifest = {};
@@ -197,7 +213,13 @@ export class Engine {
     return withQuantiles(all.reduce(add, {}));
   }
 
-  /** Stops the workers. The engine and its slides cannot be used after. */
+  /** Empties the caches in memory of every worker (not the disk cache). */
+  clear() {
+    return this.#pool.clear();
+  }
+
+  /** Stops the workers. The engine and its slides cannot be used after: their calls reject
+   *  with an `InvalidArgument` `LamelleError`. */
   dispose() {
     this.#pool.dispose();
   }
@@ -227,15 +249,42 @@ function positiveDimension(n) {
   return dimension(n) && n > 0;
 }
 
-/** The Deep Zoom options with their defaults; throws on a bad `tileSize` or `overlap`. */
-function deepZoomOptions({ tileSize, overlap = 0, limitBounds = false, composedLevels = false } = {}) {
-  if (!positiveDimension(tileSize)) {
-    throw new LamelleError({ kind: "InvalidArgument", message: "tileSize must be a positive integer" });
+/** The Deep Zoom options that are one of a few names, the first the default. */
+const DEEP_ZOOM_NAMES = {
+  levelSelection: ["finer_within", "finer", "closest"],
+  resizeFilter: ["lanczos3", "nearest", "box", "bilinear", "hamming", "catmull_rom", "mitchell", "gaussian"],
+  pixelFormat: ["rgba", "rgb"],
+};
+
+/** The Deep Zoom options, every one set; throws on a bad or unknown one. */
+function deepZoomOptions(options = {}) {
+  const invalid = (message) => new LamelleError({ kind: "InvalidArgument", message });
+  const {
+    tileSize,
+    overlap = 0,
+    limitBounds = false,
+    composedLevels = false,
+    reducedDecode = false,
+    levelSelection = "finer_within",
+    tolerance = 0.01,
+    resizeFilter = "lanczos3",
+    pixelFormat = "rgba",
+    ...rest
+  } = options;
+  const unknown = Object.keys(rest)[0];
+  if (unknown !== undefined) throw invalid(`unknown Deep Zoom option: ${unknown}`);
+  if (!positiveDimension(tileSize)) throw invalid("tileSize must be a positive integer");
+  if (!(overlap === 0 || positiveDimension(overlap))) throw invalid("overlap must be a non-negative integer");
+  if (!(typeof tolerance === "number" && Number.isFinite(tolerance) && tolerance >= 0)) {
+    throw invalid("tolerance must be a non-negative number");
   }
-  if (!(overlap === 0 || positiveDimension(overlap))) {
-    throw new LamelleError({ kind: "InvalidArgument", message: "overlap must be a non-negative integer" });
+  const o = { tileSize, overlap, limitBounds, composedLevels, reducedDecode, levelSelection, tolerance, resizeFilter, pixelFormat };
+  for (const [key, names] of Object.entries(DEEP_ZOOM_NAMES)) {
+    if (!names.includes(o[key])) {
+      throw invalid(`${key} must be one of ${names.map((n) => JSON.stringify(n)).join(", ")}, not ${JSON.stringify(o[key])}`);
+    }
   }
-  return { tileSize, overlap, limitBounds, composedLevels };
+  return o;
 }
 
 /** `read`'s arguments before `location` and `size`, and what replaced each. */
@@ -299,14 +348,18 @@ function openSeadragonSource(width, height, levels, { tileSize, overlap }, tile)
  * the slide's native levels and resized there, as lamelle's `DeepZoom` makes them.
  */
 export class DeepZoom {
+  #options;
   #request;
   #route;
   #routes;
+  #composed;
 
-  constructor(options, { levels, tiles, routes }, request, route) {
+  constructor(options, { levels, tiles, routes, composed }, request, route) {
+    this.#options = options;
     this.#request = request;
     this.#route = route;
     this.#routes = routes;
+    this.#composed = composed;
     /** The tile size, without the overlap. */
     this.tileSize = options.tileSize;
     /** Pixels each tile shares with each neighbour. */
@@ -315,27 +368,62 @@ export class DeepZoom {
     this.limitBounds = options.limitBounds;
     /** The small levels made from finer ones in blocks. */
     this.composedLevels = options.composedLevels;
+    /** How each level picks the native level it reads. */
+    this.levelSelection = options.levelSelection;
+    /** Of `"finer_within"`: how much coarser than the Deep Zoom level that level may be. */
+    this.tolerance = options.tolerance;
+    /** The filter that resizes tiles. */
+    this.resizeFilter = options.resizeFilter;
+    /** The format of the tiles read as samples: `"rgba"` or `"rgb"`. */
+    this.pixelFormat = options.pixelFormat;
+    /** Decodes at a fraction of the resolution where the codec can. */
+    this.reducedDecode = options.reducedDecode;
     /** `[width, height]` of each level, 1 x 1 first. */
     this.levels = levels;
     /** `[columns, rows]` of tiles of each level. */
     this.tiles = tiles;
-    this.#options = options;
   }
 
-  #options;
+  /** `as` of a tile or thumbnail: `"bitmap"` or the pyramid's format; else why not. */
+  #as(as) {
+    as = imageAs(as);
+    if (as === "bitmap" || as === this.pixelFormat) return as;
+    return new LamelleError({ kind: "InvalidArgument", message: `this Deep Zoom gives "bitmap" or "${this.pixelFormat}", not ${JSON.stringify(as)}` });
+  }
+
+  /** Whether `level` is made from the next finer level (`composedLevels`) rather than read. */
+  composed(level) {
+    if (!Number.isSafeInteger(level) || level < 0 || level >= this.levels.length) {
+      throw new LamelleError({ kind: "OutOfRange", message: `level ${level} is out of range: the pyramid has ${this.levels.length} levels` });
+    }
+    return !!this.#composed[level];
+  }
+
+  /** The native region tile (`col`, `row`) of `level` reads: `{ level, x, y, width, height,
+   *  tileWidth, tileHeight }`. */
+  tileRegion(level, col, row, { signal } = {}) {
+    return this.#request({ type: "tileRegion", options: this.#options, level, col, row }, signal);
+  }
+
+  /** The pyramid fitting in `maxWidth` x `maxHeight`, aspect ratio kept, `as` as a tile's. */
+  thumbnail(maxWidth, maxHeight, { as, signal } = {}) {
+    as = this.#as(as);
+    if (as instanceof LamelleError) return Promise.reject(as);
+    if (!positiveDimension(maxWidth) || !positiveDimension(maxHeight)) {
+      return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: "maxWidth and maxHeight must be positive integers" }));
+    }
+    return this.#request({ type: "pyramidThumbnail", options: this.#options, maxWidth, maxHeight, as }, signal);
+  }
 
   /**
    * The tile (`col`, `row`) of `level`, with its overlap. `as`: `"bitmap"` (an ImageBitmap,
-   * the default, also for `undefined` and `null`; close it once drawn) or `"rgba"`
-   * (`{ width, height, data }`): the pyramid is made of RGBA, any other `as` rejects with an
+   * the default, also for `undefined` and `null`; close it once drawn) or the pyramid's
+   * `pixelFormat` (`{ width, height, data }`); any other `as` rejects with an
    * `InvalidArgument` `LamelleError`. `signal` cancels it.
    */
   tile(level, col, row, { as, signal } = {}) {
-    as = imageAs(as);
-    // the pyramid is made of RGBA: no other format would be honoured
-    if (as !== "bitmap" && as !== "rgba") {
-      return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: `Deep Zoom tiles are "bitmap" or "rgba", not ${JSON.stringify(as)}` }));
-    }
+    as = this.#as(as);
+    if (as instanceof LamelleError) return Promise.reject(as);
     // the worker that owns the first stored chunk the tile reads
     const r = this.#routes[level];
     const route = r ? this.#route(r[0], Math.floor(r[1] + col * this.tileSize * r[3]), Math.floor(r[2] + row * this.tileSize * r[3])) : undefined;
@@ -354,17 +442,28 @@ export class Slide {
   #pool;
   #id;
 
-  #chunks;
+  #grids;
 
   constructor(pool, id, info) {
     this.#pool = pool;
     this.#id = id;
-    this.#chunks = info.chunks ?? [];
-    delete info.chunks;
+    this.#grids = info.grids ?? [];
+    delete info.grids;
     /** `{ container, vendor, flavor, mpp, objectivePower, bounds, background, levels,
-     *  properties, associated }`; levels largest first: `{ width, height, downsample,
-     *  tileWidth, tileHeight }`. */
+     *  properties, associated, images }`; levels largest first: `{ width, height, downsample,
+     *  tileWidth, tileHeight }`; `images`: `{ scene, z, channel, time, channels,
+     *  bytesPerSample, levels }`, the first the one `levels` describes. */
     this.info = info;
+  }
+
+  /** The levels of `image`; `OutOfRange` for an image the slide does not have. */
+  #levels(image) {
+    if (image === 0) return this.info.levels;
+    const levels = this.info.images?.[image]?.levels;
+    if (!levels) {
+      throw new LamelleError({ kind: "OutOfRange", message: `image ${image} is out of range: the slide has ${this.info.images?.length ?? 1} images` });
+    }
+    return levels;
   }
 
   #request(msg, signal, route) {
@@ -378,13 +477,13 @@ export class Slide {
    * several chunks goes with its first. The stored-chunk grid (an NDPI or VMS block, a whole
    * small JPEG) when the level has one, else the level's tile size.
    */
-  #route(level, x, y) {
-    const l = this.info.levels[level];
-    const [cw, ch] = this.#chunks[level] ?? [l?.tileWidth, l?.tileHeight];
-    const tw = cw > 0 ? cw : 256;
-    const th = ch > 0 ? ch : 256;
+  #route(level, x, y, image = 0) {
+    const l = (this.info.images?.[image]?.levels ?? this.info.levels)[level];
+    const grid = this.#grids[image]?.[level] ?? l;
+    const tw = grid?.tileWidth > 0 ? grid.tileWidth : 256;
+    const th = grid?.tileHeight > 0 ? grid.tileHeight : 256;
     let h = 2166136261;
-    for (const v of [this.#id, level, Math.floor(Math.max(0, x) / tw), Math.floor(Math.max(0, y) / th)]) {
+    for (const v of [this.#id + image * 65536, level, Math.floor(Math.max(0, x) / tw), Math.floor(Math.max(0, y) / th)]) {
       // FNV-1a over the low 32 bits of each value
       for (let k = 0; k < 4; k++) {
         h ^= (v >>> (8 * k)) & 0xff;
@@ -403,15 +502,10 @@ export class Slide {
   }
 
   /**
-   * `size` is [width, height] or a square side. Supply `level` and one [x, y] pair:
-   * `location` in the level's pixels or `locationLevel0` (in level-0 pixels, as OpenSlide's
-   * `read_region`; the size stays in the level's pixels). `as`: `"bitmap"` (an ImageBitmap,
-   * the default, also for `undefined` and `null`; close it once drawn), or `{ width, height, data }` in a pixel format of
-   * lamelle's: `"rgba"` (alpha 0 where the slide has no data), `"rgb"` (the background there),
-   * `"bgra"`, `"gray"` (a grey slide), `"gray16"` or `"rgb16"` (a slide stored in 16 bits;
-   * `data` a `Uint16Array`). `signal` cancels the read.
+   * The request of the window `read` and `hasData` take: `{ level, x, y, width, height,
+   * coords, reduce, image }`, or an `InvalidArgument` thrown.
    */
-  async read({ level, location, locationLevel0, size, as, signal, ...rest } = {}) {
+  #window({ level, location, locationLevel0, size, reduce = 0, image = 0, ...rest }) {
     // the arguments of the API before: an error, not a read of other pixels
     for (const key of Object.keys(rest)) {
       if (key in REPLACED_READ_KEYS) throw new LamelleError({ kind: "InvalidArgument", message: REPLACED_READ_KEYS[key] });
@@ -433,22 +527,80 @@ export class Slide {
     if (!Number.isSafeInteger(level) || level < 0) {
       throw new LamelleError({ kind: "InvalidArgument", message: "level must be a non-negative integer" });
     }
+    if (!Number.isSafeInteger(reduce) || reduce < 0 || reduce > 255) {
+      throw new LamelleError({ kind: "InvalidArgument", message: "reduce must be an integer from 0 to 255" });
+    }
+    if (!Number.isSafeInteger(image) || image < 0) {
+      throw new LamelleError({ kind: "InvalidArgument", message: "image must be a non-negative integer" });
+    }
     const dims = Array.isArray(size) ? size : [size, size];
     if (dims.length !== 2 || !dimension(dims[0]) || !dimension(dims[1])) {
       throw new LamelleError({ kind: "InvalidArgument", message: "size must be a side or [width, height] of whole pixels" });
     }
     const [x, y] = origin;
     const [width, height] = dims;
-    as = imageAs(as);
-    if (as === "bitmap" && (width === 0 || height === 0)) {
-      // an empty read is empty pixels (as in Rust and Python); an ImageBitmap has a pixel at least
-      throw new LamelleError({ kind: "InvalidArgument", message: `an ImageBitmap of ${width}x${height} pixels: read with as: "rgba"` });
-    }
     const coords = location === undefined ? "level0" : "level";
-    // Route by the origin in the selected level's pixels, truncating toward zero.
-    const d = coords === "level0" ? (this.info.levels[level]?.downsample ?? 1) : 1;
-    const route = this.#route(level, Math.trunc(x / d), Math.trunc(y / d));
-    return this.#request({ type: "read", level, x, y, width, height, coords, as }, signal, route);
+    return { level, x, y, width, height, coords, reduce, image };
+  }
+
+  /** The worker of the window `w`: by its origin in the level's pixels, truncated. */
+  #routeOf(w) {
+    const d = w.coords === "level0" ? (this.#levels(w.image)[w.level]?.downsample ?? 1) : 2 ** -w.reduce;
+    return this.#route(w.level, Math.trunc(w.x / d), Math.trunc(w.y / d), w.image);
+  }
+
+  /**
+   * Reads a window of a level. `size` is [width, height] or a square side. Supply `level` and one [x, y] pair:
+   * `location` in the level's pixels or `locationLevel0` (in level-0 pixels, as OpenSlide's
+   * `read_region`; the size stays in the level's pixels). `reduce`: the level read at
+   * 1/2^`reduce` of its resolution, where the codec can; the size and `location` are then in
+   * those reduced pixels. `image`: an index of `info.images` (default 0, the main one). `as`:
+   * `"bitmap"` (an ImageBitmap, the default, also for `undefined` and `null`; close it once
+   * drawn), or `{ width, height, data }` in a pixel format of lamelle's: `"rgba"` (alpha 0
+   * where the slide has no data), `"rgb"` (the background there) or `"bgra"`. Every format is
+   * read as 8-bit RGB today, so `"gray"`, `"gray16"` and `"rgb16"` reject with an
+   * `InvalidArgument`.
+   * `signal` cancels the read.
+   */
+  async read({ as, signal, ...options } = {}) {
+    const w = this.#window(options);
+    as = imageAs(as);
+    if (as === "bitmap" && (w.width === 0 || w.height === 0)) {
+      // an empty read is empty pixels (as in Rust and Python); an ImageBitmap has a pixel at least
+      throw new LamelleError({ kind: "InvalidArgument", message: `an ImageBitmap of ${w.width}x${w.height} pixels: read with as: "rgba"` });
+    }
+    return this.#request({ type: "read", ...w, as }, signal, this.#routeOf(w));
+  }
+
+  /** Whether the window of a `read` with these arguments meets a region holding data. */
+  async hasData({ signal, ...options } = {}) {
+    const w = this.#window(options);
+    return this.#request({ type: "has", ...w }, signal, this.#routeOf(w));
+  }
+
+  /**
+   * How `level` of `image` is stored: `{ cols, rows, tileWidth, tileHeight }`, `null` when not
+   * stored as a grid. `OutOfRange` for a level or image the slide does not have.
+   */
+  tiles(level, { image = 0 } = {}) {
+    const levels = this.#levels(image);
+    if (!Number.isSafeInteger(level) || level < 0 || level >= levels.length) {
+      throw new LamelleError({ kind: "OutOfRange", message: `level ${level} is out of range: the image has ${levels.length} levels` });
+    }
+    const grid = this.#grids[image]?.[level];
+    return grid ? { ...grid } : null;
+  }
+
+  /** OpenSlide's best level for `downsample`: the level before the first one coarser than it,
+   *  else the last. */
+  bestLevel(downsample) {
+    if (typeof downsample !== "number" || Number.isNaN(downsample)) {
+      throw new LamelleError({ kind: "InvalidArgument", message: "downsample must be a number" });
+    }
+    const levels = this.info.levels;
+    if (downsample < levels[0].downsample) return 0;
+    const coarser = levels.findIndex((l, i) => i > 0 && downsample < l.downsample);
+    return coarser < 0 ? levels.length - 1 : coarser - 1;
   }
 
   /** An associated image (`info.associated`), `as` in `read`'s formats (opaque). */
@@ -456,9 +608,9 @@ export class Slide {
     return this.#request({ type: "associated", name, as: imageAs(as) }, signal);
   }
 
-  /** The regions of `level` that hold data: `[[x, y, width, height], ...]`. */
-  dataRegions(level, { signal } = {}) {
-    return this.#request({ type: "regions", level }, signal);
+  /** The regions of `level` of `image` that hold data: `[[x, y, width, height], ...]`. */
+  dataRegions(level, { image = 0, signal } = {}) {
+    return this.#request({ type: "regions", level, image }, signal);
   }
 
   /** The ICC profile's bytes, or `null` (Python's `icc_profile()`, Rust's `icc_profile`). */
@@ -477,7 +629,9 @@ export class Slide {
    * `overlap` (default 0; OpenSlide's `deepzoom.py` has 1), `limitBounds` (the slide's non-empty rectangle only, default false),
    * `composedLevels` (levels below the slide's smallest made from finer ones in blocks: for
    * slides with one level or few, whose overview tiles would otherwise read the whole slide;
-   * default false).
+   * default false), `levelSelection` (`"finer_within"`, the default, with `tolerance` 0.01;
+   * `"finer"`; `"closest"`), `resizeFilter` (default `"lanczos3"`), `pixelFormat` (`"rgba"`,
+   * the default, or `"rgb"`), `reducedDecode` (default false).
    */
   async deepZoom(options = {}, { signal } = {}) {
     const o = deepZoomOptions(options);
@@ -512,8 +666,8 @@ export class Slide {
    * `read`'s formats (opaque).
    */
   thumbnail(maxWidth, maxHeight, { as, signal } = {}) {
-    if (typeof maxWidth !== "number" || typeof maxHeight !== "number") {
-      return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: "thumbnail(maxWidth, maxHeight, { as, signal })" }));
+    if (!positiveDimension(maxWidth) || !positiveDimension(maxHeight)) {
+      return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: "maxWidth and maxHeight must be positive integers" }));
     }
     return this.#request({ type: "thumbnail", maxWidth, maxHeight, as: imageAs(as) }, signal);
   }

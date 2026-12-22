@@ -68,6 +68,7 @@ impl std::fmt::Debug for ReadAtBlob {
 }
 
 impl ReadAtBlob {
+    /// A blob whose bytes `reader` gives.
     pub fn new(reader: impl ReadAt + 'static) -> ReadAtBlob {
         ReadAtBlob {
             reader: Arc::new(reader),

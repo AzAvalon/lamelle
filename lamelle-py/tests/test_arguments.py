@@ -100,7 +100,7 @@ def test_a_level_of_the_wrong_type_is_a_type_error(slide: lamelle.Slide, dz: lam
     with pytest.raises(TypeError):
         _read(slide, image="0")
     with pytest.raises(TypeError):
-        dz.tile(0, 0.0, 0)
+        dz.tile(0, 0.0, 0)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(("w", "h", "name"), [(-1, 10, "max_width"), (10, -1, "max_height"), (BIG, 10, "max_width")])
@@ -118,13 +118,13 @@ def test_negative_deepzoom_settings_are_value_errors(
     slide: lamelle.Slide, kwargs: dict[str, int], name: str
 ) -> None:
     with pytest.raises(ValueError, match=name):
-        lamelle.DeepZoom(slide, **kwargs)
+        lamelle.DeepZoom(slide, **kwargs)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("name", ["io_threads", "max_requests", "max_requests_per_backend", "retries"])
 def test_negative_store_counts_are_value_errors(name: str) -> None:
     with pytest.raises(ValueError, match=name):
-        lamelle.StoreOptions(**{name: -1})
+        lamelle.StoreOptions(**{name: -1})  # type: ignore[arg-type]
 
 
 def test_negative_threads_is_a_value_error() -> None:

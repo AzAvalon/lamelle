@@ -49,16 +49,28 @@ tuple, a list or a NumPy array of two integers.
   is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
   resamples at the fractional position instead, so when it is not a multiple of the
   downsample the window is shifted by a fraction of a pixel and the pixels differ.
-- `pixel_format` is `"rgb"` (default), `"rgba"`, `"bgra"` or `"gray"`.
-  The output dtype is `numpy.uint8`. Areas outside the slide
-  are the background colour in RGB and transparent in RGBA.
-- `out=array` writes into your writable C-contiguous `uint8` array of matching shape and returns it.
-- `image=0` selects the main image. Inspect `s.images` for other planes (scene, z, channel,
-  time, `channels`, `bytes_per_sample`, `levels`). `s.tiles(level)` (the stored tile grid, or
-  `None` when the level is not stored in tiles) and
-  `s.has_data(level=level, location=(x, y), size=224)` describe the main image.
-- `s.read_associated("label")`, `s.icc_profile()`, `s.data_regions(level)`, `s.properties`
-  (OpenSlide's property names) and `s.levels` give the rest.
+- `pixel_format` is `"rgb"` (default), `"rgba"` or `"bgra"`. Areas the slide does not have are the
+  background colour in RGB, and transparent in RGBA and BGRA. The array is `uint8`: every format
+  is read as 8-bit RGB today, so `"gray"`, `"gray16"` and `"rgb16"` raise `ValueError`.
+- `reduce=n` reads the level at 1/2^n of its resolution, decoded smaller where the codec can; a
+  codec that cannot raises `ValueError`. `size` and `location` are then in those reduced pixels.
+  The pixels differ from a full decode scaled down.
+- `out=array` writes into your writable C-contiguous array of matching shape and type, and returns
+  it.
+
+The slide also has:
+
+- `s.has_data(level=level, location=(x, y), size=size)`: whether that window holds anything but
+  background, to skip empty patches.
+- `s.tiles(level)`: the stored tile grid, or `None` when the level is not stored in tiles.
+- `s.data_regions(level)`: the areas that hold data.
+- `s.levels`, `s.properties` (OpenSlide's property names), `s.associated`,
+  `s.read_associated("label")` and `s.icc_profile()`.
+- `s.images`: the image planes (scene, z, channel, time). Every format gives one today; `read`,
+  `has_data`, `tiles` and `data_regions` take its index as `image=`.
+
+The package is typed. The names its signatures use (`Pixels`, `Location`, `Size`, `Format`...) can
+be imported from `lamelle`.
 
 NumPy arrays export DLPack, so `torch.from_dlpack(a)` takes a window without a copy.
 
@@ -71,8 +83,7 @@ thumb = s.thumbnail(512, 512)
 ```
 
 `composed_levels=True` makes the overview levels from the next finer level, in bounded memory
-whatever the slide.
-`lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over it.
+whatever the slide. `lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over it.
 
 ## Engines
 
@@ -177,30 +188,8 @@ tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL image, RGBA, level-0 o
 
 ## Migrating from 0.2
 
-The changes are summarized here; [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) has every change, with examples, for
-Rust, Python and JavaScript.
-
-- `Slide.read` takes keyword arguments only: `s.read(level=level, location=(x, y), size=size)`
-  replaces `s.read(level, x, y, size)`, and `location_level0=(x, y)` replaces
-  `coords="level0"`. Level, size and exactly one of `location` and `location_level0` are
-  required.
-- `pixel_format=` replaces `format=`, in `Slide.read` and in `lamelle.torch.PatchDataset`.
-- `DeepZoom(slide, tile_size=...)`: `tile_size` is required (it was 254 by default).
-  `lamelle.compat.openslide.DeepZoomGenerator` keeps OpenSlide's 254.
-- `Engine()` no longer takes the storage settings as keywords: `mmap` goes in
-  `local=LocalOptions(...)`; `io_threads`, `max_requests`, `max_requests_per_backend`,
-  `request_timeout`, `retries`, `retry_timeout`, `block_cache`, `max_block`, `hedge`,
-  `readahead` and `open_traces_dir` go in `store=StoreOptions(...)`; `disk_cache_dir`,
-  `disk_cache_max` and `disk_cache_keep` become
-  `StoreOptions(disk_cache=DiskCache(directory=..., max_size=..., keep=...))`.
-- `Engine.config()` still returns those settings flat, under their 0.2 names: it is a
-  read-out, and `Engine(**engine.config())` raises `TypeError`.
-- `lamelle.open(location, *, mmap=None)` takes `mmap`, as `Engine.open` does.
-- Bad arguments raise the exception Python's conventions name (see Errors): a `size` of the
-  wrong type or shape raises `TypeError` (it raised `ValueError`); a negative int raises
-  `IndexError` for an index (`level`, `image`, a Deep Zoom `col` or `row`) and `ValueError`
-  for a size, count or number of bytes (it raised `OverflowError`, or `TypeError` for a number
-  of bytes).
+[MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists every change, with
+examples, for Rust, Python and JavaScript.
 
 ## Errors
 
@@ -222,10 +211,9 @@ events arrive from DEBUG, those of the libraries under it (object storage, HTTP)
 
 ## Development
 
-```sh
-uv venv && uv pip install -e ".[test]" && uv run --no-sync pytest
-```
+In a clone of the repository, `make python` builds the extension in `.venv`, checks the types and
+runs the tests. See [CONTRIBUTING.md](https://github.com/AzAvalon/lamelle/blob/main/CONTRIBUTING.md).
 
 ## License
 
-MIT or Apache-2.0, at your choice.
+MIT or Apache-2.0, at your option.

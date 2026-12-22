@@ -50,9 +50,9 @@ def test_full_resolution_tiles_are_the_slide_pixels(grid: Path) -> None:
 def test_bad_options(grid: Path) -> None:
     s = lamelle.open(grid)
     with pytest.raises(ValueError):
-        lamelle.DeepZoom(s, tile_size=254, level_selection="nearest")
+        lamelle.DeepZoom(s, tile_size=254, level_selection="nearest")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        lamelle.DeepZoom(s, tile_size=254, resize_filter="cubic")
+        lamelle.DeepZoom(s, tile_size=254, resize_filter="cubic")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         lamelle.DeepZoom(s, tile_size=254, tolerance=-1.0)
     with pytest.raises(IndexError):

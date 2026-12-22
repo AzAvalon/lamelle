@@ -10,8 +10,7 @@ lamelle reads whole-slide images: very large microscopy images stored as pyramid
 
 - It opens a slide from a local path, a URL (S3, GCS, Azure, HTTP), or a source the caller
   supplies, and finds out which of its 18 formats it is.
-- It reads any rectangle of any level as RGB8, RGBA8 or BGRA8 pixels (or in the image's own gray
-  or 16-bit samples), and gives the metadata, the OpenSlide-style properties, the associated
+- It reads any rectangle of any level as RGB8, RGBA8 or BGRA8 pixels, and gives the metadata, the OpenSlide-style properties, the associated
   images and the ICC profile.
 - It reads hostile files safely: every size, offset and count taken from a file is checked
   before it is used.
@@ -173,7 +172,7 @@ each located chunk picks one.
 `codecs::CodecSet` implements the core's `Decoders` trait for every variant. It checks every
 size in a stream header before it allocates, and checks the decoded size against what the plan
 expects. Each codec has one decoder, written in Rust: lamelle-jpeg (JPEG of every precision,
-lossless included), j2k (JPEG 2000), lamelle-jxr (JPEG XR), lamelle-zstd (Zstandard), and the
+lossless included), lamelle-j2k (JPEG 2000), lamelle-jxr (JPEG XR), lamelle-zstd (Zstandard), and the
 crate's own code or small crates for the others. No Cargo feature changes the pixels.
 `src/codecs/README.md` lists the files.
 

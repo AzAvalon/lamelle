@@ -208,6 +208,7 @@ fn level0_origins_and_has_data_follow_reduce() -> lamelle::Result<()> {
         .size(8, 8)
         .image(1)
         .build();
+    // an image the slide does not have
     assert!(slide.has_data(other).is_err());
     Ok(())
 }

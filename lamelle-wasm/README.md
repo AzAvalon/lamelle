@@ -8,7 +8,7 @@ presigned S3 or R2 URLs, any server that answers range requests). It reads regio
 images and Deep Zoom tiles. Nothing is uploaded: the slide is read where it is.
 
 ```js
-import { createEngine } from "./pkg/lamelle.js";
+import { createEngine } from "lamelle";
 
 const engine = await createEngine({ workers: 4, memoryMiB: 512 });   // both optional
 const slide = await engine.open({ url: "https://bucket.example.org/slide.svs?X-Amz-Signature=..." });
@@ -27,10 +27,15 @@ const label = await slide.readAssociated("label");    // or { as: "rgb" }, any f
 const thumb = await slide.thumbnail(512, 512);       // within 512 x 512, aspect kept
 const regions = await slide.dataRegions(0);          // [[x, y, width, height], ...]
 const icc = await slide.iccProfile();                // Uint8Array or null
+const has = await slide.hasData({ level: 0, location: [0, 0], size: 512 });
+slide.tiles(0);                                      // { cols, rows, tileWidth, tileHeight } or null
+slide.bestLevel(8);                                  // OpenSlide's best level for a downsample
+slide.info.images;                                   // scenes, z, channels: read({ image })
 viewer.addTiledImage({ tileSource: slide.tileSource({ tileSize: 254 }) });
-const dz = await slide.deepZoom({ tileSize: 254, limitBounds: true }); // dz.levels, dz.tiles, dz.tile(level, col, row) (as "bitmap" or "rgba"), dz.tileSource()
+const dz = await slide.deepZoom({ tileSize: 254, limitBounds: true }); // dz.levels, dz.tiles, dz.tile(level, col, row), dz.tileSource()
 slide.close();
 await engine.stats();
+await engine.clear();                                // empties the caches in memory
 engine.dispose();
 ```
 
@@ -44,23 +49,30 @@ The calls are those of the Rust and Python APIs, in camelCase:
   downsample the window is shifted by a fraction of a pixel and the pixels differ.
   The earlier arguments `x`, `y`, `width`, `height` and `coords` are rejected with an
   `InvalidArgument` error naming their replacement.
+- `reduce: n` reads the level at 1/2^n of its resolution, decoded smaller where the codec can.
+  `size` and `location` are then in those reduced pixels. The pixels differ from a full decode
+  scaled down.
 - `as` is `"bitmap"` (an `ImageBitmap`, the default; close it once drawn) or one of lamelle's
-  pixel formats, which give `{ width, height, data }`: `"rgba"`, `"rgb"`, `"bgra"`, `"gray"`
-  (`data` a `Uint8ClampedArray`), or `"gray16"` and `"rgb16"` for slides stored in 16 bits
-  (`data` a `Uint16Array`). Areas outside the slide are transparent in RGBA and BGRA and the
-  background colour in RGB. A format the slide's pixels cannot give (grey of a colour slide) is
-  an `InvalidArgument` error. `read`, `readAssociated` and `thumbnail` take the same formats.
+  pixel formats, which give `{ width, height, data }`: `"rgba"`, `"rgb"` or `"bgra"` (`data` a
+  `Uint8ClampedArray`). Areas outside the slide are transparent in RGBA and BGRA and the
+  background colour in RGB. Every format is read as 8-bit RGB today, so `"gray"`, `"gray16"` and
+  `"rgb16"` are an `InvalidArgument` error. `read`, `readAssociated` and `thumbnail` take the same formats.
 - `slide.deepZoom` and `slide.tileSource` require `tileSize` (a positive integer). `overlap`
   (a non-negative integer) defaults to zero.
   Use `{ tileSize: 254, overlap: 1 }` for OpenSlide's `deepzoom.py` geometry.
+- The other Deep Zoom options are Rust's and Python's: `limitBounds`, `composedLevels`,
+  `levelSelection` (`"finer_within"`, the default, with `tolerance`; `"finer"`; `"closest"`),
+  `resizeFilter` (default `"lanczos3"`), `reducedDecode` and `pixelFormat`. Tiles are `"rgba"`
+  by default here (RGB in Rust and Python), or `"rgb"`. A tile's or `thumbnail`'s `as` is
+  `"bitmap"` or the pyramid's `pixelFormat`. `dz.tileRegion(level, col, row)` and
+  `dz.composed(level)` say where a tile comes from.
 
 The types are in `lamelle.d.ts`. Errors are `LamelleError`s with a `kind` (`"NotFound"`,
 `"UnknownFormat"`, `"Storage"`, `"Corrupt"`, ...). A cancelled read rejects with an
 `AbortError`. [examples/wasm](../examples/wasm/README.md) is a slide viewer built on this API.
 
-Upgrading from 0.2: `read` takes `level`, `size` and `location` or `locationLevel0`; `deepZoom`
-and `tileSource` need `tileSize`; storage settings moved under `store`. See
-[MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md).
+[MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists what changed since
+0.2.
 
 ## Install
 

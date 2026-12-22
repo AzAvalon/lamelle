@@ -12,6 +12,7 @@ use crate::core::{
 /// What a store says of an object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectMeta {
+    /// Its length in bytes.
     pub len: u64,
     /// Its version, when the store names one that tells its bytes apart (a strong entity
     /// tag). `None`: every open is a new version, and nothing of it is kept across opens.
@@ -22,7 +23,12 @@ pub struct ObjectMeta {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opened {
     /// The object, and its first bytes: as many as asked, or all of a shorter object.
-    Fresh { meta: ObjectMeta, first: Bytes },
+    Fresh {
+        /// What the store says of it.
+        meta: ObjectMeta,
+        /// Its first bytes.
+        first: Bytes,
+    },
     /// The object is still the version the caller named: a reply without a body.
     Unchanged,
 }

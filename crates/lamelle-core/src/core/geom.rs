@@ -96,9 +96,13 @@ pub struct Extent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Region {
+    /// Left edge.
     pub x: i64,
+    /// Top edge.
     pub y: i64,
+    /// Width in pixels.
     pub width: u64,
+    /// Height in pixels.
     pub height: u64,
 }
 

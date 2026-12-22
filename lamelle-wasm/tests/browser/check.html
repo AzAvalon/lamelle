@@ -90,7 +90,7 @@
         const levels = s.info.levels.map((l) => [l.width, l.height, l.downsample, l.tileWidth, l.tileHeight]);
         await put(`${dir}/meta.json`, json({ flavor: s.info.flavor, levels, properties: s.info.properties }));
         const formats = ["rgb", "rgba"];
-        const icc = await s.iccProfile();
+        const icc = await s.icc();
         if (icc) await put(`${dir}/icc.bin`, icc);
         for (let l = 0; l < levels.length; l++) await put(`${dir}/regions-${l}.json`, json(await s.regions(l)));
         await put(`${dir}/associated.json`, json(s.info.associated));
@@ -142,7 +142,7 @@
           if (!failed.includes(i)) await put(`${dir}/r${i}.rgb`, (await s.read(level, x, y, w, h, "rgb")).data);
         }
         for (let l = 0; l < s.info.levels.length; l++) await put(`${dir}/regions-${l}.json`, json(await s.regions(l)));
-        const icc = await s.iccProfile();
+        const icc = await s.icc();
         if (icc) await put(`${dir}/icc.bin`, icc);
         for (const [i, name] of s.info.associated.entries()) {
           try {

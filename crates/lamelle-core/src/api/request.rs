@@ -144,21 +144,25 @@ impl Image {
         u64::from(self.width) * u64::from(self.height)
     }
 
+    /// Pixels per row.
     #[must_use]
     pub fn width(&self) -> u32 {
         self.width
     }
 
+    /// Number of rows.
     #[must_use]
     pub fn height(&self) -> u32 {
         self.height
     }
 
+    /// How each pixel is stored.
     #[must_use]
     pub fn format(&self) -> PixelFormat {
         self.format
     }
 
+    /// The pixels: `width * height * format().bytes_per_pixel()` bytes, rows packed top to bottom.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.data
@@ -169,11 +173,11 @@ impl Image {
     /// `unsafe` cannot borrow them.
     ///
     /// ```no_run
-    /// # fn main() -> lamelle_core::Result<()> {
-    /// let slide = lamelle_core::Slide::open("slide.svs")?;
-    /// let image = slide.read(lamelle_core::ReadRequest::at_level(0, 0, 0, 16, 16))?;
-    /// let _ = image.as_u16();
-    /// # Ok(()) }
+    /// # fn f(image: lamelle_core::Image) {
+    /// if let Some(samples) = image.as_u16() {
+    ///     let brightest = samples.iter().max();
+    /// }
+    /// # }
     /// ```
     #[must_use]
     pub fn as_u16(&self) -> Option<Vec<u16>> {
@@ -184,6 +188,7 @@ impl Image {
         Some(pairs.iter().map(|&b| u16::from_ne_bytes(b)).collect())
     }
 
+    /// The pixels of [`as_bytes`](Self::as_bytes), without a copy.
     #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
         self.data

@@ -6,7 +6,6 @@ rust-version = "1.99"
 description = "Fast, thread-safe whole-slide image reader for digital pathology, from local files or object storage"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/AzAvalon/lamelle"
-homepage = "https://github.com/AzAvalon/lamelle"
 documentation = "https://docs.rs/lamelle"
 readme = "README.md"
 keywords = ["wsi", "pathology", "microscopy", "openslide", "dicom"]
@@ -15,6 +14,7 @@ include = ["/src/**/*.rs", "/README.md", "/GUIDE.md", "/LICENSE-APACHE", "/LICEN
 
 [package.metadata.docs.rs]
 features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "tracing"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["tracing"]

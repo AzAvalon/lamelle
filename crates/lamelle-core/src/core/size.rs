@@ -5,8 +5,11 @@ use std::fmt;
 /// An exact number of bytes: a cache capacity, a budget or a limit. `ByteSize::mib(1)` is
 /// 1,048,576 bytes.
 ///
+/// A bare integer is refused, so its unit is never in doubt:
+///
 /// ```compile_fail
-/// let _: lamelle_core::ByteSize = 512;
+/// # use lamelle_core::ByteSize;
+/// let size: ByteSize = 512;
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ByteSize(u64);

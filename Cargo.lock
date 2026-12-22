@@ -1264,6 +1264,7 @@ checksum = "c747bc4781200e65ece8e83fc86639adc71664f9a505e1ced573c8110a813bd5"
 name = "lamelle-py"
 version = "0.2.0"
 dependencies = [
+ "bytemuck",
  "lamelle-core",
  "numpy",
  "pyo3",

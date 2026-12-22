@@ -29,7 +29,8 @@ extend past the level: the rest is the slide's background (``"rgb"``) or transpa
 Pixels
 ------
 NumPy ``uint8`` arrays of shape ``(height, width, channels)``, C order: ``"rgb"`` (3, the
-default), ``"rgba"`` and ``"bgra"`` (4), ``"gray"`` (1). The array owns the decoded buffer (no
+default), ``"rgba"`` and ``"bgra"`` (4). Every format is read as 8-bit RGB today, so
+``"gray"``, ``"gray16"`` and ``"rgb16"`` raise ``ValueError``. The array owns the decoded buffer (no
 copy); ``out=`` writes into an array of yours. NumPy arrays export DLPack.
 
 Engines, threads, processes
@@ -48,11 +49,19 @@ Credentials and endpoints come from the usual environment variables (``AWS_ACCES
 """
 
 import os
-from typing import Any, Generic, Literal, Self, TypedDict, TypeVar, overload
+from typing import Generic, Literal, Self, TypedDict, TypeVar, final, overload
 
-import numpy as np
-import numpy.typing as npt
-
+from ._types import (
+    Bytes as Bytes,
+    Format as Format,
+    Format16 as Format16,
+    Location as Location,
+    Pixels as Pixels,
+    Pixels16 as Pixels16,
+    Point as Point,
+    Rect as Rect,
+    Size as Size,
+)
 from .errors import (
     CorruptSlideError as CorruptSlideError,
     DecodeError as DecodeError,
@@ -66,15 +75,44 @@ from .errors import (
     UnsupportedError as UnsupportedError,
 )
 
-__version__: str
+__all__ = [
+    "Bytes",
+    "CorruptSlideError",
+    "DecodeError",
+    "DeepZoom",
+    "DiskCache",
+    "Engine",
+    "ForkError",
+    "Format",
+    "Format16",
+    "ImageInfo",
+    "Info",
+    "InvalidLocationError",
+    "LamelleError",
+    "Level",
+    "LimitExceededError",
+    "LocalOptions",
+    "Location",
+    "Pixels",
+    "Pixels16",
+    "Point",
+    "Rect",
+    "Size",
+    "Slide",
+    "SlideNotFoundError",
+    "StorageError",
+    "StoreOptions",
+    "TileGrid",
+    "TileRegion",
+    "UnknownFormatError",
+    "UnsupportedError",
+    "__version__",
+    "default_engine",
+    "open",
+]
 
-Pixels = npt.NDArray[np.uint8]
-Format = Literal["rgb", "rgba", "bgra", "gray"]
-Point = tuple[int, int] | list[int] | npt.NDArray[np.integer[Any]]
-Location = str | os.PathLike[str]
-Size = int | np.integer[Any] | Point
-Bytes = int | str
-Rect = tuple[int, int, int, int]
+__version__: str
+"""The version of the package."""
 
 def open(location: Location, *, mmap: bool | None = None) -> Slide:
     """Opens a slide on the module's engine (:func:`default_engine`). ``mmap`` overrides the
@@ -83,29 +121,32 @@ def open(location: Location, *, mmap: bool | None = None) -> Slide:
 def default_engine() -> Engine:
     """The module's engine, made on first use in each process."""
 
+@final
 class LocalOptions:
     """Settings of local files, for ``Engine(local=...)``."""
 
-    def __init__(self, *, mmap: bool | None = None) -> None:
+    def __new__(cls, *, mmap: bool | None = None) -> Self:
         """``mmap``: map each local file read-only instead of reading it (on by default on
         64-bit platforms); :meth:`Engine.open` overrides it per slide."""
 
+@final
 class DiskCache:
     """A cache on disk of the bytes fetched from object storage, for
     ``StoreOptions(disk_cache=...)``."""
 
-    def __init__(self, *, directory: Location, max_size: Bytes | None = None, keep: bool | None = None) -> None:
+    def __new__(cls, *, directory: Location, max_size: Bytes | None = None, keep: bool | None = None) -> Self:
         """``directory``: a directory of the cache's own, used by one process at a time
         (required). ``max_size``: its budget (16 GiB by default), past which the least
         recently used objects are dropped. ``keep``: keep the cache for later processes
         (off by default: its files are removed on first use)."""
 
+@final
 class StoreOptions:
     """Settings of object storage, for ``Engine(store=...)``. Each one left out keeps its
     default. Sizes are bytes or strings such as ``"1GiB"``; durations are seconds."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         *,
         io_threads: int | None = None,
         max_requests: int | None = None,
@@ -119,7 +160,7 @@ class StoreOptions:
         readahead: bool | None = None,
         disk_cache: DiskCache | None = None,
         open_traces_dir: os.PathLike[str] | str | None = None,
-    ) -> None:
+    ) -> Self:
         """``io_threads``: threads that send the requests (4). ``max_requests``: requests in
         flight for the whole store (64). ``max_requests_per_backend``: requests in flight to
         one bucket or host, 0 for no cap of its own (at most ``max_requests``).
@@ -226,12 +267,50 @@ class _EngineStats(TypedDict):
     pool: _PoolStats
     store: _StoreStats | None
 
+class _Limits(TypedDict):
+    read_bytes: int
+    tile_bytes: int
+    image_bytes: int
+    decode_pixels: int
+    j2k_decoder_bytes: int
+    j2k_tiles: int
+    tag_bytes: int
+    tiff_entries: int
+    tile_table_bytes: int
+    planned_tiles: int
+    plan_rounds: int
+    derive_depth: int
+    open_requests: int
+
+class _Config(TypedDict):
+    tile_cache: int
+    metadata_cache: int
+    deepzoom_cache: int
+    threads: int
+    mmap: bool
+    io_threads: int
+    max_requests: int
+    max_requests_per_backend: int
+    request_timeout: float
+    retries: int
+    retry_timeout: float
+    block_cache: int
+    max_block: int
+    hedge: bool
+    readahead: bool
+    disk_cache_dir: str | None
+    disk_cache_max: int | None
+    disk_cache_keep: bool | None
+    open_traces_dir: str | None
+    limits: _Limits
+
+@final
 class Engine:
     """Caches, decode threads, limits and storage settings. Two engines share nothing: each
     has its own threads and budgets. Sizes are bytes or strings such as ``"1GiB"``."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         *,
         tile_cache: Bytes | None = None,
         metadata_cache: Bytes | None = None,
@@ -239,8 +318,8 @@ class Engine:
         threads: int | None = None,
         local: LocalOptions | None = None,
         store: StoreOptions | None = None,
-        limits: dict[str, Bytes] | None = None,
-    ) -> None:
+        limits: dict[str, Bytes] | _Limits | None = None,
+    ) -> Self:
         """``limits``: the library's ``Limits`` fields (``read_bytes``, ``tile_bytes``,
         ``image_bytes``, ``decode_pixels``, ``planned_tiles``...); the others keep their
         defaults. ``metadata_cache``: the parsed tile tables and headers of the slides kept
@@ -254,7 +333,7 @@ class Engine:
     def stats(self) -> _EngineStats:
         """Detached snapshot across all opens, including closed slides. Times are seconds,
         sizes are bytes. ``store`` is None until the engine creates a remote store."""
-    def config(self) -> dict[str, Any]:
+    def config(self) -> _Config:
         """The settings in force, as a flat read-out for diagnosis: sizes in bytes, durations
         in seconds, ``limits`` as a dict of every limit. It is not a set of keyword arguments
         of ``Engine()``: ``Engine(**engine.config())`` raises ``TypeError``, since
@@ -263,75 +342,117 @@ class Engine:
     def clear(self) -> None:
         """Empties every cache; threads and open slides stay."""
 
+@final
 class Level:
     """One resolution of the pyramid."""
 
-    width: int
-    height: int
-    downsample: float
-    """Level-0 pixels per pixel of this level."""
-    tile_width: int
-    tile_height: int
+    @property
+    def width(self) -> int:
+        """Width in pixels."""
+    @property
+    def height(self) -> int:
+        """Height in pixels."""
+    @property
+    def downsample(self) -> float:
+        """Level-0 pixels per pixel of this level."""
+    @property
+    def tile_width(self) -> int:
+        """Width of the stored tiles in pixels. :meth:`Slide.tiles` gives their grid."""
+    @property
+    def tile_height(self) -> int:
+        """Height of the stored tiles in pixels."""
     @property
     def shape(self) -> tuple[int, int]:
         """``(height, width)``."""
 
+@final
 class Info:
     """What the slide is."""
 
-    container: str
-    """``"TIFF"``, ``"DICOM"``, ``"MIRAX"``, ``"VSI"``, ``"CZI"``, ``"iSyntax"``, ``"VMS"`` or ``"KFB"``."""
-    vendor: str | None
-    flavor: str
-    """The reader's name, as OpenSlide's ``openslide.vendor``: ``"aperio"``, ``"generic-tiff"``..."""
-    mpp: tuple[float, float] | None
-    """Microns per level-0 pixel ``(x, y)``."""
-    objective_power: float | None
-    bounds: Rect | None
-    """The scanned area in level-0 pixels."""
-    background: tuple[int, int, int]
+    @property
+    def container(self) -> str:
+        """``"TIFF"``, ``"DICOM"``, ``"MIRAX"``, ``"VSI"``, ``"CZI"``, ``"iSyntax"``, ``"VMS"`` or ``"KFB"``."""
+    @property
+    def vendor(self) -> str | None:
+        """The scanner's vendor in lower case, ``"aperio"``, ``"3dhistech"``..., when known."""
+    @property
+    def flavor(self) -> str:
+        """The reader's name, as OpenSlide's ``openslide.vendor``: ``"aperio"``, ``"generic-tiff"``..."""
+    @property
+    def mpp(self) -> tuple[float, float] | None:
+        """Microns per level-0 pixel ``(x, y)``, when the file gives them."""
+    @property
+    def objective_power(self) -> float | None:
+        """Magnification of the objective (20, 40...), when the file gives it."""
+    @property
+    def bounds(self) -> Rect | None:
+        """The scanned area in level-0 pixels, when the file gives it."""
+    @property
+    def background(self) -> tuple[int, int, int]:
+        """The ``(red, green, blue)`` colour of areas without data."""
 
+@final
 class TileGrid:
     """How a level is stored: ``cols`` x ``rows`` tiles of ``tile_width`` x ``tile_height``
     pixels."""
 
-    cols: int
-    rows: int
-    tile_width: int
-    tile_height: int
+    @property
+    def cols(self) -> int:
+        """Tiles across."""
+    @property
+    def rows(self) -> int:
+        """Tiles down."""
+    @property
+    def tile_width(self) -> int:
+        """Width of a tile in pixels."""
+    @property
+    def tile_height(self) -> int:
+        """Height of a tile in pixels."""
 
+@final
 class ImageInfo:
     """One image plane of the slide and how its samples are stored. Its index in
     :attr:`Slide.images` is the ``image`` of :meth:`Slide.read`; ``images[0]`` is the main
     image, the one :attr:`Slide.levels` describes."""
 
-    scene: int
-    """Scene index."""
-    z: int
-    """Focal plane (Z) index."""
-    channel: int
-    """Channel index."""
-    time: int
-    """Time point index."""
-    channels: int
-    """Samples per pixel as stored (3 for RGB, 1 for grey)."""
-    bytes_per_sample: int
-    """Bytes per stored sample: 1, or 2 for a depth of 9 to 16 bits."""
-    levels: list[Level]
-    """The plane's levels, finest first."""
+    @property
+    def scene(self) -> int:
+        """Scene index."""
+    @property
+    def z(self) -> int:
+        """Focal plane (Z) index."""
+    @property
+    def channel(self) -> int:
+        """Channel index."""
+    @property
+    def time(self) -> int:
+        """Time point index."""
+    @property
+    def channels(self) -> int:
+        """Samples per pixel as stored (3 for RGB, 1 for grey)."""
+    @property
+    def bytes_per_sample(self) -> int:
+        """Bytes per stored sample: 1, or 2 for a depth of 9 to 16 bits."""
+    @property
+    def levels(self) -> list[Level]:
+        """The plane's levels, finest first."""
 
+@final
 class Slide:
     """An open slide. Made by :func:`open` or :meth:`Engine.open`."""
 
     @property
-    def location(self) -> str | None: ...
+    def location(self) -> str | None:
+        """The path or URL the slide was opened from."""
     @property
-    def closed(self) -> bool: ...
+    def closed(self) -> bool:
+        """Whether :meth:`close` was called."""
     @property
-    def info(self) -> Info: ...
+    def info(self) -> Info:
+        """The slide's format, vendor, resolution and background."""
     @property
     def levels(self) -> list[Level]:
-        """Finest first."""
+        """The levels of the main image, finest first."""
     @property
     def dimensions(self) -> tuple[int, int]:
         """Level-0 ``(width, height)``."""
@@ -345,30 +466,62 @@ class Slide:
         """The level to read for ``downsample``, as OpenSlide picks it."""
     @property
     def images(self) -> list[ImageInfo]:
-        """The image planes, the main image first, in the order of ``read(image=...)``."""
-    def tiles(self, level: int) -> TileGrid | None:
-        """The stored tile grid of ``level`` of the main image; ``None`` when that level is not
-        stored as a grid. ``IndexError`` for a level the slide does not have."""
-    def has_data(self, *, level: int, location: Point, size: Size) -> bool:
-        """Whether the ``size`` window of ``level`` at ``location`` (level pixels) intersects
-        any data of the main image."""
+        """The image planes, the main image first, in the order of ``read(image=...)``. Every
+        format gives one plane today."""
+    def tiles(self, level: int, *, image: int = 0) -> TileGrid | None:
+        """The stored tile grid of ``level`` of ``image``; ``None`` when that level is not
+        stored as a grid. ``IndexError`` for a level or an image the slide does not have."""
+    @overload
+    def has_data(
+        self, *, level: int, size: Size, location: Point, location_level0: None = None,
+        image: int = 0, reduce: int = 0,
+    ) -> bool:
+        """Whether the window :meth:`read` reads with the same arguments meets any data."""
+    @overload
+    def has_data(
+        self, *, level: int, size: Size, location_level0: Point, location: None = None,
+        image: int = 0, reduce: int = 0,
+    ) -> bool: ...
     @overload
     def read(
         self, *, level: int, size: Size, location: Point, location_level0: None = None,
-        pixel_format: Format = "rgb", image: int = 0, out: Pixels | None = None,
-    ) -> Pixels: ...
+        pixel_format: Format = "rgb", image: int = 0, reduce: int = 0, out: Pixels | None = None,
+    ) -> Pixels:
+        """Reads a window of ``level`` as an array of shape ``(height, width, channels)``.
+
+        ``size`` is ``(width, height)`` or one int for a square. Exactly one origin is required:
+        ``location`` in the level's pixels, or ``location_level0`` in level-0 pixels. Pixels the
+        slide does not have are its background in ``"rgb"`` and transparent in ``"rgba"`` and
+        ``"bgra"``. ``image`` is an index of :attr:`images`. ``reduce`` reads the level at
+        ``1/2**reduce`` of its resolution where the codec can; ``size`` and ``location`` are then
+        in those reduced pixels. ``out`` is a writable C-contiguous array of the result's shape
+        and type, filled and returned.
+
+        ``IndexError`` for a level or an image the slide does not have, ``ValueError`` for a
+        format or a reduction it cannot give and for a window past the engine's limits."""
     @overload
     def read(
         self, *, level: int, size: Size, location_level0: Point, location: None = None,
-        pixel_format: Format = "rgb", image: int = 0, out: Pixels | None = None,
+        pixel_format: Format = "rgb", image: int = 0, reduce: int = 0, out: Pixels | None = None,
     ) -> Pixels: ...
+    @overload
+    def read(
+        self, *, level: int, size: Size, pixel_format: Format16, location: Point,
+        location_level0: None = None, image: int = 0, reduce: int = 0, out: Pixels16 | None = None,
+    ) -> Pixels16: ...
+    @overload
+    def read(
+        self, *, level: int, size: Size, pixel_format: Format16, location_level0: Point,
+        location: None = None, image: int = 0, reduce: int = 0, out: Pixels16 | None = None,
+    ) -> Pixels16: ...
     def read_associated(self, name: str) -> Pixels:
         """An associated image, RGB. ``KeyError`` if the slide has none of that name."""
     def thumbnail(self, max_width: int, max_height: int) -> Pixels:
         """The slide fitting in ``max_width`` x ``max_height``, aspect ratio kept, RGB."""
-    def icc_profile(self) -> bytes | None: ...
-    def data_regions(self, level: int) -> list[Rect]:
-        """The areas of ``level`` that hold data, in its pixels."""
+    def icc_profile(self) -> bytes | None:
+        """The ICC colour profile, ``None`` when the slide has none. Reads never apply it."""
+    def data_regions(self, level: int, *, image: int = 0) -> list[Rect]:
+        """The areas of ``level`` of ``image`` that hold data, in its pixels."""
     def stats(self) -> _SlideStats:
         """This slide's reads (region reads and Deep Zoom tiles): reads (those that returned
         pixels), read_seconds (their time, call to result), pixels, failed, cancelled.
@@ -376,27 +529,43 @@ class Slide:
     def close(self) -> None:
         """Releases the slide; using it after this raises ``ValueError``."""
     def __enter__(self) -> Self: ...
-    def __exit__(self, *exc: object) -> bool: ...
+    def __exit__(self, exc_type: object, exc: object, tb: object, /) -> None: ...
 
+@final
 class TileRegion:
     """The native pixels a Deep Zoom tile is made of: ``width`` x ``height`` pixels of native
     ``level`` at (``x``, ``y``), resized to ``tile_width`` x ``tile_height``."""
 
-    level: int
-    x: int
-    y: int
-    width: int
-    height: int
-    tile_width: int
-    tile_height: int
+    @property
+    def level(self) -> int:
+        """The slide's level read."""
+    @property
+    def x(self) -> int:
+        """Left edge, in that level's pixels."""
+    @property
+    def y(self) -> int:
+        """Top edge, in that level's pixels."""
+    @property
+    def width(self) -> int:
+        """Width read."""
+    @property
+    def height(self) -> int:
+        """Height read."""
+    @property
+    def tile_width(self) -> int:
+        """Width of the tile, overlap included."""
+    @property
+    def tile_height(self) -> int:
+        """Height of the tile, overlap included."""
 
+@final
 class DeepZoom:
     """A Deep Zoom pyramid over a slide, with the geometry of OpenSlide's ``deepzoom.py``:
     level ``level_count - 1`` is the slide's level 0, each level below halves it down to 1 x 1.
     ``overlap`` defaults to 0 (``deepzoom.py``'s is 1: pass ``overlap=1`` for its tiles)."""
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         slide: Slide,
         *,
         tile_size: int,
@@ -410,11 +579,21 @@ class DeepZoom:
         pixel_format: Literal["rgb", "rgba"] = "rgb",
         reduced_decode: bool = False,
         composed_levels: bool = False,
-    ) -> None: ...
+    ) -> Self:
+        """``tile_size``: side of a tile without its overlap (required). ``overlap``: pixels a
+        tile shares with each neighbour. ``limit_bounds``: cover only the scanned area.
+        ``level_selection``: how each level picks the slide level it reads: ``"finer"``, never
+        coarser; ``"finer_within"``, coarser by at most ``tolerance`` (0.01 is 1 %);
+        ``"closest"``. ``resize_filter``: the filter that resizes tiles. ``pixel_format``: the
+        format of tiles. ``reduced_decode``: decode at a fraction of the resolution where the
+        codec can, for less work and slightly different pixels. ``composed_levels``: make the
+        overview levels from the next finer one, in bounded memory whatever the slide."""
     @property
-    def slide(self) -> Slide: ...
+    def slide(self) -> Slide:
+        """The slide the tiles are read from."""
     @property
-    def level_count(self) -> int: ...
+    def level_count(self) -> int:
+        """How many levels the pyramid has."""
     @property
     def level_dimensions(self) -> list[tuple[int, int]]:
         """Width and height of each level, 1 x 1 first."""
@@ -422,10 +601,12 @@ class DeepZoom:
     def level_tiles(self) -> list[tuple[int, int]]:
         """Columns and rows of tiles of each level."""
     @property
-    def tile_count(self) -> int: ...
+    def tile_count(self) -> int:
+        """How many tiles the levels have together."""
     def tile(self, level: int, col: int, row: int) -> Pixels:
         """Tile (``col``, ``row``) of ``level``, resized from the native level it reads."""
-    def tile_region(self, level: int, col: int, row: int) -> TileRegion: ...
+    def tile_region(self, level: int, col: int, row: int) -> TileRegion:
+        """The region of the slide tile (``col``, ``row``) of ``level`` is made of."""
     def composed(self, level: int) -> bool:
         """Whether ``level`` is made from the next finer level (``composed_levels`` only)."""
     def thumbnail(self, max_width: int, max_height: int) -> Pixels:

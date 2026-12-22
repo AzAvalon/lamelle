@@ -6,6 +6,7 @@
 
 #![doc(html_logo_url = "https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/logo.svg")]
 #![deny(unsafe_code)]
+#![warn(missing_docs)]
 
 mod api;
 mod codecs;

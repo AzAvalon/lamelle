@@ -117,11 +117,13 @@ impl DeepZoom {
         })
     }
 
+    /// The slide the tiles are read from.
     #[must_use]
     pub fn slide(&self) -> &Slide {
         &self.slide
     }
 
+    /// The settings of the pyramid.
     #[must_use]
     pub fn options(&self) -> &DeepZoomOptions {
         &self.options

@@ -24,6 +24,7 @@ from ._native import (
     TileRegion,
     __version__,
 )
+from ._types import Bytes, Format, Format16, Location, Pixels, Pixels16, Point, Rect, Size
 from .errors import (
     CorruptSlideError,
     DecodeError,
@@ -38,12 +39,15 @@ from .errors import (
 )
 
 __all__ = [
+    "Bytes",
     "CorruptSlideError",
     "DecodeError",
     "DeepZoom",
     "DiskCache",
     "Engine",
     "ForkError",
+    "Format",
+    "Format16",
     "ImageInfo",
     "Info",
     "InvalidLocationError",
@@ -51,6 +55,12 @@ __all__ = [
     "Level",
     "LimitExceededError",
     "LocalOptions",
+    "Location",
+    "Pixels",
+    "Pixels16",
+    "Point",
+    "Rect",
+    "Size",
     "Slide",
     "SlideNotFoundError",
     "StorageError",

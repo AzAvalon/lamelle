@@ -299,8 +299,8 @@ an out-of-bounds copy.
 **Per-thread decoder contexts and scratch buffers.** A decompressor and its buffers per thread,
 reused, avoid setup and allocations per tile.
 
-**Rust codecs only.** One decoder per format, all Rust (lamelle-jpeg, j2k, lamelle-jxr,
-lamelle-zstd). On the benchmark (x86-64 and arm64, every slide) they read as fast as
+**Rust codecs only.** One decoder per format, all Rust (lamelle-jpeg, lamelle-j2k,
+lamelle-jxr, lamelle-zstd). On the benchmark (x86-64 and arm64, every slide) they read as fast as
 libjpeg-turbo, OpenJPEG and libzstd or faster (JPEG ×1.3 to ×1.7, JPEG 2000 ×1.04 to ×1.5,
 Zstandard CZI ×1.17), so the C decoders were removed: no build tool for C codecs, and no
 setting that changes pixels ([ARCHITECTURE, Codecs](../ARCHITECTURE.md#codecs)).

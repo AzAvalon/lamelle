@@ -13,14 +13,14 @@ bug.
 
 A driver target opens its input with that driver only, on an engine with low limits and small
 caches (`lamelle::fuzzing::engine`). A slide of one file is the input itself. A slide of
-several files (`dicom-series`, `mrxs`, `vsi`, `vms`, `vmu`, `trestle` with its `.Full` macro) takes each file but the last as a
-4-byte little-endian length and that many bytes; the last file takes what is left. The paths
-are in `lamelle::fuzzing::DRIVER_TARGETS`. A new driver adds one line there and one in
+several files (`dicom-series`, `mrxs`, `vsi`, `vms`, `vmu`, `trestle` with its `.Full` macro)
+takes each file but the last as a 4-byte little-endian length and that many bytes; the last file
+takes what is left. The paths are in `lamelle::fuzzing::DRIVER_TARGETS`. A new driver adds one line there and one in
 `formats::registry::fuzz_driver`; a unit test checks that every driver has a target.
 
 ## Running
 
-Nightly Rust and cargo-fuzz. From `crates/lamelle`:
+Nightly Rust and cargo-fuzz. From `crates/lamelle-core`:
 
 ```sh
 cargo +nightly fuzz run -a aperio fuzz/corpus/aperio fuzz/seeds/aperio -- \
@@ -28,14 +28,20 @@ cargo +nightly fuzz run -a aperio fuzz/corpus/aperio fuzz/seeds/aperio -- \
 ```
 
 `-a` keeps debug assertions and overflow checks in the optimised build. The driver targets'
-seeds are in `fuzz/seeds/<target>/`, in each target's layout: slides written by ignored tests
-(`LAMELLE_FUZZ_SEEDS=<dir> cargo nextest run -p lamelle --features fuzzing --run-ignored only -E 'test(/write_fuzz_seed|write_seeds/)'`); a test checks that one of each
-target opens. The codec targets' seeds are in `fuzz/seeds/<target>/` too (`jpeg`, `j2k`,
+seeds are in `fuzz/seeds/<target>/`, in each target's layout. Ignored tests write them, and a
+test checks that one of each target opens:
+
+```sh
+LAMELLE_FUZZ_SEEDS=<dir> cargo nextest run -p lamelle-core --features fuzzing \
+  --run-ignored only -E 'test(/write_fuzz_seed|write_seeds/)'
+```
+
+The codec targets' seeds are in `fuzz/seeds/<target>/` too (`jpeg`, `j2k`,
 `jpegxr`, `tiff_samples`, `dicom_rle`, `xml`). `fuzz/seeds/slide/` holds single-file slides of
 any format and `fuzz/seeds/bundle/` slides of several files (a first byte picks the format).
 Inputs that once failed are in `fuzz/regressions/`, in the same directories. A test
 (`fuzzing::tests`) replays the seeds and regressions through every target they fit, with the
-feature `fuzzing` (`cargo nextest run -p lamelle --features fuzzing`).
+feature `fuzzing` (`cargo nextest run -p lamelle-core --features fuzzing`).
 
 ## A failure
 

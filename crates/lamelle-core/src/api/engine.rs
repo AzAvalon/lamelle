@@ -175,6 +175,7 @@ impl EngineBuilder {
         self
     }
 
+    /// The limits every slide of the engine is opened and read under.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> EngineBuilder {
         self.limits = limits;
@@ -273,6 +274,7 @@ const MAX_LEVELS: usize = 64;
 const MAX_LEVEL_SIDE: u64 = 1 << 31;
 
 impl Engine {
+    /// The settings of a new engine, all at their defaults.
     #[must_use]
     pub fn builder() -> EngineBuilder {
         EngineBuilder::default()

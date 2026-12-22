@@ -18,11 +18,24 @@ const running = new Map();
 /** The module's format of `as`: a bitmap is made of RGBA. */
 const formatOf = (as) => (as === "bitmap" ? "rgba" : as);
 
+/** RGB samples as opaque RGBA (`ImageData` takes no other). */
+function rgba(rgb) {
+  const out = new Uint8ClampedArray((rgb.length / 3) * 4).fill(255);
+  for (let i = 0, o = 0; i < rgb.length; i += 3, o += 4) {
+    out[o] = rgb[i];
+    out[o + 1] = rgb[i + 1];
+    out[o + 2] = rgb[i + 2];
+  }
+  return out;
+}
+
 /** Pixels as asked: an ImageBitmap (`"bitmap"`), or the samples (`Uint8ClampedArray`, or
  *  `Uint16Array` for the 16-bit formats). */
 async function image(img, as) {
   if (as === "bitmap") {
-    const bitmap = await createImageBitmap(new ImageData(img.data, img.width, img.height));
+    // a Deep Zoom pyramid of RGB: every other bitmap is read as RGBA
+    const data = img.data.length === img.width * img.height * 3 ? rgba(img.data) : img.data;
+    const bitmap = await createImageBitmap(new ImageData(data, img.width, img.height));
     return { result: bitmap, transfer: [bitmap] };
   }
   return { result: { width: img.width, height: img.height, data: img.data }, transfer: [img.data.buffer] };
@@ -34,16 +47,15 @@ function opened(id) {
   return s;
 }
 
-/** The Deep Zoom pyramid of slide `id` with `options` (`{ tileSize, overlap, limitBounds,
- *  composedLevels }`, validated by lamelle.js: `tileSize` always there), made here on first use. */
+/** The Deep Zoom pyramid of slide `id` with `options` (every field set and validated by
+ *  lamelle.js, in one order), made here on first use. */
 function pyramid(id, options) {
   const slide = opened(id);
-  const o = { overlap: 0, limitBounds: false, composedLevels: false, ...options };
-  const key = `${o.tileSize}/${o.overlap}/${o.limitBounds}/${o.composedLevels}`;
+  const key = JSON.stringify(options);
   let mine = pyramids.get(id);
   if (!mine) pyramids.set(id, (mine = new Map()));
   let dz = mine.get(key);
-  if (!dz) mine.set(key, (dz = new DeepZoom(slide, o)));
+  if (!dz) mine.set(key, (dz = new DeepZoom(slide, options)));
   return dz;
 }
 
@@ -73,8 +85,8 @@ const handlers = {
     }
     slides.set(id, slide);
     const result = slide.info();
-    // the stored-chunk grid the page routes reads by
-    result.chunks = slide.chunks();
+    // the stored tile grids: `tiles`, and the page routes reads by them
+    result.grids = slide.grids();
     if (!keepSeed) return { result };
     // what the open fetched: the other workers open from it, without a request
     result.seed = slide.seed();
@@ -83,16 +95,29 @@ const handlers = {
   stats({ slide }) {
     return { result: (slide === undefined ? engine : opened(slide)).stats() };
   },
+  clear() {
+    engine.clear();
+    return { result: true };
+  },
   close({ slide: id }) {
     forget(id);
     return { result: true };
   },
-  async read({ slide: id, level, x, y, width, height, as, coords }, signal) {
-    return image(await opened(id).read(level, x, y, width, height, formatOf(as), coords, signal), as);
+  async read({ slide: id, level, x, y, width, height, as, coords, reduce, image: n }, signal) {
+    return image(await opened(id).read(level, x, y, width, height, formatOf(as), coords, reduce, n, signal), as);
+  },
+  async has({ slide: id, level, x, y, width, height, coords, reduce, image: n }, signal) {
+    return { result: await opened(id).hasData(level, x, y, width, height, coords, reduce, n, signal) };
   },
   deepzoom({ slide: id, options }) {
     const dz = pyramid(id, options);
-    return { result: { levels: dz.levels(), tiles: dz.tiles(), routes: dz.routes() } };
+    return { result: { levels: dz.levels(), tiles: dz.tiles(), routes: dz.routes(), composed: dz.composed() } };
+  },
+  tileRegion({ slide: id, options, level, col, row }) {
+    return { result: pyramid(id, options).tileRegion(level, col, row) };
+  },
+  async pyramidThumbnail({ slide: id, options, maxWidth, maxHeight, as }, signal) {
+    return image(await pyramid(id, options).thumbnail(maxWidth, maxHeight, signal), as);
   },
   async tile({ slide: id, options, level, col, row, as }, signal) {
     return image(await pyramid(id, options).tile(level, col, row, signal), as);
@@ -103,8 +128,8 @@ const handlers = {
   async associated({ slide: id, name, as }, signal) {
     return image(await opened(id).readAssociated(name, formatOf(as), signal), as);
   },
-  async regions({ slide: id, level }, signal) {
-    return { result: await opened(id).dataRegions(level, signal) };
+  async regions({ slide: id, level, image: n }, signal) {
+    return { result: await opened(id).dataRegions(level, n, signal) };
   },
   async icc({ slide: id }, signal) {
     const b = await opened(id).icc(signal);

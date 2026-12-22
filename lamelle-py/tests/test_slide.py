@@ -11,6 +11,7 @@ import pytest
 from conftest import LEVELS, expected
 
 import lamelle
+from lamelle import Format16
 
 
 def test_required_arguments(grid: Path) -> None:
@@ -23,11 +24,11 @@ def test_required_arguments(grid: Path) -> None:
             with pytest.raises(TypeError):
                 slide.read(**kwargs)
         with pytest.raises(TypeError):
-            slide.read(0, 0, 0, 8)
+            slide.read(0, 0, 0, 8)  # type: ignore[call-overload]
         with pytest.raises(TypeError):
-            lamelle.DeepZoom(slide)
+            lamelle.DeepZoom(slide)  # type: ignore[call-arg]
         with pytest.raises(TypeError):
-            lamelle.DiskCache(max_size="1GiB")
+            lamelle.DiskCache(max_size="1GiB")  # type: ignore[call-arg]
 
 
 def test_unsupported_output_depth(grid: Path) -> None:
@@ -50,7 +51,8 @@ def test_metadata(grid: Path) -> None:
         assert s.levels[1].tile_width == 128
         assert s.images[0].channels == 3 and s.images[0].levels[1].width == 500
         assert s.images[0].bytes_per_sample == 1
-        assert (s.tiles(0).cols, s.tiles(0).rows) == (8, 6)
+        grid_of_0 = s.tiles(0)
+        assert grid_of_0 is not None and (grid_of_0.cols, grid_of_0.rows) == (8, 6)
         with pytest.raises(IndexError):
             s.tiles(len(s.levels))
         assert s.has_data(level=0, location=(0, 0), size=32)
@@ -81,6 +83,28 @@ def test_level0_coordinates(grid: Path) -> None:
     # the origin is divided by the level's downsample, the size stays in level pixels
     a = s.read(level=2, location_level0=(400, 200), size=(50, 40))
     np.testing.assert_array_equal(a, expected(100, 50, 50, 40))
+
+
+def test_reduce_reads_at_a_fraction_of_the_level(tmp_path: Path) -> None:
+    Image = pytest.importorskip("PIL.Image")
+    path = tmp_path / "flat.tif"
+    Image.new("RGB", (256, 128), (200, 40, 90)).save(path, compression="jpeg")
+    with lamelle.open(path) as s:
+        full = s.read(level=0, location=(0, 0), size=(64, 32))
+        half = s.read(level=0, location=(8, 4), size=(64, 32), reduce=1)
+        assert half.shape == (32, 64, 3)
+        np.testing.assert_allclose(half, full, atol=2)
+        np.testing.assert_array_equal(
+            s.read(level=0, location_level0=(16, 8), size=(64, 32), reduce=1), half
+        )
+        for bad in (-1, 256, 8):
+            with pytest.raises(ValueError):
+                s.read(level=0, location=(0, 0), size=8, reduce=bad)
+
+
+def test_reduce_is_refused_where_the_codec_cannot(grid: Path) -> None:
+    with lamelle.open(grid) as s, pytest.raises(ValueError, match="does not decode"):
+        s.read(level=0, location=(0, 0), size=8, reduce=1)
 
 
 def test_outside_the_level_is_background_or_transparent(grid: Path) -> None:
@@ -119,16 +143,16 @@ def test_out_is_written_in_place(grid: Path) -> None:
     with pytest.raises(ValueError, match="out must be a uint8 array, got float32"):
         s.read(level=0, location=(0, 0), size=(96, 64), out=np.zeros((64, 96, 3), np.float32))
     with pytest.raises(TypeError, match="out must be a numpy.ndarray, got list"):
-        s.read(level=0, location=(0, 0), size=8, out=[0] * 192)
+        s.read(level=0, location=(0, 0), size=8, out=[0] * 192)  # type: ignore[call-overload]
 
 
 def test_pairs_are_any_sequence_of_two_ints(grid: Path) -> None:
     s = lamelle.open(grid)
     want = expected(7, 9, 16, 12)
     for at in ([7, 9], np.array([7, 9]), (np.int64(7), np.int32(9)), np.array([7, 9], np.uint16)):
-        np.testing.assert_array_equal(s.read(level=0, location=at, size=(16, 12)), want)
+        np.testing.assert_array_equal(s.read(level=0, location=at, size=(16, 12)), want)  # type: ignore[arg-type]
     for size in ([16, 12], np.array([16, 12]), (np.int64(16), 12)):
-        np.testing.assert_array_equal(s.read(level=0, location=(7, 9), size=size), want)
+        np.testing.assert_array_equal(s.read(level=0, location=(7, 9), size=size), want)  # type: ignore[arg-type]
     assert s.read(level=0, location=(0, 0), size=np.int64(8)).shape == (8, 8, 3)
     np.testing.assert_array_equal(
         s.read(level=2, location_level0=[400, 200], size=[50, 40]), expected(100, 50, 50, 40)
@@ -137,15 +161,15 @@ def test_pairs_are_any_sequence_of_two_ints(grid: Path) -> None:
     assert s.has_data(level=0, location=np.array([0, 0]), size=np.array([32, 32]))
     for bad in ((1.5, 2), (1, 2, 3), [1], "ab", 7, np.array([1.0, 2.0]), np.array([[1, 2], [3, 4]])):
         with pytest.raises(TypeError, match=r"location must be a pair of ints \(x, y\)"):
-            s.read(level=0, location=bad, size=8)
+            s.read(level=0, location=bad, size=8)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="location_level0 must be a pair of ints"):
-        s.read(level=0, location_level0=[1.0, 2.0], size=8)
+        s.read(level=0, location_level0=[1.0, 2.0], size=8)  # type: ignore[list-item]
     with pytest.raises(TypeError, match="location must be a pair of ints"):
-        s.has_data(level=0, location=(0,), size=8)
+        s.has_data(level=0, location=(0,), size=8)  # type: ignore[arg-type]
     # the wrong type or shape: TypeError; a negative side: ValueError
     for bad_size in ((1, 2, 3), [1.5, 2], "ab", 2.0, np.array([[1, 2], [3, 4]])):
         with pytest.raises(TypeError, match="size must be"):
-            s.read(level=0, location=(0, 0), size=bad_size)
+            s.read(level=0, location=(0, 0), size=bad_size)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="size must be"):
         s.read(level=0, location=(0, 0), size=-1)
     with pytest.raises(TypeError, match="size must be"):
@@ -166,9 +190,9 @@ def test_errors(grid: Path, tmp_path: Path) -> None:
     with pytest.raises(KeyError):
         s.read_associated("label")
     with pytest.raises(ValueError):
-        s.read(level=0, location=(0, 0), size=10, pixel_format="bgr")
+        s.read(level=0, location=(0, 0), size=10, pixel_format="bgr")  # type: ignore[call-overload]
     with pytest.raises(TypeError):
-        s.read(level=0, size=10, location=(0, 0), location_level0=(0, 0))
+        s.read(level=0, size=10, location=(0, 0), location_level0=(0, 0))  # type: ignore[call-overload]
     assert issubclass(lamelle.StorageError, OSError)
     assert issubclass(lamelle.ForkError, lamelle.LamelleError)
 
@@ -293,3 +317,45 @@ def test_open_takes_mmap(grid: Path, mmap: bool | None) -> None:
         np.testing.assert_array_equal(s.read(level=2, location=(10, 20), size=(30, 40)), expected(10, 20, 30, 40))
     with pytest.raises(TypeError):
         lamelle.open(grid, True)  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("pixel_format", "name", "channels"), [("gray16", "Gray16", 1), ("rgb16", "Rgb16", 3)]
+)
+def test_sixteen_bit_formats(
+    grid: Path, pixel_format: Format16, name: str, channels: int
+) -> None:
+    # no slide of the tests holds 16-bit pixels: the formats are known, and an 8-bit image
+    # refuses them
+    with lamelle.open(grid) as s:
+        with pytest.raises(ValueError, match=f"does not read as {name}"):
+            s.read(level=0, location=(0, 0), size=8, pixel_format=pixel_format)
+        out = np.zeros((8, 8, channels), np.uint16)
+        with pytest.raises(ValueError, match=f"does not read as {name}"):
+            s.read(level=0, location=(0, 0), size=8, pixel_format=pixel_format, out=out)
+        with pytest.raises(ValueError, match="out must be a uint16 array"):
+            s.read(
+                level=0, location=(0, 0), size=8, pixel_format=pixel_format,
+                out=np.zeros((8, 8, channels), np.uint8),  # type: ignore[call-overload]
+            )
+
+
+def test_image_argument(grid: Path) -> None:
+    with lamelle.open(grid) as s:
+        assert s.has_data(level=2, location_level0=(400, 200), size=8, image=0)
+        assert s.data_regions(0, image=0) == s.data_regions(0)
+        tiles = s.tiles(0, image=0)
+        assert tiles is not None and tiles.cols == 8
+        for call in (
+            lambda: s.has_data(level=0, location=(0, 0), size=8, image=1),
+            lambda: s.data_regions(0, image=1),
+            lambda: s.tiles(0, image=1),
+        ):
+            with pytest.raises(IndexError):
+                call()
+
+
+def test_aliases_are_importable() -> None:
+    from lamelle import Bytes, Format, Format16, Location, Pixels, Pixels16, Point, Rect, Size
+
+    assert all((Bytes, Format, Format16, Location, Pixels, Pixels16, Point, Rect, Size))

@@ -3,7 +3,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use lamelle::{Error, ReadRequest, blocking::Slide};
+use lamelle::{ByteSize, Error, OpenOptions, ReadRequest, blocking::Slide, config::Limits};
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 fn scratch(name: &str) -> PathBuf {
@@ -57,6 +57,49 @@ fn custom_engine_opens_the_same_store_in_both_modes() -> lamelle::Result<()> {
     })?;
     assert!(engine.stats().store.unwrap().requests > 0);
     Ok(())
+}
+
+#[test]
+fn store_opens_take_options_of_one_slide() -> lamelle::Result<()> {
+    let files = vec![(
+        "slide.tif".into(),
+        lamelle_testkit::slides::tiff_bytes(64, 64, 16),
+    )];
+    let store = store_of("b", &files);
+    let engine = lamelle::Engine::builder().threads(1).build()?;
+    let mut limits = Limits::DEFAULT;
+    limits.read_bytes = ByteSize::bytes(16 * 16 * 3);
+    let options = OpenOptions::builder().limits(limits).build();
+    let window = |side| {
+        ReadRequest::builder()
+            .location(0, 0)
+            .level(0)
+            .size(side, side)
+            .build()
+    };
+    let slide = engine.open_store_with_blocking(store.clone(), "b/slide.tif", options)?;
+    let small = slide.read(window(16))?;
+    assert!(matches!(
+        slide.read(window(17)),
+        Err(Error::LimitExceeded { .. })
+    ));
+    // the engine's own limits still hold for its other slides
+    let other = engine.open_store_blocking(store.clone(), "b/slide.tif")?;
+    other.read(window(17))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let slide = engine
+            .open_store_with(store, "b/slide.tif", options)
+            .await?;
+        assert_eq!(slide.read(window(16)).await?, small);
+        assert!(matches!(
+            slide.read(window(17)).await,
+            Err(Error::LimitExceeded { .. })
+        ));
+        Ok(())
+    })
 }
 
 #[test]

@@ -18,6 +18,7 @@ use crate::core::error::{
     reason = "a blob of 0 bytes is a file like another"
 )]
 pub trait Blob: MaybeSend + MaybeSync + 'static {
+    /// The length in bytes.
     fn len(&self) -> u64;
     /// Identity of this version (ETag, or length and mtime). `None`: not cacheable across opens.
     fn version(&self) -> Option<Version>;
@@ -100,14 +101,24 @@ impl ProfileId {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Version {
     /// An object version: its entity tag and its length.
-    Object { etag: Arc<str>, len: u64 },
+    Object {
+        /// The entity tag, as the store sent it.
+        etag: Arc<str>,
+        /// The length in bytes.
+        len: u64,
+    },
     /// A local file: device, inode, size, and modification and status-change times (ns). Writing
     /// the file changes its status-change time, which only root can set back.
     Local {
+        /// Device number.
         dev: u64,
+        /// Inode number.
         ino: u64,
+        /// Length in bytes.
         len: u64,
+        /// Modification time (ns).
         mtime: i128,
+        /// Status-change time (ns).
         ctime: i128,
     },
     /// Any other identity a source gives its bytes: equal tags, equal bytes.
@@ -123,6 +134,7 @@ pub trait Dir: MaybeSend + MaybeSync + 'static {
     /// `max` entries, more is an error. A directory with nothing in it, or none at all, lists
     /// nothing.
     fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, Result<Vec<Entry>>>;
+    /// Whether `path` is a directory with something in it.
     fn is_dir<'a>(&'a self, path: &'a str) -> BoxFut<'a, Result<bool>>;
 }
 
@@ -133,6 +145,7 @@ pub struct Entry {
     pub path: String,
     /// Bytes of a file; 0 for a directory.
     pub len: u64,
+    /// Whether it is a directory.
     pub is_dir: bool,
 }
 

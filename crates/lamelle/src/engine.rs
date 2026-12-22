@@ -50,9 +50,11 @@ sources!(&Path, PathBuf, &PathBuf, &str, String, &String);
 /// ```
 pub use lamelle_core::ByteSize;
 
-/// A cheap handle to shared workers, storage clients, caches and memory limits.
-/// On native platforms `default()` shares the process engine; use [`Self::builder`]
-/// for independent resources.
+/// The caches, decode threads, limits and storage clients slides share. Cheap to clone: clones
+/// are handles to the same engine.
+///
+/// [`Engine::global`] and `Engine::default()` give the engine of the process;
+/// [`Engine::builder`] makes another one, which shares nothing with it.
 #[derive(Clone)]
 pub struct Engine(pub(crate) lamelle_core::Engine);
 
@@ -64,85 +66,108 @@ impl std::fmt::Debug for Engine {
     }
 }
 
-/// Configuration for a new independent engine.
+/// The settings of a new engine. Those left out keep their defaults.
 #[derive(Clone, Debug, Default)]
 #[must_use]
 pub struct EngineBuilder(lamelle_core::EngineBuilder);
 
 impl EngineBuilder {
-    /// Decode threads. Zero selects the engine default.
+    /// Decode threads. 0, the default, is one per core.
     pub fn threads(self, n: usize) -> Self {
         Self(self.0.threads(n))
     }
 
-    /// Capacity in bytes for decoded tiles.
+    /// Most memory the decoded tiles may take.
     pub fn tile_cache(self, size: ByteSize) -> Self {
         Self(self.0.tile_cache(size.as_bytes()))
     }
 
-    /// Capacity in bytes for parsed tables and their source bytes.
+    /// Most memory the parsed tile tables and headers of slides may take. They serve later reads
+    /// and opens.
     pub fn metadata_cache(self, size: ByteSize) -> Self {
         Self(self.0.metadata_cache(size.as_bytes()))
     }
 
-    /// Capacity in bytes for composed Deep Zoom blocks.
+    /// Most memory the composed Deep Zoom levels may take
+    /// (`DeepZoomOptions::composed_levels`).
     pub fn deepzoom_cache(self, size: ByteSize) -> Self {
         Self(self.0.deepzoom_cache(size.as_bytes()))
     }
 
-    /// Set resource limits for opening and reading slides.
+    /// What one slide may make the engine allocate or do.
     pub fn limits(self, limits: Limits) -> Self {
         Self(self.0.limits(limits))
     }
 
-    /// Configure local file access.
+    /// How local files are read.
     pub fn local(self, options: LocalOptions) -> Self {
         Self(self.0.local(options))
     }
 
-    /// Configure object storage clients and byte caching.
+    /// How object storage is read, and how much of it is kept.
     pub fn store(self, options: StoreOptions) -> Self {
         Self(self.0.store(options))
     }
 
-    /// Validate settings and start the engine's workers.
+    /// Starts the engine.
+    ///
+    /// # Errors
+    ///
+    /// A setting is out of range, or the threads or the disk cache cannot start.
     pub fn build(self) -> Result<Engine> {
         self.0.build().map(Engine)
     }
 }
 
 impl Engine {
-    /// Start configuring an independent engine.
+    /// The settings of a new engine, all at their defaults.
     pub fn builder() -> EngineBuilder {
         EngineBuilder(lamelle_core::Engine::builder())
     }
 
-    /// A handle to the default engine, shared with native blocking callers.
+    /// The engine of the process, which [`Slide::open`] uses. The first call makes it, with the
+    /// default settings, unless [`Engine::set_global`] installed one.
     ///
     /// # Panics
     ///
     /// On `wasm32`, when no binding installed a default engine: a browser engine needs the
     /// spawner of its binding, which this crate does not expose. Use `lamelle-wasm` there.
+    #[must_use]
     pub fn global() -> Self {
         Self(lamelle_core::Engine::global().clone())
     }
 
-    /// Install the default before first use, returning the handle if already set.
+    /// Makes `engine` the one [`Engine::global`] returns. Call it before the first use of the
+    /// default engine.
+    ///
+    /// # Errors
+    ///
+    /// The process already has a default engine: `engine` is given back.
     pub fn set_global(engine: Self) -> std::result::Result<(), Self> {
         lamelle_core::Engine::set_global(engine.0).map_err(Self)
     }
 
-    /// Resource limits configured for this engine.
+    /// The limits the engine was built with.
+    #[must_use]
     pub fn limits(&self) -> Limits {
         self.0.limits()
     }
 
-    /// Open a local path or a remote URL with default preferences.
+    /// Opens a slide from a local path or a URL ([`Source`]).
+    ///
+    /// # Errors
+    ///
+    /// The slide does not exist, its format is not one lamelle reads, it is damaged or past a
+    /// limit, or its storage failed: see [`Error::kind`](crate::Error::kind).
     pub async fn open(&self, location: impl Source) -> Result<Slide> {
         self.0.open_async(location.into_location()).await.map(Slide)
     }
 
-    /// Open a slide with its own preferences, without changing other handles.
+    /// [`Engine::open`] with options for this slide only.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::open`], or the options are invalid.
     pub async fn open_with(&self, location: impl Source, options: OpenOptions) -> Result<Slide> {
         self.0
             .open_with_async(location.into_location(), options.0)
@@ -150,12 +175,14 @@ impl Engine {
             .map(Slide)
     }
 
-    /// Snapshot of shared resource usage and work.
+    /// What the engine holds and has done, for every slide opened on it, closed ones included.
+    #[must_use]
     pub fn stats(&self) -> Stats {
         self.0.stats()
     }
 
-    /// Evict eligible cache entries without resetting counters or lifetime peaks.
+    /// Empties the caches in memory, but for the entries reads are using. Slides stay open, the
+    /// disk cache keeps its files and the counters keep their values.
     pub fn clear(&self) {
         self.0.clear();
     }

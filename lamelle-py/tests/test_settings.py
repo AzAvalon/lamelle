@@ -50,7 +50,7 @@ def test_defaults() -> None:
 def test_config_is_a_read_out_not_engine_arguments() -> None:
     # the storage settings are read out flat but given grouped (README, "Migrating from 0.2")
     with pytest.raises(TypeError):
-        lamelle.Engine(**lamelle.Engine().config())
+        lamelle.Engine(**lamelle.Engine().config())  # type: ignore[arg-type, misc]
 
 
 def test_settings_are_read_back(tmp_path: Path) -> None:
@@ -138,7 +138,8 @@ def test_a_raised_limit_is_in_force(tmp_path: Path) -> None:
     assert (limits["tag_bytes"], limits["planned_tiles"]) == (256 << 20, 1 << 21)
     assert limits["tile_bytes"] == LIMIT_DEFAULTS["tile_bytes"]
     s = engine.open(path)
-    assert len(s.icc_profile()) == size
+    icc = s.icc_profile()
+    assert icc is not None and len(icc) == size
     np.testing.assert_array_equal(s.read(level=0, location=(0, 0), size=128), expected(0, 0, 128, 128))
 
 
@@ -201,7 +202,7 @@ def server(grid: Path) -> Iterator[tuple[str, list[str]]]:
     handler = type("Handler", (_Ranges,), {"root": grid.parent, "requests": []})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{srv.server_address[1]}/{grid.name}", handler.requests
+    yield f"http://127.0.0.1:{srv.server_address[1]}/{grid.name}", handler.requests  # type: ignore[attr-defined]
     srv.shutdown()
 
 

@@ -121,6 +121,7 @@ test-32bit:
 python:
 	uv venv --allow-existing --python $(PYTHON)
 	uv pip install --resolution $(RESOLUTION) -e ".[test]"
+	uv run --no-sync mypy lamelle-py/python lamelle-py/tests
 	uv run --no-sync pytest -v lamelle-py/tests
 
 ## Every fuzz target builds (nightly, AddressSanitizer). The seeds and regressions replay in a

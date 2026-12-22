@@ -13,8 +13,8 @@ without downloading them first.
 
 - **18 formats, one API.** Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS,
   Leica SCN, Roche BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI,
-  Zeiss CZI, Philips iSyntax and KFBio KFB. The format is found from the file's content; VSI and MIRAX
-  also by their extension.
+  Zeiss CZI, Philips iSyntax and KFBio KFB. The format is found from the file's content; VSI
+  and MIRAX also by their extension.
 - **Built for servers.** A `Slide` is a cheap handle that every thread can share. An engine
   holds one tile cache and one pool of decode threads for all its slides.
 - **Fast on object storage.** A read fetches only the bytes it needs, in as few requests as it
@@ -22,10 +22,14 @@ without downloading them first.
 - **Close to OpenSlide.** Same levels and property names. The same JPEG pixels as OpenSlide
   4.0.1, apart from a few cases (see the
   [crate README](crates/lamelle/README.md#pixels-and-openslide)).
-- **Decoders in Rust.** One decoder per format, all written in Rust: lamelle-jpeg, j2k,
-  lamelle-jxr and lamelle-zstd. No C decoder to build.
+- **Decoders in Rust.** One decoder per format, all written in Rust: lamelle-jpeg,
+  lamelle-j2k, lamelle-jxr and lamelle-zstd. No C decoder to build.
 
 ## Example
+
+```sh
+cargo add lamelle
+```
 
 This example is copied from [crates/lamelle/README.md](crates/lamelle/README.md), where the
 doc tests compile it.
@@ -37,7 +41,7 @@ fn main() -> lamelle::Result<()> {
     let slide = Slide::open("CMU-1.svs")?; // or "s3://bucket/CMU-1.svs" with the feature `s3`
     println!("{:?}, {} levels", slide.info().vendor, slide.levels().len());
 
-    // 512 x 512 RGB pixels of the level closest to a 4x downsample, in that level's pixels
+    // 512 x 512 RGB pixels of the level to read for a 4x downsample, in that level's pixels
     let level = slide.best_level(4.0);
     let request = ReadRequest::builder()
         .location(1024, 2048)
@@ -52,13 +56,12 @@ fn main() -> lamelle::Result<()> {
 
 The [guide](crates/lamelle/GUIDE.md) shows the rest: engines and settings, your own buffers,
 async reads, object storage, custom store clients, tiles, Deep Zoom, errors, untrusted
-files and logs. The
-[examples](examples/README.md) are small programs you can run.
+files and logs. The [examples](examples/README.md) are small programs you can run.
 
 ## Python and the browser
 
-- [Python](lamelle-py/README.md): NumPy arrays, reads from many threads.
-- [WebAssembly](lamelle-wasm/README.md): slides read in the browser, with a tile source for
+- [Python](lamelle-py/README.md): `pip install lamelle`, NumPy arrays, reads from many threads.
+- [WebAssembly](lamelle-wasm/README.md): `npm install lamelle`, slides read in the browser, with a tile source for
   OpenSeadragon.
 - [lamelle viewer](https://azavalon.github.io/lamelle-viewer/): try it in your browser, on your own
   slides or on slides from a URL.
@@ -70,7 +73,7 @@ The default build reads local files. Each Cargo feature adds one thing:
 | Feature | Adds |
 |---|---|
 | `s3`, `gcs`, `azure`, `http` | opening `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://` URLs |
-| `object-store` | `Slide::open_store`, with an `object_store` client of your own |
+| `object-store` | `Slide::open_store`, to open slides with an `object_store` client of your own |
 | `deepzoom` | Deep Zoom tiles (`lamelle::deepzoom`) and `Slide::thumbnail` |
 | `tracing` (default) | the library's events sent to the `tracing` crate |
 
@@ -83,8 +86,8 @@ The default build reads local files. Each Cargo feature adds one thing:
 
 ## Documentation
 
-- [GUIDE.md](crates/lamelle/GUIDE.md): the Rust API, with examples. The API docs:
-  `cargo doc --open -p lamelle --all-features`.
+- [GUIDE.md](crates/lamelle/GUIDE.md): the Rust API, with examples. Every item is described on
+  [docs.rs](https://docs.rs/lamelle).
 - [MIGRATION.md](MIGRATION.md): upgrading from 0.2 to 0.3, for Rust, Python and JavaScript.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how lamelle works inside.
   [specs/design-notes.md](specs/design-notes.md): why it is built this way.
@@ -92,7 +95,7 @@ The default build reads local files. Each Cargo feature adds one thing:
 - [bench/](bench/README.md): the benchmark and the pixel tests against OpenSlide.
 - [Benchmark results](https://azavalon.github.io/lamelle/): lamelle against OpenSlide and
   fastslide, on every merge to develop and on every release, with charts per format and scenario.
-- [ROADMAP.md](ROADMAP.md): what is planned after 0.1.0, and where lamelle is still slower.
+- [ROADMAP.md](ROADMAP.md): what is planned, and where lamelle is still slower.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and send changes.
 
 ## Acknowledgements

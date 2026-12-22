@@ -1,16 +1,42 @@
-//! Read whole-slide images from local files, URLs or a caller-configured object store.
+//! Reads whole-slide images, the very large image pyramids of digital pathology, from local
+//! files and from object storage.
 //!
-//! Open a [`Slide`] on the default engine with [`Slide::open`] or share an
-//! [`Engine`] across slides. Use [`ReadRequest::builder`] to
-//! construct a [`ReadRequest`]; [`Slide::read`] returns an owned [`Image`].
-//! One engine supports both `engine.open(path).await` and, on native targets,
-//! `engine.open_blocking(path)` for synchronous I/O.
+//! ```no_run
+//! use lamelle::{ReadRequest, blocking::Slide};
+//!
+//! # fn main() -> lamelle::Result<()> {
+//! let slide = Slide::open("slide.svs")?;
+//! let request = ReadRequest::builder().level(0).location(0, 0).size(512, 512).build();
+//! let image = slide.read(request)?;
+//! assert_eq!((image.width(), image.height()), (512, 512));
+//! # Ok(()) }
+//! ```
+//!
+//! [`Slide`] is async and [`blocking::Slide`] blocks the calling thread; both have the same
+//! methods. An [`Engine`] holds the caches, the threads and the settings its slides share:
+//! `engine.open(path).await` and `engine.open_blocking(path)` open slides on it, and
+//! [`Slide::open`] uses the engine of the process.
+//!
+//! The [guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.md) shows
+//! settings, object storage, Deep Zoom, errors and untrusted files, with examples.
+//!
+//! # Features
+//!
+//! - `s3`, `gcs`, `azure`, `http`: open `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://`
+//!   URLs.
+//! - `object-store`: open slides with an `object_store` client of yours.
+//! - `deepzoom`: Deep Zoom tiles and thumbnails.
+//! - `tracing` (default): send the library's events to the `tracing` crate.
+//!
+//! # WebAssembly
 //!
 //! In the browser, use the `lamelle-wasm` package: this crate builds for `wasm32` but cannot
 //! start an engine there ([`Engine::global`] panics, [`EngineBuilder::build`] fails).
 
 #![doc(html_logo_url = "https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/logo.svg")]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(unsafe_code)]
+#![warn(missing_docs)]
 
 mod asynchronous;
 mod engine;
@@ -25,7 +51,8 @@ pub use asynchronous::DeepZoom;
 pub use asynchronous::Slide;
 pub use engine::{ByteSize, Engine, EngineBuilder, Source};
 
-/// Native handles that perform I/O on the calling thread.
+/// The same handles as at the crate root, whose methods block the calling thread. Not on
+/// `wasm32`.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blocking;
 
@@ -34,9 +61,8 @@ mod pyramid;
 #[cfg(feature = "deepzoom")]
 pub use pyramid::DeepZoomOptions;
 
-/// The builders of [`ReadRequest`], [`OpenOptions`] and [`DeepZoomOptions`], and the type states that track
-/// which of their settings are given: name them to keep a partly built request, for example a
-/// level and a size reused at many origins.
+/// The types of the builders, to name one that is partly filled: a level and a size reused at
+/// many origins, for example. Their type states track which settings are given.
 ///
 /// ```
 /// use lamelle::{ReadRequest, builders::{ReadRequestBuilder, read_request_builder}};

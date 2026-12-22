@@ -1,16 +1,16 @@
 # Guide
 
-This guide shows how to use lamelle from Rust. The API docs (`cargo doc --open -p lamelle
---all-features`) describe every item. Every example here is compiled by the doc tests with
+This guide shows how to use lamelle from Rust. The [API docs](https://docs.rs/lamelle)
+describe every item. Every example here is compiled by the doc tests with
 `--all-features`: the object-storage example needs the feature `s3` and the Deep Zoom example
 `deepzoom`.
 
 ## Open a slide and read a window
 
-Every request needs a level, a size and exactly one origin: `location` in the
-selected level or `location_level0` in full-resolution pixels. Specify zero
-explicitly for the first level or the top-left corner. Size is always in the
-selected level's pixels. Requests are copyable and independent of the slide.
+Every request needs a level, a size and exactly one origin: `location` in the pixels of that
+level, or `location_level0` in full-resolution pixels. The size is always in the level's pixels.
+A request without one of the three does not compile. It is a small value you can copy, and it does
+not depend on a slide.
 
 ```rust no_run
 use lamelle::{PixelFormat, ReadRequest, blocking::Slide};
@@ -51,7 +51,11 @@ fn main() -> lamelle::Result<()> {
 
 A read never resamples: it returns the stored pixels of one level. Pixels outside the level
 are the slide's background colour in RGB, and transparent in RGBA. `best_level(downsample)`
-picks a level as OpenSlide does.
+picks a level as OpenSlide does. `reduce(n)` on the builder reads the level at 1/2^n of its
+resolution, for less decoding, where the codec can.
+
+Every format gives one image of 8-bit RGB today, which converts to RGBA and BGRA. The grey and
+16-bit values of `PixelFormat`, and the `image` of a request, are there for formats to come.
 
 `Slide` is cheap to clone, and every thread can share one.
 
@@ -91,11 +95,6 @@ fn main() -> lamelle::Result<()> {
 
 ## Engines and settings
 
-Use `ByteSize::mib(512)` for 512 MiB or `ByteSize::bytes(n)` for an exact
-byte count. These units apply to `tile_cache`, `metadata_cache` and
-`deepzoom_cache`, and to every byte-valued setting of `Limits`, `StoreOptions` and
-`DiskCache`. Omitting the setters preserves the engine defaults.
-
 Every slide is opened on an engine. An engine owns the tile cache, the decode threads, the
 limits and the storage settings. `Slide::open` uses the global engine, made on first use with
 the defaults. Build your own to choose the settings:
@@ -124,6 +123,9 @@ fn main() -> lamelle::Result<()> {
 }
 ```
 
+A setting left out keeps its default. A number of bytes is a `ByteSize`: `ByteSize::mib(512)`, or
+`ByteSize::bytes(n)` for an exact count.
+
 Two engines share nothing: each has its own cache and its own threads. A process with several
 engines may use more threads than it has cores, unless it sets `threads` on each.
 
@@ -136,7 +138,7 @@ open: `Engine::set_global(engine)`. It fails once the global engine exists.
 the rows the read writes.
 
 ```rust no_run
-use lamelle::{output::OutLayout, PixelFormat, ReadRequest, output::Sink, blocking::Slide};
+use lamelle::{PixelFormat, ReadRequest, blocking::Slide, output::{OutLayout, Sink}};
 
 /// Packed RGB rows in a caller's buffer.
 struct Rows<'a> {
@@ -177,8 +179,8 @@ images and errors. In the browser, use the
 this crate builds for `wasm32` but cannot start an engine there, since a browser engine needs
 the spawner its binding provides.
 
-The async API never blocks the caller's executor: a local
-slide is read on the engine's own threads.
+The async API never blocks the caller's executor: a local slide is read on the engine's own
+threads.
 
 ```rust no_run
 use lamelle::{ReadRequest, Slide};
@@ -200,7 +202,7 @@ bytes a read needs are fetched.
 ```rust no_run
 use std::time::Duration;
 
-use lamelle::{ByteSize, config::DiskCache, Engine, config::StoreOptions};
+use lamelle::{ByteSize, Engine, config::{DiskCache, StoreOptions}};
 
 fn main() -> lamelle::Result<()> {
     let store = StoreOptions::default()
@@ -222,8 +224,9 @@ A build without the feature returns `Error::FeatureDisabled` for such a URL.
 
 `Slide::open_store(store, path)` (feature `object-store`) opens a slide in an `object_store`
 client you built yourself, with its own credentials, endpoint or middleware. It uses the global
-engine. To use your own engine, call `engine.open_store(store, path).await`
-or `engine.open_store_blocking(store, path)`.
+engine. To use your own engine, call `engine.open_store(store, path).await` or
+`engine.open_store_blocking(store, path)`. `open_store_with` and `open_store_with_blocking` also
+take `OpenOptions`, for example lower limits for a file a user uploaded.
 
 ## Tiles
 
@@ -254,8 +257,7 @@ With the feature `deepzoom`, `lamelle::deepzoom` makes the tiles a Deep Zoom vie
 OpenSeadragon asks for. The geometry is OpenSlide's `deepzoom.py`.
 
 ```rust no_run
-use lamelle::blocking::Slide;
-use lamelle::{blocking::DeepZoom, DeepZoomOptions};
+use lamelle::{DeepZoomOptions, blocking::{DeepZoom, Slide}};
 
 fn main() -> lamelle::Result<()> {
     let slide = Slide::open("slide.svs")?;
@@ -285,7 +287,7 @@ the resize filter, RGB or RGBA, and two opt-ins that change pixels: `reduced_dec
 Every call returns `lamelle::Result`. `Error::kind` says what a caller can do about it:
 
 ```rust no_run
-use lamelle::{error::ErrorKind, ReadRequest, blocking::Slide};
+use lamelle::{ReadRequest, blocking::Slide, error::ErrorKind};
 
 fn main() {
     let read = Slide::open("slide.svs").and_then(|s| s.read(ReadRequest::builder().location(0, 0).level(0).size(256, 256).build()));
@@ -311,11 +313,11 @@ or do: the largest read, tile, image and table, the pixels one decode may produc
 tiles one read may plan, the requests one open may make. A file past a limit fails with
 `Error::LimitExceeded`; nothing is allocated for it. A server that opens files from users should
 keep the defaults or lower them (`Limits::DEFAULT`, `EngineBuilder::limits`), and may lower them
-again for one slide with `OpenOptions::builder().limits(...)`. A limit is never raised past its ceiling
-(`Limits::CEILING`).
+again for one slide with `OpenOptions::builder().limits(...)`. A limit is never raised past its
+ceiling (`Limits::CEILING`).
 
 ```rust no_run
-use lamelle::{ByteSize, Engine, config::Limits, OpenOptions};
+use lamelle::{ByteSize, Engine, OpenOptions, config::Limits};
 
 fn main() -> lamelle::Result<()> {
     let mut limits = Limits::DEFAULT;
@@ -327,10 +329,10 @@ fn main() -> lamelle::Result<()> {
 }
 ```
 
-Local files are mapped into memory by default on 64-bit targets. If another process truncates a mapped file
-while it is open, a read of the missing part ends the process with `SIGBUS`. Turn mapping off
-(`OpenOptions::builder().mmap(false)`, or `LocalOptions::mmap(false)` for an engine) when files may
-change while they are open.
+Local files are mapped into memory by default on 64-bit targets. If another process truncates a
+mapped file while it is open, a read of the missing part ends the process with `SIGBUS`. Turn
+mapping off (`OpenOptions::builder().mmap(false)`, or `LocalOptions::mmap(false)` for an engine)
+when files may change while they are open.
 
 ## Statistics
 
@@ -396,50 +398,5 @@ Problems with the disk cache are `warn` events. Nothing is logged per tile.
 
 ## Migrating from 0.2
 
-The changes are summarized here; [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) has every change, with examples, for
-Rust, Python and JavaScript.
-
-- **Two crates.** The implementation moved to `lamelle-core`, used by the Python and browser
-  bindings; applications depend on `lamelle` only. The `fuzzing` feature is gone.
-- **Async and blocking handles.** The `_async` methods lost their suffix and live on
-  `lamelle::Slide` and `lamelle::DeepZoom` (keep `.await`). The synchronous handles are
-  `lamelle::blocking::Slide` and `lamelle::blocking::DeepZoom`; `Engine::open` and
-  `Engine::open_with` became `open_blocking` and `open_with_blocking`.
-- **What opens a slide.** `open` and its variants take `lamelle::Source`: a `Path` or
-  `PathBuf` is always a local file, a `&str` or `String` is a URL when it starts with
-  `scheme://`. `Location`, `slide_path`, the in-memory sources (`MemDir`, `MemBlob`,
-  `ReadAtBlob`) and the custom file system traits (`Dir`, `Blob`, `Entry`, `ReadAt`, `Access`)
-  are no longer public. To read bytes you hold, or a source of your own, put them behind an
-  `object_store::ObjectStore` (`object_store::memory::InMemory` for bytes in memory) and open it
-  with `Slide::open_store` or `Engine::open_store` (feature `object-store`).
-- **Reads.** `Region::level(level, x, y, w, h)` and `Region::level0(...)` became
-  `ReadRequest::builder().level(level).location(x, y).size(w, h).build()` and
-  `.location_level0(x0, y0)`; `.format(f)` became `.pixel_format(f)`. `Region` remains the
-  geometry `data_regions` returns. `has_data(level, x, y, w, h)` takes a `ReadRequest`.
-- **A level-0 origin with `reduce`.** A `location_level0` origin is now divided by the level's
-  downsample times `2^reduce`, the grid the read is made in; 0.2 divided by the downsample
-  only, so a reduced read landed `2^reduce` times too far.
-- **Deep Zoom.** `DeepZoomOptions` is built with `DeepZoomOptions::builder().tile_size(254)`:
-  the tile size is required and there is no `Default`. It is imported from the crate root.
-- **Engine caches.** `tile_cache`, `metadata_cache` and `deepzoom_cache` take a
-  `lamelle::ByteSize`: `ByteSize::mib(512)` or `ByteSize::bytes(n)`.
-- **Byte-valued settings.** The byte fields of `Limits` (`read_bytes`, `tile_bytes`,
-  `image_bytes`, `j2k_decoder_bytes`, `tag_bytes`, `tile_table_bytes`), of `StoreOptions`
-  (`block_cache_bytes`, `max_block_bytes`) and of `DiskCache` (`max_bytes`), and their setters,
-  are now `ByteSize`: read them with `.as_bytes()`, set them with `ByteSize::mib(..)` or
-  `ByteSize::bytes(..)`. The count limits (`decode_pixels`, `j2k_tiles`, ...) stay `u64`.
-- **Modules.** Specialized types moved out of the root: `metadata` (`Metadata`, `Level`,
-  `ImageInfo`, `TileGrid`, `AssociatedInfo`, `Vendor`, ...), `config` (`Limits`,
-  `LocalOptions`, `StoreOptions`, `DiskCache`), `stats`, `error` (`ErrorKind`, `Corrupt`,
-  `InvalidRequest`, ...) and `output` (`Sink`, `OutLayout`, `Size`).
-- **Open options.** `OpenOptions` is built like a request:
-  `OpenOptions::default().limits(l).mmap(false)` became
-  `OpenOptions::builder().limits(l).mmap(false).build()`; both are optional and
-  `OpenOptions::default()` still overrides nothing. `limits()` and `mmap()` read them back,
-  as `ReadRequest`'s getters (`level()`, `size()`, `location()`, ...) read a request.
-- **Memory mapping.** `LocalOptions::map`, the field and its setter, is now `mmap`, the name
-  `OpenOptions` and Python use: `LocalOptions::default().mmap(false)`.
-- **Types that can grow.** `ErrorKind`, `SampleType`, `Color`, `StorageError`, `CacheStats`,
-  `Plane` and `SampleLayout` are `#[non_exhaustive]`: struct literals of them and exhaustive
-  `match`es on them no longer compile. Add a `_ =>` arm; build values with `Plane::new`,
-  `SampleLayout::new` or `StorageError::new`. Their fields stay readable.
+[MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists every change, with
+examples, for Rust, Python and JavaScript.

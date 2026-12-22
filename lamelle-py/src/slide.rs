@@ -7,9 +7,7 @@ use std::{
 };
 
 use lamelle::{Container, InvalidRequest, ReadRequest, Vendor};
-use numpy::{
-    PyArrayDyn, PyArrayMethods, PyReadwriteArrayDyn, PyUntypedArray, PyUntypedArrayMethods,
-};
+use numpy::{PyArrayDyn, PyArrayMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
@@ -19,7 +17,7 @@ use pyo3::{
 use crate::{
     args::Int,
     error::{OrRaise, to_py_err},
-    pixels::{ArraySink, Pixels, pixel_format as parse_format, shape},
+    pixels::{ArraySink, Pixels, is_16_bit, pixel_format as parse_format, shape},
     wait::{Born, wait},
 };
 
@@ -128,6 +126,35 @@ fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
     Ok((side(&w)?, side(&h)?))
 }
 
+/// The window of `read` and `has_data`: exactly one of the two origins.
+fn request(
+    level: Int,
+    (w, h): (u32, u32),
+    location: Option<&Bound<'_, PyAny>>,
+    location_level0: Option<&Bound<'_, PyAny>>,
+    image: Int,
+    reduce: Int,
+) -> PyResult<ReadRequest> {
+    let (level, image) = (level.index("level")?, image.index("image")?);
+    let reduce = reduce.count("reduce")?;
+    let request = match (location, location_level0) {
+        (Some(at), None) => {
+            let (x, y) = point_of(at, "location")?;
+            ReadRequest::at_level(level, x, y, w, h)
+        }
+        (None, Some(at)) => {
+            let (x, y) = point_of(at, "location_level0")?;
+            ReadRequest::at_level0(level, x, y, w, h)
+        }
+        _ => {
+            return Err(PyTypeError::new_err(
+                "specify exactly one of location or location_level0",
+            ));
+        }
+    };
+    Ok(request.with_image(image).with_reduce(reduce))
+}
+
 /// An image plane and its native sampling layout.
 #[pyclass(frozen, get_all, module = "lamelle")]
 pub(crate) struct ImageInfo {
@@ -163,24 +190,37 @@ fn levels_of(levels: &[lamelle::Level]) -> Vec<Level> {
         .collect()
 }
 
-/// The C-contiguous bytes of `out`, after checking its shape is `want`.
-fn out_bytes<'a>(
-    out: &'a mut PyReadwriteArrayDyn<'_, u8>,
+/// Runs `fill` on the bytes of `out`, a writeable C-contiguous array of samples `T` and of
+/// shape `want`.
+fn with_out<T: numpy::Element + bytemuck::Pod>(
+    out: &Bound<'_, PyAny>,
     want: &[usize],
-) -> PyResult<&'a mut [u8]> {
-    if out.shape() != want {
+    fill: impl FnOnce(&mut [u8]) -> PyResult<()>,
+) -> PyResult<()> {
+    let array = out_array::<T>(out)?;
+    if !array.is_c_contiguous() {
+        return Err(PyValueError::new_err("out must be C-contiguous"));
+    }
+    let mut rw = array
+        .try_readwrite()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if rw.shape() != want {
         return Err(PyValueError::new_err(format!(
             "out has shape {:?}, the read needs {want:?}",
-            out.shape()
+            rw.shape()
         )));
     }
-    out.as_slice_mut()
-        .map_err(|_| PyValueError::new_err("out must be C-contiguous"))
+    let samples = rw
+        .as_slice_mut()
+        .map_err(|_| PyValueError::new_err("out must be C-contiguous"))?;
+    fill(bytemuck::cast_slice_mut(samples))
 }
 
-/// `out` as a `uint8` array, with an error naming what is wrong otherwise.
-fn out_array<'a, 'py>(out: &'a Bound<'py, PyAny>) -> PyResult<&'a Bound<'py, PyArrayDyn<u8>>> {
-    if let Ok(array) = out.cast::<PyArrayDyn<u8>>() {
+/// `out` as an array of samples `T`, with an error naming what is wrong otherwise.
+fn out_array<'a, 'py, T: numpy::Element>(
+    out: &'a Bound<'py, PyAny>,
+) -> PyResult<&'a Bound<'py, PyArrayDyn<T>>> {
+    if let Ok(array) = out.cast::<PyArrayDyn<T>>() {
         return Ok(array);
     }
     let Ok(array) = out.cast::<PyUntypedArray>() else {
@@ -190,7 +230,8 @@ fn out_array<'a, 'py>(out: &'a Bound<'py, PyAny>) -> PyResult<&'a Bound<'py, PyA
         )));
     };
     Err(PyValueError::new_err(format!(
-        "out must be a uint8 array, got {}",
+        "out must be a {} array, got {}",
+        numpy::dtype::<T>(out.py()),
         array.dtype()
     )))
 }
@@ -300,17 +341,24 @@ impl Slide {
             .collect())
     }
 
-    /// The stored tile grid of `level` of the main image; `None` when that level is not
-    /// stored as a grid. `IndexError` for a level the slide does not have.
-    fn tiles(&self, py: Python<'_>, level: Int) -> PyResult<Option<TileGrid>> {
+    /// The stored tile grid of `level` of `image`; `None` when that level is not stored as a
+    /// grid. `IndexError` for a level or an image the slide does not have.
+    #[pyo3(signature = (level, *, image = Int::ZERO))]
+    fn tiles(&self, py: Python<'_>, level: Int, image: Int) -> PyResult<Option<TileGrid>> {
         let s = self.get(py)?;
-        let level: usize = level.index("level")?;
-        let levels = s.levels().len();
+        let (level, image): (usize, usize) = (level.index("level")?, image.index("image")?);
+        let images = s.images();
+        let Some(plane) = images.get(image) else {
+            let images = images.len();
+            let err = lamelle::Error::InvalidRequest(InvalidRequest::Image { image, images });
+            return Err(to_py_err(py, err));
+        };
+        let levels = plane.levels.len();
         if level >= levels {
             let err = lamelle::Error::InvalidRequest(InvalidRequest::Level { level, levels });
             return Err(to_py_err(py, err));
         }
-        Ok(s.tiles(level).map(|g| TileGrid {
+        Ok(s.image_tiles(image, level).map(|g| TileGrid {
             cols: g.cols(),
             rows: g.rows(),
             tile_width: g.tile_width(),
@@ -318,23 +366,30 @@ impl Slide {
         }))
     }
 
-    /// Does this window intersect data? Coordinates are in the selected level.
-    #[pyo3(signature = (*, level, location, size))]
+    /// Whether a window meets data: the window `read` would read with the same arguments.
+    #[pyo3(signature = (*, level, size, location = None, location_level0 = None, image = Int::ZERO, reduce = Int::ZERO))]
+    #[allow(clippy::too_many_arguments)]
     fn has_data(
         &self,
         py: Python<'_>,
         level: Int,
-        location: &Bound<'_, PyAny>,
         size: &Bound<'_, PyAny>,
+        location: Option<&Bound<'_, PyAny>>,
+        location_level0: Option<&Bound<'_, PyAny>>,
+        image: Int,
+        reduce: Int,
     ) -> PyResult<bool> {
         self.born.check_threads(py)?;
-        let level = level.index("level")?;
-        let ((x, y), (w, h)) = (point_of(location, "location")?, size_of(size)?);
+        let req = request(
+            level,
+            size_of(size)?,
+            location,
+            location_level0,
+            image,
+            reduce,
+        )?;
         let s = self.get(py)?;
-        wait(py, async move {
-            s.has_data_async(level, x, y, w.into(), h.into()).await
-        })?
-        .or_raise(py)
+        wait(py, async move { s.has_data_of_async(req).await })?.or_raise(py)
     }
 
     /// Level-0 `(width, height)`.
@@ -367,8 +422,8 @@ impl Slide {
     }
 
     /// Read a window. Specify exactly one of location (level pixels) or location_level0
-    /// (full-resolution pixels). Size is always in selected-level pixels.
-    #[pyo3(signature = (*, level, size, location = None, location_level0 = None, pixel_format = "rgb", image = Int::ZERO, out = None))]
+    /// (full-resolution pixels). Size is always in selected-level pixels, halved `reduce` times.
+    #[pyo3(signature = (*, level, size, location = None, location_level0 = None, pixel_format = "rgb", image = Int::ZERO, reduce = Int::ZERO, out = None))]
     #[allow(clippy::too_many_arguments)]
     fn read<'py>(
         &self,
@@ -379,28 +434,12 @@ impl Slide {
         location_level0: Option<&Bound<'py, PyAny>>,
         pixel_format: &str,
         image: Int,
+        reduce: Int,
         out: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let (level, image) = (level.index("level")?, image.index("image")?);
         let (format, size) = (parse_format(pixel_format)?, size_of(size)?);
-        let (w, h) = size;
-        let req = match (location, location_level0) {
-            (Some(at), None) => {
-                let (x, y) = point_of(at, "location")?;
-                ReadRequest::at_level(level, x, y, w, h)
-            }
-            (None, Some(at)) => {
-                let (x, y) = point_of(at, "location_level0")?;
-                ReadRequest::at_level0(level, x, y, w, h)
-            }
-            _ => {
-                return Err(PyTypeError::new_err(
-                    "specify exactly one of location or location_level0",
-                ));
-            }
-        }
-        .with_format(format)
-        .with_image(image);
+        let req =
+            request(level, size, location, location_level0, image, reduce)?.with_format(format);
         let s = self.get(py)?;
         let Some(out) = out else {
             let image = if self.local {
@@ -410,22 +449,20 @@ impl Slide {
             };
             return Ok(Pixels(image.or_raise(py)?).into_pyobject(py)?.into_any());
         };
-        {
-            let array = out_array(&out)?;
-            if !array.is_c_contiguous() {
-                return Err(PyValueError::new_err("out must be C-contiguous"));
-            }
-            let mut rw = array
-                .try_readwrite()
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            let data = out_bytes(&mut rw, &shape(format, size)?)?;
+        let want = shape(format, size)?;
+        let fill = |data: &mut [u8]| {
             let mut sink = ArraySink::new(format, size, data)?;
             if self.local {
                 py.detach(|| s.read_into(req, &mut sink))
             } else {
                 wait(py, async { s.read_into_async(req, &mut sink).await })?
             }
-            .or_raise(py)?;
+            .or_raise(py)
+        };
+        if is_16_bit(format) {
+            with_out::<u16>(&out, &want, fill)?;
+        } else {
+            with_out::<u8>(&out, &want, fill)?;
         }
         Ok(out)
     }
@@ -472,12 +509,23 @@ impl Slide {
         Ok(icc.map(|b| PyBytes::new(py, &b)))
     }
 
-    /// The areas of `level` that hold data, each `(x, y, width, height)` in its pixels.
-    fn data_regions(&self, py: Python<'_>, level: Int) -> PyResult<Vec<(i64, i64, u64, u64)>> {
+    /// The areas of `level` of `image` that hold data, each `(x, y, width, height)` in its
+    /// pixels.
+    #[pyo3(signature = (level, *, image = Int::ZERO))]
+    fn data_regions(
+        &self,
+        py: Python<'_>,
+        level: Int,
+        image: Int,
+    ) -> PyResult<Vec<(i64, i64, u64, u64)>> {
         self.born.check_threads(py)?;
         let s = self.get(py)?;
-        let level = level.index("level")?;
-        let regions = wait(py, async move { s.data_regions_async(level).await })?.or_raise(py)?;
+        let (level, image) = (level.index("level")?, image.index("image")?);
+        let regions = wait(
+            py,
+            async move { s.image_data_regions_async(image, level).await },
+        )?
+        .or_raise(py)?;
         Ok(regions
             .iter()
             .map(|r| (r.x, r.y, r.width, r.height))
@@ -518,9 +566,8 @@ impl Slide {
         _exc_type: Option<Bound<'_, PyAny>>,
         _exc: Option<Bound<'_, PyAny>>,
         _tb: Option<Bound<'_, PyAny>>,
-    ) -> bool {
+    ) {
         self.close();
-        false
     }
 
     /// Pickled as its location: the process that unpickles it opens the slide again with

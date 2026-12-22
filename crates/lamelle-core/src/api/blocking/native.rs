@@ -90,6 +90,15 @@ mod calls {
             got
         }
 
+        /// [`Slide::data_regions`] of image `image`.
+        ///
+        /// # Errors
+        ///
+        /// As [`Slide::data_regions`], and an image the slide does not have.
+        pub fn image_data_regions(&self, image: usize, level: usize) -> Result<Vec<Region>> {
+            block_on(self.regions_in(image, level))
+        }
+
         /// The rectangles of `level` holding data, in its pixels, clipped to it; the whole
         /// level when the format says nothing. Pixels outside them read as background.
         ///
@@ -97,7 +106,7 @@ mod calls {
         ///
         /// `level` is not a level of the slide, or its tables cannot be read.
         pub fn data_regions(&self, level: usize) -> Result<Vec<Region>> {
-            block_on(self.regions_in(level))
+            block_on(self.regions_in(0, level))
         }
 
         /// Whether the `w` x `h` window at (`x`, `y`) of `level` (its pixels) meets a data

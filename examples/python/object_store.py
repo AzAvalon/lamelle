@@ -1,5 +1,5 @@
 """Reads a slide in place from S3 (or gs://, az://, https://) with a disk cache: the second pass
-sends no request. Credentials come from the usual variables (AWS_ACCESS_KEY_ID, AWS_REGION,
+only checks that the slide has not changed. Credentials come from the usual variables (AWS_ACCESS_KEY_ID, AWS_REGION,
 AWS_ENDPOINT for MinIO, RustFS, Cloudflare R2...).
 
     python object_store.py s3://bucket/CMU-1.svs ./lamelle-cache

@@ -3,7 +3,7 @@ use crate::{
     deepzoom::{LevelSelection, ResizeFilter},
 };
 
-/// Deep Zoom rendering settings. Tile size excludes overlap and is always explicit.
+/// How a [`DeepZoom`](crate::DeepZoom) pyramid is cut and drawn. The tile size is required.
 ///
 /// ```
 /// let options = lamelle::DeepZoomOptions::builder().tile_size(254).overlap(1).build();
@@ -66,41 +66,49 @@ impl DeepZoomOptions {
     }
 
     /// Width and height in pixels before overlap.
+    #[must_use]
     pub fn tile_size(self) -> u32 {
         self.0.tile_size
     }
 
     /// Pixels shared at each inner edge.
+    #[must_use]
     pub fn overlap(self) -> u32 {
         self.0.overlap
     }
 
     /// Whether the pyramid covers only non-empty slide bounds.
+    #[must_use]
     pub fn limit_bounds(self) -> bool {
         self.0.limit_bounds
     }
 
     /// Native level selection strategy.
+    #[must_use]
     pub fn level_selection(self) -> LevelSelection {
         self.0.level_selection
     }
 
     /// Resampling filter.
+    #[must_use]
     pub fn resize_filter(self) -> ResizeFilter {
         self.0.resize_filter
     }
 
     /// Tile pixel format.
+    #[must_use]
     pub fn pixel_format(self) -> PixelFormat {
         self.0.pixel_format
     }
 
     /// Whether codecs may decode at reduced resolution.
+    #[must_use]
     pub fn reduced_decode(self) -> bool {
         self.0.reduced_decode
     }
 
     /// Whether overview levels may be built from finer levels.
+    #[must_use]
     pub fn composed_levels(self) -> bool {
         self.0.composed_levels
     }

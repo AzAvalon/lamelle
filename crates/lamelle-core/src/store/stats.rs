@@ -54,12 +54,13 @@ pub struct StoreStats {
     pub disk_bytes: u64,
     /// Bytes fetched but not kept on disk because the disk was behind.
     pub disk_skipped_bytes: u64,
-    /// GETs in the air now (a hedged one counts once), and the most at once since the store was
-    /// built.
+    /// GETs in the air now (a hedged one counts once).
     pub in_flight: u64,
+    /// The most GETs in the air at once since the store was built.
     pub peak_in_flight: u64,
-    /// The bytes those GETs asked for, now and at most at once: the replies on their way.
+    /// The bytes the GETs in the air asked for: the replies on their way.
     pub in_flight_bytes: u64,
+    /// The most such bytes at once since the store was built.
     pub peak_in_flight_bytes: u64,
     /// Requests waiting for a request slot now.
     pub waiting: u64,
@@ -83,11 +84,12 @@ pub struct StoreStats {
     /// at its ends whole, so it may count up to two granules a GET too many.
     pub bytes_refetched: u64,
     /// Bytes of blocks speculation (readahead, announced ranges, replayed opens) brought into
-    /// the block cache, of those a read then took (each block once), and of those that left
-    /// the cache unread (evicted, cleared, replaced). The disk cache's whole-object fetches are
-    /// not blocks: they are not counted here.
+    /// the block cache. The disk cache's whole-object fetches are not blocks: they are not
+    /// counted here.
     pub prefetched_bytes: u64,
+    /// Of `prefetched_bytes`, those a read then took (each block once).
     pub prefetch_used_bytes: u64,
+    /// Of `prefetched_bytes`, those that left the cache unread (evicted, cleared, replaced).
     pub prefetch_unused_bytes: u64,
     /// Hedges whose reply came before their request's.
     pub hedges_won: u64,
@@ -95,13 +97,15 @@ pub struct StoreStats {
     pub failed: u64,
     /// GETs given up before their reply: no read waited for them any more.
     pub cancelled: u64,
-    /// HTTP attempts of the object-store clients the engine builds from URLs (not a client a
-    /// caller hands in, nor a browser's): GETs sent again after a failure (retries), answers
-    /// 429 or 503 (throttling), other 5xx answers, and attempts without an answer (timeouts,
-    /// connections refused or cut).
+    /// GETs sent again after a failure. This counter and the next three cover the HTTP attempts
+    /// of the object-store clients the engine builds from URLs, not those of a client a caller
+    /// hands in, nor a browser's.
     pub retries: u64,
+    /// Answers 429 or 503: the store asks for fewer requests.
     pub throttled: u64,
+    /// Other 5xx answers.
     pub server_errors: u64,
+    /// Attempts without an answer: timeouts, connections refused or cut.
     pub transport_errors: u64,
     /// The time the threads of the store's I/O runtime were busy (nanoseconds), running the
     /// requests of the native object-store clients: against `io_threads` times an interval, how

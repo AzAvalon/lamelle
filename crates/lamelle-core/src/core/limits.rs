@@ -129,12 +129,12 @@ impl Limits {
     }
 
     /// Every field's value, in declaration order: what a slide's identity holds of its limits.
-    pub fn values(&self) -> [u64; 13] {
+    pub(crate) fn values(&self) -> [u64; 13] {
         self.fields().map(|(_, v)| v)
     }
 
     /// The value of `limit`; `None` for [`Limit::AddressSpace`], which is not a field.
-    pub fn get(&self, limit: Limit) -> Option<u64> {
+    pub(crate) fn get(&self, limit: Limit) -> Option<u64> {
         self.fields()
             .into_iter()
             .find(|&(l, _)| l == limit)
@@ -144,7 +144,7 @@ impl Limits {
     /// `Ok` when `value` is within `limit`, else [`Error::LimitExceeded`]: the check before an
     /// allocation or a loop sized by the file.
     #[inline]
-    pub fn within(&self, limit: Limit, value: u64) -> Result<()> {
+    pub(crate) fn within(&self, limit: Limit, value: u64) -> Result<()> {
         let max = self.get(limit).unwrap_or(u64::MAX);
         if value > max {
             return Err(exceeded(limit, value, max));

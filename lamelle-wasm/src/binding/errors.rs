@@ -38,6 +38,7 @@ pub(crate) fn kind(e: &Error) -> &'static str {
         Error::LimitExceeded { .. } => "TooLarge",
         Error::InvalidRequest(
             InvalidRequest::Level { .. }
+            | InvalidRequest::Image { .. }
             | InvalidRequest::DeepZoomLevel { .. }
             | InvalidRequest::DeepZoomTile { .. },
         ) => "OutOfRange",

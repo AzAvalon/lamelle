@@ -64,7 +64,7 @@ let slide = lamelle::Engine::global().open_store(store, "slide.svs").await?;
 | `Region::level(level, x, y, w, h)` | `ReadRequest::builder().level(level).location(x, y).size(w, h).build()` |
 | `Region::level0(level, x0, y0, w, h)` | `ReadRequest::builder().level(level).location_level0(x0, y0).size(w, h).build()` |
 | `.format(f)` | `.pixel_format(f)` |
-| `slide.has_data(level, x, y, w, h)` | `slide.has_data(request)`, with a `ReadRequest`. A request for an image other than 0 is an error. |
+| `slide.has_data(level, x, y, w, h)` | `slide.has_data(request)`, with a `ReadRequest` |
 
 - The builder checks at compile time that `level`, `size` and exactly one of `location` /
   `location_level0` are set.
@@ -134,6 +134,9 @@ are `#[non_exhaustive]`, so later releases can add variants or fields without br
 
 `lamelle::output::Size` names the type of `OutLayout::size`.
 
+`Limits::values`, `get` and `within` are no longer public (they mixed byte and pixel counts as
+`u64`): read the fields of `Limits`.
+
 ### Modules
 
 Specialized types moved out of the crate root:
@@ -144,7 +147,8 @@ Specialized types moved out of the crate root:
 | `lamelle::config` | `Limits`, `LocalOptions`, `StoreOptions`, `DiskCache` |
 | `lamelle::stats` | `Stats`, `SlideStats`, `ReadStats`, `CacheStats`, `PoolStats`, `StoreStats`, `Histogram` |
 | `lamelle::error` | `ErrorKind`, `Corrupt`, `CorruptKind`, `InvalidRequest`, `Limit`, `StorageError`, `StorageClass`, `CodecName`, `Feature`, `ChunkAt` |
-| `lamelle::output` | `Sink`, `OutLayout` |
+| `lamelle::output` | `Sink`, `OutLayout`, `Size` |
+| `lamelle::builders` | `ReadRequestBuilder`, `OpenOptionsBuilder`, `DeepZoomOptionsBuilder` and their type states |
 | `lamelle::deepzoom` | `LevelSelection`, `ResizeFilter`, `TileRegion`, `MAX_THUMBNAIL_PIXELS` |
 
 `Engine`, `EngineBuilder`, `ByteSize`, `Source`, `Slide`, `ReadRequest`, `DeepZoom`,
@@ -274,10 +278,13 @@ await createEngine({ store: { diskCacheMiB: 2048, maxRequests: 32, blockCacheMiB
 ### Stricter checks
 
 - `createEngine` rejects `workers` or `inFlight` that are not positive integers and a
-  `memoryMiB` that is not a positive number (0.2 started an empty pool or hung every read). A
-  failed `createEngine` stops the workers it started.
-- `deepZoom.tile(..., { as })` accepts `"bitmap"` and `"rgba"` only; 0.2 returned RGBA for any
-  other value.
+  `memoryMiB` that is not a positive number (0.2 started an empty pool or hung every read).
+  `null` is the default. A failed `createEngine` stops the workers it started.
+- `createEngine`, `deepZoom` and `tileSource` reject options they don't know.
+- `slide.thumbnail` takes positive integers only; 0.2 truncated fractions.
+- `deepZoom.tile(..., { as })` accepts `"bitmap"` and the pyramid's `pixelFormat` only; 0.2
+  returned RGBA for any other value.
+- Calls after `engine.dispose()` reject with an `InvalidArgument` error.
 - `as: null` means the default (`"bitmap"`), as `undefined` does; 0.2 returned RGBA pixels.
 - `store.maxRetries` must be 0 to 3, and now defaults to 3, as in Rust and Python. 0.2 defaulted
   to 2 and quietly lowered larger values to 10.
@@ -301,8 +308,8 @@ are in milliseconds. `store`, `requests` and `disk` are `null` when they don't a
 
 A `location_level0` origin is now divided by the level's downsample times `2^reduce`, the grid
 the read is made in. In 0.2, `Region::level0(...).reduce(n)` divided by the downsample only, so
-a reduced read landed `2^n` times too far. Reads without `reduce` are unchanged. Python and
-JavaScript have no `reduce`.
+a reduced read landed `2^n` times too far. Reads without `reduce` are unchanged. Python
+(`read(reduce=n)`) and JavaScript (`read({ reduce: n })`) follow the same rule.
 
 ## New in 0.3
 
@@ -310,10 +317,14 @@ You don't need these to migrate, but they are now available:
 
 | | Rust | Python | JavaScript |
 |---|---|---|---|
-| Every image of a slide (scenes, z, channels) | already in 0.2 | `s.images` | — |
-| Read another image | already in 0.2 | `read(image=i)` | — |
-| Stored tile grid of a level | already in 0.2 | `s.tiles(level)` | — |
-| Does a window hold data | `slide.has_data(request)` | `s.has_data(level=, location=, size=)` | — |
+| The images of a slide (every format gives one today) | already in 0.2 | `s.images` | `slide.info.images` |
+| Read another image | already in 0.2 | `read(image=i)` | `read({ image })` |
+| Stored tile grid of a level | already in 0.2 | `s.tiles(level)` | `slide.tiles(level)` |
+| Does a window hold data | `slide.has_data(request)` | `s.has_data(level=, location=, size=)` | `await slide.hasData({ level, location, size })` |
+| Tile grid and data regions of another image | `image_tiles`, `image_data_regions` | `tiles(level, image=)`, `data_regions(level, image=)` | `tiles(level, { image })`, `dataRegions(level, { image })` |
+| Every Deep Zoom option | `DeepZoomOptions` | `DeepZoom(...)` | `slide.deepZoom({ ... })`, with `tileRegion`, `composed`, `thumbnail` |
+| Options of one slide in a store of yours | `open_store_with`, `open_store_with_blocking` | — | — |
+| Empty the caches | `engine.clear()` | `engine.clear()` | `await engine.clear()` |
 | Statistics of one slide | `slide.stats()` | `s.stats()` | `await slide.stats()` |
 | Read latency and storage histograms | `engine.stats()` | `engine.stats()` | `await engine.stats()` |
 | Byte sizes | `ByteSize` | — (ints or `"1GiB"`) | — (`*MiB` numbers) |

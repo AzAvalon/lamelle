@@ -1,5 +1,5 @@
 //! Keeps the bytes fetched from an object store on local disk (feature `s3`): the second read
-//! of a slide sends no request. With `keep`, the cache survives restarts of the process; with
+//! of a slide only checks that the slide has not changed. With `keep`, the cache survives restarts of the process; with
 //! open traces, later opens of a slide fetch everything its first open read in one go.
 //!
 //! ```text
