@@ -960,6 +960,16 @@ pub async fn whole(
             }
         }
     }
+    // the chunks are read one after the other: a grid of chunks naming one range reads it again
+    // for each
+    let stored = out
+        .iter()
+        .flatten()
+        .flat_map(|loc| &loc.ranges)
+        .fold(0u64, |sum, r| {
+            sum.saturating_add(r.end.saturating_sub(r.start))
+        });
+    limits(core, slide).within(Limit::ImageBytes, stored)?;
     if sized_by_chunk {
         let [Some(loc)] = out.as_slice() else {
             return Err(corrupt(
@@ -2825,6 +2835,16 @@ fn fit_scans(
     }
 }
 
+/// How deep the chunks of a placed level may lie on one another, over a whole window: a read
+/// decodes the stored pixels of every chunk it meets, those another covers too, and holds them
+/// until it has painted. Neighbouring camera tiles overlap by a tenth of their side, and scenes
+/// seldom at all; the other focus planes of a slide are not read.
+const PILED: u64 = 4;
+
+/// What a read of a placed level may decode whatever its window, in [`Limits::decode_pixels`]
+/// (its default at least): 2^29 pixels, 128 camera tiles of 2048 x 2048 under one point.
+const PILED_LEAST: u64 = 4;
+
 async fn locate(
     core: &Core,
     job: &ReadJob<'_>,
@@ -2834,7 +2854,6 @@ async fn locate(
     grid: Option<Grid>,
     refused: &mut bool,
 ) -> Result<bool> {
-    let _ = core;
     let mut progress = false;
     let _claims = tables.need_loop();
     loop {
@@ -2861,6 +2880,38 @@ async fn locate(
             limits(core, job.slide),
         ) {
             Ok(resolved) => {
+                if let Some(LevelSource {
+                    layout: Layout::Placed { .. },
+                    ..
+                }) = level_src(job, job.level)
+                {
+                    let (mut stored, mut largest) = (0u64, Size::default());
+                    for one in &resolved {
+                        if let Resolved::Stored { loc, .. } = one {
+                            stored = stored.saturating_add(loc.size.pixels());
+                            largest.w = largest.w.max(loc.size.w);
+                            largest.h = largest.h.max(loc.size.h);
+                        }
+                    }
+                    // chunks side by side fit the window and a chunk around it: its area, a
+                    // strip along each side, and four corners, which `PILED_LEAST` holds
+                    let (w, h) = (
+                        u64::from(job.rect.w) << job.reduce,
+                        u64::from(job.rect.h) << job.reduce,
+                    );
+                    let around = w
+                        .saturating_mul(h)
+                        .saturating_add(w.saturating_mul(2 * u64::from(largest.h)))
+                        .saturating_add(h.saturating_mul(2 * u64::from(largest.w)));
+                    let most = limits(core, job.slide)
+                        .decode_pixels
+                        .max(Limits::DEFAULT.decode_pixels)
+                        .saturating_mul(PILED_LEAST)
+                        .saturating_add(around.saturating_mul(PILED));
+                    if stored > most {
+                        return Err(exceeded(Limit::DecodePixels, stored, most));
+                    }
+                }
                 *refused |= apply_resolved(core, job, planned, items, &mine, resolved, grid)?;
                 return Ok(true);
             }
@@ -3011,6 +3062,15 @@ fn arc_err(arc: Arc<Error>) -> Error {
 /// A chunk's parts as they are fetched: a slot per range.
 type Parts = Vec<Option<Bytes>>;
 
+/// The bytes one blob is asked for in one batch from which its ranges are looked over for those
+/// it would give several times: a read of a few chunks asks for less and pays nothing.
+const SHARED_FROM: u64 = 16 << 20;
+
+/// How many times over the ranges of such a batch may cover the bytes they name, identical ranges
+/// counted once. The chunks of a file do not overlap, or by the few bytes a writer rounds up; a
+/// source that copies (a store, a file not mapped) allocates each range it is asked for.
+const OVERLAP: u64 = 4;
+
 async fn fetch(job: &ReadJob<'_>, access: Access, items: &mut [Item]) -> Result<bool> {
     enum At {
         Item(usize, usize),
@@ -3073,6 +3133,51 @@ async fn fetch(job: &ReadJob<'_>, access: Access, items: &mut [Item]) -> Result<
     if item_parts.is_empty() && input_parts.is_empty() {
         return Ok(false);
     }
+    // chunks may name the same bytes (one blank tile stored once): past `SHARED_FROM` each range
+    // is asked for once, and `places` holds, by blob, where each one wanted is in the request
+    let mut places: Vec<Vec<usize>> = Vec::new();
+    for (blob_id, ranges) in &mut asks {
+        let mut place = Vec::new();
+        let bytes = |ranges: &[Range<u64>]| {
+            ranges
+                .iter()
+                .fold(0u64, |sum, r| sum.saturating_add(r.end - r.start))
+        };
+        if ranges.len() > 1 && bytes(ranges) > SHARED_FROM {
+            let mut order: Vec<usize> = (0..ranges.len()).collect();
+            order.sort_unstable_by_key(|&i| (ranges[i].start, ranges[i].end));
+            let mut once: Vec<Range<u64>> = Vec::new();
+            place.resize(ranges.len(), 0);
+            // the bytes named, each counted once, and the end of those counted
+            let (mut named, mut upto) = (0u64, 0u64);
+            for i in order {
+                let r = &ranges[i];
+                if once.last() != Some(r) {
+                    named += r.end.saturating_sub(upto.max(r.start));
+                    upto = upto.max(r.end);
+                    once.push(r.clone());
+                }
+                place[i] = once.len() - 1;
+            }
+            let asked = bytes(&once);
+            if asked > named.saturating_mul(OVERLAP) {
+                return Err(corrupt(
+                    CorruptKind::Inconsistent,
+                    format!(
+                        "chunks of a read ask blob {blob_id} for {asked} bytes in ranges that \
+                         overlap, of {named} bytes"
+                    ),
+                ));
+            }
+            // nothing named twice: asked for in the order wanted
+            if once.len() < ranges.len() {
+                *ranges = once;
+            } else {
+                place.clear();
+            }
+        }
+        places.push(place);
+    }
     let mut blobs = Vec::with_capacity(asks.len());
     for (blob_id, _) in &asks {
         let Some(blob) = job
@@ -3101,7 +3206,7 @@ async fn fetch(job: &ReadJob<'_>, access: Access, items: &mut [Item]) -> Result<
         got.push(bytes?);
     }
     for (at, a, n) in wants {
-        // two chunks may name the same bytes (one blank tile stored once): each gets them
+        let n = places.get(a).and_then(|p| p.get(n)).copied().unwrap_or(n);
         let bytes = got.get(a).and_then(|b| b.get(n)).cloned().ok_or_else(|| {
             corrupt(
                 CorruptKind::Inconsistent,

@@ -28,7 +28,6 @@ use crate::{
 
 use super::{
     file::{DcmFile, PixelData, parse_file},
-    part10::{get_seq, get_str, tags},
     reader::{DcmLevel, DicomIndex, DicomRegions, icc},
 };
 
@@ -347,39 +346,7 @@ async fn open(cx: &OpenCtx<'_>, path: &str, file: bool) -> Result<SlideParts> {
 
     let mut props = Properties::new();
     props.insert("openslide.vendor".into(), "dicom".into());
-    let e0 = &levels[0].parts[0].elems;
-    if let Some(ps) = get_seq(e0, tags::SHARED_GROUPS)
-        .and_then(|s| s.first())
-        .and_then(|i| get_seq(i, tags::PIXEL_MEASURES))
-        .and_then(|s| s.first())
-        .and_then(|i| get_str(i, tags::PIXEL_SPACING))
-    {
-        let v: Vec<f64> = ps
-            .split('\\')
-            .filter_map(|x| x.trim().replace(',', ".").parse().ok())
-            .collect();
-        if v.len() == 2 && v.iter().all(|s| s.is_finite() && *s > 0.0) {
-            props.insert("openslide.mpp-x".into(), format!("{}", v[1] * 1000.0));
-            props.insert("openslide.mpp-y".into(), format!("{}", v[0] * 1000.0));
-        }
-    }
-    if let Some(p) = get_seq(e0, tags::OPTICAL_PATH)
-        .and_then(|s| s.first())
-        .and_then(|i| get_str(i, tags::OBJECTIVE_POWER))
-    {
-        props.insert("openslide.objective-power".into(), p);
-    }
-    for (tag, k) in [
-        (tags::BARCODE, "openslide.barcode"),
-        (tags::MANUFACTURER, "dicom.Manufacturer"),
-        (tags::MODEL, "dicom.ManufacturerModelName"),
-        (tags::DEVICE_SERIAL, "dicom.DeviceSerialNumber"),
-        (tags::SERIES_UID, "dicom.SeriesInstanceUID"),
-    ] {
-        if let Some(v) = get_str(e0, tag) {
-            props.insert(k.into(), v);
-        }
-    }
+    props.extend(levels[0].parts[0].props.clone());
     let limits = cx.limits();
     let base = (levels[0].grid.extent.w, levels[0].grid.extent.h);
     let icc = icc(&levels[0].parts[0]);

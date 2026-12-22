@@ -399,6 +399,7 @@ repeat until end:
 - v2 sample: 6123 clusters, 385764 codeblocks. First cluster: coordinates `(1025, 50177, 0)`,
   template 0, data offset 4999210, size 6314, 63 blocks; block offsets `8, 622, 636, 650, 743, ...`
   (each skips the 8-byte item tag of its block), sizes `606, 6, 6, 85, 1577, ...`.
+- A cluster whose items end past `pos + 8 + cluster_len` is an error.
 - Empty v2 codeblocks are 6 bytes (`<= 8` -> all-zero block).
 
 ### Chunks (v1) and clusters (v2)

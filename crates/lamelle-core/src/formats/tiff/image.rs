@@ -780,6 +780,7 @@ mod tests {
     #[case::separate_planes(tag::PLANAR_CONFIG, Some(V::Short(vec![2])), "TIFF: unsupported directory 0: separate planes")]
     #[case::cmyk(tag::PHOTOMETRIC, Some(V::Short(vec![5])), "photometric 5 samples")]
     #[case::two_samples(tag::SAMPLES_PER_PIXEL, Some(V::Short(vec![2])), "2 samples per pixel")]
+    #[case::too_many_samples(tag::SAMPLES_PER_PIXEL, Some(V::Short(vec![u16::MAX])), "65535 samples per pixel")]
     #[case::fp_predictor(tag::PREDICTOR, Some(V::Short(vec![3])), "floating-point predictor")]
     fn refused_directories(#[case] t: u16, #[case] v: Option<V>, #[case] msg: &str) {
         let (f, tiff) = testutil::open(&[set(strip_dir(4, 4, Some(4)), t, v)], &[]);

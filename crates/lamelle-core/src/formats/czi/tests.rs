@@ -1306,6 +1306,41 @@ fn a_read_of_a_pile_of_large_subblocks_is_bounded() {
     );
 }
 
+/// The pixels a read of one point decodes are bounded: subblocks of 4,096 x 4,096 (2^24 pixels)
+/// piled at the origin of a crafted CZI, their bytes absent. 32 of them are fetched and fail to
+/// decode; 33 are refused before anything is fetched.
+#[rstest]
+#[case::the_most(32, false)]
+#[case::one_more(33, true)]
+fn a_pile_of_subblocks_under_one_point_is_bounded(#[case] n: usize, #[case] refused: bool) {
+    let blocks: Vec<CziBlock> = (0..n)
+        .map(|_| CziBlock {
+            w: 4096,
+            h: 4096,
+            data: Vec::new(),
+            scene: None,
+            ..block(0, 0, (1, 1), 1, 0, None, RED)
+        })
+        .collect();
+    let bytes = czi_bytes(&blocks, &czi_xml(4096, 4096, None), &[]);
+    let s = open_bytes(bytes, Limits::DEFAULT).unwrap();
+    let e = s
+        .read(crate::ReadRequest::at_level(0, 9, 9, 1, 1))
+        .unwrap_err();
+    assert_eq!(
+        matches!(
+            unshared(&e),
+            Error::LimitExceeded {
+                limit: Limit::DecodePixels,
+                value: 553_648_128,
+                ..
+            }
+        ),
+        refused,
+        "{e:?}"
+    );
+}
+
 /// Every level, its geometry, the properties, the data regions, the associated images and
 /// windows of every level, cold and warm, equal to the recorded answers; from the file, an
 /// in-memory directory and, with the feature, a store.

@@ -350,7 +350,8 @@ None.
   (65424) are skipped.
 - **Segment offsets** ([`crates/lamelle-core/src/formats/ndpi/strip.rs`](../crates/lamelle-core/src/formats/ndpi/strip.rs)): with usable
   tags, each block reads only the McuStarts / McuStartsHigh entries of its own segments (one small
-  read), so no read waits for a table of millions of entries. The resulting offsets must be
+  read; one a segment row when more than 1024 entries lie between two of its rows), so no read
+  waits for a table of millions of entries. The resulting offsets must be
   strictly increasing and inside `[scan_start, strip_end]`; otherwise the strip is scanned. The
   scan runs once per strip (shared by every level decoded from it), in 4 MiB pieces, up to 16
   per round; it gives up once more bytes than a segment can hold pass without a marker. It keeps

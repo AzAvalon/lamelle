@@ -508,7 +508,8 @@ API exposes only the slide profile.
   of this file could have given it). A
   frame over `Limits::tile_bytes` (`Limits::image_bytes` for an associated image) is an error.
 - **Sparse map**, built on the first read and kept in the slide's metadata cache: the per-frame
-  sequence is loaded whole and parsed; item `i` is frame `i`; positions from
+  sequence is loaded whole and parsed an item at a time (one of more than 2^20 elements is an
+  error); item `i` is frame `i`; positions from
   `PlanePositionSlideSequence[0]`; negative, non-aligned or out-of-matrix positions are skipped;
   for a tile listed twice the first frame wins (so the first focal plane / optical path in frame
   order). Hash map from tile index to frame.

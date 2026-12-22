@@ -161,7 +161,7 @@ impl<'a> Rd<'a> {
     }
 
     /// Counts one element or item kept, an error past the budget.
-    fn take(&mut self) -> Result<()> {
+    pub(super) fn take(&mut self) -> Result<()> {
         match self.left.checked_sub(1) {
             Some(l) => self.left = l,
             None => bail!(OutOfRange, "DICOM: too many elements"),
@@ -310,7 +310,7 @@ pub(super) const MAX_INLINE: u32 = 64 << 10;
 
 /// Fails when what `tag` starts ends at `end`, past `within`, the end of what holds it: the
 /// parse goes on at the end of the holder, and would read the bytes between again.
-fn check_end(tag: u32, end: u64, within: u64) -> Result<()> {
+pub(super) fn check_end(tag: u32, end: u64, within: u64) -> Result<()> {
     if end > within {
         bail!(
             OutOfRange,
@@ -396,7 +396,7 @@ pub(super) async fn parse_elems(
 
 /// The items of the sequence of header `h`, and the position after it; `within` is the end of
 /// what holds the sequence, as for [`parse_elems`].
-pub(super) async fn parse_seq(
+async fn parse_seq(
     rd: &mut Rd<'_>,
     h: Hdr,
     within: u64,

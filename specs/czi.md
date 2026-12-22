@@ -149,7 +149,8 @@ three samples OpenSlide reads, every `zeiss.*` property and value is the same as
 digits).
 
 The XML (350 KB, 19 levels deep in the samples) is checked for nesting depth (64) before
-roxmltree parses it, and parsed with a node limit.
+roxmltree parses it, and parsed with a node limit. The names and values of the properties made
+from it take at most `Limits::tag_bytes` in all.
 
 ## ICC profile
 
@@ -186,7 +187,8 @@ None read (the metadata may describe one; no sample has it).
   (jxrlib in C through bindgen; its `ImageDecode::copy` fails on CZI tiles, as it never sets
   jxrlib's region of interest), `jpegxr-pure-rs` (a machine translation of jxrlib, hundreds of
   `unsafe` blocks).
-- **Robustness**: subblock sizes are checked against the decode limit at open; zstd output is
+- **Robustness**: subblock sizes are checked against the decode limit at open; a read meeting
+  subblocks piled far deeper than overlapping camera fields is refused (`Limits::decode_pixels`); zstd output is
   capped at the subblock's pixel bytes; JPEG XR as above; a damaged file is an error, never a
   panic (synthetic and sample-head mutation tests, and the JPEG XR slide preview damaged
   anywhere).

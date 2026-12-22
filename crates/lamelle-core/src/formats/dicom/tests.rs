@@ -2364,6 +2364,95 @@ fn a_per_frame_sequence_far_longer_than_the_frames_is_refused() {
     assert!(inner(&e).to_string().contains("too many elements"), "{e}");
 }
 
+/// The process's peak resident memory, MiB (Linux).
+#[cfg(target_os = "linux")]
+fn peak_mib() -> u64 {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap();
+    let l = s.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024
+}
+
+/// 100,000 per-frame items, about 1 KiB each once parsed, are held one at a time: the read
+/// that finds the frames grows by little more than the file.
+#[cfg(target_os = "linux")]
+#[test]
+fn per_frame_items_are_held_one_at_a_time() {
+    let d = Dcm {
+        positions: Some(vec![(1, 1); 100_000]),
+        frames: 20_000,
+        total: (80_000, 4),
+        ..native_dcm()
+    };
+    let dir = MemDir::new().with("a.dcm", d.bytes()).unwrap();
+    let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
+    let before = peak_mib();
+    let img = s.read_region(0, 0, 0, 4, 4).unwrap();
+    let grew = peak_mib().saturating_sub(before);
+    check(&img, 0, 0, |x, y| px(0, x as u32, y as u32));
+    assert!(grew < 32, "{grew} MiB");
+}
+
+/// One per-frame item of 2^20 empty items, in a file whose frames allow the sequence more: an
+/// item may hold what a dataset may, no more.
+#[test]
+fn a_per_frame_item_holds_no_more_than_a_dataset() {
+    let nested = V::Seq(vec![vec![(
+        t(8, 0x1115),
+        V::Seq(vec![Vec::new(); 1 << 20]),
+    )]]);
+    let d = Dcm {
+        frames: 40_000,
+        total: (160_000, 4),
+        extra: vec![
+            (t(0x20, 0x9311), s(b"CS", "TILED_SPARSE")),
+            (t(0x5200, 0x9230), nested),
+        ],
+        ..native_dcm()
+    };
+    // of defined length, so that the open does not walk it
+    let mut b = d.bytes();
+    let at = b
+        .windows(6)
+        .position(|w| w == [0x00, 0x52, 0x30, 0x92, b'S', b'Q'])
+        .unwrap();
+    let end = b
+        .windows(4)
+        .rposition(|w| w == [0xe0, 0x7f, 0x10, 0x00])
+        .unwrap();
+    let len = (end - at - 12) as u32;
+    b[at + 8..at + 12].copy_from_slice(&len.to_le_bytes());
+    let dir = MemDir::new().with("a.dcm", b).unwrap();
+    let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
+    let e = s.read_region(0, 0, 0, 4, 4).unwrap_err();
+    assert!(inner(&e).to_string().contains("too many elements"), "{e}");
+}
+
+/// Four levels, each a file whose dataset holds 2^16 items of one element (1 MB of file, some
+/// 35 MiB parsed): the elements of a file are dropped once it is read, not kept by the slide.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_elements_of_the_files_are_not_kept() {
+    let mut dir = MemDir::new();
+    for i in 0..4u32 {
+        let d = Dcm {
+            sop: format!("1.2.3.4.5.{i}"),
+            total: (8 << i, 8),
+            frames: 2 << (i + 1),
+            extra: vec![(
+                t(8, 0x1115),
+                V::Seq(vec![vec![(t(8, 0x60), us(1))]; 1 << 16]),
+            )],
+            ..native_dcm()
+        };
+        dir = dir.with(&format!("{i}.dcm"), d.bytes()).unwrap();
+    }
+    let before = peak_mib();
+    let s = Slide::open(Location::Dir(Arc::new(dir), "0.dcm".into())).unwrap();
+    let grew = peak_mib().saturating_sub(before);
+    assert_eq!(s.levels().len(), 4);
+    assert!(grew < 80, "{grew} MiB");
+}
+
 /// A concatenation part present twice under two names is one part:
 /// read as recorded, and the slide holds its two files, not three.
 #[test]

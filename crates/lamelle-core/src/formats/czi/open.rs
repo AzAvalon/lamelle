@@ -102,7 +102,7 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
     let f = file.as_ref();
     let hdr = file_header(f, 0).await?;
     let subblocks = directory(f, &hdr).await?;
-    let meta = xml::parse(&metadata_xml(f, &hdr).await?)?;
+    let meta = xml::parse(&metadata_xml(f, &hdr).await?, cx.limits())?;
     let mut props = meta.props;
     props.insert("openslide.vendor".into(), "zeiss".into());
 

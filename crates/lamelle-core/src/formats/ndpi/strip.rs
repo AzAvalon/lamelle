@@ -5,6 +5,7 @@
 use std::{ops::Range, sync::Arc};
 
 use bytes::Bytes;
+use smallvec::SmallVec;
 
 use crate::{
     codecs::{JpegHeader, jpeg_header, jpeg_markers, max_segment_bytes},
@@ -34,6 +35,12 @@ const SCAN_CHUNK: u64 = 4 << 20;
 /// Most chunks a scan asks for in one round, on a source with nothing at hand; fewer when
 /// [`Limits::tile_table_bytes`] is small (an eighth of it at most).
 const SCAN_ROUND_CHUNKS: u64 = 16;
+
+/// Entries of the segment offsets between two rows of a block that are read with it: the real
+/// strips have fewer segments a row (57 at a level 0 of 109 440 pixels), so a block is one
+/// small read. Past it each row's entries are read alone: a row may declare 2^26 segments, and
+/// a block of several would read hundreds of MiB to use a few offsets.
+const NEAR_ENTRIES: u32 = 1024;
 
 /// What the scan of a strip found in one [`SCAN_CHUNK`], kept as a table while the scan waits
 /// for the bytes of the next chunks: a scan over a source with nothing at hand resumes from
@@ -335,6 +342,29 @@ impl Strip {
             }
             return Ok(());
         };
+        if !self.tag_bounds(low, high.as_ref(), t, blob, first, count, v)? {
+            // inconsistent tags: fall back to the markers
+            v.clear();
+            v.extend_from_slice(&self.scanned(t, blob, table)?[first..=first + count]);
+        }
+        Ok(())
+    }
+
+    /// The offsets [`Strip::bounds`] gives, from the McuStarts tags `low` and `high`; `false`
+    /// when they are inconsistent (not increasing, or outside the strip).
+    #[allow(clippy::too_many_arguments)]
+    fn tag_bounds(
+        &self,
+        low: &Values,
+        high: Option<&Values>,
+        t: &Tables<'_>,
+        blob: BlobId,
+        first: usize,
+        count: usize,
+        v: &mut Vec<u64>,
+    ) -> std::result::Result<bool, PlanError> {
+        let n = self.segments();
+        let (start, end) = self.span();
         // tag entries 1..n hold segment starts relative to the strip (entry 0 is the scan start)
         let (a, b) = (first.max(1), (first + count).min(n - 1));
         let (mut lo, mut hi) = (Vec::new(), Vec::new());
@@ -347,22 +377,18 @@ impl Strip {
             };
             joined(got_lo, got_hi)?;
         }
+        v.clear();
         v.extend((first..=first + count).map(|i| match i {
             0 => start,
             i if i == n => end,
             i => {
                 let k = i - a;
-                // wrapping tags land past the end: the check below scans instead
+                // wrapping tags land past the end: the check below refuses them
                 let rel = lo[k] | hi.get(k).copied().unwrap_or(0).checked_shl(32).unwrap_or(0);
                 self.offset.saturating_add(rel)
             }
         }));
-        if v.windows(2).any(|w| w[0] >= w[1]) || v[0] < start || v[count] > end {
-            // inconsistent tags: fall back to the markers
-            v.clear();
-            v.extend_from_slice(&self.scanned(t, blob, table)?[first..=first + count]);
-        }
-        Ok(())
+        Ok(v.windows(2).all(|w| w[0] < w[1]) && v[0] >= start && v[count] <= end)
     }
 
     /// Every segment offset, from a scan of the strip for restart markers, once per slide.
@@ -543,11 +569,46 @@ impl Strip {
         // within the strip's segments, at most MAX_SEGMENTS
         let sx = self.segs_x as usize;
         let index = |c: u32, r: u32| r as usize * sx + c as usize;
-        let first = index(c0, r0);
-        let last = index(c0 + kx, r0 + ky - 1);
+        let mut ranges = Ranges::new();
         let mut v = Vec::new();
-        self.bounds(t, blob, table, first, last - first, &mut v)?;
-        let ranges = self.row_ranges(&v, first, c0, r0, kx, ky);
+        let far = self.segs_x - kx > NEAR_ENTRIES;
+        match &self.source {
+            Starts::Tags { low, high } if far => {
+                // the entries every row misses, in one need
+                let mut wants = SmallVec::new();
+                let mut sound = true;
+                for r in r0..r0 + ky {
+                    let first = index(c0, r);
+                    match self.tag_bounds(low, high.as_ref(), t, blob, first, kx as usize, &mut v) {
+                        Ok(rising) => {
+                            sound &= rising && ranges.last().is_none_or(|above| above.end <= v[0]);
+                            self.row_ranges(&v, first, c0, r, kx, 1, &mut ranges);
+                        }
+                        Err(PlanError::Need(n)) => wants.extend(n.wants),
+                        Err(e) => return Err(e),
+                    }
+                }
+                if !wants.is_empty() {
+                    return Err(PlanError::Need(Need { wants }));
+                }
+                if !sound {
+                    // inconsistent tags: fall back to the markers
+                    ranges.clear();
+                    let starts = self.scanned(t, blob, table)?;
+                    self.row_ranges(&starts, 0, c0, r0, kx, ky, &mut ranges);
+                }
+            }
+            Starts::Scan if far => {
+                let starts = self.scanned(t, blob, table)?;
+                self.row_ranges(&starts, 0, c0, r0, kx, ky, &mut ranges);
+            }
+            _ => {
+                let first = index(c0, r0);
+                let last = index(c0 + kx, r0 + ky - 1);
+                self.bounds(t, blob, table, first, last - first, &mut v)?;
+                self.row_ranges(&v, first, c0, r0, kx, ky, &mut ranges);
+            }
+        }
         let w = if self.segs_x == 1 && self.h.restart_interval == 0 {
             self.width
         } else {
@@ -561,8 +622,9 @@ impl Strip {
 }
 
 impl Strip {
-    /// Per segment row of a block, its file range; rows that follow each other in the file
-    /// merged. `starts` holds the offsets of segments `base..`.
+    /// Adds to `ranges`, per segment row of a block, its file range; rows that follow each other
+    /// in the file merged. `starts` holds the offsets of segments `base..`.
+    #[allow(clippy::too_many_arguments)]
     fn row_ranges(
         &self,
         starts: &[u64],
@@ -571,8 +633,8 @@ impl Strip {
         r0: u32,
         kx: u32,
         ky: u32,
-    ) -> Ranges {
-        let mut ranges = Ranges::new();
+        ranges: &mut Ranges,
+    ) {
         for r in r0..r0 + ky {
             let i = r as usize * self.segs_x as usize + c0 as usize - base;
             let (a, b) = (starts[i], starts[i + kx as usize]);
@@ -581,7 +643,6 @@ impl Strip {
                 _ => ranges.push(a..b),
             }
         }
-        ranges
     }
 }
 
@@ -910,12 +971,94 @@ mod tests {
         #[case] want: &[(u64, u64)],
     ) {
         let s = strip(0, 1000, 0, (4, 3), 8, Starts::Scan);
-        let got: Vec<(u64, u64)> = s
-            .row_ranges(starts, base, c0, r0, kx, ky)
-            .iter()
-            .map(|r| (r.start, r.end))
-            .collect();
+        let mut ranges = Ranges::new();
+        s.row_ranges(starts, base, c0, r0, kx, ky, &mut ranges);
+        let got: Vec<(u64, u64)> = ranges.iter().map(|r| (r.start, r.end)).collect();
         assert_eq!(got, want);
+    }
+
+    /// A file at hand counting the bytes it hands out.
+    struct Counted(Vec<u8>, AtomicU64);
+
+    impl Blob for Counted {
+        fn len(&self) -> u64 {
+            wide(self.0.len())
+        }
+
+        fn version(&self) -> Option<Version> {
+            None
+        }
+
+        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
+            self.1.fetch_add(r.end - r.start, Ordering::Relaxed);
+            let at = |p| usize::try_from(p).unwrap();
+            Some(Bytes::copy_from_slice(self.0.get(at(r.start)..at(r.end))?))
+        }
+
+        fn get<'a>(&'a self, _: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
+            Box::pin(std::future::ready(Err(corrupt(
+                CorruptKind::Other,
+                "no fetch in a plan",
+            ))))
+        }
+    }
+
+    /// 4 rows of 2^18 segments of 2 bytes, McuStarts naming each (a table of 4 MiB): a block of
+    /// 2 x 4 segments reads the 3 entries of each of its rows, not the rows between. Missing,
+    /// they are one need. Entries out of order between two rows make the strip be scanned.
+    #[test]
+    fn a_block_of_long_rows_reads_its_own_entries() {
+        let (sx, sy) = (1u32 << 18, 4u32);
+        let table = u64::from(sx * sy) * 4;
+        let file = |edit: Option<(u32, u32)>| {
+            let mut b: Vec<u8> = (0..sx * sy).flat_map(|i| (2 * i).to_le_bytes()).collect();
+            if let Some((i, v)) = edit {
+                let at = i as usize * 4;
+                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            // the strip: a restart marker a segment, EOI at the end
+            b.extend([0xff, 0xd0].repeat((sx * sy) as usize - 1));
+            b.extend([0xff, 0xd9]);
+            b
+        };
+        let source = || Starts::Tags {
+            low: Values {
+                array: IntArray::At {
+                    range: 0..table,
+                    typ: 4,
+                },
+                size: 4,
+                endian: Endian { little: true },
+            },
+            high: None,
+        };
+        let s = strip(table, table / 2, 0, (sx, sy), 8, source());
+        let want: Vec<(u64, u64)> = (0..u64::from(sy))
+            .map(|r| table + 2 * (r * u64::from(sx) + 5))
+            .map(|a| (a, a + 4))
+            .collect();
+        let pairs = |r: &Ranges| r.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>();
+        let counted = Arc::new(Counted(file(None), AtomicU64::new(0)));
+        let (ranges, size) = with_tables(counted.clone(), |t| {
+            ok(s.block(t, BlobId(0), TABLE, 5, 0, 2, sy))
+        });
+        assert_eq!(
+            (pairs(&ranges), size),
+            (want.clone(), Size { w: 16, h: 32 })
+        );
+        assert_eq!(counted.1.load(Ordering::Relaxed), 4 * 3 * 4);
+        let needs = with_tables(Arc::new(Cold(file(None))), |t| {
+            match s.block(t, BlobId(0), TABLE, 5, 0, 2, sy) {
+                Err(PlanError::Need(n)) => n.wants.len(),
+                _ => panic!("a need"),
+            }
+        });
+        assert_eq!(needs, 4);
+        // the last row's entries before the third's
+        let e = with_tables(mem(file(Some((3 * sx + 5, 0)))), |t| {
+            ok(s.block(t, BlobId(0), TABLE, 5, 0, 2, sy))
+        });
+        assert_eq!(pairs(&e.0), want);
     }
 
     /// One segment: the scan from the end of the header to the end of the strip.

@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     file::{DcmFile, Ids},
-    part10::{Val, get_seq, tags},
+    part10::Val,
 };
 
 pub(super) struct DcmLevel {
@@ -155,12 +155,9 @@ impl DataRegions for DicomRegions {
 /// it is read, as a TIFF tag's (real profiles are a few KiB to a few MiB, 13 MiB in GT450
 /// slides; a crafted element claims up to 4 GiB).
 pub(super) fn icc(f: &DcmFile) -> Option<IccSource> {
-    let v = get_seq(&f.elems, tags::OPTICAL_PATH)
-        .and_then(|s| s.first())
-        .and_then(|i| i.get(&tags::ICC));
-    match v {
+    match &f.icc {
         Some(Val::Bytes(_, b)) => Some(IccSource::Bytes(b.clone().into())),
-        Some(&Val::Far(off, len)) => Some(IccSource::Range {
+        &Some(Val::Far(off, len)) => Some(IccSource::Range {
             blob: f.blob,
             range: off..off.saturating_add(len),
         }),

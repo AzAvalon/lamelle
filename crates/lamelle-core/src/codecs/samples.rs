@@ -66,6 +66,11 @@ fn check_short(compression: u16, got: usize, len: usize, width: u32, height: u32
     ))
 }
 
+/// Most samples a pixel: slides store 1, 3 or 4, multiplexed images a few dozen. A tile decodes
+/// every sample to keep three, and the tag goes up to 65535: a tile of 16 x 16 pixels would then
+/// decode to 33 MB.
+const MAX_PER_PIXEL: u16 = 64;
+
 /// The TIFF compressions [`decode_tiff_samples`] reads.
 pub(crate) const SAMPLE_COMPRESSIONS: [u16; 6] = [1, 5, 8, 32946, 32773, 50000];
 
@@ -92,7 +97,7 @@ impl Samples {
                 Feature::Samples("floating-point predictor".into()),
             ));
         }
-        if self.per_pixel == 2 || self.per_pixel == 0 {
+        if self.per_pixel == 2 || self.per_pixel == 0 || self.per_pixel > MAX_PER_PIXEL {
             return Err(unsupported(
                 Container::Tiff,
                 Feature::Samples(format!("{} samples per pixel", self.per_pixel).into()),
@@ -661,6 +666,8 @@ mod tests {
     #[case::two_samples(Samples { per_pixel: 2, ..RGB }, "2 samples per pixel")]
     #[case::two_16_bit(Samples { bits: 16, per_pixel: 2, ..RGB }, "2 samples per pixel")]
     #[case::no_samples(Samples { per_pixel: 0, ..RGB }, "0 samples per pixel")]
+    #[case::too_many_samples(Samples { per_pixel: 65, ..RGB }, "65 samples per pixel")]
+    #[case::samples_max(Samples { bits: 16, per_pixel: u16::MAX, ..RGB }, "65535 samples per pixel")]
     #[case::palette(Samples { photometric: 3, ..RGB }, "photometric 3 samples")]
     #[case::cmyk(Samples { photometric: 5, per_pixel: 4, ..RGB }, "photometric 5 samples")]
     #[case::cielab(Samples { photometric: 8, ..RGB }, "photometric 8 samples")]
@@ -704,7 +711,7 @@ mod tests {
     #[case::grey(Samples { per_pixel: 1, ..RGB })]
     #[case::white_is_zero(Samples { per_pixel: 1, photometric: 0, ..RGB })]
     #[case::rgba_16(Samples { per_pixel: 4, bits: 16, ..RGB })]
-    #[case::many_samples(Samples { per_pixel: u16::MAX, ..RGB })]
+    #[case::many_samples(Samples { per_pixel: 64, ..RGB })]
     #[case::predictor_2(Samples { predictor: 2, ..RGB })]
     #[case::predictor_0(Samples { predictor: 0, ..RGB })]
     #[case::ycbcr_422(ycbcr([2, 1]))]
@@ -1229,11 +1236,15 @@ mod tests {
             Err(crate::core::error::Error::Decode { .. })
         ));
         let huge_spp = Samples {
-            per_pixel: 60000,
+            per_pixel: 64,
             bits: 8,
             ..RGB
         };
-        assert!(decode_tiff_samples(8, &[], 1024, 1024, huge_spp).is_err());
+        // 2^24 pixels of 64 samples: 1 GiB, refused
+        assert!(matches!(
+            decode_tiff_samples(8, &[], 4096, 4096, huge_spp),
+            Err(crate::core::error::Error::Decode { .. })
+        ));
     }
 
     /// Empty tiles or strips (a width or height of 0): an empty RGB tile of that size. A width
