@@ -23,6 +23,7 @@ mod owner;
 pub mod pixel;
 pub mod plan;
 pub mod simd;
+pub mod size;
 pub mod source;
 pub(crate) mod sync;
 pub mod task;

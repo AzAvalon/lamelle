@@ -10,6 +10,7 @@ let made = [];
 /** A worker that answers as worker.js does, with knobs: open delay, reads held. */
 class FakeWorker {
   constructor() {
+    if (FakeWorker.failAt === made.length) throw new TypeError("bad worker URL");
     this.n = made.length;
     this.terminated = false;
     this.slides = new Set();
@@ -29,7 +30,8 @@ class FakeWorker {
     const reply = (d, ms = 0) => setTimeout(() => !this.terminated && this.onmessage?.({ data: d }), ms);
     if (m.type === "init") {
       this.options = m.options;
-      reply({ id: m.id, result: true });
+      if (FakeWorker.initError) reply({ id: m.id, error: FakeWorker.initError });
+      else reply({ id: m.id, result: true });
     } else if (m.type === "open") {
       setTimeout(() => {
         if (this.terminated) return;
@@ -49,6 +51,8 @@ class FakeWorker {
       const answer = () => reply({ id: m.id, result: { worker: this.n, msg: m } });
       if (FakeWorker.holdReads) this.hold.set(m.id, answer);
       else answer();
+    } else if (m.type === "clear") {
+      reply({ id: m.id, result: true });
     } else if (m.type === "cancel") {
       const h = this.hold.get(m.target);
       if (h) {
@@ -60,8 +64,8 @@ class FakeWorker {
         return reply({ id: m.id, error: { name: "LamelleError", kind: "InvalidArgument", message: "closed" } });
       }
       reply({ id: m.id, result: this.stats?.(m.slide) ?? {} });
-    } else if (m.type === "deepzoom") reply({ id: m.id, result: { levels: [[1, 1]], tiles: [[1, 1]], routes: [], msg: m } });
-    else if (m.type === "thumbnail" || m.type === "associated" || m.type === "tile") reply({ id: m.id, result: { worker: this.n, msg: m } });
+    } else if (m.type === "deepzoom") reply({ id: m.id, result: { levels: [[1, 1]], tiles: [[1, 1]], routes: [], composed: [false], msg: m } });
+    else if (m.type === "thumbnail" || m.type === "associated" || m.type === "tile" || m.type === "icc" || m.type === "pyramidThumbnail" || m.type === "has") reply({ id: m.id, result: { worker: this.n, msg: m } });
   }
   release() {
     for (const [k, f] of this.hold) {
@@ -387,6 +391,11 @@ test("Deep Zoom requires tile size and defaults to no overlap", async () => {
   assert.equal(ts.tileSize, 254);
   assert.equal(ts.tileOverlap, 0);
   assert.equal(slide.tileSource({ tileSize: 256, overlap: 1 }).tileOverlap, 1);
+  for (const overlap of [-1, "1", 1.5, NaN, null, 2 ** 32, 1n]) {
+    const message = "overlap must be a non-negative integer";
+    await assert.rejects(slide.deepZoom({ tileSize: 254, overlap }), { kind: "InvalidArgument", message });
+    assert.throws(() => slide.tileSource({ tileSize: 254, overlap }), { kind: "InvalidArgument", message });
+  }
   engine.dispose();
 });
 
@@ -402,8 +411,44 @@ test("read, readAssociated and thumbnail take the Rust and Python API's argument
     { level: 0, location: [0, 0] },
     { level: 0, location: [0, 0], locationLevel0: [0, 0], size: 8 },
     { level: 0, location: [0], size: 8 },
-    { level: 0, location: [0, 0], size: [8, 0] },
+    { level: 0, location: [0, 0], size: [8, -1] },
+    { level: 0, location: [0, 0], size: [8, 1.5] },
+    { level: 0, location: [0, 0], size: [8, 2 ** 32] },
+    { level: 0, location: [0, 0], size: 8, reduce: -1 },
+    { level: 0, location: [0, 0], size: 8, reduce: 1.5 },
+    { level: 0, location: [0, 0], size: 8, reduce: 256 },
   ]) await assert.rejects(slide.read(invalid), { kind: "InvalidArgument" });
+  assert.equal((await slide.read({ level: 0, location: [0, 0], size: 8, as: "rgba" })).msg.reduce, 0);
+  assert.equal((await slide.read({ level: 0, location: [0, 0], size: 8, reduce: 2, as: "rgba" })).msg.reduce, 2);
+  // an empty read is empty pixels, as in Rust and Python; an ImageBitmap cannot be empty
+  for (const size of [0, [8, 0], [0, 8]]) {
+    const { msg } = await slide.read({ level: 0, location: [0, 0], size, as: "rgba" });
+    assert.ok(msg.width === 0 || msg.height === 0);
+    await assert.rejects(slide.read({ level: 0, location: [0, 0], size }), { kind: "InvalidArgument", message: /read with as: "rgba"/ });
+  }
+  // the arguments before location and size: rejected, never read as something else
+  const xy = "x/y were replaced by location: [x, y]";
+  const wh = "width/height were replaced by size: [width, height]";
+  for (const [old, message] of [
+    [{ level: 0, x: 1, y: 2, width: 8, height: 8 }, xy],
+    [{ level: 0, location: [0, 0], size: 8, x: 5 }, xy],
+    [{ level: 0, location: [0, 0], size: 8, y: undefined }, xy],
+    [{ level: 0, location: [1, 2], width: 8, height: 8 }, wh],
+    [{ level: 0, location: [0, 0], size: 8, height: 8 }, wh],
+    [{ level: 1, location: [400, 200], size: 8, coords: "level0" }, "coords: 'level0' was replaced by locationLevel0"],
+    [{ level: 0, location: [0, 0], size: 8, coords: "level" }, "coords was replaced by location (level pixels) or locationLevel0 (level-0 pixels)"],
+  ]) {
+    const p = slide.read(old);
+    assert.ok(p instanceof Promise);
+    await assert.rejects(p, { kind: "InvalidArgument", message });
+  }
+  // one origin given but not [x, y] of safe integers: named, not "supply exactly one"
+  for (const bad of [[1.5, 0], [NaN, 0], [2 ** 53, 0], [0], [0, 0, 0], [1n, 2n], null, { x: 1, y: 2 }]) {
+    await assert.rejects(slide.read({ level: 0, location: bad, size: 8 }), { kind: "InvalidArgument", message: "location must be two safe integers [x, y]" });
+    await assert.rejects(slide.read({ level: 0, locationLevel0: bad, size: 8 }), { kind: "InvalidArgument", message: "locationLevel0 must be two safe integers [x, y]" });
+  }
+  await assert.rejects(slide.read({ level: 0, size: 8 }), { message: "supply exactly one of location or locationLevel0 as [x, y]" });
+  await assert.rejects(slide.read({ level: 0, location: [0, 0], locationLevel0: [0, 0], size: 8 }), { message: "supply exactly one of location or locationLevel0 as [x, y]" });
   const { msg } = await slide.read({ level: 0, location: [-3, 5], size: [8, 4] });
   assert.deepEqual([msg.x, msg.y, msg.width, msg.height, msg.as], [-3, 5, 8, 4, "bitmap"]);
   // the fake slide's one level has a downsample of 1: level-0 coordinates route as level ones
@@ -423,6 +468,9 @@ test("read, readAssociated and thumbnail take the Rust and Python API's argument
   await assert.rejects(slide.thumbnail(300, { as: "rgb" }), { kind: "InvalidArgument" });
   const label = await slide.readAssociated("label", { as: "gray" });
   assert.deepEqual([label.msg.name, label.msg.as], ["label", "gray"]);
+  // iccProfile, as Python's icc_profile; icc stays as its deprecated name
+  assert.equal((await slide.iccProfile()).msg.type, "icc");
+  assert.equal((await slide.icc()).msg.type, "icc");
   engine.dispose();
 });
 
@@ -627,4 +675,137 @@ test("two slides open in one worker: their asks at once each get their own file'
   delete globalThis.addEventListener;
   delete globalThis.postMessage;
   p.dispose();
+});
+
+test("Deep Zoom tiles are bitmap or rgba; any other format rejects before a worker sees it", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  const dz = await slide.deepZoom({ tileSize: 254 });
+  for (const as of ["rgb", "bgra", "gray", "gray16", "rgb16", "RGBA", "bitmapp", 0]) {
+    const sent = made[0].reads;
+    await assert.rejects(dz.tile(0, 0, 0, { as }), (e) => e.kind === "InvalidArgument" && /"bitmap" or "rgba"/.test(e.message), `as ${as}`);
+    assert.equal(made[0].reads, sent);
+  }
+  for (const [as, want] of [[undefined, "bitmap"], [null, "bitmap"], ["bitmap", "bitmap"], ["rgba", "rgba"]]) {
+    assert.equal((await dz.tile(0, 0, 0, { as })).msg.as, want, `as ${as}`);
+  }
+  assert.equal((await dz.tile(0, 0, 0)).msg.as, "bitmap");
+  engine.dispose();
+});
+
+test("as: null reads an ImageBitmap, as when absent", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "http://h/s.svs" });
+  assert.equal((await slide.read({ level: 0, location: [0, 0], size: 8, as: null })).msg.as, "bitmap");
+  assert.equal((await slide.readAssociated("label", { as: null })).msg.as, "bitmap");
+  assert.equal((await slide.thumbnail(64, 64, { as: null })).msg.as, "bitmap");
+  engine.dispose();
+});
+
+test("createEngine refuses workers, inFlight and memoryMiB out of range before starting a worker", async () => {
+  for (const [options, message] of [
+    [{ workers: 0 }, "workers must be a positive integer"],
+    [{ workers: -1 }, "workers must be a positive integer"],
+    [{ workers: 1.5 }, "workers must be a positive integer"],
+    [{ workers: "2" }, "workers must be a positive integer"],
+    [{ workers: NaN }, "workers must be a positive integer"],
+    [{ inFlight: 0 }, "inFlight must be a positive integer"],
+    [{ inFlight: 2.5 }, "inFlight must be a positive integer"],
+    [{ inFlight: Infinity }, "inFlight must be a positive integer"],
+    [{ memoryMiB: 0 }, "memoryMiB must be a positive number"],
+    [{ memoryMiB: -512 }, "memoryMiB must be a positive number"],
+    [{ memoryMiB: Infinity }, "memoryMiB must be a positive number"],
+    [{ memoryMiB: "512" }, "memoryMiB must be a positive number"],
+  ]) {
+    made = [];
+    await assert.rejects(createEngine({ workerUrl: "x", ...options }), { kind: "InvalidArgument", message }, JSON.stringify(options));
+    assert.equal(made.length, 0, `no worker started for ${JSON.stringify(options)}`);
+  }
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 2, inFlight: 1, memoryMiB: 256.5, workerUrl: "x" });
+  assert.equal(engine.workers, 2);
+  engine.dispose();
+});
+
+test("createEngine stops its workers when one refuses its settings", async () => {
+  made = [];
+  FakeWorker.initError = { name: "LamelleError", kind: "InvalidArgument", message: "unknown logLevel: loud" };
+  try {
+    await assert.rejects(createEngine({ workers: 3, workerUrl: "x", logLevel: "loud" }), { kind: "InvalidArgument", message: "unknown logLevel: loud" });
+  } finally {
+    FakeWorker.initError = undefined;
+  }
+  assert.equal(made.length, 3);
+  assert.ok(made.every((w) => w.terminated), "every worker terminated");
+});
+
+test("a worker that cannot start stops those started before it", async () => {
+  made = [];
+  FakeWorker.failAt = 2;
+  try {
+    await assert.rejects(createEngine({ workers: 4, workerUrl: "x" }), { name: "TypeError" });
+  } finally {
+    FakeWorker.failAt = undefined;
+  }
+  assert.equal(made.length, 2);
+  assert.ok(made.every((w) => w.terminated), "every worker started is terminated");
+});
+
+test("null options are the defaults, unknown options and names are refused", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: null, inFlight: null, memoryMiB: null, store: null, workerUrl: "x" });
+  assert.ok(engine.workers >= 1);
+  await assert.rejects(createEngine({ worker: 2 }), { kind: "InvalidArgument", message: "unknown option: worker" });
+  const slide = await engine.open({ url: "u" });
+  await assert.rejects(slide.deepZoom({ tileSize: 254, tile: 1 }), { kind: "InvalidArgument", message: "unknown Deep Zoom option: tile" });
+  await assert.rejects(slide.deepZoom({ tileSize: 254, resizeFilter: "cubic" }), { kind: "InvalidArgument" });
+  await assert.rejects(slide.deepZoom({ tileSize: 254, tolerance: -1 }), { kind: "InvalidArgument" });
+  const dz = await slide.deepZoom({ tileSize: 254, pixelFormat: "rgb" });
+  assert.equal((await dz.tile(0, 0, 0, { as: "rgb" })).msg.as, "rgb");
+  await assert.rejects(dz.tile(0, 0, 0, { as: "rgba" }), { kind: "InvalidArgument" });
+  assert.equal((await dz.thumbnail(8, 8)).msg.type, "pyramidThumbnail");
+  await assert.rejects(dz.thumbnail(8.5, 8), { kind: "InvalidArgument" });
+  await assert.rejects(slide.thumbnail(8, 0), { kind: "InvalidArgument" });
+  assert.equal(dz.composed(0), false);
+  assert.throws(() => dz.composed(1), { kind: "OutOfRange" });
+  engine.dispose();
+});
+
+test("bestLevel, tiles and the image of a window", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  slide.info.levels = [{ downsample: 1 }, { downsample: 4 }, { downsample: 16 }];
+  assert.deepEqual([0.5, 1, 3.9, 4, 15, 16, 99].map((d) => slide.bestLevel(d)), [0, 0, 0, 1, 1, 2, 2]);
+  assert.equal(slide.tiles(2), null);
+  assert.throws(() => slide.tiles(3), { kind: "OutOfRange" });
+  assert.throws(() => slide.tiles(0, { image: 1 }), { kind: "OutOfRange" });
+  await assert.rejects(slide.read({ level: 0, locationLevel0: [0, 0], size: 8, image: 1 }), { kind: "OutOfRange" });
+  await assert.rejects(slide.hasData({ level: 0, size: 8 }), { kind: "InvalidArgument" });
+  engine.dispose();
+});
+
+test("calls after dispose say the engine is disposed", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 2, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  engine.dispose();
+  const error = { kind: "InvalidArgument", message: "the engine is disposed" };
+  await assert.rejects(slide.read({ level: 0, location: [0, 0], size: 8 }), error);
+  await assert.rejects(slide.stats(), error);
+  await assert.rejects(engine.open({ url: "u" }), error);
+  await assert.rejects(engine.stats(), error);
+  await assert.rejects(engine.clear(), error);
+  slide.close();
+  engine.dispose();
 });

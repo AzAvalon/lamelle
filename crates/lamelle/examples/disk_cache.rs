@@ -1,5 +1,5 @@
 //! Keeps the bytes fetched from an object store on local disk (feature `s3`): the second read
-//! of a slide sends no request. With `keep`, the cache survives restarts of the process; with
+//! of a slide only checks that the slide has not changed. With `keep`, the cache survives restarts of the process; with
 //! open traces, later opens of a slide fetch everything its first open read in one go.
 //!
 //! ```text
@@ -8,7 +8,7 @@
 
 use std::error::Error;
 
-use lamelle::{Engine, ReadRequest, config::DiskCache, config::StoreOptions};
+use lamelle::{ByteSize, Engine, ReadRequest, config::DiskCache, config::StoreOptions};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let dir = std::path::Path::new(&args[2]);
 
     let disk_cache = DiskCache::new(dir.join("bytes"))
-        .max_bytes(16 << 30)
+        .max_bytes(ByteSize::gib(16))
         .keep(true);
     let store = StoreOptions::default()
         .disk_cache(Some(disk_cache))

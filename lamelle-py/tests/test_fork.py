@@ -2,9 +2,11 @@
 
 import multiprocessing as mp
 import os
+from collections.abc import Callable
 import pickle
 import sys
 from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 import pytest
@@ -24,7 +26,10 @@ fork_new_engine = pytest.mark.skipif(
 )
 
 
-def _in_child(target, *args) -> object:  # type: ignore[no-untyped-def]
+T = TypeVar("T")
+
+
+def _in_child(target: Callable[..., T], *args: object) -> T:
     """Runs `target(*args)` in a forked child and returns what it returns; a child that hangs
     fails the test after 30 s instead of hanging it."""
     ctx = mp.get_context("fork")

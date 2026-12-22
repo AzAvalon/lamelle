@@ -8,6 +8,7 @@ use rstest::rstest;
 
 use super::reader::{AperioIndex, Chain, Rebuild, carries_nothing, cover, mark_coarser};
 use crate::{
+    ByteSize,
     api::{Engine, Slide},
     core::{
         chunk::{Chunk, SlideId},
@@ -229,7 +230,7 @@ fn check_window(
     want: impl Fn(i64, i64) -> Option<[u8; 3]>,
 ) {
     let img = s
-        .read(crate::ReadRequest::level(level, x, y, w, h))
+        .read(crate::ReadRequest::at_level(level, x, y, w, h))
         .unwrap();
     let data = img.as_bytes();
     for yy in 0..i64::from(h) {
@@ -380,7 +381,7 @@ fn aperio_broken_level_0_table_leaves_level_1_readable() {
     let (p, _dir) = write("aperio-bad0.svs", &w.finish());
     let s = engine().open(&p).unwrap();
     let e = s
-        .read(crate::ReadRequest::level(0, 0, 0, 16, 16))
+        .read(crate::ReadRequest::at_level(0, 0, 0, 16, 16))
         .unwrap_err();
     assert!(e.to_string().contains("outside"), "{e}");
     check_window(&s, 1, (0, 0, 32, 24), pattern(32, 24, 2));
@@ -612,7 +613,7 @@ fn not_rebuilt(x: i64, y: i64) -> Option<[u8; 3]> {
 
 /// A lower `decode_pixels`, under which the rebuilt tile's window (34 x 34) is not drawn.
 fn tight() -> crate::OpenOptions {
-    crate::OpenOptions::default().limits(Limits {
+    crate::OpenOptions::default().with_limits(Limits {
         decode_pixels: 1000,
         ..Limits::default()
     })
@@ -648,7 +649,10 @@ fn plain_and_tight_opens_alone() {
     let plain = engine.open(&p).unwrap();
     check_window(&plain, 1, (0, 0, 32, 24), rebuilt);
     let same = engine
-        .open_with(&p, crate::OpenOptions::default().limits(Limits::default()))
+        .open_with(
+            &p,
+            crate::OpenOptions::default().with_limits(Limits::default()),
+        )
         .unwrap();
     assert_eq!(
         same.state().id,
@@ -673,15 +677,15 @@ fn each_limit_of_an_open_is_in_its_identity() {
     let (p, _dir) = rebuilt_file("every-limit.svs");
     let engine = engine();
     let lower: [fn(&mut Limits, u64); 13] = [
-        |l, by| l.read_bytes /= by,
-        |l, by| l.tile_bytes /= by,
-        |l, by| l.image_bytes /= by,
+        |l, by| l.read_bytes = ByteSize::bytes(l.read_bytes.as_bytes() / by),
+        |l, by| l.tile_bytes = ByteSize::bytes(l.tile_bytes.as_bytes() / by),
+        |l, by| l.image_bytes = ByteSize::bytes(l.image_bytes.as_bytes() / by),
         |l, by| l.decode_pixels /= by,
-        |l, by| l.j2k_decoder_bytes /= by,
+        |l, by| l.j2k_decoder_bytes = ByteSize::bytes(l.j2k_decoder_bytes.as_bytes() / by),
         |l, by| l.j2k_tiles /= by,
-        |l, by| l.tag_bytes /= by,
+        |l, by| l.tag_bytes = ByteSize::bytes(l.tag_bytes.as_bytes() / by),
         |l, by| l.tiff_entries /= by,
-        |l, by| l.tile_table_bytes /= by,
+        |l, by| l.tile_table_bytes = ByteSize::bytes(l.tile_table_bytes.as_bytes() / by),
         |l, by| l.planned_tiles /= by,
         |l, by| l.plan_rounds /= by,
         |l, by| l.derive_depth /= by,
@@ -690,7 +694,7 @@ fn each_limit_of_an_open_is_in_its_identity() {
     let under = |f: fn(&mut Limits, u64), by: u64| {
         let mut l = Limits::default();
         f(&mut l, by);
-        crate::OpenOptions::default().limits(l)
+        crate::OpenOptions::default().with_limits(l)
     };
     let plain = engine.open(&p).unwrap();
     let mut ids = vec![plain.state().id];
@@ -730,7 +734,7 @@ fn an_associated_image_is_decoded_under_the_opens_limits() {
     let small = engine
         .open_with(
             &p,
-            crate::OpenOptions::default().limits(Limits {
+            crate::OpenOptions::default().with_limits(Limits {
                 decode_pixels: 100,
                 ..Limits::default()
             }),
@@ -810,7 +814,7 @@ fn a_cold_read_of_a_deep_aperio_level_fits_plan_rounds(#[case] levels: u32) {
         (
             "pread",
             engine()
-                .open_with(&p, crate::OpenOptions::default().mmap(false))
+                .open_with(&p, crate::OpenOptions::default().with_mmap(false))
                 .unwrap(),
         ),
     ];
@@ -824,7 +828,7 @@ fn a_cold_read_of_a_deep_aperio_level_fits_plan_rounds(#[case] levels: u32) {
     };
     for (how, s) in opened {
         assert_eq!(s.levels().len(), levels as usize);
-        let first = s.read(crate::ReadRequest::level(top, 0, 0, 16, 16));
+        let first = s.read(crate::ReadRequest::at_level(top, 0, 0, 16, 16));
         assert!(first.is_ok(), "{how}: cold read of level {top}: {first:?}");
         assert_eq!(first.unwrap().as_bytes(), want, "{how}");
     }
@@ -916,7 +920,7 @@ fn overwritten_jpeg_tiles_are_drawn_as_recorded(
         (
             "pread",
             golden_engine()
-                .open_with(&p, crate::OpenOptions::default().mmap(false))
+                .open_with(&p, crate::OpenOptions::default().with_mmap(false))
                 .unwrap(),
         ),
     ];
@@ -934,7 +938,7 @@ fn overwritten_jpeg_tiles_are_drawn_as_recorded(
         for pass in ["cold", "warm"] {
             for &(l, side) in &[(1usize, 64u32), (0, 128)] {
                 let got = s
-                    .read(crate::ReadRequest::level(l, 0, 0, side, side))
+                    .read(crate::ReadRequest::at_level(l, 0, 0, side, side))
                     .unwrap();
                 assert_eq!(got.as_bytes(), want[l], "{how} {pass} level {l}");
             }
@@ -1021,7 +1025,8 @@ fn a_cold_read_of_an_aperio_jpeg_level_peeks_at_no_tile() {
     let s = block_on(engine.open_as_local(Arc::new(RecordedDir(Arc::clone(&file))), "slide.svs"))
         .unwrap();
     file.metadata.lock().unwrap().clear();
-    s.read(crate::ReadRequest::level(1, 0, 0, 64, 64)).unwrap();
+    s.read(crate::ReadRequest::at_level(1, 0, 0, 64, 64))
+        .unwrap();
     let rounds = file.metadata.lock().unwrap().clone();
     assert!(
         rounds.iter().flatten().all(|r| r.end - r.start > 2),
@@ -1071,7 +1076,7 @@ fn rebuilt_edge_tiles_match_the_golden_answers() {
         for (x, y, ww, hh) in [(0i64, 0i64, lw, lh), (-5, -3, lw + 9, lh + 7)] {
             let o = gold.read_region(level, x, y, ww, hh).unwrap();
             let n = opened
-                .read(crate::ReadRequest::level(level, x, y, ww, hh))
+                .read(crate::ReadRequest::at_level(level, x, y, ww, hh))
                 .unwrap();
             assert_eq!(
                 o.data,

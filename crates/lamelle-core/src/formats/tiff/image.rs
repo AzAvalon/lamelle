@@ -450,7 +450,7 @@ impl TiffImage {
             tiff.u64s_range(blob, &e, 0, n, &mut raw, out).await?;
         }
         let [offsets, counts] = arrays;
-        Ok(self.held(&TileTable { offsets, counts }, limits.tile_bytes))
+        Ok(self.held(&TileTable { offsets, counts }, limits.tile_bytes.as_bytes()))
     }
 
     /// The groups of tiles `table` says the file holds, `None` when it holds every one.
@@ -680,6 +680,7 @@ mod tests {
         io::{BoxFut, MemBlob, Version},
         limits::Limits,
         plan::MetaCache,
+        size::ByteSize,
         task::block_on,
     };
 
@@ -1178,7 +1179,7 @@ mod tests {
             panic!("a grid");
         };
         let limits = Limits {
-            tile_table_bytes: 63,
+            tile_table_bytes: ByteSize::bytes(63),
             ..Limits::DEFAULT
         };
         let t = Tables::new(&blobs, &cache, SlideId(1), &limits);
@@ -1199,7 +1200,7 @@ mod tests {
             panic!("a grid");
         };
         let limits = Limits {
-            tile_table_bytes: 63,
+            tile_table_bytes: ByteSize::bytes(63),
             ..Limits::DEFAULT
         };
         let t = Tables::new(&blobs, &cache, SlideId(1), &limits);
@@ -1435,7 +1436,7 @@ mod tests {
             let t = block_on(Tiff::open(&f, &Limits::DEFAULT)).unwrap().unwrap();
             let img = block_on(TiffImage::new(&t, &f, 0)).unwrap();
             let got = block_on(img.regions_now(&t, &f, &limits));
-            let read = regions_of(&img, &f, limits.tile_bytes);
+            let read = regions_of(&img, &f, limits.tile_bytes.as_bytes());
             (got, read)
         };
         let holes = set(
@@ -1458,7 +1459,7 @@ mod tests {
         assert_eq!(got.unwrap(), None);
         // one over `tile_bytes`
         let small = Limits {
-            tile_bytes: 5,
+            tile_bytes: ByteSize::bytes(5),
             ..Limits::DEFAULT
         };
         let (got, read) = now(full.clone(), small);
@@ -1467,7 +1468,7 @@ mod tests {
         assert_eq!(got, read.unwrap());
         // 3 tiles, 48 bytes of table: one byte short of the limit refuses it
         let tight = Limits {
-            tile_table_bytes: 47,
+            tile_table_bytes: ByteSize::bytes(47),
             ..Limits::DEFAULT
         };
         let e = now(full.clone(), tight).0.unwrap_err();

@@ -41,21 +41,36 @@ are small programs you can run.
 
 `s.read(level=level, location=(x, y), size=size)` returns a NumPy array of shape
 `(height, width, channels)`. Arguments are keyword-only. Level, size and one origin are required.
-`size` is `(width, height)`, or one number for a square.
+`size` is `(width, height)`, or one int for a square. A location or size pair may be a
+tuple, a list or a NumPy array of two integers.
 
 - `location=(x, y)` uses pixels of the level read. Use `location_level0=(x, y)` instead for level-0
   pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels. The origin
   is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
   resamples at the fractional position instead, so when it is not a multiple of the
   downsample the window is shifted by a fraction of a pixel and the pixels differ.
-- `pixel_format` replaces `format`: `"rgb"` (default), `"rgba"`, `"bgra"` or `"gray"`.
-  The output dtype is `numpy.uint8`. Areas outside the slide
-  are the background colour in RGB and transparent in RGBA.
-- `out=array` writes into your writable C-contiguous array of matching shape and dtype and returns it.
-- `image=0` selects the main image. Inspect `s.images` for other planes. `s.tiles(level)` and
-  `s.has_data(level=level, location=(x, y), size=224)` describe the main image.
-- `s.read_associated("label")`, `s.icc_profile()`, `s.data_regions(level)`, `s.properties`
-  (OpenSlide's property names) and `s.levels` give the rest.
+- `pixel_format` is `"rgb"` (default), `"rgba"` or `"bgra"`. Areas the slide does not have are the
+  background colour in RGB, and transparent in RGBA and BGRA. The array is `uint8`: every format
+  is read as 8-bit RGB today, so `"gray"`, `"gray16"` and `"rgb16"` raise `ValueError`.
+- `reduce=n` reads the level at 1/2^n of its resolution, decoded smaller where the codec can; a
+  codec that cannot raises `ValueError`. `size` and `location` are then in those reduced pixels.
+  The pixels differ from a full decode scaled down.
+- `out=array` writes into your writable C-contiguous array of matching shape and type, and returns
+  it.
+
+The slide also has:
+
+- `s.has_data(level=level, location=(x, y), size=size)`: whether that window holds anything but
+  background, to skip empty patches.
+- `s.tiles(level)`: the stored tile grid, or `None` when the level is not stored in tiles.
+- `s.data_regions(level)`: the areas that hold data.
+- `s.levels`, `s.properties` (OpenSlide's property names), `s.associated`,
+  `s.read_associated("label")` and `s.icc_profile()`.
+- `s.images`: the image planes (scene, z, channel, time). Every format gives one today; `read`,
+  `has_data`, `tiles` and `data_regions` take its index as `image=`.
+
+The package is typed. The names its signatures use (`Pixels`, `Location`, `Size`, `Format`...) can
+be imported from `lamelle`.
 
 NumPy arrays export DLPack, so `torch.from_dlpack(a)` takes a window without a copy.
 
@@ -68,8 +83,7 @@ thumb = s.thumbnail(512, 512)
 ```
 
 `composed_levels=True` makes the overview levels from the next finer level, in bounded memory
-whatever the slide.
-`lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over it.
+whatever the slide. `lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over it.
 
 ## Engines
 
@@ -156,8 +170,9 @@ slide.stats()       # this slide's reads, read_seconds, pixels, failed, cancelle
 
 Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
 `AWS_REGION`, `AWS_ENDPOINT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_STORAGE_*` and so on).
-`StoreOptions` groups `io_threads`, `block_cache`, `max_block`, `readahead`, `hedge`,
-`request_timeout`, `retries` and `disk_cache`. Reads fetch whole blocks,
+`StoreOptions` groups `io_threads`, `max_requests`, `max_requests_per_backend`, `block_cache`,
+`max_block`, `readahead`, `hedge`, `request_timeout`, `retries`, `retry_timeout`, `disk_cache`
+(a `DiskCache`) and `open_traces_dir`. Reads fetch whole blocks,
 1 MiB for most formats, which suits a store close by. On a slow link with random reads,
 `max_block="64KiB"` fetches much less. `request_timeout` and `retry_timeout` default to
 30 seconds and go up to 120 for large reads on a slow link.
@@ -171,14 +186,23 @@ s = OpenSlide("CMU-1.svs")
 tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL image, RGBA, level-0 origin
 ```
 
+## Migrating from 0.2
+
+[MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists every change, with
+examples, for Rust, Python and JavaScript.
+
 ## Errors
 
 Errors about a slide raise subclasses of `lamelle.LamelleError`: `SlideNotFoundError` (also a
 `FileNotFoundError`), `InvalidLocationError` (also a `ValueError`: an unknown URL scheme, a bad
 store configuration), `StorageError` (also an `OSError`), `UnknownFormatError`,
 `UnsupportedError`, `CorruptSlideError`, `DecodeError`, `LimitExceededError`, `ForkError`.
-Bad arguments raise `IndexError` (a level out of range), `KeyError` (no such associated image)
-or `ValueError`.
+Bad arguments raise Python's own exceptions: `TypeError` for the wrong type or shape (a `size`
+that is neither an int nor a pair of ints, a float where an int is expected),
+`IndexError` for an index negative or out of range (`level`, `image`, a Deep Zoom `col` or
+`row`), `KeyError` for an associated image the slide does not have, `ValueError` for a value of
+the right type that is not allowed (a negative size, count or number of bytes, a read larger
+than the limits, invalid settings, a closed slide).
 
 ## Logging
 
@@ -187,10 +211,9 @@ events arrive from DEBUG, those of the libraries under it (object storage, HTTP)
 
 ## Development
 
-```sh
-uv venv && uv pip install -e ".[test]" && uv run --no-sync pytest
-```
+In a clone of the repository, `make python` builds the extension in `.venv`, checks the types and
+runs the tests. See [CONTRIBUTING.md](https://github.com/AzAvalon/lamelle/blob/main/CONTRIBUTING.md).
 
 ## License
 
-MIT or Apache-2.0, at your choice.
+MIT or Apache-2.0, at your option.

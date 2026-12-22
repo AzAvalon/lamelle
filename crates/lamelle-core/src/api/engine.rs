@@ -175,6 +175,7 @@ impl EngineBuilder {
         self
     }
 
+    /// The limits every slide of the engine is opened and read under.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> EngineBuilder {
         self.limits = limits;
@@ -273,6 +274,7 @@ const MAX_LEVELS: usize = 64;
 const MAX_LEVEL_SIDE: u64 = 1 << 31;
 
 impl Engine {
+    /// The settings of a new engine, all at their defaults.
     #[must_use]
     pub fn builder() -> EngineBuilder {
         EngineBuilder::default()
@@ -469,7 +471,7 @@ impl Engine {
         match loc {
             Location::Path(p) => {
                 let local = LocalOptions {
-                    map: opts.mmap.unwrap_or(self.inner.local.map),
+                    mmap: opts.mmap.unwrap_or(self.inner.local.mmap),
                 };
                 let (dir, name) = slide_dir(&p, local)?;
                 Ok(Place {
@@ -564,7 +566,7 @@ impl Engine {
         self.adopt(desc, true, false, None)
     }
 
-    /// The engine's object stores: [`Slide::open_store`] adds a caller's client to them, and
+    /// The engine's object stores: [`Engine::store_location`] adds a caller's client to them, and
     /// the tests put a store in memory behind a URL.
     #[cfg_attr(
         not(feature = "object-store"),

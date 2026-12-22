@@ -8,6 +8,7 @@ use std::{
 use bytes::Bytes;
 
 use crate::{
+    ByteSize,
     core::{
         chunk::SlideId,
         error::{Error, Limit, Result},
@@ -187,7 +188,7 @@ fn a_tile_past_tile_bytes_is_not_a_region() {
     let d = testutil::tiled_rgb(32, 16, 16, 16, vec![testutil::TILE, testutil::TILE + 1]);
     let (f, _) = testutil::build(&[d], &[0u8; 1024]);
     let limits = Limits {
-        tile_bytes: u64::from(testutil::TILE),
+        tile_bytes: ByteSize::bytes(u64::from(testutil::TILE)),
         ..Limits::DEFAULT
     };
     let Ok(d) = open_with(&dir_of(f), "slide.tif", &limits) else {

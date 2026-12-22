@@ -33,7 +33,7 @@ pub(crate) struct Requests {
 }
 
 impl Default for Requests {
-    /// The defaults: 30 s, three tries, hedged.
+    /// The defaults: the store's (30 s, three retries), hedged.
     fn default() -> Requests {
         Requests {
             timeout: Duration::from_secs(30),

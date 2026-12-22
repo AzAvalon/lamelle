@@ -57,10 +57,10 @@ make parity                  # pixels against OpenSlide 4.0.1
 `tests/slides.txt` lists every file of the bucket (but `codecs/`, which lamelle does not read)
 with its size: `make check-slides` checks a download against it. R2 bills every GET past a free
 tier: `make pull-slides` leaves `codecs/` out and downloads in 128 MB ranges (`SLIDES_CHUNK`),
-about 240 GETs instead of 4,200. CI compares every real slide with its golden file on each pull request
-(`.github/workflows/slides.yml`). It reads the bucket with the repository variables `R2_BUCKET_LAMELLE`
-and `R2_ENDPOINT_LAMELLE` and the secrets `R2_ACCESS_KEY_ID_LAMELLE` and `R2_SECRET_ACCESS_KEY_LAMELLE` (a read-only
-token). Dependabot's pull requests read Dependabot secrets, so the two secrets are set there too.
+about 240 GETs instead of 4,200. CI compares every real slide with its golden file on each pull
+request (`.github/workflows/slides.yml`). It reads the bucket with the repository variables
+`R2_BUCKET_LAMELLE` and `R2_ENDPOINT_LAMELLE` and the secrets `R2_ACCESS_KEY_ID_LAMELLE` and
+`R2_SECRET_ACCESS_KEY_LAMELLE` (a read-only token). Dependabot's pull requests read Dependabot secrets, so the two secrets are set there too.
 
 A slide that lamelle reads wrongly is the most useful bug report. If you can share it, say where
 it can be downloaded; if you cannot, the format, the vendor and scanner, and the output of
@@ -71,12 +71,8 @@ it can be downloaded; if you cannot, the format, the vendor and scanner, and the
 `pyproject.toml` is at the repository root; the bindings' sources are in `lamelle-py/`:
 
 ```sh
-uv venv && uv pip install maturin numpy pytest pillow
-maturin develop
-pytest
+make python        # builds the extension in .venv, checks the types with mypy, runs the tests
 ```
-
-`make python` does the same, as CI runs it.
 
 ## Benchmark
 
@@ -107,7 +103,8 @@ for speed says what it gains, measured.
   (`"1"`, not `"1.7"`) unless a newer minor is needed (say why in a comment), without default
   features. New features are opt-in: the default features stay `tracing` only.
 - **Style.** `use` imports rather than long paths, unit tests at the end of the file they test,
-  integration tests in `tests/`. Comments and docs in plain sentences.
+  integration tests in `tests/`. Comments and docs in plain sentences; every public item has one
+  (`missing_docs`), in the Rust API, in `__init__.pyi` and in `lamelle.d.ts`.
 - **Formats.** A new format comes with its specification in [specs/](specs/README.md), tests on
   synthetic files, and a `[[slide]]` in `bench/slides.toml` with a sample in the slide bucket
   when one can be shared.
@@ -119,7 +116,8 @@ for speed says what it gains, measured.
   the version and the changelog at release (`feat:` a minor version; `fix:`, `perf:`, `refactor:`
   and `chore:` a patch; `docs:`, `test:` and `ci:` none). Keep one change per commit.
 - CI must pass: lint, the module rules, the tests on Linux (x86-64 and i686), the Python
-  bindings, the browser binding, fuzzing for a minute per target, and the real-slide tests.
+  bindings, the browser binding, the build of the fuzz targets, and the real-slide tests. The
+  label `full-ci` adds the sanitizers and a minute of fuzzing per target.
   From a fork, the first CI runs once a maintainer approves them, and the real-slide tests
   (which read the slide bucket) once a maintainer has reviewed the change: each new push waits
   for a new approval.

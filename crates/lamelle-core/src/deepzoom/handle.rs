@@ -117,11 +117,13 @@ impl DeepZoom {
         })
     }
 
+    /// The slide the tiles are read from.
     #[must_use]
     pub fn slide(&self) -> &Slide {
         &self.slide
     }
 
+    /// The settings of the pyramid.
     #[must_use]
     pub fn options(&self) -> &DeepZoomOptions {
         &self.options
@@ -342,9 +344,9 @@ impl DeepZoom {
             .get(r.level)
             .map(|l| (l.width, l.height));
         if let Some(q) = native.and_then(|n| reduced(self.options.reduced_decode, &r, n)) {
-            let request = crate::ReadRequest::level(r.level, q.x, q.y, q.w, q.h)
-                .format(format)
-                .reduce(q.shift);
+            let request = crate::ReadRequest::at_level(r.level, q.x, q.y, q.w, q.h)
+                .with_format(format)
+                .with_reduce(q.shift);
             match self.slide.read_in(request, mode).await {
                 Ok(image) => {
                     let t = self
@@ -360,7 +362,7 @@ impl DeepZoom {
             }
         }
         let request =
-            crate::ReadRequest::level(r.level, r.x, r.y, r.width, r.height).format(format);
+            crate::ReadRequest::at_level(r.level, r.x, r.y, r.width, r.height).with_format(format);
         let image = self.slide.read_in(request, mode).await?;
         self.resize(image, None, r.tile_width, r.tile_height, mode)
             .await?
@@ -977,7 +979,7 @@ mod tests {
             .unwrap();
         let dz = DeepZoom::new(&slide, DeepZoomOptions::default()).unwrap();
         let image = slide
-            .read(crate::ReadRequest::level(0, 0, 0, 64, 64))
+            .read(crate::ReadRequest::at_level(0, 0, 0, 64, 64))
             .unwrap();
         let gate = Arc::new(Gate {
             state: Mutex::new((false, false)),

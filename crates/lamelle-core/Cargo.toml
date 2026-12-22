@@ -6,7 +6,6 @@ rust-version = "1.99"
 description = "Implementation of the Lamelle whole-slide image reader and its bindings"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/AzAvalon/lamelle"
-homepage = "https://github.com/AzAvalon/lamelle"
 documentation = "https://docs.rs/lamelle-core"
 readme = "README.md"
 keywords = ["wsi", "pathology", "microscopy", "openslide", "dicom"]

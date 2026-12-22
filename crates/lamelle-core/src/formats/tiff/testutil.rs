@@ -173,7 +173,9 @@ pub(crate) const ICC: &str = "icc profile bytes";
 /// data regions, the associated image `assoc` (bytes 1 to 12), no other one, the ICC profile.
 pub(crate) fn check_two_tile_slide(s: &crate::api::Slide, rgb: [u8; 3], assoc: &str) {
     use crate::core::error::Error;
-    let img = s.read(crate::ReadRequest::level(0, 0, 0, 16, 8)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 16, 8))
+        .unwrap();
     for (i, px) in img.as_bytes().chunks(3).enumerate() {
         let want = if i % 16 < 8 { rgb } else { [255; 3] };
         assert_eq!(px, want, "pixel {i}");

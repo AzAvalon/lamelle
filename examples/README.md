@@ -17,7 +17,7 @@ PNG where the list says so.
 - [`thumbnail`](../crates/lamelle/examples/thumbnail.rs) (`deepzoom`): a thumbnail saved as a PNG image.
 - [`deepzoom`](../crates/lamelle/examples/deepzoom.rs) (`deepzoom`): a Deep Zoom pyramid that OpenSeadragon can show.
 - [`object_store`](../crates/lamelle/examples/object_store.rs) (`s3`): a slide read in place from an object store, with the requests it took.
-- [`disk_cache`](../crates/lamelle/examples/disk_cache.rs) (`s3`): object-store bytes kept on local disk, so a second read sends no request.
+- [`disk_cache`](../crates/lamelle/examples/disk_cache.rs) (`s3`): object-store bytes kept on local disk, so a second pass only checks that the slide has not changed.
 - [`custom_store`](../crates/lamelle/examples/custom_store.rs) (`object-store`): a slide opened through an `object_store` client you build yourself.
 
 ## Python ([`python/`](python))
@@ -30,7 +30,7 @@ For the bindings in [`lamelle-py`](../lamelle-py/README.md). Run one with
 - [`thumbnail.py`](python/thumbnail.py): a thumbnail saved as a PPM image.
 - [`patches.py`](python/patches.py): every 224 px patch at about 0.5 µm/px from 8 threads, with the throughput.
 - [`deepzoom_export.py`](python/deepzoom_export.py): a Deep Zoom pyramid that OpenSeadragon can show (needs Pillow).
-- [`object_store.py`](python/object_store.py): a slide on S3 with the disk cache, so the second pass sends no request.
+- [`object_store.py`](python/object_store.py): a slide on S3 with the disk cache, so the second pass only checks that the slide has not changed.
 - [`torch_dataset.py`](python/torch_dataset.py): `lamelle.torch.PatchDataset` loaded by worker processes (needs PyTorch).
 - [`settings.py`](python/settings.py): an engine with its own settings: the cache and the read limit.
 - [`from_openslide.py`](python/from_openslide.py): the same reads with openslide-python and with lamelle (needs openslide-python).

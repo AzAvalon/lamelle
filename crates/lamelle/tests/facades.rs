@@ -122,10 +122,7 @@ async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lame
             .build()
     };
     assert_eq!(a.read(region()).await?, b.read(region())?);
-    assert_eq!(
-        a.has_data(0, 7, 9, 32, 24).await?,
-        b.has_data(0, 7, 9, 32, 24)?
-    );
+    assert_eq!(a.has_data(region()).await?, b.has_data(region())?);
     assert_eq!(a.icc_profile().await?, b.icc_profile()?);
     let name = &a.associated().first().unwrap().name;
     assert_eq!(a.read_associated(name).await?, b.read_associated(name)?);
@@ -159,5 +156,261 @@ async fn both_facades_share_the_global_engine_and_read_the_same_pixels() -> lame
         assert_eq!(after.pixels, a.stats().pixels + b.stats().pixels);
         assert_eq!(a.thumbnail(24, 24).await?, b.thumbnail(24, 24)?);
     }
+    Ok(())
+}
+
+/// A level-0 origin lands where the same point is in the pixels the read is made of: a reduced
+/// read divides it by the level's downsample times `2^reduce`. `has_data` places its window as
+/// the read does, and refuses another image than the main one.
+#[test]
+fn level0_origins_and_has_data_follow_reduce() -> lamelle::Result<()> {
+    let dir = TempDir::new("level0-reduce");
+    let path = dir.0.join("slide.svs");
+    let bytes = lamelle_testkit::deepzoom17::aperio_jpeg_at(
+        usize::MAX,
+        u32::MAX,
+        u32::MAX,
+        &[(1024, 1024), (256, 256)],
+    );
+    std::fs::write(&path, bytes).unwrap();
+    let engine = Engine::builder().threads(1).build()?;
+    let slide = engine.open_blocking(&path)?;
+    assert_eq!(slide.levels()[1].downsample, 4.0);
+    let at = |x: i64, y: i64| {
+        ReadRequest::builder()
+            .level(1)
+            .location(x, y)
+            .size(8, 8)
+            .reduce(1)
+            .build()
+    };
+    let at0 = |x0: i64, y0: i64| {
+        ReadRequest::builder()
+            .level(1)
+            .location_level0(x0, y0)
+            .size(8, 8)
+            .reduce(1)
+            .build()
+    };
+    // level 0 (128, 128) is level 1 (32, 32), reduced once (16, 16)
+    let expected = slide.read(at(16, 16))?;
+    assert_ne!(expected, slide.read(at(32, 32))?);
+    assert_eq!(slide.read(at0(128, 128))?, expected);
+
+    // the reduced level is 128 px wide: a window past it holds no data
+    assert!(slide.has_data(at(120, 120))?);
+    assert!(!slide.has_data(at(128, 0))?);
+    assert!(slide.has_data(at0(1016, 0))?);
+    assert!(!slide.has_data(at0(1024, 0))?);
+    let other = ReadRequest::builder()
+        .level(0)
+        .location(0, 0)
+        .size(8, 8)
+        .image(1)
+        .build();
+    // an image the slide does not have
+    assert!(slide.has_data(other).is_err());
+    Ok(())
+}
+
+/// Every setting given to the builder reads back; the ones left out are core's defaults.
+#[cfg(feature = "deepzoom")]
+#[test]
+fn deepzoom_options_read_back() {
+    use lamelle::{
+        DeepZoomOptions,
+        deepzoom::{LevelSelection, ResizeFilter},
+    };
+
+    let defaults = DeepZoomOptions::builder().tile_size(254).build();
+    assert_eq!(
+        (
+            defaults.tile_size(),
+            defaults.overlap(),
+            defaults.limit_bounds(),
+            defaults.level_selection(),
+            defaults.resize_filter(),
+            defaults.pixel_format(),
+            defaults.reduced_decode(),
+            defaults.composed_levels(),
+        ),
+        (
+            254,
+            0,
+            false,
+            LevelSelection::default(),
+            ResizeFilter::default(),
+            PixelFormat::Rgb8,
+            false,
+            false,
+        )
+    );
+    let partial = DeepZoomOptions::builder().overlap(2).limit_bounds(true);
+    let set = partial
+        .clone()
+        .tile_size(512)
+        .level_selection(LevelSelection::Finer)
+        .resize_filter(ResizeFilter::Bilinear)
+        .pixel_format(PixelFormat::Rgba8)
+        .reduced_decode(true)
+        .composed_levels(true)
+        .build();
+    assert!(format!("{partial:?}").contains("overlap"));
+    assert_eq!(
+        (
+            set.tile_size(),
+            set.overlap(),
+            set.limit_bounds(),
+            set.level_selection(),
+            set.resize_filter(),
+            set.pixel_format(),
+            set.reduced_decode(),
+            set.composed_levels(),
+        ),
+        (
+            512,
+            2,
+            true,
+            LevelSelection::Finer,
+            ResizeFilter::Bilinear,
+            PixelFormat::Rgba8,
+            true,
+            true,
+        )
+    );
+}
+
+/// Every setting given to the request builder reads back; the ones left out are the defaults,
+/// and only the origin given is `Some`.
+#[test]
+fn read_request_reads_back() {
+    let defaults = ReadRequest::builder()
+        .level(2)
+        .location(-3, 5)
+        .size(7, 9)
+        .build();
+    assert_eq!(
+        (
+            defaults.level(),
+            defaults.size(),
+            defaults.location(),
+            defaults.location_level0(),
+            defaults.pixel_format(),
+            defaults.image(),
+            defaults.reduce(),
+        ),
+        (2, (7, 9), Some((-3, 5)), None, PixelFormat::Rgb8, 0, 0)
+    );
+    let set = ReadRequest::builder()
+        .location_level0(40, 60)
+        .size(1, 2)
+        .level(1)
+        .pixel_format(PixelFormat::Rgba8)
+        .image(3)
+        .reduce(2)
+        .build();
+    assert_eq!(
+        (
+            set.level(),
+            set.size(),
+            set.location(),
+            set.location_level0(),
+            set.pixel_format(),
+            set.image(),
+            set.reduce(),
+        ),
+        (1, (1, 2), None, Some((40, 60)), PixelFormat::Rgba8, 3, 2)
+    );
+}
+
+/// Options left out of the builder keep the engine's settings, as the default does; the ones
+/// given read back and apply to the open.
+#[test]
+fn open_options_read_back_and_apply() -> lamelle::Result<()> {
+    use lamelle::{
+        OpenOptions,
+        builders::{OpenOptionsBuilder, open_options_builder},
+        config::Limits,
+    };
+
+    let none = OpenOptions::builder().build();
+    assert_eq!(none, OpenOptions::default());
+    assert_eq!((none.limits(), none.mmap()), (None, None));
+
+    let mut limits = Limits::DEFAULT;
+    limits.read_bytes = ByteSize::bytes(16);
+    let partial: OpenOptionsBuilder<open_options_builder::SetMmap> =
+        OpenOptions::builder().mmap(false);
+    assert!(format!("{partial:?}").contains("mmap"));
+    let set = partial.clone().limits(limits).build();
+    assert_eq!((set.limits(), set.mmap()), (Some(limits), Some(false)));
+    assert_eq!(partial.build().limits(), None);
+
+    let dir = TempDir::new("open-options");
+    let path = dir.0.join("slide.tif");
+    std::fs::write(&path, lamelle_testkit::slides::tiff_bytes(64, 64, 16)).unwrap();
+    let engine = Engine::builder().threads(1).build()?;
+    let request = ReadRequest::builder()
+        .level(0)
+        .location(0, 0)
+        .size(8, 8)
+        .build();
+    assert!(
+        engine
+            .open_with_blocking(&path, none)?
+            .read(request)
+            .is_ok()
+    );
+    let tight = engine.open_with_blocking(&path, set)?;
+    assert!(matches!(
+        tight.read(request),
+        Err(Error::LimitExceeded { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn non_exhaustive_values_build_with_their_constructors() {
+    use lamelle::metadata::{Color, Plane, SampleLayout, SampleType};
+
+    let plane = Plane::new(1, 2, 3, 4);
+    assert_eq!(
+        (plane.scene, plane.z, plane.channel, plane.time),
+        (1, 2, 3, 4)
+    );
+    assert_eq!(Plane::new(0, 0, 0, 0), Plane::default());
+
+    let layout = SampleLayout::new(3, SampleType::U16, Color::Rgb);
+    assert_eq!(
+        (layout.channels, layout.sample, layout.color),
+        (3, SampleType::U16, Color::Rgb)
+    );
+}
+
+#[tokio::test]
+async fn engines_and_slides_debug_without_their_internals() -> lamelle::Result<()> {
+    let dir = TempDir::new("debug");
+    let path = dir.0.join("slide.tif");
+    std::fs::write(&path, lamelle_testkit::slides::tiff_bytes(64, 64, 16)).unwrap();
+    let engine = Engine::builder().threads(1).build()?;
+    let shown = format!("{engine:?}");
+    assert!(
+        shown.starts_with("Engine") && shown.contains("limits"),
+        "{shown}"
+    );
+
+    let slide: Slide = engine.open(&path).await?;
+    let shown = format!("{slide:?}");
+    assert!(
+        shown.starts_with("Slide") && shown.contains("levels: 1"),
+        "{shown}"
+    );
+
+    let blocking: blocking::Slide = engine.open_blocking(&path)?;
+    let shown = format!("{blocking:?}");
+    assert!(
+        shown.starts_with("Slide") && shown.contains("vendor"),
+        "{shown}"
+    );
     Ok(())
 }

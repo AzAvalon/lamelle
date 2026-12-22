@@ -97,6 +97,7 @@ impl std::fmt::Debug for MemDir {
 }
 
 impl MemDir {
+    /// A directory without files.
     #[must_use]
     pub fn new() -> MemDir {
         MemDir::default()
@@ -124,6 +125,7 @@ impl MemDir {
         self.files.len()
     }
 
+    /// Whether it holds no file.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()

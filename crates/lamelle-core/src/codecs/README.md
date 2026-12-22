@@ -11,7 +11,7 @@ Rust; there is one per codec, so no setting or Cargo feature changes the pixels.
 | `jpeg/header.rs` | JPEG headers: marker segments up to the scan, the frame size patched into a copy, restart markers | | shared with the NDPI and VMS drivers |
 | `jpeg/rust.rs` | the calls into lamelle-jpeg | | one decoder a thread |
 | `jpeg/restart.rs` | restart segments of one image decoded as one frame (`Codec::RestartJpeg`: NDPI, VMS) | as JPEG | |
-| `j2k/` | JPEG 2000 (Aperio 33003/33005, DICOM including HTJ2K, VSI) | j2k | YCbCr by table lookups; the main header is checked before the decoder allocates; reduced resolutions skip wavelet levels |
+| `j2k/` | JPEG 2000 (Aperio 33003/33005, DICOM including HTJ2K, VSI) | lamelle-j2k | YCbCr by table lookups; the main header is checked before the decoder allocates; reduced resolutions skip wavelet levels |
 | `jpegxr.rs` | JPEG XR (Zeiss CZI subblocks), 8- and 16-bit RGB/BGR | lamelle-jxr (pure Rust) | jxrlib's pixels; size and layout checked against the subblock before decoding; one decoder a thread |
 | `samples.rs` | TIFF sample codecs: LZW (weezl; old-style LSB-first LZW too), deflate (flate2 on zlib-rs), PackBits, Zstandard, raw; predictor 2; YCbCr data units; 16-bit samples to 8 | Rust | `SAMPLE_COMPRESSIONS` is what TIFF directories are checked against at open |
 | `ycbcr.rs` | YCbCr to RGB tables: the JPEG 2000 ones (OpenSlide's formula) and TIFF's (libtiff's, from `YCbCrCoefficients` and `ReferenceBlackWhite`) | Rust | built once by the codec set, shared by every decode |
@@ -53,7 +53,7 @@ the part's last row: that data is not checked, so a corrupt NDPI or VMS block ca
 part where its whole decode fails (the block's marker count is still checked before either).
 
 What each codec stream decodes to is recorded in the test kit's codec table (`streams.rs`,
-`golden/codecs/pure-rust.json`); `LAMELLE_GOLDEN_UPDATE=1` records it again. j2k is at most 1
+`golden/codecs/pure-rust.json`); `LAMELLE_GOLDEN_UPDATE=1` records it again. lamelle-j2k is at most 1
 level from OpenJPEG, where its 9/7 wavelet rounds with fused multiply-adds.
 
 Format-owned decoders stay with their format: the iSyntax Hulsken decoder and wavelet synthesis

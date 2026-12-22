@@ -346,7 +346,7 @@ impl Answers for Slide {
         };
         Slide::read(
             self,
-            crate::ReadRequest::level(r.level, r.x, r.y, r.w, r.h).format(format),
+            crate::ReadRequest::at_level(r.level, r.x, r.y, r.w, r.h).with_format(format),
         )
         .ok()
         .map(crate::api::Image::into_bytes)

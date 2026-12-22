@@ -1,41 +1,50 @@
-//! Pixels as NumPy arrays: `(height, width, channels)` `uint8`, C order. A read into an array
+//! Pixels as NumPy arrays: `(height, width, channels)` `uint8` (`uint16` for the 16-bit formats), C order. A read into an array
 //! writes the array's own memory (a [`Sink`] over it).
 
 use lamelle::{Image, OutLayout, PixelFormat, Sink};
-use numpy::{PyArray1, PyArray3, PyArrayMethods};
+use numpy::{PyArray1, PyArrayMethods};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 /// A decoded image on its way to Python. The array takes over the buffer: no copy.
 pub(crate) struct Pixels(pub Image);
 
 impl<'py> IntoPyObject<'py> for Pixels {
-    type Target = PyArray3<u8>;
-    type Output = Bound<'py, PyArray3<u8>>;
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
     type Error = PyErr;
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
-        let shape = [
-            to_usize(self.0.height())?,
-            to_usize(self.0.width())?,
-            self.0.format().bytes_per_pixel(),
-        ];
-        PyArray1::from_vec(py, self.0.into_bytes()).reshape(shape)
+        let shape = shape(self.0.format(), (self.0.width(), self.0.height()))?;
+        Ok(match self.0.as_u16() {
+            Some(samples) => PyArray1::from_vec(py, samples).reshape(shape)?.into_any(),
+            None => PyArray1::from_vec(py, self.0.into_bytes())
+                .reshape(shape)?
+                .into_any(),
+        })
     }
+}
+
+/// Whether `format` has 16-bit samples: its arrays are `uint16`.
+pub(crate) fn is_16_bit(format: PixelFormat) -> bool {
+    matches!(format, PixelFormat::Gray16 | PixelFormat::Rgb16)
 }
 
 fn to_usize(v: u32) -> PyResult<usize> {
     usize::try_from(v).map_err(|_| PyValueError::new_err("size past the address space"))
 }
 
-/// `"rgb"`, `"rgba"`, `"bgra"` or `"gray"`.
+/// `"rgb"`, `"rgba"`, `"bgra"`, `"gray"`, or the 16-bit `"gray16"` and `"rgb16"`.
 pub(crate) fn pixel_format(name: &str) -> PyResult<PixelFormat> {
     match name {
         "rgb" => Ok(PixelFormat::Rgb8),
         "rgba" => Ok(PixelFormat::Rgba8),
         "bgra" => Ok(PixelFormat::Bgra8),
         "gray" => Ok(PixelFormat::Gray8),
+        "gray16" => Ok(PixelFormat::Gray16),
+        "rgb16" => Ok(PixelFormat::Rgb16),
         _ => Err(PyValueError::new_err(format!(
-            "format must be \"rgb\", \"rgba\", \"bgra\" or \"gray\", not {name:?}"
+            "format must be \"rgb\", \"rgba\", \"bgra\", \"gray\", \"gray16\" or \"rgb16\", \
+             not {name:?}"
         ))),
     }
 }
@@ -94,9 +103,10 @@ impl Sink for ArraySink<'_> {
 
 /// The shape of a window of `format`: `(height, width, channels)`.
 pub(crate) fn shape(format: PixelFormat, (width, height): (u32, u32)) -> PyResult<[usize; 3]> {
+    let sample = if is_16_bit(format) { 2 } else { 1 };
     Ok([
         to_usize(height)?,
         to_usize(width)?,
-        format.bytes_per_pixel(),
+        format.bytes_per_pixel() / sample,
     ])
 }

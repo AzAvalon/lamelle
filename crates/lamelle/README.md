@@ -8,10 +8,14 @@ without downloading them first.
 
 It reads Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche
 BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI, Philips
-iSyntax and KFBio KFB. It finds the format from the file's content; VSI and MIRAX slides are also
-told by their extension.
+iSyntax and KFBio KFB. It finds the format from the file's content; VSI and MIRAX slides are
+also told by their extension.
 
 ## Example
+
+```sh
+cargo add lamelle
+```
 
 ```rust no_run
 use lamelle::{ReadRequest, blocking::Slide};
@@ -20,7 +24,7 @@ fn main() -> lamelle::Result<()> {
     let slide = Slide::open("CMU-1.svs")?; // or "s3://bucket/CMU-1.svs" with the feature `s3`
     println!("{:?}, {} levels", slide.info().vendor, slide.levels().len());
 
-    // 512 x 512 RGB pixels of the level closest to a 4x downsample, in that level's pixels
+    // 512 x 512 RGB pixels of the level to read for a 4x downsample, in that level's pixels
     let level = slide.best_level(4.0);
     let request = ReadRequest::builder()
         .location(1024, 2048)
@@ -44,7 +48,7 @@ you can run.
 - [Python](https://github.com/AzAvalon/lamelle/blob/main/lamelle-py/README.md):
   `pip install lamelle`, NumPy arrays, reads from many threads.
 - [WebAssembly](https://github.com/AzAvalon/lamelle/blob/main/lamelle-wasm/README.md): slides
-  read in the browser, with a tile source for OpenSeadragon.
+  read in the browser (`npm install lamelle`), with a tile source for OpenSeadragon.
 
 ## Features
 
@@ -54,7 +58,7 @@ thing:
 | Feature | Adds |
 |---|---|
 | `s3`, `gcs`, `azure`, `http` | opening `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://` URLs (TLS by AWS-LC, C) |
-| `object-store` | `Slide::open_store`, with an `object_store` client of your own |
+| `object-store` | `Slide::open_store`, to open slides with an `object_store` client of your own |
 | `deepzoom` | Deep Zoom pyramids (`lamelle::deepzoom`) and `Slide::thumbnail` |
 | `tracing` (default) | the library's events sent to the `tracing` crate |
 
@@ -62,10 +66,10 @@ thing:
 
 lamelle uses OpenSlide's level geometry and property names. Where OpenSlide copies the stored
 JPEG pixels, lamelle returns the same bytes as OpenSlide 4.0.1: its JPEG decoder, lamelle-jpeg,
-gives libjpeg-turbo's bytes. Its JPEG 2000 decoder, lamelle-j2k, is within one level of OpenJPEG where
-the 9/7 wavelet rounds with fused multiply-adds. lamelle differs from OpenSlide where OpenSlide resamples (levels whose downsample is not a whole
-number, tiles at fractional positions in MIRAX and CZI), for Ventana BIF tile positions, and for
-overlapping CZI fields. `make parity` checks all of this on the test slides
+gives libjpeg-turbo's bytes. Its JPEG 2000 decoder, lamelle-j2k, is within one level of OpenJPEG
+where the 9/7 wavelet rounds with fused multiply-adds. lamelle differs from OpenSlide where
+OpenSlide resamples (levels whose downsample is not a whole number, tiles at fractional positions
+in MIRAX and CZI), for Ventana BIF tile positions, and for overlapping CZI fields. `make parity` checks all of this on the test slides
 ([bench/tests/parity.rs](https://github.com/AzAvalon/lamelle/blob/main/bench/tests/parity.rs)).
 
 ## Support

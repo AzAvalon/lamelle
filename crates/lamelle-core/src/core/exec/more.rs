@@ -23,6 +23,7 @@ use crate::core::{
     owner::{Core, CoreParts},
     pixel::PixelFormat,
     plan::{PlanError, Tables},
+    size::ByteSize,
     source::{BlobId, ChunkIndex, Decoders, Layout, Loc},
     task::block_on,
     test_rng::Rng,
@@ -746,7 +747,7 @@ fn whole_holds_one_chunk_at_a_time_within_image_bytes() {
     // 24 x 16 RGB = 1152 bytes: one byte less refuses the image before a decode
     let tight = Arc::new(super::SlideState {
         limits: Some(Arc::new(Limits {
-            image_bytes: 1151,
+            image_bytes: ByteSize::bytes(1151),
             ..Limits::default()
         })),
         desc: Arc::new(make().0),

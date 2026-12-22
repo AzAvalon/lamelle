@@ -35,15 +35,19 @@ use super::{
     tiles::TileGrid,
 };
 
-/// One level of the main image.
+/// One resolution of an image of the slide.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Level {
+    /// Width in pixels.
     pub width: u64,
+    /// Height in pixels.
     pub height: u64,
     /// Level-0 pixels per pixel of this level.
     pub downsample: f64,
+    /// Width of the stored tiles, in pixels. For how they are laid out, see `Slide::tiles`.
     pub tile_width: u32,
+    /// Height of the stored tiles, in pixels.
     pub tile_height: u32,
 }
 
@@ -56,8 +60,11 @@ pub struct Level {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssociatedInfo {
+    /// Its name, as OpenSlide gives it: `label`, `macro`, `thumbnail`...
     pub name: String,
+    /// Width in pixels, or 0 when unknown.
     pub width: u32,
+    /// Height in pixels, or 0 when unknown.
     pub height: u32,
 }
 
@@ -267,8 +274,23 @@ impl Slide {
     /// As [`Slide::data_regions`].
     #[doc(hidden)]
     pub async fn data_regions_async(&self, level: usize) -> Result<Vec<Region>> {
+        self.image_data_regions_async(0, level).await
+    }
+
+    /// [`Slide::data_regions_async`] of image `image`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Slide::data_regions_async`], and an image the slide does not have.
+    #[doc(hidden)]
+    pub async fn image_data_regions_async(
+        &self,
+        image: usize,
+        level: usize,
+    ) -> Result<Vec<Region>> {
         let s = self.clone();
-        self.on_lane(async move { s.regions_in(level).await }).await
+        self.on_lane(async move { s.regions_in(image, level).await })
+            .await
     }
 
     /// [`Slide::icc_profile`] for an async caller.
@@ -347,6 +369,7 @@ impl Slide {
         rx.await.ok_or(Error::Cancelled)?
     }
 
+    /// The engine the slide reads with.
     #[must_use]
     pub fn engine(&self) -> &Engine {
         &self.engine
@@ -408,28 +431,22 @@ impl Slide {
         got
     }
 
-    /// The window of `r` in the level's pixels: a level-0 origin divided by the level's
-    /// downsample, truncated toward zero to a whole level pixel (OpenSlide resamples at the
-    /// fractional position instead, but for its Leica reader).
+    /// The window of `r` in the pixels it is read in (the level's, halved `reduce` times): a
+    /// level-0 origin divided by the level's downsample times `2^reduce`, truncated toward zero
+    /// to a whole pixel (OpenSlide resamples at the fractional position instead, but for its
+    /// Leica reader).
     fn rect_of(&self, r: &ReadRequest) -> Result<Rect> {
         if !r.level0 {
             return Ok(Rect::new(r.x, r.y, r.w, r.h));
         }
-        let ds = self
-            .shared
-            .levels
-            .get(r.level)
-            .map(|l| l.downsample)
-            .ok_or(InvalidRequest::Level {
-                level: r.level,
-                levels: self.shared.levels.len(),
-            })?;
+        let ds = self.level_of(r.image, r.level)?.downsample;
         // a downsample is finite and positive (checked at open); the cast saturates
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_precision_loss,
             reason = "a double divided, truncated to a whole level pixel"
         )]
+        let ds = ds * 2f64.powi(i32::from(r.reduce));
         let to_level = |v: i64| (v as f64 / ds) as i64;
         Ok(Rect::new(to_level(r.x), to_level(r.y), r.w, r.h))
     }
@@ -440,7 +457,7 @@ impl Slide {
             image: r.image,
             images: self.shared.state.desc.images.len(),
         })?;
-        let level = self.level_index(r.level)?;
+        let level = self.level_index(r.image, r.level)?;
         Ok(ReadJob {
             slide: &self.shared.state,
             image,
@@ -541,31 +558,56 @@ impl Slide {
         Ok(Image::new(r.w, r.h, r.format, data))
     }
 
-    /// The level index of the main image as the core numbers it.
-    fn level_index(&self, level: usize) -> Result<u16> {
-        let levels = self.shared.levels.len();
-        if level >= levels {
-            return Err(InvalidRequest::Level { level, levels }.into());
-        }
-        // at most MAX_LEVELS levels
-        u16::try_from(level).map_err(|_| InvalidRequest::Level { level, levels }.into())
+    /// Level `level` of image `image`.
+    fn level_of(&self, image: usize, level: usize) -> Result<Level> {
+        let images = &self.shared.images;
+        let levels = &images
+            .get(image)
+            .ok_or(InvalidRequest::Image {
+                image,
+                images: images.len(),
+            })?
+            .levels;
+        levels.get(level).copied().ok_or_else(|| {
+            InvalidRequest::Level {
+                level,
+                levels: levels.len(),
+            }
+            .into()
+        })
     }
 
-    /// The rectangles of `level` holding data, clipped to it; the whole level when the format
-    /// says nothing. Kept after the first call.
-    pub(super) async fn regions_in(&self, level: usize) -> Result<Vec<Region>> {
-        let index = self.level_index(level)?;
-        if let Some(r) = self.shared.regions.get(level).and_then(OnceLock::get) {
+    /// The index of level `level` of image `image` as the core numbers it.
+    fn level_index(&self, image: usize, level: usize) -> Result<u16> {
+        self.level_of(image, level)?;
+        // at most MAX_LEVELS levels
+        u16::try_from(level).map_err(|_| {
+            InvalidRequest::Level {
+                level,
+                levels: self.shared.levels.len(),
+            }
+            .into()
+        })
+    }
+
+    /// The rectangles of `level` of `image` holding data, clipped to it; the whole level when
+    /// the format says nothing. Those of the main image are kept after the first call.
+    pub(super) async fn regions_in(&self, image: usize, level: usize) -> Result<Vec<Region>> {
+        let index = self.level_index(image, level)?;
+        let kept = (image == 0)
+            .then(|| self.shared.regions.get(level))
+            .flatten();
+        if let Some(r) = kept.and_then(OnceLock::get) {
             return Ok(r.clone());
         }
-        let l = self.shared.levels[level];
-        let found = data_regions(self.engine.core(), &self.shared.state, 0, index).await?;
+        let l = self.level_of(image, level)?;
+        let image = u16::try_from(image).map_err(|_| InvalidRequest::Image {
+            image,
+            images: self.shared.images.len(),
+        })?;
+        let found = data_regions(self.engine.core(), &self.shared.state, image, index).await?;
         let fitted = fit(found, l.width, l.height);
-        Ok(self
-            .shared
-            .regions
-            .get(level)
-            .map_or(fitted.clone(), |slot| slot.get_or_init(|| fitted).clone()))
+        Ok(kept.map_or(fitted.clone(), |slot| slot.get_or_init(|| fitted).clone()))
     }
 
     /// The slide's ICC profile, `None` when it has none.
@@ -594,24 +636,24 @@ impl Slide {
         }
     }
 
-    /// The stored-chunk grid of `level` of the main image. `None` when the level is not a grid.
+    /// The stored-chunk grid of `level` of `image`. `None` when the level is not a grid.
     ///
     /// # Errors
     ///
-    /// `level` is not a level of the main image.
-    pub(crate) fn tiles_of(&self, level: usize) -> Result<Option<TileGrid>> {
-        Ok(self.grid_at(level)?.and_then(TileGrid::new))
+    /// `image` or `level` is not one of the slide's.
+    pub(crate) fn tiles_of(&self, image: usize, level: usize) -> Result<Option<TileGrid>> {
+        Ok(self.grid_at(image, level)?.and_then(TileGrid::new))
     }
 
-    /// The stored grid of `level`, or `None` when that level is not a grid.
-    fn grid_at(&self, level: usize) -> Result<Option<Grid>> {
-        let index = self.level_index(level)?;
+    /// The stored grid of `level` of `image`, or `None` when that level is not a grid.
+    fn grid_at(&self, image: usize, level: usize) -> Result<Option<Grid>> {
+        let index = self.level_index(image, level)?;
         let src = self
             .shared
             .state
             .desc
             .images
-            .first()
+            .get(image)
             .and_then(|img| img.levels.get(usize::from(index)))
             .ok_or(InvalidRequest::Level {
                 level,
@@ -629,7 +671,7 @@ impl Slide {
     ///
     /// ```no_run
     /// # fn main() -> lamelle_core::Result<()> {
-    /// let slide = lamelle_core::Slide::open("slide.svs")?;
+    /// # let slide = lamelle_core::Slide::open("slide.svs")?;
     /// if let Some(grid) = slide.tiles(0) {
     ///     let _ = grid.rect(0, 0);
     /// }
@@ -637,7 +679,13 @@ impl Slide {
     /// ```
     #[must_use]
     pub fn tiles(&self, level: usize) -> Option<TileGrid> {
-        self.tiles_of(level).ok().flatten()
+        self.image_tiles(0, level)
+    }
+
+    /// [`Slide::tiles`] of image `image`.
+    #[must_use]
+    pub fn image_tiles(&self, image: usize, level: usize) -> Option<TileGrid> {
+        self.tiles_of(image, level).ok().flatten()
     }
 }
 
@@ -714,6 +762,35 @@ pub(super) fn meets(regions: &[Region], x: i64, y: i64, w: u64, h: u64) -> bool 
 }
 
 impl Slide {
+    /// Whether the window `r` reads meets a data region of its level: `false` means the read
+    /// would be background only. The window is taken as [`Slide::read`] places it (a level-0
+    /// origin, `reduce`); the pixel format is ignored.
+    pub(super) async fn has_data_in(&self, r: ReadRequest) -> Result<bool> {
+        let rect = self.rect_of(&r)?;
+        let regions = self.regions_in(r.image, r.level).await?;
+        // a reduced read's window is in pixels 2^reduce level pixels wide
+        let scale = |v: i64| v.saturating_mul(1i64 << r.reduce.min(62));
+        let side = |v: u32| u64::from(v).saturating_mul(1u64 << r.reduce.min(63));
+        Ok(meets(
+            &regions,
+            scale(rect.x),
+            scale(rect.y),
+            side(rect.w),
+            side(rect.h),
+        ))
+    }
+
+    /// Whether the window a read request reads meets a data region of its level, from async
+    /// code: `false` means the read would be background only. The window is placed as
+    /// [`Slide::read`] places it (level-0 origin, `reduce`); the pixel format is ignored.
+    ///
+    /// # Errors
+    ///
+    /// As [`Slide::data_regions_async`], and an image the slide does not have.
+    pub async fn has_data_of_async(&self, r: impl Into<ReadRequest>) -> Result<bool> {
+        self.has_data_in(r.into()).await
+    }
+
     /// Whether a window intersects any data at this level.
     pub async fn has_data_async(
         &self,

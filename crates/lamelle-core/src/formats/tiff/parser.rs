@@ -689,7 +689,7 @@ impl Tiff {
         match self.entry(ifd, tag) {
             Some(e) if Self::is_int(e.typ) => {
                 let len = type_size(e.typ).map_or(0, |s| s.saturating_mul(e.count));
-                if len > self.limits.tag_bytes {
+                if len > self.limits.tag_bytes.as_bytes() {
                     bail!("tag {tag}: {len} bytes");
                 }
                 let b = self.entry_bytes(blob, &e).await?;
@@ -707,7 +707,7 @@ impl Tiff {
             Some(e) if type_size(e.typ).is_none() => Ok(None),
             Some(e) => {
                 let len = type_size(e.typ).map_or(0, |s| s.saturating_mul(e.count));
-                if len > self.limits.tag_bytes {
+                if len > self.limits.tag_bytes.as_bytes() {
                     bail!("tag {tag}: {len} bytes");
                 }
                 self.entry_bytes(blob, &e).await.map(Some)

@@ -54,6 +54,9 @@ function budget(memoryMiB, workers) {
   };
 }
 
+/** The failure of calls made after `dispose`. */
+const disposed = () => new LamelleError({ kind: "InvalidArgument", message: "the engine is disposed" });
+
 /** The failure of reads once every worker left the pool. */
 const stopped = () =>
   new LamelleError({ kind: "Panic", message: `every lamelle worker stopped ${MAX_RESTARTS + 1} times in a row`, fatal: true });
@@ -84,7 +87,17 @@ export class Pool {
     this.sharedBytes = 0;
     /** Messages sent outside the queue and not answered yet: `dispose` fails them. */
     this.direct = new Set();
-    this.workers = Array.from({ length: this.size }, () => this.#start());
+    this.workers = [];
+    this.disposed = false;
+    try {
+      for (let i = 0; i < this.size; i++) this.workers.push(this.#start());
+    } catch (err) {
+      // a worker that could not start (a bad `workerUrl`): those started stop, their init
+      // failed unheard
+      for (const w of this.workers) w.ready.catch(() => {});
+      this.dispose();
+      throw err;
+    }
   }
 
   #start() {
@@ -452,6 +465,7 @@ export class Pool {
   /** `msg` to a worker: the owner of `route` (a number, see `#owner`) when given, else the
    *  least busy one. */
   request(msg, signal, route) {
+    if (this.disposed) return Promise.reject(disposed());
     if (signal?.aborted) return Promise.reject(abortError());
     return new Promise((resolve, reject) => {
       // cancelled while queued; the listener goes once the read settles (a signal may outlive it)
@@ -489,6 +503,7 @@ export class Pool {
    * restarts from then on opens it again itself (without the seed).
    */
   async open(source, { signal }) {
+    if (this.disposed) throw disposed();
     if (signal?.aborted) throw abortError();
     await this.ready();
     const id = ++this.nextSlide;
@@ -535,7 +550,17 @@ export class Pool {
     }
   }
 
+  /** Empties every worker's caches, and the byte ranges the page keeps for them. */
+  async clear() {
+    if (this.disposed) throw disposed();
+    await this.ready();
+    for (const f of this.files.values()) f.pieces = [];
+    this.bytesSize = 0;
+    await Promise.all(this.workers.map((w) => this.#send(w, { type: "clear" })));
+  }
+
   async stats(slide) {
+    if (this.disposed) throw disposed();
     await this.ready();
     const workers = this.workers.slice();
     if (slide !== undefined) await Promise.all(workers.map((w) => w.reopening));
@@ -549,6 +574,7 @@ export class Pool {
 
   /** Stops every worker; reads and opens waiting or running fail. */
   dispose() {
+    this.disposed = true;
     for (const w of this.workers) {
       w.stopped = true;
       w.worker.terminate();

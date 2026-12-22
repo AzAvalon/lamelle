@@ -35,7 +35,7 @@ classifiers = [
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pillow>=10.1"]
+test = ["pytest>=8", "pillow>=10.1", "mypy>=1.19"]
 
 [project.urls]
 Repository = "https://github.com/AzAvalon/lamelle"
@@ -60,3 +60,8 @@ exclude = [{ path = ".cargo/config.toml", format = "sdist" }]
 
 [tool.pytest.ini_options]
 testpaths = ["lamelle-py/tests"]
+
+# Pillow ships its types from 10.3 on; the oldest version the tests run with has none.
+[[tool.mypy.overrides]]
+module = "PIL.*"
+ignore_missing_imports = true

@@ -128,7 +128,7 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
             BytesAt::File(range) => IccSource::Range { blob: main, range },
         });
     let base = (levels[0].width, levels[0].height);
-    let tile_bytes = cx.limits().tile_bytes;
+    let tile_bytes = cx.limits().tile_bytes.as_bytes();
     let mut sources = Vec::with_capacity(levels.len());
     for (i, img) in levels.iter().enumerate() {
         let level = u16::try_from(i).map_err(|_| {

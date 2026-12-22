@@ -123,9 +123,9 @@ pub struct PoolStats {
     /// interval, `threads` times the interval is all of them busy (the decodes' CPU, unless the
     /// machine has fewer cores than threads).
     pub decode: Histogram,
-    /// Of those, the jobs a reading thread ran itself instead of a pool thread, and their time
-    /// (nanoseconds).
+    /// Of those, the jobs a reading thread ran itself instead of a pool thread.
     pub caller_jobs: u64,
+    /// The time of `caller_jobs` (nanoseconds).
     pub caller_ns: u64,
     /// How long each queued job waited (nanoseconds), from its submission to the start of its
     /// run: time held for room in the queue, then waiting for a thread. Long waits with the

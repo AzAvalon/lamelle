@@ -16,10 +16,9 @@ import os
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import numpy as np
 import numpy.typing as npt
 
-from . import Slide, open as _open
+from . import Format, Format16, Slide, open as _open
 
 __all__ = ["PatchDataset"]
 
@@ -33,12 +32,12 @@ class PatchDataset:
         patches: Sequence[tuple[str | os.PathLike[str], int, int, int]],
         size: int | tuple[int, int],
         *,
-        pixel_format: str = "rgb",
-        transform: Callable[[npt.NDArray[np.uint8]], Any] | None = None,
+        pixel_format: Format | Format16 = "rgb",
+        transform: Callable[[npt.NDArray[Any]], Any] | None = None,
     ) -> None:
         self.patches = [(os.fspath(p[0]), p[1], p[2], p[3]) for p in patches]
         self.size = size
-        self.pixel_format = pixel_format
+        self.pixel_format: Format | Format16 = pixel_format
         self.transform = transform
         self._pid = 0
         self._slides: dict[str, Slide] = {}

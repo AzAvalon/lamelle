@@ -31,6 +31,7 @@ use super::{
 pub enum Container {
     /// TIFF and BigTIFF, with their vendor flavours (Aperio, NDPI, Philips, ...).
     Tiff,
+    /// DICOM whole-slide microscopy.
     Dicom,
     /// 3DHISTECH MIRAX.
     Mirax,
@@ -365,30 +366,71 @@ pub enum CacheClass {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Vendor {
+    /// Aperio (Leica Biosystems): SVS.
     Aperio,
+    /// Hamamatsu: NDPI, VMS, VMU.
     Hamamatsu,
+    /// Philips: TIFF, iSyntax.
     Philips,
+    /// Ventana (Roche): BIF.
     Ventana,
+    /// Leica: SCN.
     Leica,
+    /// Olympus (Evident): VSI.
     Olympus,
+    /// Zeiss: CZI.
     Zeiss,
+    /// 3DHISTECH: MIRAX.
     ThreeDHistech,
+    /// Huron: TIFF.
     Huron,
+    /// Trestle: TIFF.
     Trestle,
+    /// ARGOS: AVS.
     Argos,
+    /// KFBio: KFB.
     Kfbio,
+}
+
+impl Vendor {
+    /// The vendor's lowercase name, as the Python and JavaScript bindings report it:
+    /// `"aperio"`, `"3dhistech"`, ...
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Vendor::Aperio => "aperio",
+            Vendor::Hamamatsu => "hamamatsu",
+            Vendor::Philips => "philips",
+            Vendor::Ventana => "ventana",
+            Vendor::Leica => "leica",
+            Vendor::Olympus => "olympus",
+            Vendor::Zeiss => "zeiss",
+            Vendor::ThreeDHistech => "3dhistech",
+            Vendor::Huron => "huron",
+            Vendor::Trestle => "trestle",
+            Vendor::Argos => "argos",
+            Vendor::Kfbio => "kfbio",
+        }
+    }
 }
 
 /// Typed metadata beside the OpenSlide property map.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metadata {
+    /// The file family.
     pub container: Container,
+    /// The scanner's vendor, when known.
     pub vendor: Option<Vendor>,
+    /// The name of the reader, as OpenSlide's `openslide.vendor`: `aperio`, `generic-tiff`...
     pub flavor: &'static str,
+    /// Microns per level-0 pixel, across and down, when the file gives them.
     pub mpp: Option<(f64, f64)>,
+    /// Magnification of the objective (20, 40...), when the file gives it.
     pub objective_power: Option<f64>,
+    /// The scanned area in level-0 pixels, when the file gives it.
     pub bounds: Option<Region>,
+    /// The colour (red, green, blue) of areas without data in formats without alpha.
     pub background: [u8; 3],
 }
 
@@ -406,18 +448,36 @@ pub struct SlideIdentity {
     pub driver: &'static str,
     pub location: String,
     pub versions: Vec<Option<Version>>,
-    /// The values of the slide's limits ([`Limits::values`](super::limits::Limits::values))
+    /// The values of the slide's limits (`Limits::values`)
     /// when its open set limits other than the engine's; `None` under the engine's.
     pub limits: Option<[u64; 13]>,
 }
 
 /// One scene, Z, channel and time of an image.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Plane {
+    /// Scene index.
     pub scene: u16,
+    /// Focal plane index.
     pub z: u16,
+    /// Channel index.
     pub channel: u16,
+    /// Time point index.
     pub time: u16,
+}
+
+impl Plane {
+    /// The plane of `scene`, `z`, `channel` and `time`.
+    #[must_use]
+    pub const fn new(scene: u16, z: u16, channel: u16, time: u16) -> Plane {
+        Plane {
+            scene,
+            z,
+            channel,
+            time,
+        }
+    }
 }
 
 /// Index of [`SlideDesc::blobs`].
@@ -828,7 +888,7 @@ pub enum Input {
     /// compose can leave out what is not there.
     ///
     /// With `reduce` above 0, `rect` is in the level's pixels divided by 2^`reduce` and its
-    /// chunks are decoded at that scale, as `ReadRequest::reduce` reads. A level that refuses
+    /// chunks are decoded at that scale, as `ReadRequest::with_reduce` reads. A level that refuses
     /// such a read (its codecs do not decode reduced, or a chunk of the rectangle is missing
     /// and rebuilt) gives [`Chunk::Absent`] instead of failing the piece.
     ///
@@ -1324,6 +1384,32 @@ mod tests {
                 let got: Vec<usize> = index.query(rect, u64::MAX).unwrap().collect();
                 assert_eq!(got, scan, "seed {seed} window {rect:?}");
             }
+        }
+    }
+
+    #[test]
+    fn vendor_names_are_lowercase_and_3dhistech_keeps_its_digit() {
+        use super::Vendor;
+        let all = [
+            Vendor::Aperio,
+            Vendor::Hamamatsu,
+            Vendor::Philips,
+            Vendor::Ventana,
+            Vendor::Leica,
+            Vendor::Olympus,
+            Vendor::Zeiss,
+            Vendor::ThreeDHistech,
+            Vendor::Huron,
+            Vendor::Trestle,
+            Vendor::Argos,
+            Vendor::Kfbio,
+        ];
+        for v in all {
+            let want = match v {
+                Vendor::ThreeDHistech => "3dhistech".to_owned(),
+                other => format!("{other:?}").to_lowercase(),
+            };
+            assert_eq!(v.name(), want);
         }
     }
 }

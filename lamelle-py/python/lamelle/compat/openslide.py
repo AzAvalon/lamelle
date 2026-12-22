@@ -6,7 +6,7 @@ Needs Pillow (``pip install pillow``), which lamelle itself does not depend on.
 
     with OpenSlide("CMU-1.svs") as s:
         tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL.Image, RGBA
-        dz = DeepZoomGenerator(s)                           # 254 px tiles, no overlap
+        dz = DeepZoomGenerator(s)                           # 254 px tiles, overlap 1
         top = dz.get_tile(dz.level_count - 1, (0, 0))       # PIL.Image, RGB
 """
 
@@ -16,6 +16,9 @@ import os
 from collections.abc import Mapping
 from typing import Iterator
 
+import numpy as np
+import numpy.typing as npt
+
 from .. import DeepZoom, Slide, open as _open
 
 try:
@@ -24,6 +27,16 @@ except ImportError as e:  # pragma: no cover - depends on the environment
     raise ImportError("lamelle.compat.openslide needs Pillow: pip install pillow") from e
 
 __all__ = ["DeepZoomGenerator", "OpenSlide"]
+
+
+def _image(pixels: npt.NDArray[np.uint8]) -> Image.Image:
+    """A PIL image of ``(height, width, 3)`` (RGB) or ``(height, width, 4)`` (RGBA) pixels.
+
+    Pillow infers the mode from the array (its ``mode`` argument is deprecated since 11.3).
+    """
+    if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] not in (3, 4):
+        raise ValueError(f"expected (height, width, 3 or 4) uint8 pixels, not {pixels.dtype} {pixels.shape}")
+    return Image.fromarray(np.ascontiguousarray(pixels))
 
 
 class _Associated(Mapping[str, "Image.Image"]):
@@ -36,7 +49,7 @@ class _Associated(Mapping[str, "Image.Image"]):
     def __getitem__(self, name: str) -> Image.Image:
         if name not in self._names:
             raise KeyError(name)
-        return Image.fromarray(self._slide.read_associated(name)).convert("RGBA")
+        return _image(self._slide.read_associated(name)).convert("RGBA")
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._names)
@@ -86,13 +99,13 @@ class OpenSlide:
         ``level``: OpenSlide resamples at the fractional position, so the pixels differ when
         ``location`` is not a multiple of the level's downsample."""
         x, y = location
-        rgba = self._slide.read(level=level, location_level0=(x, y), size=tuple(size), pixel_format="rgba")
-        return Image.fromarray(rgba, "RGBA")
+        rgba = self._slide.read(level=level, location_level0=(x, y), size=(int(size[0]), int(size[1])), pixel_format="rgba")
+        return _image(rgba)
 
     def get_thumbnail(self, size: tuple[int, int]) -> Image.Image:
         """The whole slide fitting in ``size``, RGB (``Slide.thumbnail``: the coarsest native
         level large enough, read whole and resized once)."""
-        return Image.fromarray(self._slide.thumbnail(size[0], size[1]), "RGB")
+        return _image(self._slide.thumbnail(size[0], size[1]))
 
     def close(self) -> None:
         self._slide.close()
@@ -107,11 +120,11 @@ class OpenSlide:
 class DeepZoomGenerator:
     """``openslide.deepzoom.DeepZoomGenerator`` over an :class:`OpenSlide`.
 
-    ``overlap`` defaults to 0, as everywhere in lamelle, where OpenSlide's default is 1: pass
-    ``overlap=1`` for OpenSlide's tiles (``DeepZoomGenerator(s, overlap=1)``)."""
+    Its defaults are OpenSlide's: 254-pixel tiles with an overlap of 1 (256-pixel tiles inside
+    the grid). Native :class:`lamelle.DeepZoom` has no overlap unless asked."""
 
     def __init__(
-        self, osr: OpenSlide, tile_size: int = 254, overlap: int = 0, limit_bounds: bool = False
+        self, osr: OpenSlide, tile_size: int = 254, overlap: int = 1, limit_bounds: bool = False
     ) -> None:
         self._dz = DeepZoom(
             osr._slide, tile_size=tile_size, overlap=overlap, limit_bounds=limit_bounds
@@ -136,7 +149,7 @@ class DeepZoomGenerator:
 
     def get_tile(self, level: int, address: tuple[int, int]) -> Image.Image:
         col, row = address
-        return Image.fromarray(self._dz.tile(level, col, row), "RGB")
+        return _image(self._dz.tile(level, col, row))
 
     def get_dzi(self, format: str) -> str:  # noqa: A002 (OpenSlide's name)
         """The ``.dzi`` XML of the pyramid; ``format`` is the tiles' file type (``"jpeg"``)."""

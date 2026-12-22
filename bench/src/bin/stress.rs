@@ -49,7 +49,7 @@ fn main() {
             engine.clear();
             hash(
                 slide
-                    .read(ReadRequest::level(l, x, y, w, h))
+                    .read(ReadRequest::at_level(l, x, y, w, h))
                     .unwrap()
                     .as_bytes(),
             )
@@ -73,7 +73,7 @@ fn main() {
                     let (l, x, y, w, h) = regions[k];
                     if hash(
                         slide
-                            .read(ReadRequest::level(l, x, y, w, h))
+                            .read(ReadRequest::at_level(l, x, y, w, h))
                             .unwrap()
                             .as_bytes(),
                     ) != want[k]

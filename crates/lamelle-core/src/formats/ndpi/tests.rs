@@ -8,7 +8,10 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
-use crate::api::{Engine, Slide};
+use crate::{
+    ByteSize,
+    api::{Engine, Slide},
+};
 
 const SOURCE_LENS: u16 = 65421;
 const FOCAL_PLANE: u16 = 65424;
@@ -69,7 +72,9 @@ fn ndpi_minimal_slide() {
     assert_eq!(sizes, [(24, 16), (12, 8), (6, 4), (3, 2)]);
     let names: Vec<_> = s.associated().iter().map(|a| a.name.clone()).collect();
     assert_eq!(names, ["macro"]);
-    let full = s.read(crate::ReadRequest::level(0, 0, 0, 24, 16)).unwrap();
+    let full = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 24, 16))
+        .unwrap();
     let mac = s.read_associated("macro").unwrap();
     assert_eq!(full.as_bytes(), mac.as_bytes());
     let p = s.properties();
@@ -143,12 +148,14 @@ fn ndpi_broken_macro_fails_alone() {
     // the level is the test JPEG: the pixels of the same level in an intact slide
     let (good, _d) = open_ok("good.ndpi", &ndpi_slide(|_| {}).0);
     let want = good
-        .read(crate::ReadRequest::level(0, 0, 0, 24, 16))
+        .read(crate::ReadRequest::at_level(0, 0, 0, 24, 16))
         .unwrap();
     for _ in 0..2 {
         let e = s.read_associated("macro").unwrap_err();
         assert!(e.to_string().contains("past the end"), "{e}");
-        let got = s.read(crate::ReadRequest::level(0, 0, 0, 24, 16)).unwrap();
+        let got = s
+            .read(crate::ReadRequest::at_level(0, 0, 0, 24, 16))
+            .unwrap();
         assert_eq!(got.as_bytes(), want.as_bytes());
     }
 }
@@ -299,7 +306,7 @@ fn opens(
         (
             "pread",
             engine()
-                .open_with(&p, crate::OpenOptions::default().mmap(false))
+                .open_with(&p, crate::OpenOptions::default().with_mmap(false))
                 .unwrap(),
         ),
     ];
@@ -368,7 +375,7 @@ fn restart_strips_read_as_recorded(#[case] offsets: Offsets) {
         for pass in ["cold", "warm"] {
             for (l, lv) in want.iter().enumerate() {
                 for (x, y, w, h) in windows(lv.0, lv.1) {
-                    let got = s.read(crate::ReadRequest::level(l, x, y, w, h)).unwrap();
+                    let got = s.read(crate::ReadRequest::at_level(l, x, y, w, h)).unwrap();
                     let want = gold.read_region(l, x, y, w, h).unwrap().data;
                     assert!(
                         got.as_bytes() == want,
@@ -427,12 +434,12 @@ fn a_long_strip_without_mcu_starts_is_scanned_in_bounded_pieces() {
     let gold = golden!("ndpi", &p).unwrap();
     let limits = crate::core::limits::Limits {
         plan_rounds: 1,
-        tile_table_bytes: 8 << 20,
+        tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
-    let opts = crate::OpenOptions::default().limits(limits);
+    let opts = crate::OpenOptions::default().with_limits(limits);
     let pread = engine();
-    let s = pread.open_with(&p, opts.mmap(false)).unwrap();
+    let s = pread.open_with(&p, opts.with_mmap(false)).unwrap();
     let opened = vec![("pread", pread, s)];
     #[cfg(feature = "object-store")]
     let opened = {
@@ -450,7 +457,9 @@ fn a_long_strip_without_mcu_starts_is_scanned_in_bounded_pieces() {
         );
         let (w, h) = (i64::from(w), i64::from(h));
         for (x, y) in [(w - 40, h - 40), (0, 0), (w / 2, h / 2)] {
-            let got = s.read(crate::ReadRequest::level(0, x, y, 32, 32)).unwrap();
+            let got = s
+                .read(crate::ReadRequest::at_level(0, x, y, 32, 32))
+                .unwrap();
             let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
             assert!(got.as_bytes() == want, "{how} window {x},{y}");
         }
@@ -574,7 +583,7 @@ fn a_bottom_block_decodes_with_the_strip_height() {
         assert_eq!(s.levels().len(), 4, "{how}");
         for (l, lv) in gold.levels().iter().enumerate() {
             let (w, h) = (lv.width as u32, lv.height as u32);
-            let got = s.read(crate::ReadRequest::level(l, 0, 0, w, h)).unwrap();
+            let got = s.read(crate::ReadRequest::at_level(l, 0, 0, w, h)).unwrap();
             let want = gold.read_region(l, 0, 0, w, h).unwrap().data;
             assert!(got.as_bytes() == want, "{how} level {l}");
         }
@@ -697,7 +706,7 @@ mod recorded {
         });
         let s = open_recorded(&file);
         file.ranges.lock().unwrap().clear();
-        s.read(crate::ReadRequest::level(0, 130, 520, 16, 16))
+        s.read(crate::ReadRequest::at_level(0, 130, 520, 16, 16))
             .unwrap();
         let got = file.ranges.lock().unwrap().clone();
         let in_table: Vec<Range<u64>> = got
@@ -713,10 +722,10 @@ mod recorded {
         }
         // the same block again: the first read decoded a part of it, uncached, so this one
         // decodes it whole and caches it; the next one reads nothing
-        s.read(crate::ReadRequest::level(0, 130, 520, 16, 16))
+        s.read(crate::ReadRequest::at_level(0, 130, 520, 16, 16))
             .unwrap();
         file.ranges.lock().unwrap().clear();
-        s.read(crate::ReadRequest::level(0, 130, 520, 16, 16))
+        s.read(crate::ReadRequest::at_level(0, 130, 520, 16, 16))
             .unwrap();
         assert!(file.ranges.lock().unwrap().is_empty());
     }
@@ -738,7 +747,7 @@ mod recorded {
         });
         let s = open_recorded(&file);
         file.ranges.lock().unwrap().clear();
-        s.read(crate::ReadRequest::level(0, 130, 500, 16, 30))
+        s.read(crate::ReadRequest::at_level(0, 130, 500, 16, 30))
             .unwrap();
         let got = file.ranges.lock().unwrap().clone();
         let in_table: Vec<Range<u64>> = got
@@ -840,7 +849,8 @@ mod recorded {
         assert_eq!(names, ["macro"]);
         let e = s.read_associated("macro").unwrap_err().to_string();
         assert!(e.contains("NDPI macro of 268435457 bytes"), "{e}");
-        s.read(crate::ReadRequest::level(0, 0, 0, 24, 16)).unwrap();
+        s.read(crate::ReadRequest::at_level(0, 0, 0, 24, 16))
+            .unwrap();
     }
 }
 
@@ -873,7 +883,10 @@ fn ndpi_macro_frame_of_size_0_is_damaged() {
         let gold = golden!("ndpi", dir.0.join("m0.ndpi")).unwrap();
         check(&s, &gold, "macro", &format!("{w}x{h}"));
         // the level still reads
-        assert!(s.read(crate::ReadRequest::level(0, 0, 0, 24, 16)).is_ok());
+        assert!(
+            s.read(crate::ReadRequest::at_level(0, 0, 0, 24, 16))
+                .is_ok()
+        );
     }
 }
 

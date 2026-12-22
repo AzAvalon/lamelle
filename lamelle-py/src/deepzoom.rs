@@ -3,9 +3,13 @@
 use std::sync::Arc;
 
 use lamelle::deepzoom::{self, DeepZoomOptions, LevelSelection, ResizeFilter};
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{
+    exceptions::{PyIndexError, PyValueError},
+    prelude::*,
+};
 
 use crate::{
+    args::Int,
     error::OrRaise,
     pixels::Pixels,
     slide::Slide,
@@ -75,6 +79,11 @@ fn resize_filter(name: &str) -> PyResult<ResizeFilter> {
     })
 }
 
+/// The level, column and row of a tile: `IndexError` when one is negative.
+fn tile_address(level: Int, col: Int, row: Int) -> PyResult<(usize, u64, u64)> {
+    Ok((level.index("level")?, col.index("col")?, row.index("row")?))
+}
+
 #[pymethods]
 impl DeepZoom {
     #[new]
@@ -82,7 +91,7 @@ impl DeepZoom {
         slide,
         *,
         tile_size,
-        overlap = 0,
+        overlap = Int::ZERO,
         limit_bounds = false,
         level_selection = "finer_within",
         tolerance = 0.01,
@@ -95,8 +104,8 @@ impl DeepZoom {
     fn new(
         py: Python<'_>,
         slide: Py<Slide>,
-        tile_size: u32,
-        overlap: u32,
+        tile_size: Int,
+        overlap: Int,
         limit_bounds: bool,
         level_selection: &str,
         tolerance: f64,
@@ -106,8 +115,8 @@ impl DeepZoom {
         composed_levels: bool,
     ) -> PyResult<DeepZoom> {
         let options = DeepZoomOptions::default()
-            .with_tile_size(tile_size)
-            .with_overlap(overlap)
+            .with_tile_size(tile_size.count("tile_size")?)
+            .with_overlap(overlap.count("overlap")?)
             .with_limit_bounds(limit_bounds)
             .with_level_selection(self::level_selection(level_selection, tolerance)?)
             .with_resize_filter(self::resize_filter(resize_filter)?)
@@ -153,7 +162,8 @@ impl DeepZoom {
     }
 
     /// Tile (`col`, `row`) of Deep Zoom `level`, resized from the native level it reads.
-    fn tile(&self, py: Python<'_>, level: usize, col: u64, row: u64) -> PyResult<Pixels> {
+    fn tile(&self, py: Python<'_>, level: Int, col: Int, row: Int) -> PyResult<Pixels> {
+        let (level, col, row) = tile_address(level, col, row)?;
         if self.local {
             self.born.check(py)?;
         } else {
@@ -171,13 +181,24 @@ impl DeepZoom {
 
     /// Whether `level` is made from the next finer level (overview levels, with
     /// `composed_levels` only), not read.
-    fn composed(&self, level: usize) -> bool {
-        self.inner.composed(level)
+    fn composed(&self, level: Int) -> PyResult<bool> {
+        let level: usize = level.index("level")?;
+        if level >= self.inner.level_count() {
+            return Err(PyIndexError::new_err(format!(
+                "level {level} is out of range: the pyramid has {} levels",
+                self.inner.level_count()
+            )));
+        }
+        Ok(self.inner.composed(level))
     }
 
     /// The pyramid fitting in `max_width` x `max_height`, aspect ratio kept, in the pyramid's
     /// pixel format; with `composed_levels`, in bounded memory whatever the slide.
-    fn thumbnail(&self, py: Python<'_>, max_width: u32, max_height: u32) -> PyResult<Pixels> {
+    fn thumbnail(&self, py: Python<'_>, max_width: Int, max_height: Int) -> PyResult<Pixels> {
+        let (max_width, max_height): (u32, u32) = (
+            max_width.count("max_width")?,
+            max_height.count("max_height")?,
+        );
         if self.local {
             self.born.check(py)?;
         } else {
@@ -196,13 +217,8 @@ impl DeepZoom {
     }
 
     /// The native region tile (`col`, `row`) of `level` reads.
-    fn tile_region(
-        &self,
-        py: Python<'_>,
-        level: usize,
-        col: u64,
-        row: u64,
-    ) -> PyResult<TileRegion> {
+    fn tile_region(&self, py: Python<'_>, level: Int, col: Int, row: Int) -> PyResult<TileRegion> {
+        let (level, col, row) = tile_address(level, col, row)?;
         let r = self.inner.tile_region(level, col, row).or_raise(py)?;
         Ok(TileRegion {
             level: r.level,

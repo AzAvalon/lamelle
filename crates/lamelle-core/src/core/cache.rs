@@ -65,12 +65,16 @@ struct Large {
 }
 
 /// What a cache counts and holds.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
     /// Bytes held, entries' overhead included.
     pub bytes: u64,
+    /// Most bytes it may hold.
     pub budget: u64,
+    /// Entries held.
     pub entries: u64,
+    /// Lookups answered from the cache.
     pub hits: u64,
     /// Claims given out: chunks that had to be produced. A read that decodes only the part of
     /// a large chunk it paints takes no claim and caches nothing: that decode is neither a hit

@@ -24,6 +24,7 @@ use lamelle_testkit::slides::{hash, pixel, private_dir, tiff_bytes};
 use rstest::rstest;
 
 use crate::{
+    ByteSize,
     api::{Engine, Image, Slide},
     core::error::{Error, Result},
     store::{
@@ -75,7 +76,7 @@ fn open(engine: &Engine, name: &str) -> Slide {
 }
 
 fn read(s: &Slide, x: i64, y: i64, w: u32, h: u32) -> Result<Image> {
-    s.read(crate::ReadRequest::level(0, x, y, w, h))
+    s.read(crate::ReadRequest::at_level(0, x, y, w, h))
 }
 
 /// Every pixel of a region read at (`x`, `y`) of level 0 is the slide's.
@@ -253,7 +254,10 @@ fn eviction_under_concurrent_reads_keeps_pixels_exact() {
     const BUDGET: u64 = 12 << 20;
     let names = ["e0.tif", "e1.tif", "e2.tif", "e3.tif"];
     let store = store_with(&names);
-    let engine = engine_with(&store, DiskCache::new(t.0.join("cache")).max_bytes(BUDGET));
+    let engine = engine_with(
+        &store,
+        DiskCache::new(t.0.join("cache")).max_bytes(ByteSize::bytes(BUDGET)),
+    );
     let slides: Vec<Slide> = names.iter().map(|n| open(&engine, n)).collect();
     std::thread::scope(|scope| {
         for t in 0..8usize {

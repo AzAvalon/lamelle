@@ -39,7 +39,7 @@
               read: (level, x, y, width, height, as) => s.read({ level, location: [x, y], size: [width, height], as }),
               associated: (name) => s.readAssociated(name, { as: "rgba" }),
               regions: (level) => s.dataRegions(level),
-              icc: () => s.icc(),
+              icc: () => s.iccProfile(),
               close: () => s.close(),
             };
           },

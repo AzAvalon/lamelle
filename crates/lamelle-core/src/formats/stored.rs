@@ -236,7 +236,7 @@ impl Side for Slide {
         };
         let i = Slide::read(
             self,
-            crate::ReadRequest::level(level, x, y, w, h).format(format),
+            crate::ReadRequest::at_level(level, x, y, w, h).with_format(format),
         )
         .map_err(|e| new_error(&e))?;
         Ok(StoredImage {

@@ -9,6 +9,7 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 use crate::{
+    ByteSize,
     api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind, Limit},
@@ -170,18 +171,24 @@ fn main_images_are_placed_on_shared_levels() {
     for (level, (w, h)) in [(0, (256u32, 192u32)), (1, (128, 96))] {
         for (x, y, rw, rh) in [(0, 0, w, h), (-7, 5, 40, 30), (150, 70, 40, 40)] {
             let got = s
-                .read(crate::ReadRequest::level(level, x, y, rw, rh))
+                .read(crate::ReadRequest::at_level(level, x, y, rw, rh))
                 .unwrap();
             let want = gold.read_region(level, x, y, rw, rh).unwrap();
             assert_eq!(got.as_bytes(), &want.data[..], "level {level} at {x},{y}");
         }
     }
-    let img = s.read(crate::ReadRequest::level(0, 16, 8, 1, 1)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 16, 8, 1, 1))
+        .unwrap();
     assert_eq!(img.as_bytes(), [0, 0, 1]);
-    let img = s.read(crate::ReadRequest::level(0, 175, 95, 1, 1)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 175, 95, 1, 1))
+        .unwrap();
     assert_eq!(img.as_bytes(), [15, 15, 2]);
     // between the areas: the background
-    let img = s.read(crate::ReadRequest::level(0, 100, 50, 1, 1)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 100, 50, 1, 1))
+        .unwrap();
     assert_eq!(img.as_bytes(), [255; 3]);
     let names: Vec<&str> = s.associated().iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["macro"]);
@@ -207,7 +214,9 @@ fn areas_are_placed() {
     let bytes = two_tile_file([5, 6, 7], vec![w.ascii(270, &xml)], vec![]);
     let (s, _dir) = open_ok("two.scn", &bytes);
     assert_eq!(sizes(&s), [(40, 12)]);
-    let img = s.read(crate::ReadRequest::level(0, 0, 0, 40, 12)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 40, 12))
+        .unwrap();
     let px = |x: usize, y: usize| &img.as_bytes()[(y * 40 + x) * 3..][..3];
     assert_eq!(px(0, 0), [5, 6, 7]);
     assert_eq!(px(8, 0), [255; 3], "the absent tile");
@@ -243,11 +252,15 @@ fn a_later_main_image_paints_over_an_earlier_one() {
     let (s, dir) = open_ok("over.scn", &bytes);
     golden_summary!("leica", dir.0.join("over.scn"));
     let gold = golden!("leica", dir.0.join("over.scn")).unwrap();
-    let got = s.read(crate::ReadRequest::level(0, 0, 0, 80, 60)).unwrap();
+    let got = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 80, 60))
+        .unwrap();
     let want = gold.read_region(0, 0, 0, 80, 60).unwrap();
     assert_eq!(got.as_bytes(), &want.data[..]);
     // area 2 at (32, 16) over area 1
-    let img = s.read(crate::ReadRequest::level(0, 32, 16, 1, 1)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 32, 16, 1, 1))
+        .unwrap();
     assert_eq!(img.as_bytes(), [0, 0, 2]);
 }
 
@@ -350,7 +363,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
     let (p, _dir) = write("items.scn", &collection(|_| {}));
     // level 0: 2 x 2 tiles and 1; level 1: 1 and 1
     let at = |n: u64| Limits {
-        tile_table_bytes: n * ITEM_BYTES,
+        tile_table_bytes: ByteSize::bytes(n * ITEM_BYTES),
         ..Limits::DEFAULT
     };
     let open = |l: Limits| Engine::builder().limits(l).build().unwrap().open(&p);
@@ -368,7 +381,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
         );
     }
     let mut room = at(7);
-    room.tile_table_bytes += index_roof(7, 2);
+    room.tile_table_bytes = ByteSize::bytes(room.tile_table_bytes.as_bytes() + index_roof(7, 2));
     assert!(open(room).is_ok());
 }
 
@@ -526,7 +539,7 @@ fn scn0_reads_as_recorded() {
                 (r.x + r.width as i64 / 2, r.y + r.height as i64 / 2),
             ] {
                 let got = s
-                    .read(crate::ReadRequest::level(i, x, y, 500, 300))
+                    .read(crate::ReadRequest::at_level(i, x, y, 500, 300))
                     .unwrap();
                 let want = gold.read_region(i, x, y, 500, 300).unwrap();
                 assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");

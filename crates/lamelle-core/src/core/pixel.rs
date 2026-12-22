@@ -2,9 +2,12 @@
 //! conversion between the two.
 
 /// The type of one sample.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SampleType {
+    /// 8 bits, unsigned.
     U8,
+    /// 16 bits, unsigned.
     U16,
 }
 
@@ -19,33 +22,53 @@ impl SampleType {
 }
 
 /// What the channels of a pixel mean.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Color {
+    /// One channel of brightness.
     Gray,
+    /// Red, green, blue.
     Rgb,
+    /// Red, green, blue, alpha.
     Rgba,
 }
 
 /// The samples of a decoded chunk: interleaved, rows packed.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SampleLayout {
+    /// Samples per pixel.
     pub channels: u8,
+    /// The type of each sample.
     pub sample: SampleType,
+    /// What the samples mean.
     pub color: Color,
 }
 
 impl SampleLayout {
+    /// `channels` interleaved samples of type `sample` a pixel, meaning `color`.
+    #[must_use]
+    pub const fn new(channels: u8, sample: SampleType, color: Color) -> SampleLayout {
+        SampleLayout {
+            channels,
+            sample,
+            color,
+        }
+    }
+
     /// Three bytes a pixel, red, green, blue: what every reader decodes today.
     pub const RGB8: Self = SampleLayout {
         channels: 3,
         sample: SampleType::U8,
         color: Color::Rgb,
     };
+    /// One byte a pixel.
     pub const GRAY8: Self = SampleLayout {
         channels: 1,
         sample: SampleType::U8,
         color: Color::Gray,
     };
+    /// Two bytes a pixel, in the machine's byte order.
     pub const GRAY16: Self = SampleLayout {
         channels: 1,
         sample: SampleType::U16,
@@ -84,6 +107,7 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
+    /// Bytes of one pixel.
     pub fn bytes_per_pixel(self) -> usize {
         match self {
             PixelFormat::Gray8 => 1,

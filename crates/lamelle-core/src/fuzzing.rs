@@ -23,6 +23,7 @@ use crate::{
         io::{MemBlob, MemDir},
         limits::Limits,
         pixel::PixelFormat,
+        size::ByteSize,
         source::JpegColor,
         task::block_on,
     },
@@ -93,13 +94,13 @@ pub const DRIVER_TARGETS: &[(&str, &str, &[&str])] = &[
 #[must_use]
 pub fn engine() -> Engine {
     let mut limits = Limits::DEFAULT;
-    limits.read_bytes = 16 << 20;
-    limits.tile_bytes = 16 << 20;
-    limits.image_bytes = 16 << 20;
+    limits.read_bytes = ByteSize::mib(16);
+    limits.tile_bytes = ByteSize::mib(16);
+    limits.image_bytes = ByteSize::mib(16);
     limits.decode_pixels = 1 << 24;
-    limits.j2k_decoder_bytes = 64 << 20;
-    limits.tag_bytes = 4 << 20;
-    limits.tile_table_bytes = 16 << 20;
+    limits.j2k_decoder_bytes = ByteSize::mib(64);
+    limits.tag_bytes = ByteSize::mib(4);
+    limits.tile_table_bytes = ByteSize::mib(16);
     limits.planned_tiles = 1 << 14;
     Engine::builder()
         .tile_cache(32 << 20)
@@ -178,9 +179,9 @@ fn exercise(s: &Slide) {
         let w = i64::try_from(l.width).unwrap_or(i64::MAX);
         let h = i64::try_from(l.height).unwrap_or(i64::MAX);
         for (x, y) in [(0, 0), (w / 3, h / 3), (w - 100, h - 60), (-50, -50)] {
-            ok(s.read(crate::ReadRequest::level(i, x, y, 256, 192)));
+            ok(s.read(crate::ReadRequest::at_level(i, x, y, 256, 192)));
         }
-        ok(s.read(crate::ReadRequest::level(i, 0, 0, 64, 64).format(PixelFormat::Rgba8)));
+        ok(s.read(crate::ReadRequest::at_level(i, 0, 0, 64, 64).with_format(PixelFormat::Rgba8)));
         ok(s.data_regions(i));
     }
     let _ = s.best_level(4.0);
@@ -190,7 +191,7 @@ fn exercise(s: &Slide) {
     // the first stored chunk, read whole: the path of a viewer that reads tile by tile
     if let Some(r) = s.tiles(0).and_then(|g| g.rect(0, 0)) {
         let side = |n: u64| u32::try_from(n.min(1024)).unwrap_or(1024);
-        ok(s.read(crate::ReadRequest::level(
+        ok(s.read(crate::ReadRequest::at_level(
             0,
             r.x,
             r.y,

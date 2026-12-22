@@ -6,6 +6,7 @@ use super::adapter::FILES;
 use crate::core::{
     cursor::wide,
     error::{Error, InvalidRequest, Result},
+    size::ByteSize,
 };
 
 /// How an engine reads slides in object stores: its requests, its caches of object bytes, and
@@ -47,13 +48,13 @@ pub struct StoreOptions {
     /// Cache of aligned blocks serving metadata reads and the reads of formats that fetch
     /// whole blocks (default 1 GiB, 128 MiB on 32-bit targets; 0 disables it; at most what
     /// the target addresses).
-    pub block_cache_bytes: u64,
+    pub block_cache_bytes: ByteSize,
     /// Largest block a read fetches (default 0: each format's own size, 1 MiB for most, 256 KiB
     /// for some; else 4 KiB to 64 MiB, rounded down to a power of two). A format's blocks
     /// serve the tiles around a read and the next reads of a scan, which pays on a store close
     /// by (S3 in the same region). On a slow link, random reads of small tiles fetch much more
     /// than they use: smaller blocks (64 KiB) fetch less, in more requests.
-    pub max_block_bytes: u64,
+    pub max_block_bytes: ByteSize,
     /// Hedged requests (default on): a request still unanswered after the 95th percentile of
     /// the recent ones of its size (10 ms at least) sends a second, identical one, and the
     /// first answer wins. Only with a free request slot, at most one request in twenty.
@@ -86,7 +87,7 @@ pub struct DiskCache {
     /// tried in the background (every 100 ms for 3 s, every 30 s after).
     pub dir: PathBuf,
     /// Byte budget (default 16 GiB): past it, the least recently used objects are dropped.
-    pub max_bytes: u64,
+    pub max_bytes: ByteSize,
     /// Keep the cache across processes (default false: its files are removed on first use).
     /// The spans of each object on disk are recorded beside it, and a later process using the
     /// directory starts with them. An object replaced in its store is fetched again.
@@ -121,8 +122,12 @@ impl Default for StoreOptions {
             max_clients: 256,
             max_listed: MAX_LISTED,
             // a 32-bit target's whole address space is 4 GiB at most
-            block_cache_bytes: if usize::BITS < 64 { 128 << 20 } else { 1 << 30 },
-            max_block_bytes: 0,
+            block_cache_bytes: if usize::BITS < 64 {
+                ByteSize::mib(128)
+            } else {
+                ByteSize::gib(1)
+            },
+            max_block_bytes: ByteSize::ZERO,
             hedge: true,
             readahead: true,
             disk_cache: None,
@@ -137,14 +142,14 @@ impl DiskCache {
     pub fn new(dir: impl Into<PathBuf>) -> DiskCache {
         DiskCache {
             dir: dir.into(),
-            max_bytes: 16 << 30,
+            max_bytes: ByteSize::gib(16),
             keep: false,
         }
     }
 
     /// The byte budget.
     #[must_use]
-    pub fn max_bytes(mut self, bytes: u64) -> DiskCache {
+    pub fn max_bytes(mut self, bytes: ByteSize) -> DiskCache {
         self.max_bytes = bytes;
         self
     }
@@ -210,14 +215,14 @@ impl StoreOptions {
 
     /// Bytes of the block cache (0 disables it).
     #[must_use]
-    pub fn block_cache_bytes(mut self, bytes: u64) -> StoreOptions {
+    pub fn block_cache_bytes(mut self, bytes: ByteSize) -> StoreOptions {
         self.block_cache_bytes = bytes;
         self
     }
 
     /// Largest block a read fetches (0: each format's own size).
     #[must_use]
-    pub fn max_block_bytes(mut self, bytes: u64) -> StoreOptions {
+    pub fn max_block_bytes(mut self, bytes: ByteSize) -> StoreOptions {
         self.max_block_bytes = bytes;
         self
     }
@@ -269,12 +274,13 @@ impl StoreOptions {
             );
         }
         // the largest block cache: what the target addresses (4 GiB on 32-bit targets)
-        if self.block_cache_bytes > wide(usize::MAX) {
+        if self.block_cache_bytes.as_bytes() > wide(usize::MAX) {
             return refuse(
                 "the block cache holds what the target addresses at most (block_cache_bytes)",
             );
         }
-        if self.max_block_bytes != 0 && !(MIN_BLOCK..=MAX_BLOCK).contains(&self.max_block_bytes) {
+        let block = self.max_block_bytes.as_bytes();
+        if block != 0 && !(MIN_BLOCK..=MAX_BLOCK).contains(&block) {
             return refuse("a block is 4 KiB to 64 MiB (max_block_bytes)");
         }
         if self.io_threads == 0 || self.io_threads > MAX_IO_THREADS {
@@ -326,8 +332,15 @@ mod tests {
     fn defaults() {
         let o = StoreOptions::default();
         assert_eq!((o.max_requests, o.max_requests_per_backend), (64, 0));
-        let cache = if usize::BITS < 64 { 128 << 20 } else { 1 << 30 };
-        assert_eq!((o.block_cache_bytes, o.max_block_bytes), (cache, 0));
+        let cache = if usize::BITS < 64 {
+            ByteSize::mib(128)
+        } else {
+            ByteSize::gib(1)
+        };
+        assert_eq!(
+            (o.block_cache_bytes, o.max_block_bytes),
+            (cache, ByteSize::ZERO)
+        );
         assert_eq!(o.io_threads, 4);
         assert_eq!(o.request_timeout, Duration::from_secs(30));
         assert_eq!(
@@ -339,7 +352,7 @@ mod tests {
         assert!(o.check().is_ok());
         assert_eq!((o.disk_cache, o.open_traces), (None, None));
         let d = DiskCache::new("d");
-        assert_eq!((d.max_bytes, d.keep), (16 << 30, false));
+        assert_eq!((d.max_bytes, d.keep), (ByteSize::gib(16), false));
     }
 
     /// The setters set their field and nothing else.
@@ -353,11 +366,13 @@ mod tests {
             .retries(1, Duration::from_secs(2))
             .max_clients(3)
             .max_listed(50)
-            .block_cache_bytes(7)
-            .max_block_bytes(64 << 10)
+            .block_cache_bytes(ByteSize::bytes(7))
+            .max_block_bytes(ByteSize::kib(64))
             .hedge(false)
             .readahead(false)
-            .disk_cache(Some(DiskCache::new("c").max_bytes(9).keep(true)))
+            .disk_cache(Some(
+                DiskCache::new("c").max_bytes(ByteSize::bytes(9)).keep(true),
+            ))
             .open_traces(Some("t".into()));
         assert_eq!(
             (o.io_threads, o.max_requests, o.max_requests_per_backend),
@@ -370,12 +385,15 @@ mod tests {
         );
         assert_eq!(
             (o.max_clients, o.max_listed, o.block_cache_bytes),
-            (3, 50, 7)
+            (3, 50, ByteSize::bytes(7))
         );
-        assert_eq!(o.max_block_bytes, 64 << 10);
+        assert_eq!(o.max_block_bytes, ByteSize::kib(64));
         assert!(!o.hedge && !o.readahead);
         let d = o.disk_cache.clone().unwrap();
-        assert_eq!((d.dir, d.max_bytes, d.keep), ("c".into(), 9, true));
+        assert_eq!(
+            (d.dir, d.max_bytes, d.keep),
+            ("c".into(), ByteSize::bytes(9), true)
+        );
         assert_eq!(o.open_traces, Some("t".into()));
     }
 
@@ -406,10 +424,10 @@ mod tests {
             StoreOptions::default().retries(usize::MAX, Duration::MAX),
             StoreOptions::default().io_threads(257),
             StoreOptions::default().io_threads(100_000),
-            StoreOptions::default().max_block_bytes(1),
-            StoreOptions::default().max_block_bytes((4 << 10) - 1),
-            StoreOptions::default().max_block_bytes((64 << 20) + 1),
-            StoreOptions::default().max_block_bytes(u64::MAX),
+            StoreOptions::default().max_block_bytes(ByteSize::bytes(1)),
+            StoreOptions::default().max_block_bytes(ByteSize::bytes((4 << 10) - 1)),
+            StoreOptions::default().max_block_bytes(ByteSize::bytes((64 << 20) + 1)),
+            StoreOptions::default().max_block_bytes(ByteSize::bytes(u64::MAX)),
         ];
         for o in bad {
             assert!(
@@ -450,12 +468,13 @@ mod tests {
             StoreOptions::default()
                 .max_requests(MAX_REQUESTS)
                 .max_requests_per_backend(MAX_REQUESTS),
-            StoreOptions::default().block_cache_bytes(wide(usize::MAX)),
+            StoreOptions::default().block_cache_bytes(ByteSize::bytes(wide(usize::MAX))),
         ];
         for o in good {
             assert!(o.check().is_ok(), "{o:?}");
         }
-        let past = StoreOptions::default().block_cache_bytes(wide(usize::MAX).saturating_add(1));
+        let past = StoreOptions::default()
+            .block_cache_bytes(ByteSize::bytes(wide(usize::MAX).saturating_add(1)));
         assert_eq!(past.check().is_ok(), usize::BITS == 64, "{past:?}");
     }
 

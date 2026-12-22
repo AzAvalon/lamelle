@@ -6,7 +6,7 @@ use std::{rc::Rc, sync::Arc};
 use bytes::Bytes;
 
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
-use lamelle::{Engine, Histogram, Location, ReadRequest, Slide};
+use lamelle::{Engine, Histogram, Level, Location, ReadRequest, Slide, TileGrid};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use tracing_web::MakeWebConsoleWriter;
@@ -16,7 +16,7 @@ use web_sys::AbortSignal;
 
 use super::{
     cancel::cancellable,
-    convert::{int, level, num_field, pixel_format, pixels, set, signal_of, size},
+    convert::{index, int, level, num_field, pixel_format, pixels, set, signal_of, size},
     disk::Disk,
     errors::{err, invalid},
     fetch::EventLoop,
@@ -79,9 +79,9 @@ impl JsEngine {
     /// An engine. `options` (every field optional, sizes in MiB): `tileCacheMiB`,
     /// `metadataCacheMiB`, `blockCacheMiB`, `deepZoomCacheMiB`, `diskCacheMiB` (ranges of URLs
     /// with a strong ETag kept across visits in the browser's private storage, every worker's
-    /// together; 0 or absent: off); `requestTimeoutMs` (one request's deadline, default
-    /// 30000), `maxRetries` (tries again of a request that met no answer, throttling or a
-    /// server error, default 2, at most 10: a larger value is 10), `maxRequests` (requests in
+    /// together; 0 or absent: off); `requestTimeoutMs` (one request's deadline, more than 0
+    /// and at most 120000, default 30000), `maxRetries` (tries again of a request that met no
+    /// answer, throttling or a server error, default 3, at most 3), `maxRequests` (requests in
     /// flight at once, every slide's together, default 64), `logLevel` (lamelle's records on
     /// the console, default "warn"), `hedge` (false: no twin of a slow request),
     /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a
@@ -106,28 +106,33 @@ impl JsEngine {
         }
         let mut store = lamelle::StoreOptions::default();
         if let Some(n) = mib(&options, "blockCacheMiB")? {
-            store = store.block_cache_bytes(n);
+            store = store.block_cache_bytes(lamelle::ByteSize::bytes(n));
         }
         if let Some(k) = num_field(&options, "maxBlockKiB")? {
-            store = store.max_block_bytes(k.saturating_mul(1 << 10));
+            store = store.max_block_bytes(lamelle::ByteSize::bytes(k.saturating_mul(1 << 10)));
         }
         if let Some(n) = num_field(&options, "maxRequests")? {
             store = store.max_requests(usize::try_from(n).unwrap_or(usize::MAX));
         }
-        b = b.store(store);
-        let mut how = Requests::default();
         if let Some(ms) = num_field(&options, "requestTimeoutMs")? {
-            how.timeout = std::time::Duration::from_millis(ms);
+            store = store.request_timeout(std::time::Duration::from_millis(ms));
         }
+        if let Some(n) = num_field(&options, "maxRetries")? {
+            store.max_retries = usize::try_from(n).unwrap_or(usize::MAX);
+        }
+        // the engine checks these as the store options it builds with (the core's bounds)
+        let mut how = Requests {
+            timeout: store.request_timeout,
+            tries: super::rules::tries(store.max_retries),
+            ..Requests::default()
+        };
+        b = b.store(store);
         if Reflect::get(&options, &"hedge".into()).is_ok_and(|v| v.as_bool() == Some(false)) {
             how.hedge = None;
         }
-        if let Some(n) = num_field(&options, "maxRetries")? {
-            how.tries = super::rules::tries(n);
-        }
         if let Some(n) = mib(&options, "maxRegionMiB")? {
             let mut limits = lamelle::Limits::default();
-            limits.read_bytes = n;
+            limits.read_bytes = lamelle::ByteSize::bytes(n);
             b = b.limits(limits);
         }
         logger(&options)?;
@@ -331,6 +336,62 @@ fn histogram(h: &Histogram, ms: bool) -> Object {
     o
 }
 
+/// `[{ width, height, downsample, tileWidth, tileHeight }, ...]`, finest first.
+fn levels_of(levels: &[Level]) -> Array {
+    let out = Array::new();
+    for l in levels {
+        let v = Object::new();
+        set(&v, "width", &(l.width as f64).into());
+        set(&v, "height", &(l.height as f64).into());
+        set(&v, "downsample", &l.downsample.into());
+        set(&v, "tileWidth", &l.tile_width.into());
+        set(&v, "tileHeight", &l.tile_height.into());
+        out.push(&v);
+    }
+    out
+}
+
+/// `{ cols, rows, tileWidth, tileHeight }` of a stored tile grid.
+fn grid(g: &TileGrid) -> JsValue {
+    let v = Object::new();
+    set(&v, "cols", &(g.cols() as f64).into());
+    set(&v, "rows", &(g.rows() as f64).into());
+    set(&v, "tileWidth", &g.tile_width().into());
+    set(&v, "tileHeight", &g.tile_height().into());
+    v.into()
+}
+
+/// The request of a read of `width` x `height` pixels of `level` of `image` from (`x`, `y`), in
+/// `coords`, at `reduce`.
+#[allow(clippy::too_many_arguments, reason = "the page's call, checked here")]
+fn request(
+    lvl: f64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    coords: Option<String>,
+    reduce: Option<u8>,
+    image: Option<f64>,
+) -> Result<ReadRequest, JsValue> {
+    let (l, x, y) = (level(lvl)?, int(x, "x")?, int(y, "y")?);
+    let (w, h) = (size(width, "width")?, size(height, "height")?);
+    let req = if level0(coords)? {
+        ReadRequest::at_level0(l, x, y, w, h)
+    } else {
+        ReadRequest::at_level(l, x, y, w, h)
+    };
+    Ok(req
+        .with_reduce(reduce.unwrap_or(0))
+        .with_image(image_index(image)?))
+}
+
+/// `v` as an image number: 0 when absent.
+fn image_index(v: Option<f64>) -> Result<usize, JsValue> {
+    let n = index(v.unwrap_or(0.0), "image")?;
+    usize::try_from(n).map_err(|_| invalid(&format!("image {n} is too large")))
+}
+
 /// An open slide.
 #[wasm_bindgen(js_name = Slide)]
 pub struct JsSlide {
@@ -378,8 +439,7 @@ impl JsSlide {
         set(
             &o,
             "vendor",
-            &m.vendor
-                .map_or(JsValue::NULL, |v| format!("{v:?}").to_lowercase().into()),
+            &m.vendor.map_or(JsValue::NULL, |v| v.name().into()),
         );
         set(&o, "flavor", &m.flavor.into());
         set(
@@ -410,17 +470,7 @@ impl JsSlide {
             bg.push(&c.into());
         }
         set(&o, "background", &bg);
-        let levels = Array::new();
-        for l in s.levels() {
-            let v = Object::new();
-            set(&v, "width", &(l.width as f64).into());
-            set(&v, "height", &(l.height as f64).into());
-            set(&v, "downsample", &l.downsample.into());
-            set(&v, "tileWidth", &l.tile_width.into());
-            set(&v, "tileHeight", &l.tile_height.into());
-            levels.push(&v);
-        }
-        set(&o, "levels", &levels);
+        set(&o, "levels", &levels_of(s.levels()));
         let props = Object::new();
         for (k, v) in s.properties() {
             set(&props, k, &v.into());
@@ -435,15 +485,30 @@ impl JsSlide {
             assoc.push(&v);
         }
         set(&o, "associated", &assoc);
+        let images = Array::new();
+        for i in s.images() {
+            let v = Object::new();
+            set(&v, "scene", &i.plane.scene.into());
+            set(&v, "z", &i.plane.z.into());
+            set(&v, "channel", &i.plane.channel.into());
+            set(&v, "time", &i.plane.time.into());
+            set(&v, "channels", &i.sample.channels.into());
+            let bytes = i.sample.sample.bytes() as f64;
+            set(&v, "bytesPerSample", &bytes.into());
+            set(&v, "levels", &levels_of(&i.levels));
+            images.push(&v);
+        }
+        set(&o, "images", &images);
         o
     }
 
-    /// A promise of `width` x `height` pixels of `level` from (`x`, `y`): `{ width, height,
-    /// data }` in `format` (`"rgba"` by default, alpha 0 where the slide has no data; `"rgb"`,
-    /// `"bgra"`, `"gray"`, or the native 16-bit `"gray16"` and `"rgb16"` of a slide stored so,
-    /// `data` then a `Uint16Array`). `coords`: `"level"` (default, `x` and `y` in the level's
-    /// pixels) or `"level0"` (in level-0 pixels, as OpenSlide's `read_region`; the size stays
-    /// in the level's pixels). `signal` cancels the read.
+    /// A promise of `width` x `height` pixels of `level` of `image` (0: the main one) from
+    /// (`x`, `y`): `{ width, height, data }` in `format` (`"rgba"` by default, alpha 0 where
+    /// the slide has no data; `"rgb"`, `"bgra"`, `"gray"`, or the native 16-bit `"gray16"` and
+    /// `"rgb16"` of a slide stored so, `data` then a `Uint16Array`). `coords`: `"level"`
+    /// (default, `x` and `y` in the level's pixels) or `"level0"` (in level-0 pixels, as
+    /// OpenSlide's `read_region`; the size stays in the level's pixels). `signal` cancels the
+    /// read.
     #[allow(clippy::too_many_arguments, reason = "the page's call, checked here")]
     pub fn read(
         &self,
@@ -454,23 +519,46 @@ impl JsSlide {
         height: f64,
         format: Option<String>,
         coords: Option<String>,
+        reduce: Option<u8>,
+        image: Option<f64>,
         signal: Option<AbortSignal>,
     ) -> Promise {
         let slide = self.slide.clone();
         future_to_promise(async move {
-            let (l, x, y) = (level(lvl)?, int(x, "x")?, int(y, "y")?);
-            let (w, h) = (size(width, "width")?, size(height, "height")?);
-            let req = if level0(coords)? {
-                ReadRequest::level0(l, x, y, w, h)
-            } else {
-                ReadRequest::level(l, x, y, w, h)
-            }
-            .format(pixel_format(format)?);
+            let req = request(lvl, x, y, width, height, coords, reduce, image)?
+                .with_format(pixel_format(format)?);
             let img = cancellable(signal.as_ref(), async {
                 slide.read_async(req).await.map_err(err)
             })
             .await?;
             Ok(pixels(&img).into())
+        })
+    }
+
+    /// A promise of whether the window of the read with these arguments meets a region holding
+    /// data. `signal` cancels it.
+    #[wasm_bindgen(js_name = hasData)]
+    #[allow(clippy::too_many_arguments, reason = "the page's call, checked here")]
+    pub fn has_data(
+        &self,
+        lvl: f64,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        coords: Option<String>,
+        reduce: Option<u8>,
+        image: Option<f64>,
+        signal: Option<AbortSignal>,
+    ) -> Promise {
+        let slide = self.slide.clone();
+        future_to_promise(async move {
+            let req = request(lvl, x, y, width, height, coords, reduce, image)?;
+            let has = cancellable(signal.as_ref(), async {
+                slide.has_data_of_async(req).await.map_err(err)
+            })
+            .await?;
+            Ok(has.into())
         })
     }
 
@@ -494,15 +582,23 @@ impl JsSlide {
         })
     }
 
-    /// A promise of the regions of `level` that hold data: `[[x, y, width, height], ...]`.
-    /// `signal` cancels it.
+    /// A promise of the regions of `level` of `image` (0: the main one) that hold data:
+    /// `[[x, y, width, height], ...]`. `signal` cancels it.
     #[wasm_bindgen(js_name = dataRegions)]
-    pub fn data_regions(&self, lvl: f64, signal: Option<AbortSignal>) -> Promise {
+    pub fn data_regions(
+        &self,
+        lvl: f64,
+        image: Option<f64>,
+        signal: Option<AbortSignal>,
+    ) -> Promise {
         let slide = self.slide.clone();
         future_to_promise(async move {
-            let lvl = level(lvl)?;
+            let (lvl, image) = (level(lvl)?, image_index(image)?);
             let r = cancellable(signal.as_ref(), async {
-                slide.data_regions_async(lvl).await.map_err(err)
+                slide
+                    .image_data_regions_async(image, lvl)
+                    .await
+                    .map_err(err)
             })
             .await?;
             let out = Array::new();
@@ -554,15 +650,19 @@ impl JsSlide {
         })
     }
 
-    /// The grid of stored chunks of each level, `[[width, height] | null, ...]` (`null`: not a
-    /// regular grid): the pool sends the reads of one chunk to one worker, so the chunk is
-    /// fetched and decoded once. For NDPI and VMS, the block grid.
-    pub fn chunks(&self) -> Array {
+    /// The stored tile grid of every level of every image, `[image][level]`:
+    /// `{ cols, rows, tileWidth, tileHeight }`, `null` for a level not stored as a grid. The
+    /// page answers `tiles` from it, and the pool sends the reads of one chunk (for NDPI and
+    /// VMS, one block) to one worker, so the chunk is fetched and decoded once.
+    pub fn grids(&self) -> Array {
         let out = Array::new();
-        for l in 0..self.slide.levels().len() {
-            out.push(&self.slide.tiles(l).map_or(JsValue::NULL, |g| {
-                Array::of2(&g.tile_width().into(), &g.tile_height().into()).into()
-            }));
+        for (i, image) in self.slide.images().iter().enumerate() {
+            let levels = Array::new();
+            for l in 0..image.levels.len() {
+                let g = self.slide.image_tiles(i, l);
+                levels.push(&g.map_or(JsValue::NULL, |g| grid(&g)));
+            }
+            out.push(&levels);
         }
         out
     }

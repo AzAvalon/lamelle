@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use lamelle_testkit::slides::{Dir, TempDir, pixel, tiff_dirs};
 use rstest::rstest;
 
-use crate::{Error, api::Engine, core::geom::Region};
+use crate::{ByteSize, Error, api::Engine, core::geom::Region};
 
 /// An image as the adapter returns it.
 #[derive(Debug)]
@@ -31,7 +31,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -838,7 +838,9 @@ fn same_as_recorded(p: &Path, d: &TempDir, key: &str) {
                     (w / 2 - 3, h / 2 - 7, 9, 17),
                     (w - 2, h - 2, 5, 5),
                 ] {
-                    let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh)).unwrap();
+                    let got = s
+                        .read(crate::ReadRequest::at_level(l, x, y, rw, rh))
+                        .unwrap();
                     let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
                     assert!(
                         got.as_bytes() == want,
@@ -977,10 +979,13 @@ fn a_slide_stack_over_the_table_bytes_fails_the_open() {
     );
     let open = |ttb| {
         let limits = crate::Limits {
-            tile_table_bytes: ttb,
+            tile_table_bytes: ByteSize::bytes(ttb),
             ..Default::default()
         };
-        engine().open_with(p.as_path(), crate::OpenOptions::default().limits(limits))
+        engine().open_with(
+            p.as_path(),
+            crate::OpenOptions::default().with_limits(limits),
+        )
     };
     assert_eq!(Slide(open(1 << 30).unwrap()).dimensions(), (16, 8));
     match open(300) {

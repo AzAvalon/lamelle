@@ -1,42 +1,96 @@
 include!("handles.rs");
 
 impl Slide {
-    /// Open with the default engine.
-    pub async fn open(location: impl AsRef<Path>) -> Result<Self> {
+    /// Opens a slide on the default engine, [`Engine::global`].
+    ///
+    /// # Errors
+    ///
+    /// The slide does not exist, its format is not one lamelle reads, it is damaged or past a
+    /// limit, or its storage failed: see [`Error::kind`](crate::Error::kind).
+    pub async fn open(location: impl crate::Source) -> Result<Self> {
         Engine::global().open(location).await
     }
 
-    /// Read an associated image by name.
+    /// The pixels of the associated image `name` ([`Slide::associated`]), in RGB. They are not
+    /// cached.
+    ///
+    /// # Errors
+    ///
+    /// The slide has no image of that name, or it cannot be read or decoded.
     pub async fn read_associated(&self, name: &str) -> Result<Image> {
         self.0.read_associated_async(name).await
     }
 
-    /// Rectangles of the level containing data.
+    /// The areas of `level` that hold data, in that level's pixels: the whole level when the
+    /// format does not tell.
+    ///
+    /// # Errors
+    ///
+    /// The slide has no such level, or its tables cannot be read.
     pub async fn data_regions(&self, level: usize) -> Result<Vec<Region>> {
         self.0.data_regions_async(level).await
     }
 
-    /// Embedded colour profile, if present.
+    /// [`Slide::data_regions`] of image `image` of [`Slide::images`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Slide::data_regions`], or the slide has no such image.
+    pub async fn image_data_regions(&self, image: usize, level: usize) -> Result<Vec<Region>> {
+        self.0.image_data_regions_async(image, level).await
+    }
+
+    /// The bytes of the slide's ICC colour profile, `None` when it has none. Pixels are returned
+    /// as stored: lamelle never applies the profile.
+    ///
+    /// # Errors
+    ///
+    /// The profile cannot be read.
     pub async fn icc_profile(&self) -> Result<Option<Bytes>> {
         self.0.icc_profile_async().await
     }
 
-    /// Read a window. Missing pixels are background in RGB and transparent in RGBA.
+    /// Reads a window of one level. Pixels the slide does not have, inside the level or past its
+    /// edges, are the background colour in RGB and transparent in RGBA and BGRA.
+    ///
+    /// # Errors
+    ///
+    /// The request does not fit the slide (a level or an image it does not have, a pixel format
+    /// its samples do not convert to, a window past [`Limits::read_bytes`]), or its data cannot
+    /// be read or decoded.
+    ///
+    /// [`Limits::read_bytes`]: crate::config::Limits::read_bytes
     pub async fn read(&self, request: ReadRequest) -> Result<Image> {
         self.0.read_async(request.0).await
     }
 
-    /// Write pixels directly into the caller's sink.
+    /// [`Slide::read`] into a buffer of yours: the pixels are written straight into `out`, in the
+    /// format and size of its layout.
+    ///
+    /// # Errors
+    ///
+    /// As [`Slide::read`], or the layout of `out` does not match the request. `out` may then
+    /// hold some of the pixels.
     pub async fn read_into(&self, request: ReadRequest, out: &mut (dyn Sink + Send)) -> Result<()> {
         self.0.read_into_async(request.0, out).await
     }
 
-    /// Does this window intersect any data on the level?
-    pub async fn has_data(&self, level: usize, x: i64, y: i64, w: u64, h: u64) -> Result<bool> {
-        self.0.has_data_async(level, x, y, w, h).await
+    /// Whether [`Slide::read`] of `request` would paint any data. `false` means that the window is
+    /// only background, so a viewer or a training set can skip it. The pixel format is ignored.
+    /// It costs as much as [`Slide::data_regions`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Slide::data_regions`], or the slide has no such image.
+    pub async fn has_data(&self, request: ReadRequest) -> Result<bool> {
+        self.0.has_data_of_async(request.0).await
     }
 
-    /// Fit a thumbnail within the given bounds.
+    /// The whole slide in RGB, as large as fits in `width` x `height`, its aspect ratio kept.
+    ///
+    /// # Errors
+    ///
+    /// A side of 0 or too large, or a level that cannot be read or decoded.
     #[cfg(feature = "deepzoom")]
     pub async fn thumbnail(&self, width: u32, height: u32) -> Result<Image> {
         self.0.thumbnail_async(width, height).await
@@ -45,12 +99,21 @@ impl Slide {
 
 #[cfg(feature = "deepzoom")]
 impl DeepZoom {
-    /// Read a tile, including any configured overlap.
+    /// Tile (`col`, `row`) of `level`, with its overlap.
+    ///
+    /// # Errors
+    ///
+    /// The pyramid has no such tile, or its region cannot be read or decoded.
     pub async fn tile(&self, level: usize, col: u64, row: u64) -> Result<Image> {
         self.0.tile_async(level, col, row).await
     }
 
-    /// Fit a thumbnail within the given bounds.
+    /// The whole pyramid in its pixel format, as large as fits in `width` x `height`, its aspect
+    /// ratio kept.
+    ///
+    /// # Errors
+    ///
+    /// A side of 0 or too large, or a level that cannot be read or decoded.
     pub async fn thumbnail(&self, width: u32, height: u32) -> Result<Image> {
         self.0.thumbnail_async(width, height).await
     }

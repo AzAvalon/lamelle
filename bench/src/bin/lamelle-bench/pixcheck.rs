@@ -48,7 +48,10 @@ pub fn check(specs: &[Spec], wl: &Workload, api_async: bool) -> Result<Value, St
     let v = compare(&pieces, skipped, "lamelle read", |at| match *at {
         PieceAt::Window { level, x, y, w, h } => Some(
             lam.0
-                .read(ReadRequest::level(level as usize, x, y, w, h).format(PixelFormat::Rgb8))
+                .read(
+                    ReadRequest::at_level(level as usize, x, y, w, h)
+                        .with_format(PixelFormat::Rgb8),
+                )
                 .map(|i| i.into_bytes())
                 .map_err(|e| e.to_string()),
         ),

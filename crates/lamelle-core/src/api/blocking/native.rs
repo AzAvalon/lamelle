@@ -61,42 +61,6 @@ mod calls {
             Engine::global().open(loc)
         }
 
-        /// Opens the slide at `path` in an object store you built and configured yourself
-        /// (credentials, endpoint, middleware, an in-memory or local store), with the default
-        /// engine. The other files of a slide of several files are found in the same store.
-        /// The client keeps its own settings: the client settings of
-        /// [`StoreOptions`](crate::StoreOptions) do not apply to it. Each open is a slide of its
-        /// own: two opens of one object share no decoded tiles.
-        ///
-        /// ```no_run
-        /// use std::sync::Arc;
-        ///
-        /// # fn main() -> lamelle_core::Result<()> {
-        /// let store = Arc::new(object_store::memory::InMemory::new());
-        /// let slide = lamelle_core::Slide::open_store(store, "slides/slide.svs")?;
-        /// # let _ = slide;
-        /// # Ok(()) }
-        /// ```
-        ///
-        /// # Errors
-        ///
-        /// As [`Engine::open`], and a `path` that names no object.
-        #[cfg(feature = "object-store")]
-        pub fn open_store(store: Arc<dyn object_store::ObjectStore>, path: &str) -> Result<Slide> {
-            let engine = Engine::global();
-            engine.open(engine.store_location(store, path)?)
-        }
-
-        /// Open a caller-supplied object store through the asynchronous engine path.
-        #[cfg(feature = "object-store")]
-        pub async fn open_store_async(
-            store: Arc<dyn object_store::ObjectStore>,
-            path: &str,
-        ) -> Result<Slide> {
-            let engine = Engine::global();
-            engine.open_async(engine.store_location(store, path)?).await
-        }
-
         /// Reads on the calling thread, which decodes and fetches; pixels outside the level
         /// are the background (`Rgb8`) or transparent (`Rgba8`).
         ///
@@ -126,6 +90,15 @@ mod calls {
             got
         }
 
+        /// [`Slide::data_regions`] of image `image`.
+        ///
+        /// # Errors
+        ///
+        /// As [`Slide::data_regions`], and an image the slide does not have.
+        pub fn image_data_regions(&self, image: usize, level: usize) -> Result<Vec<Region>> {
+            block_on(self.regions_in(image, level))
+        }
+
         /// The rectangles of `level` holding data, in its pixels, clipped to it; the whole
         /// level when the format says nothing. Pixels outside them read as background.
         ///
@@ -133,7 +106,7 @@ mod calls {
         ///
         /// `level` is not a level of the slide, or its tables cannot be read.
         pub fn data_regions(&self, level: usize) -> Result<Vec<Region>> {
-            block_on(self.regions_in(level))
+            block_on(self.regions_in(0, level))
         }
 
         /// Whether the `w` x `h` window at (`x`, `y`) of `level` (its pixels) meets a data
@@ -146,6 +119,16 @@ mod calls {
         pub fn has_data(&self, level: usize, x: i64, y: i64, w: u64, h: u64) -> Result<bool> {
             let regions = self.data_regions(level)?;
             Ok(crate::api::slide::meets(&regions, x, y, w, h))
+        }
+
+        /// Whether the window of `r` meets a data region of its level, placed as
+        /// [`Slide::read`] places it; `false` means the read would be background only.
+        ///
+        /// # Errors
+        ///
+        /// As [`Slide::data_regions`], and a request of another image than the main one.
+        pub fn has_data_of(&self, r: impl Into<ReadRequest>) -> Result<bool> {
+            block_on(self.has_data_in(r.into()))
         }
 
         /// The pixels of the associated image `name` (a label, a macro), RGB.

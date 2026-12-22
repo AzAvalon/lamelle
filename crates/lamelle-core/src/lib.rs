@@ -6,6 +6,7 @@
 
 #![doc(html_logo_url = "https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/logo.svg")]
 #![deny(unsafe_code)]
+#![warn(missing_docs)]
 
 mod api;
 mod codecs;
@@ -38,13 +39,14 @@ pub use crate::{
             Limit, Result, StorageClass, StorageError,
         },
         exec::{OutLayout, PoolStats, Sink},
-        geom::Region,
+        geom::{Region, Size},
         io::{
             Access, Advice, Blob, BoxFut, Dir, Entry, MaybeSend, MaybeSync, MemBlob, MemDir,
             ReadAt, ReadAtBlob, Version, slide_path,
         },
         limits::Limits,
         pixel::{Color, PixelFormat, SampleLayout, SampleType},
+        size::ByteSize,
         source::{Container, Metadata, Plane, Vendor},
         telemetry::{Histogram, ReadStats, SlideStats},
     },

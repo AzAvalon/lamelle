@@ -18,31 +18,49 @@ pub type BoxError = Box<dyn StdError + Send + Sync>;
 #[derive(Debug)]
 pub enum Error {
     /// The slide, or one of the files it is made of, does not exist.
-    NotFound { path: String },
+    NotFound {
+        /// The path or URL looked for, without credentials or query.
+        path: String,
+    },
     /// Reading from the file system failed.
     Io(std::io::Error),
     /// An object-store request failed.
     Storage(StorageError),
     /// No driver recognises the file.
-    UnknownFormat { location: String },
+    UnknownFormat {
+        /// The path or URL of the file, without credentials or query.
+        location: String,
+    },
     /// The format is recognised, but the file uses something this library does not read.
     Unsupported {
+        /// The file family recognised.
         container: Container,
+        /// What the file uses.
         feature: Feature,
     },
     /// The file is damaged or inconsistent.
     Corrupt(Corrupt),
     /// Compressed image data could not be decoded.
     Decode {
+        /// The codec that refused the data.
         codec: CodecName,
+        /// The stored chunk the data belongs to, when known.
         at: Option<ChunkAt>,
+        /// The codec's own error.
         source: BoxError,
     },
     /// The request does not fit the slide or the call.
     InvalidRequest(InvalidRequest),
     /// A size, offset or count is over one of the [`Limits`](super::limits::Limits), or does
     /// not fit the address space of this platform.
-    LimitExceeded { limit: Limit, value: u64, max: u64 },
+    LimitExceeded {
+        /// The limit.
+        limit: Limit,
+        /// The value the slide or the request needs.
+        value: u64,
+        /// The most allowed.
+        max: u64,
+    },
     /// The call needs a Cargo feature this build does not have.
     FeatureDisabled(&'static str),
     /// The slide has no associated image of that name.
@@ -54,6 +72,7 @@ pub enum Error {
 }
 
 /// What a caller can do about an error.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     /// The slide or one of its files does not exist.
@@ -71,6 +90,7 @@ pub enum ErrorKind {
 }
 
 impl Error {
+    /// What a caller can do about the error.
     pub fn kind(&self) -> ErrorKind {
         match self {
             Error::NotFound { .. } => ErrorKind::NotFound,
@@ -192,17 +212,21 @@ impl From<InvalidRequest> for Error {
     }
 }
 
+/// A `Result` whose error is [`Error`] unless another is given.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// A failed object-store request: its status class, whether the same request may succeed
 /// when sent again, and where, redacted.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct StorageError {
+    /// What kind of failure it was.
     pub class: StorageClass,
     /// The same request may succeed when sent again (a timeout, a server error).
     pub retryable: bool,
     /// The object or prefix, without credentials or query.
     pub location: String,
+    /// The underlying error of the store client, when there is one.
     pub source: Option<BoxError>,
 }
 
@@ -224,6 +248,7 @@ pub enum StorageClass {
     Server,
     /// A request the server refused as wrong (HTTP 4xx other than the above).
     Client,
+    /// Any other failure.
     Other,
 }
 
@@ -238,6 +263,7 @@ impl StorageError {
         }
     }
 
+    /// The same error with `source` as its cause.
     pub fn with_source(mut self, source: impl Into<BoxError>) -> StorageError {
         self.source = Some(source.into());
         self
@@ -280,6 +306,7 @@ impl fmt::Display for StorageError {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Corrupt {
+    /// What is wrong with it.
     pub what: CorruptKind,
     /// The blob of the slide holding it (an index in the slide's blobs).
     pub blob: Option<u32>,
@@ -290,6 +317,7 @@ pub struct Corrupt {
 }
 
 impl Corrupt {
+    /// Damage of kind `what`, at no known place.
     pub fn new(what: CorruptKind, detail: impl Into<Cow<'static, str>>) -> Corrupt {
         Corrupt {
             what,
@@ -368,8 +396,11 @@ impl fmt::Display for CorruptKind {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChunkAt {
+    /// Index of the image.
     pub image: u16,
+    /// Level of that image.
     pub level: u16,
+    /// Index of the chunk in that level, row by row.
     pub index: u64,
 }
 
@@ -387,18 +418,25 @@ impl fmt::Display for ChunkAt {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CodecName {
+    /// Baseline and extended JPEG.
     Jpeg,
     /// JPEG 2000.
     J2k,
     /// JPEG XR (Zeiss CZI).
     JpegXr,
+    /// LZW (TIFF).
     Lzw,
+    /// Deflate, also named zlib.
     Deflate,
+    /// PackBits run lengths (TIFF).
     PackBits,
+    /// Zstandard.
     Zstd,
     /// DICOM RLE Lossless.
     Rle,
+    /// PNG.
     Png,
+    /// Windows bitmap.
     Bmp,
     /// Philips iSyntax codeblocks.
     Hulsken,
@@ -436,6 +474,7 @@ pub enum Feature {
     Samples(Cow<'static, str>),
     /// An image layout: several main images, joints, depths.
     Layout(Cow<'static, str>),
+    /// Anything else.
     Other(Cow<'static, str>),
 }
 
@@ -454,30 +493,63 @@ impl fmt::Display for Feature {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InvalidRequest {
     /// `level` is not one of the image's levels.
-    Level { level: usize, levels: usize },
+    Level {
+        /// The level asked for.
+        level: usize,
+        /// How many levels the image has.
+        levels: usize,
+    },
     /// `image` is not one of the slide's images.
-    Image { image: usize, images: usize },
+    Image {
+        /// The image asked for.
+        image: usize,
+        /// How many images the slide has.
+        images: usize,
+    },
     /// The image's pixels do not convert to that output format.
-    Format { format: PixelFormat },
+    Format {
+        /// The format asked for.
+        format: PixelFormat,
+    },
     /// The level cannot be decoded at 1/2^`shift` of its resolution.
-    Reduce { shift: u8 },
+    Reduce {
+        /// The reduction asked for.
+        shift: u8,
+    },
     /// The caller's buffer does not have the size of the region.
-    BufferSize { expected: usize, actual: usize },
+    BufferSize {
+        /// Bytes the region needs.
+        expected: usize,
+        /// Bytes the buffer has.
+        actual: usize,
+    },
     /// `level` is not one of the Deep Zoom pyramid's levels.
-    DeepZoomLevel { level: usize, levels: usize },
+    DeepZoomLevel {
+        /// The Deep Zoom level asked for.
+        level: usize,
+        /// How many levels the pyramid has.
+        levels: usize,
+    },
     /// The Deep Zoom level has no tile (`col`, `row`): it has `cols` x `rows`.
     DeepZoomTile {
+        /// The Deep Zoom level asked for.
         level: usize,
+        /// The column asked for.
         col: u64,
+        /// The row asked for.
         row: u64,
+        /// Columns of the level.
         cols: u64,
+        /// Rows of the level.
         rows: u64,
     },
     /// Invalid settings: limits, Deep Zoom options.
     Settings(Cow<'static, str>),
     /// The location is not a path or URL the library understands.
     Location {
+        /// The location given, without credentials or query.
         location: String,
+        /// Why it was refused.
         reason: Cow<'static, str>,
     },
 }
@@ -551,18 +623,31 @@ impl fmt::Display for InvalidRequest {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Limit {
+    /// `Limits::read_bytes`.
     ReadBytes,
+    /// `Limits::tile_bytes`.
     TileBytes,
+    /// `Limits::image_bytes`.
     ImageBytes,
+    /// `Limits::decode_pixels`.
     DecodePixels,
+    /// `Limits::j2k_decoder_bytes`.
     J2kDecoderBytes,
+    /// `Limits::j2k_tiles`.
     J2kTiles,
+    /// `Limits::tag_bytes`.
     TagBytes,
+    /// `Limits::tiff_entries`.
     TiffEntries,
+    /// `Limits::tile_table_bytes`.
     TileTableBytes,
+    /// `Limits::planned_tiles`.
     PlannedTiles,
+    /// `Limits::plan_rounds`.
     PlanRounds,
+    /// `Limits::derive_depth`.
     DeriveDepth,
+    /// `Limits::open_requests`.
     OpenRequests,
     /// `usize` of this platform: a size past 4 GiB on a 32-bit target.
     AddressSpace,

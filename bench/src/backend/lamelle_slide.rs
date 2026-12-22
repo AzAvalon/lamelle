@@ -40,7 +40,7 @@ impl LamelleSlide {
     }
 
     fn window(r: &Region) -> ReadRequest {
-        ReadRequest::level(r.level as usize, r.x, r.y, r.w, r.h)
+        ReadRequest::at_level(r.level as usize, r.x, r.y, r.w, r.h)
     }
 }
 
@@ -74,7 +74,7 @@ impl Backend for LamelleSlide {
 
     fn try_read_rgb(&self, r: &Region) -> Result<Vec<u8>, String> {
         self.0
-            .read(Self::window(r).format(PixelFormat::Rgb8))
+            .read(Self::window(r).with_format(PixelFormat::Rgb8))
             .map(|i| i.into_bytes())
             .map_err(|e| e.to_string())
     }

@@ -74,7 +74,7 @@ impl Ngr {
         }
         let data = u64::from(data);
         if u64::from(cw) * u64::from(TILE_HEIGHT) * PIXEL
-            > MAX_NGR_TILE_BYTES.min(limits.tile_bytes)
+            > MAX_NGR_TILE_BYTES.min(limits.tile_bytes.as_bytes())
         {
             bail!(Other, "VMU: column width {cw} too large");
         }

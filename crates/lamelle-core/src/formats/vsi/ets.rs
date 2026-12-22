@@ -94,7 +94,7 @@ pub(super) async fn parse_ets(cx: &OpenCtx<'_>, id: BlobId) -> Result<Ets> {
         bail!(OutOfRange, "ETS: tile table past the end of the file");
     }
     // the table is read whole at open: a tile table of the slide, and one read
-    let max = cx.limits().tile_table_bytes;
+    let max = cx.limits().tile_table_bytes.as_bytes();
     if table_len > max {
         return Err(exceeded(Limit::TileTableBytes, table_len, max));
     }
@@ -174,6 +174,7 @@ mod tests {
             error::Error,
             io::{Access, Blob, BoxFut, MemBlob, MemDir, Version},
             limits::Limits,
+            size::ByteSize,
             task::block_on,
         },
         formats::test_cx,
@@ -466,7 +467,7 @@ mod tests {
     #[case::one_byte_short(35, false)]
     fn tile_tables_are_within_tile_table_bytes(#[case] max: u64, #[case] read: bool) {
         let limits = Limits {
-            tile_table_bytes: max,
+            tile_table_bytes: ByteSize::bytes(max),
             ..Limits::DEFAULT
         };
         let r = parse_with(Arc::new(MemBlob::new(f().bytes())), limits);
@@ -483,7 +484,7 @@ mod tests {
     #[test]
     fn tile_tables_are_within_read_bytes() {
         let limits = Limits {
-            read_bytes: 35,
+            read_bytes: ByteSize::bytes(35),
             ..Limits::DEFAULT
         };
         let r = parse_with(Arc::new(MemBlob::new(f().bytes())), limits);

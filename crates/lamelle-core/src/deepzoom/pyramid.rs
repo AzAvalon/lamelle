@@ -13,19 +13,24 @@ pub(crate) struct NativeLevel {
     pub downsample: f64,
 }
 
-/// What a Deep Zoom tile is made of: the region of a native level to read (level coordinates,
-/// as [`ReadRequest::level`](crate::ReadRequest::level) takes them) and the size it is resized to.
+/// What a Deep Zoom tile is made of: the region of a native level to read, in that level's
+/// pixels, and the size it is resized to.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TileRegion {
     /// Native level read.
     pub level: usize,
+    /// Left edge of the region.
     pub x: i64,
+    /// Top edge of the region.
     pub y: i64,
+    /// Width of the region.
     pub width: u32,
+    /// Height of the region.
     pub height: u32,
-    /// Size of the tile, overlap included.
+    /// Width of the tile, overlap included.
     pub tile_width: u32,
+    /// Height of the tile, overlap included.
     pub tile_height: u32,
 }
 

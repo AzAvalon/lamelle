@@ -26,6 +26,7 @@
       "types": "./lamelle.d.ts",
       "default": "./lamelle.js"
     },
+    "./worker.js": "./worker.js",
     "./package.json": "./package.json"
   },
   "types": "./lamelle.d.ts",

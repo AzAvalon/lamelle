@@ -633,6 +633,7 @@ mod tests {
             chunk::SlideId,
             io::{BoxFut, MemBlob, Version},
             plan::MetaCache,
+            size::ByteSize,
             task::block_on,
         },
         formats::tiff::testutil::{self, V},
@@ -859,7 +860,7 @@ mod tests {
         let blobs: Vec<Arc<dyn Blob>> = vec![file.clone()];
         let cache = MetaCache::new(1 << 30);
         let limits = Limits {
-            tile_table_bytes: 8 << 20,
+            tile_table_bytes: ByteSize::mib(8),
             ..Limits::default()
         };
         let t = Tables::new(&blobs, &cache, SlideId(1), &limits);

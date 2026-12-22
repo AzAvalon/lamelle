@@ -11,7 +11,7 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
-use crate::{Error, api::Engine};
+use crate::{ByteSize, Error, api::Engine};
 
 /// An image as the adapter returns it.
 #[derive(Debug)]
@@ -30,7 +30,7 @@ impl Slide {
     }
 
     fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::level(l, x, y, w, h))?;
+        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
         Ok(Image {
             width: i.width(),
             height: i.height(),
@@ -855,7 +855,9 @@ fn same_as_recorded(p: &std::path::Path, d: &TempDir, key: &str) {
                     (w / 2 - 3, h / 2 - 7, 9, 17),
                     (w - 2, h - 2, 5, 5),
                 ] {
-                    let got = s.read(crate::ReadRequest::level(l, x, y, rw, rh)).unwrap();
+                    let got = s
+                        .read(crate::ReadRequest::at_level(l, x, y, rw, rh))
+                        .unwrap();
                     let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
                     assert!(
                         got.as_bytes() == want,
@@ -957,10 +959,10 @@ fn the_spatial_indices_are_charged(#[case] slide: (PathBuf, TempDir), #[case] pl
     let e = engine();
     let (least, s) = least_table_budget(|b| {
         let limits = Limits {
-            tile_table_bytes: b,
+            tile_table_bytes: ByteSize::bytes(b),
             ..Limits::DEFAULT
         };
-        e.open_with(&p, OpenOptions::default().limits(limits))
+        e.open_with(&p, OpenOptions::default().with_limits(limits))
     });
     let (charge, levels) = placed_charge(&s);
     assert_eq!(levels, placed);
@@ -994,9 +996,9 @@ fn a_large_jpeg_without_opt_reads_cold_anywhere() {
         plan_rounds: 1,
         ..Default::default()
     };
-    let opts = crate::OpenOptions::default().limits(limits);
+    let opts = crate::OpenOptions::default().with_limits(limits);
     let pread = engine();
-    let s = pread.open_with(&p, opts.mmap(false)).unwrap();
+    let s = pread.open_with(&p, opts.with_mmap(false)).unwrap();
     let opened = vec![("pread", pread, s)];
     #[cfg(feature = "object-store")]
     let opened = {
@@ -1010,7 +1012,9 @@ fn a_large_jpeg_without_opt_reads_cold_anywhere() {
     for (how, e, s) in opened {
         assert_eq!((s.levels()[0].width, s.levels()[0].height), (8192, 8192));
         for (x, y) in [(8192 - 40, 8192 - 40), (0, 0), (4000, 4100)] {
-            let got = s.read(crate::ReadRequest::level(0, x, y, 32, 32)).unwrap();
+            let got = s
+                .read(crate::ReadRequest::at_level(0, x, y, 32, 32))
+                .unwrap();
             let want = gold.read_region(0, x, y, 32, 32).unwrap().data;
             assert!(got.as_bytes() == want, "{how} window {x},{y}");
         }
@@ -1045,9 +1049,9 @@ fn cold_sources(
     dir: &TempDir,
     limits: crate::core::limits::Limits,
 ) -> Vec<(&'static str, Engine, crate::api::Slide)> {
-    let opts = crate::OpenOptions::default().limits(limits);
+    let opts = crate::OpenOptions::default().with_limits(limits);
     let pread = engine();
-    let s = pread.open_with(p, opts.mmap(false)).unwrap();
+    let s = pread.open_with(p, opts.with_mmap(false)).unwrap();
     let opened = vec![("pread", pread, s)];
     #[cfg(feature = "object-store")]
     let opened = {
@@ -1076,7 +1080,7 @@ fn cold_sources(
 fn several_jpegs_without_opt_scan_in_one_read() {
     let (p, dir, gold) = large_jpegs("vms-many", 5);
     let limits = crate::core::limits::Limits {
-        tile_table_bytes: 8 << 20,
+        tile_table_bytes: ByteSize::mib(8),
         ..Default::default()
     };
     let want = gold
@@ -1085,7 +1089,7 @@ fn several_jpegs_without_opt_scan_in_one_read() {
         .data;
     for (how, e, s) in cold_sources(&p, &dir, limits) {
         let got = s
-            .read(crate::ReadRequest::level(0, 0, 8192 - 40, 5 * 8192, 32))
+            .read(crate::ReadRequest::at_level(0, 0, 8192 - 40, 5 * 8192, 32))
             .unwrap();
         assert!(got.as_bytes() == want, "{how}");
         let (held, _) = e.core().meta().usage();
@@ -1106,7 +1110,7 @@ fn several_jpegs_without_opt_scan_in_one_read() {
 fn misses_that_do_not_fit_together_are_served_in_turn() {
     let (p, dir, gold) = large_jpegs("vms-turns", 5);
     let limits = crate::core::limits::Limits {
-        tile_table_bytes: 4 << 20,
+        tile_table_bytes: ByteSize::mib(4),
         ..Default::default()
     };
     let want = gold
@@ -1115,7 +1119,7 @@ fn misses_that_do_not_fit_together_are_served_in_turn() {
         .data;
     for (how, _e, s) in cold_sources(&p, &dir, limits) {
         let got = s
-            .read(crate::ReadRequest::level(0, 0, 8192 - 40, 5 * 8192, 32))
+            .read(crate::ReadRequest::at_level(0, 0, 8192 - 40, 5 * 8192, 32))
             .unwrap_or_else(|e| panic!("{how}: {e}"));
         assert!(got.as_bytes() == want, "{how}");
     }
@@ -1136,7 +1140,7 @@ fn misses_that_do_not_fit_together_are_served_in_turn() {
 fn a_scan_resumes_across_rounds_and_reads() {
     let (p, dir, gold) = large_jpegs("vms-resume", 1);
     let limits = crate::core::limits::Limits {
-        tile_table_bytes: 4 << 20,
+        tile_table_bytes: ByteSize::mib(4),
         plan_rounds: 1,
         ..Default::default()
     };
@@ -1145,7 +1149,7 @@ fn a_scan_resumes_across_rounds_and_reads() {
         .unwrap()
         .data;
     for (how, _e, s) in cold_sources(&p, &dir, limits) {
-        let region = || crate::ReadRequest::level(0, 8192 - 40, 8192 - 40, 32, 32);
+        let region = || crate::ReadRequest::at_level(0, 8192 - 40, 8192 - 40, 32, 32);
         for read in ["cold", "again"] {
             let got = s
                 .read(region())
@@ -1196,10 +1200,10 @@ fn real_cmu_without_opt_reads_cold_anywhere() {
         for &y in &ys {
             // a new engine each time: a cold read, nothing found before
             let s = engine()
-                .open_with(&p, crate::OpenOptions::default().mmap(mmap))
+                .open_with(&p, crate::OpenOptions::default().with_mmap(mmap))
                 .unwrap();
             let got = s
-                .read(crate::ReadRequest::level(0, 0, y, 256, 256))
+                .read(crate::ReadRequest::at_level(0, 0, y, 256, 256))
                 .unwrap_or_else(|e| panic!("{how} y={y}: {e}"));
             let want = gold.read_region(0, 0, y, 256, 256).unwrap().data;
             assert!(got.as_bytes() == want, "{how} y={y}");
@@ -1281,7 +1285,7 @@ fn each_jpeg_decodes_with_its_own_header() {
         .data;
     let e = engine();
     let s = e.open(&p).unwrap();
-    let got = s.read(crate::ReadRequest::level(0, 0, 0, w, 8)).unwrap();
+    let got = s.read(crate::ReadRequest::at_level(0, 0, 0, w, 8)).unwrap();
     let got = got.as_bytes();
     assert_eq!(got.len(), want.len());
     let bad: Vec<usize> = (0..want.len())
@@ -1311,12 +1315,18 @@ fn a_scan_under_tight_tables_reads_as_recorded() {
     for ttb in [5u64 << 19, 3 << 20, 4 << 20] {
         for rounds in [1u64, 2, 8] {
             let limits = crate::core::limits::Limits {
-                tile_table_bytes: ttb,
+                tile_table_bytes: ByteSize::bytes(ttb),
                 plan_rounds: rounds,
                 ..Default::default()
             };
             for (how, _e, s) in cold_sources(&p, &dir, limits) {
-                let got = s.read(crate::ReadRequest::level(0, 8192 - 40, 8192 - 40, 32, 32));
+                let got = s.read(crate::ReadRequest::at_level(
+                    0,
+                    8192 - 40,
+                    8192 - 40,
+                    32,
+                    32,
+                ));
                 let got = got.unwrap_or_else(|e| panic!("ttb={ttb} rounds={rounds} {how}: {e}"));
                 assert!(
                     got.as_bytes() == want,
@@ -1359,11 +1369,11 @@ fn a_macro_header_past_tile_bytes_is_listed_empty() {
         },
     );
     let limits = crate::Limits {
-        tile_bytes: 100 << 10,
+        tile_bytes: ByteSize::kib(100),
         ..crate::Limits::DEFAULT
     };
     let s = engine()
-        .open_with(&p, crate::OpenOptions::default().limits(limits))
+        .open_with(&p, crate::OpenOptions::default().with_limits(limits))
         .unwrap();
     let listed: Vec<_> = s.associated().iter().map(|a| (a.width, a.height)).collect();
     assert_eq!(listed, [(0, 0)]);
@@ -1389,11 +1399,11 @@ fn a_macro_against_tile_bytes(#[case] off: i64, #[case] reads: bool) {
         },
     );
     let limits = crate::Limits {
-        tile_bytes,
+        tile_bytes: ByteSize::bytes(tile_bytes),
         ..crate::Limits::DEFAULT
     };
     let s = engine()
-        .open_with(&p, crate::OpenOptions::default().limits(limits))
+        .open_with(&p, crate::OpenOptions::default().with_limits(limits))
         .unwrap();
     let listed: Vec<_> = s.associated().iter().map(|a| (a.width, a.height)).collect();
     assert_eq!(listed, [(24, 16)]);

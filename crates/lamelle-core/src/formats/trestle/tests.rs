@@ -9,6 +9,7 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 use crate::{
+    ByteSize,
     api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind, Limit},
@@ -93,7 +94,7 @@ fn overlapping_tiles_bottom_right_wins() {
     assert!(s.associated().is_empty());
 
     let img = s
-        .read(crate::ReadRequest::level(0, -2, -1, 36, 41))
+        .read(crate::ReadRequest::at_level(0, -2, -1, 36, 41))
         .unwrap();
     let data = img.as_bytes();
     for y in 0..41i64 {
@@ -121,7 +122,7 @@ fn overlapping_tiles_bottom_right_wins() {
     );
     // a window inside one overlap band, and one on a corner where four tiles meet
     for (x, y, w, h) in [(13, 5, 2, 7), (11, 12, 3, 3)] {
-        let part = s.read(crate::ReadRequest::level(0, x, y, w, h)).unwrap();
+        let part = s.read(crate::ReadRequest::at_level(0, x, y, w, h)).unwrap();
         let data = part.as_bytes();
         for yy in 0..i64::from(h) {
             for xx in 0..i64::from(w) {
@@ -144,7 +145,9 @@ fn without_overlaps_a_plain_grid() {
     assert_eq!(sizes(&s), [(40, 44)]);
     // not an integer: no objective power, as OpenSlide
     assert!(!s.properties().contains_key("openslide.objective-power"));
-    let img = s.read(crate::ReadRequest::level(0, 0, 0, 40, 44)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 40, 44))
+        .unwrap();
     assert_eq!(&img.as_bytes()[(43 * 40 + 39) * 3..][..3], [39, 43, 8]);
 }
 
@@ -214,7 +217,9 @@ fn macro_beside_the_slide(
             Err(Error::NoAssociatedImage(_))
         )),
     }
-    let img = s.read(crate::ReadRequest::level(0, 0, 0, 40, 44)).unwrap();
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 40, 44))
+        .unwrap();
     assert_eq!(&img.as_bytes()[(43 * 40 + 39) * 3..][..3], [39, 43, 8]);
 }
 
@@ -289,7 +294,7 @@ fn a_macro_past_the_image_limit_is_left_out() {
     let (p, d) = write_slide("big-macro", &trestle("MedScan", "OverlapsXY=0 0", 0, 0));
     std::fs::write(d.0.join("slide.Full"), MACRO_JPEG).unwrap();
     let limits = Limits {
-        image_bytes: MACRO_JPEG.len() as u64 - 1,
+        image_bytes: ByteSize::bytes(MACRO_JPEG.len() as u64 - 1),
         ..Limits::DEFAULT
     };
     let e = Engine::builder().limits(limits).build().unwrap();
@@ -371,7 +376,7 @@ fn the_first_matching_vendor_wins(#[case] tags: Vec<Ent>, #[case] flavor: &str) 
     for (level, scale) in [(0, 1), (1, 2)] {
         for (x, y, w, h) in [(0, 0, 64, 48), (-5, 7, 80, 50)] {
             let img = s
-                .read(crate::ReadRequest::level(level, x, y, w, h))
+                .read(crate::ReadRequest::at_level(level, x, y, w, h))
                 .unwrap();
             let lw = 64 / scale;
             let lh = 48 / scale;
@@ -422,7 +427,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
     let (p, _dir) = write("items.tif", &bytes);
     // 4 x 3 tiles and 2 x 2 tiles: 16 items
     let at = |n: u64| Limits {
-        tile_table_bytes: n * ITEM_BYTES,
+        tile_table_bytes: ByteSize::bytes(n * ITEM_BYTES),
         ..Limits::DEFAULT
     };
     let open = |l: Limits| Engine::builder().limits(l).build().unwrap().open(&p);
@@ -441,7 +446,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
     }
     // the items and their indices, then the level's tile table when read (16 bytes a tile)
     let mut room = at(16 + 1);
-    room.tile_table_bytes += index_roof(16, 2);
+    room.tile_table_bytes = ByteSize::bytes(room.tile_table_bytes.as_bytes() + index_roof(16, 2));
     let s = open(room).unwrap();
     assert_eq!(sizes(&s), [(61, 46), (32, 24)]);
 }
@@ -462,7 +467,7 @@ fn each_level_charges_three_items_a_tile_then_its_index() {
     let open = |max: u64| {
         Engine::builder()
             .limits(Limits {
-                tile_table_bytes: max,
+                tile_table_bytes: ByteSize::bytes(max),
                 ..Limits::DEFAULT
             })
             .build()
@@ -589,7 +594,10 @@ fn the_spatial_index_is_charged_before_it_is_built(#[case] n: u32, #[case] opens
             ),
             "{e}"
         );
-        assert!(charged > Limits::DEFAULT.tile_table_bytes, "{charged}");
+        assert!(
+            charged > Limits::DEFAULT.tile_table_bytes.as_bytes(),
+            "{charged}"
+        );
         #[cfg(target_os = "linux")]
         assert!(grew < 64 << 20, "{grew} bytes");
     }
@@ -694,7 +702,7 @@ fn a_store_finds_the_macro_beside_the_file() {
     assert_eq!(names(&s), ["macro"]);
     let (p, _d) = write_slide("store", &bytes);
     let local = self::engine().open(&p).unwrap();
-    let r = crate::ReadRequest::level(0, -3, 2, 40, 33);
+    let r = crate::ReadRequest::at_level(0, -3, 2, 40, 33);
     assert_eq!(
         s.read(r).unwrap().as_bytes(),
         local.read(r).unwrap().as_bytes()
@@ -729,7 +737,7 @@ fn same_as_recorded(s: &Slide, p: &std::path::Path) {
             (cx - 37, cy - 21, 600, 400),
             (l.width as i64 - 300, l.height as i64 - 200, 320, 230),
         ] {
-            let got = s.read(crate::ReadRequest::level(i, x, y, w, h)).unwrap();
+            let got = s.read(crate::ReadRequest::at_level(i, x, y, w, h)).unwrap();
             let want = gold.read_region(i, x, y, w, h).unwrap();
             assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
         }
@@ -822,6 +830,6 @@ fn sample_from_a_store_reads_like_the_file() {
         b.read_associated("macro").unwrap().as_bytes()
     );
     // across the seams of level 0 (every 384 x 288 pixels, from 64 x 64 overlaps)
-    let r = crate::ReadRequest::level(0, 19900, 13700, 600, 400);
+    let r = crate::ReadRequest::at_level(0, 19900, 13700, 600, 400);
     assert!(a.read(r).unwrap().as_bytes() == b.read(r).unwrap().as_bytes());
 }

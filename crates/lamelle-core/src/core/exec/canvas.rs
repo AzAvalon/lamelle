@@ -26,6 +26,7 @@ use crate::core::{
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutLayout {
+    /// How each pixel is stored.
     pub format: PixelFormat,
     /// The window, in pixels of the output.
     pub size: Size,
@@ -53,6 +54,7 @@ impl OutLayout {
 /// `Send` on native targets (`MaybeSend`), so a read that holds a sink across its awaits is a
 /// future other threads may poll: an async caller's runtime can move it.
 pub trait Sink: MaybeSend {
+    /// The format, size and row stride of the output. It must not change during a read.
     fn layout(&self) -> OutLayout;
     /// Rows `y..y + n`, `n * stride` initialised bytes.
     fn rows(&mut self, y: u32, n: u32) -> &mut [u8];

@@ -244,7 +244,7 @@ impl Files<'_> {
 
 /// The bytes of a stored item of the slide (the position buffer).
 async fn read_item(cx: &OpenCtx<'_>, files: &mut Files<'_>, s: Stored) -> Result<bytes::Bytes> {
-    if s.len > cx.limits().tile_bytes {
+    if s.len > cx.limits().tile_bytes.as_bytes() {
         bail!(OutOfRange, "MRXS: image of {} bytes", s.len);
     }
     let id = files.get(cx, s.file).await?;
@@ -480,7 +480,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
     let has_geometry = pos_record.is_some() || p0.overlap.0 != 0.0 || p0.overlap.1 != 0.0;
     // the open's tables and steps against the slide's budget, all levels together: the
     // positions first, then each step and each tile placed
-    let max_table = cx.limits().tile_table_bytes;
+    let max_table = cx.limits().tile_table_bytes.as_bytes();
     let mut table = npos as u64 * POSITION_BYTES;
     cx.limits().within(Limit::TileTableBytes, table)?;
     let mut pos0: Vec<(i64, i64)> = Vec::with_capacity(npos);
@@ -866,7 +866,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
                     format,
                     *blob,
                     item.offset..end,
-                    cx.limits().tile_bytes,
+                    cx.limits().tile_bytes.as_bytes(),
                 ));
             }
             // its file did not open: listed, and its error when read
