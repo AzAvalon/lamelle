@@ -236,9 +236,12 @@ for each scanned area, in XML order:
   other rows (columns), else the mean advance, no offset across. The tiles are then moved so
   none sits left of or above the area's corner, the area so that its first tile keeps its stage
   position, and all areas right if one starts left of 0.
-- `Pos-X` of `LEFT` slides (DP 200) does not start at the left edge (it put a 25,165 px blank
-  margin on `Ventana-1.bif`): their area starts at x 0. Several areas with `LEFT` joints are
-  refused (their relative placement is unknown). OpenSlide refuses `LEFT` slides.
+- `Pos-X` of `LEFT` slides (DP 200) counts from the edge of the glass, not of the scan (it put
+  a 25,165 px blank margin on `Ventana-1.bif`): the leftmost area starts at x 0 and the others
+  keep their distance to it. Measured on a DP 200 slide of two areas (40x, 36864 x 133120 px):
+  `Pos-X`/`Pos-Y` differ by 3072 and 101376 px, exactly as the two `AoiOrigin` do, and each
+  area matches the macro image (correlation 0.97 and 0.95) 36 and 1196 macro px apart, which are
+  3,060 and 101,780 px at its scale. OpenSlide refuses `LEFT` slides.
 - Overlaps apply at every level: reduced levels use the level-0 lattice divided by `ds`, not
   their own TIFF tile grid.
 
@@ -370,7 +373,7 @@ Tag 34675 (`InterColorProfile`) of the level-0 directory, if present.
   1..2^20, more than 2^22 tiles in all areas, a `Tile1/Tile2` outside its area or a joint
   between tiles that are not neighbours, a mean tile advance outside half to twice the tile
   size, an unparsable `<EncodeInfo>`. Refused as unsupported: a missing, unknown or `DOWN`
-  `Direction`, and several areas with `LEFT` joints.
+  `Direction`.
 - Placement: at open, every tile of every area becomes a placed item of each level (its place
   from the joints or the mean lattice, rounded to the nearest whole pixel with `f64::round`),
   charged against `Limits::tile_table_bytes` and held in a spatial index that reads query. At
@@ -397,8 +400,8 @@ Target: OpenSlide 4.0.1 behaviour.
   in `crates/lamelle-core/src/formats/bif/tests.rs` check the seams.
 - Where OpenSlide draws a tile at a fractional position it resamples bilinearly, lamelle copies
   at the rounded position. Seam pixels can be partially transparent in OpenSlide's output.
-- **Accepted by lamelle, refused by OpenSlide**: `LEFT` joints in a single area (OpenSlide fails
-  to open them; lamelle refuses them when there are several areas);
+- **Accepted by lamelle, refused by OpenSlide**: `LEFT` joints (OpenSlide fails
+  to open them);
   tiles with no data (OpenSlide's read fails); and files OpenSlide rejects at open for: XMP root
   not `<iScan>` / `<Metadata><iScan>`, `level` values not 0, 1, 2... in file order, `mag` not
   strictly decreasing, an untiled level or one whose tile size differs from level 0's, an area
