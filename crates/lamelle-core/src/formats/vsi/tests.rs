@@ -557,8 +557,85 @@ fn no_stack_is_refused(#[case] files: &[(&str, &str)]) {
     let e = open_err(&p);
     assert_eq!(
         e.to_string(),
-        "corrupt file: VSI: no stack*/frame_*.ets in _s_"
+        "corrupt file: VSI: no stack*/frame_*.ets in _s_ or s"
     );
+}
+
+/// The data directory is `_s_`, or `s` when `_s_` holds no stack: the pixels come from the one
+/// chosen, from files and from a directory without real folders, as a store lists it.
+#[rstest]
+#[case::the_stem(&["s/stack10001/frame_t.ets"], 12)]
+#[case::both(&["_s_/stack10001/frame_t.ets", "s/stack10001/frame_t.ets"], 16)]
+#[case::no_stack_in_the_first(&["_s_/notes.txt", "s/stack10001/frame_t.ets"], 12)]
+fn the_data_directory(#[case] files: &[&str], #[case] width: u64) {
+    // the stack in `_s_` is a tile column wider
+    let mut wider = Ets::default();
+    wider.tiles.extend([tile(0, 3, 0), tile(0, 3, 1)]);
+    let dir = TempDir::new("vsi-datadir");
+    let mut mem = crate::core::io::MemDir::new();
+    let slide = [("s.vsi", b"II*\0".to_vec())];
+    let ets = files.iter().map(|f| {
+        let e = if f.starts_with("_s_") {
+            wider.bytes()
+        } else {
+            Ets::default().bytes()
+        };
+        (*f, e)
+    });
+    for (f, bytes) in slide.into_iter().chain(ets) {
+        let p = dir.0.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, &bytes).unwrap();
+        mem = mem.with(f, bytes).unwrap();
+    }
+    let loc = crate::Location::Dir(std::sync::Arc::new(mem), "s.vsi".into());
+    for s in [
+        Slide::open(&dir.0.join("s.vsi")).unwrap(),
+        Slide(engine().open(loc).unwrap()),
+    ] {
+        assert_eq!(s.dimensions(), (width, 8));
+        check(
+            &s.read_region(0, 0, 0, width as u32, 8).unwrap(),
+            0,
+            0,
+            lv(0, width as i64, 8),
+        );
+    }
+}
+
+/// A plain file named like the slide without its extension is no data directory, and a slide
+/// whose stem names no directory of its own has one candidate only.
+#[test]
+fn a_file_named_as_the_stem_is_no_data_directory() {
+    let dir = TempDir::new("vsi-stemfile");
+    std::fs::write(dir.0.join("s"), b"x").unwrap();
+    for (slide, tried) in [("s.vsi", "_s_ or s"), (".vsi", "__"), ("...vsi", "_.._")] {
+        let p = dir.0.join(slide);
+        std::fs::write(&p, b"II*\0").unwrap();
+        assert_eq!(
+            open_err(&p).to_string(),
+            format!("corrupt file: VSI: no stack*/frame_*.ets in {tried}")
+        );
+    }
+}
+
+/// Each awaited step of the open fails in turn, on a slide with both directories: a listing
+/// that fails is an error, it does not send the open to the other directory.
+#[test]
+fn a_failed_listing_does_not_change_the_data_directory() {
+    use crate::formats::restart_damage::open_each_step_failing;
+    let mut wider = Ets::default();
+    wider.tiles.extend([tile(0, 3, 0), tile(0, 3, 1)]);
+    let files = [
+        ("s.vsi", b"II*\0".to_vec()),
+        ("_s_/stack10001/frame_t.ets", wider.bytes()),
+        ("s/stack10001/frame_t.ets", Ets::default().bytes()),
+    ];
+    let opens = open_each_step_failing(&files, "s.vsi");
+    assert!(opens.iter().any(Result::is_err));
+    for s in opens.into_iter().flatten() {
+        assert_eq!(Slide(s).dimensions(), (16, 8));
+    }
 }
 
 /// Tile records that cannot be right make their ETS file unreadable: the only stack, so the

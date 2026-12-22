@@ -222,16 +222,16 @@ pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64,
             "BIF: tile advance {adv_x}x{adv_y} for {tw}x{th} tiles"
         )));
     }
-    // where LEFT slides (DP 200) put several areas relative to each other is unknown: their
-    // Pos-X does not start at the left edge
-    if left && areas.len() > 1 {
-        return Err(refused("several areas with LEFT joints".into()));
+    // the Pos-X of LEFT slides (DP 200) counts from the glass's edge, not the scan's: the
+    // leftmost area starts at 0 and the others keep their distance to it
+    if left {
+        let leftmost = areas.iter().map(|a| a.x).fold(f64::INFINITY, f64::min);
+        for a in &mut areas {
+            a.x -= leftmost;
+        }
     }
     for (a, j) in areas.iter_mut().zip(&joints) {
         place(a, j, (adv_x, adv_y), (tw, th))?;
-        if left {
-            a.x = 0.0;
-        }
     }
     // tiles placed left of their area's stage position: move every area right
     let min_x = areas.iter().map(|a| a.x).fold(0f64, f64::min);
@@ -569,7 +569,6 @@ mod tests {
     #[case::advance_too_small(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, 900.0, 100.0))], &[ORIGIN]), "BIF: tile advance 100x1000 for 1000x1000 tiles")]
     #[case::advance_too_large(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, -1001.0, 100.0))], &[ORIGIN]), "BIF: tile advance 2001x1000 for 1000x1000 tiles")]
     #[case::advance_nan(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, f64::NAN, 100.0))], &[ORIGIN]), "BIF: tile advance NaNx1000 for 1000x1000 tiles")]
-    #[case::left_joints_in_two_areas(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", "<TileJointInfo Tile1=\"1\" Tile2=\"2\" Direction=\"LEFT\" OverlapX=\"10\" OverlapY=\"0\" Confidence=\"1\"/>"), (ONE, "")], &[ORIGIN, ORIGIN]), "several areas with LEFT joints")]
     #[case::joint_of_a_tile_outside(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 3, 10.0, 100.0))], &[ORIGIN]), "BIF: tile 3 of 2x1")]
     #[case::not_xml("<EncodeInfo>".to_string(), "BIF EncodeInfo: ")]
     fn stitching_refused(#[case] xml: String, #[case] msg: &str) {
@@ -616,6 +615,43 @@ mod tests {
             .map(|a| (a.start_col, a.start_row, a.x, a.y))
             .collect();
         assert_eq!(got, [(0, 0, 0.0, 5000.0), (2, 3, 3000.0, 0.0)]);
+    }
+
+    /// Two areas of a DP 200 slide (`LEFT` joints): their Pos-X counts from the glass's edge, so
+    /// the leftmost area starts at 0 and the other one keeps its distance to it. On such a slide
+    /// the positions then differ as the areas' tiles do in the TIFF.
+    #[test]
+    fn areas_with_left_joints_keep_their_distance() {
+        let joint = |overlap: u32| {
+            format!(
+                "<TileJointInfo Tile1=\"1\" Tile2=\"2\" Direction=\"LEFT\" \
+                 OverlapX=\"{overlap}\" OverlapY=\"0\" Confidence=\"100\"/>"
+            )
+        };
+        let (right_area, left_area) = (joint(24), joint(0));
+        let xml = encode_info(
+            &[
+                (
+                    "NumCols=\"2\" NumRows=\"1\" Pos-X=\"7000\" Pos-Y=\"4000\"",
+                    right_area.as_str(),
+                ),
+                (
+                    "NumCols=\"2\" NumRows=\"1\" Pos-X=\"4000\" Pos-Y=\"9000\"",
+                    left_area.as_str(),
+                ),
+            ],
+            &[
+                "OriginX=\"3000\" OriginY=\"5000\"",
+                "OriginX=\"0\" OriginY=\"0\"",
+            ],
+        );
+        let (areas, _) = stitching(&xml, 1000, 1000).unwrap();
+        let got: Vec<_> = areas.iter().map(|a| (a.x, a.y)).collect();
+        assert_eq!(got, [(3000.0, 5000.0), (0.0, 0.0)]);
+        assert_eq!(
+            areas[0].placed.as_deref(),
+            Some(&[(0.0, 0.0), (976.0, 0.0)][..])
+        );
     }
 
     /// The mean advance weighs each joint by its confidence: joints of no or negative

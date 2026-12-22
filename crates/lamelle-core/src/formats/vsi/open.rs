@@ -1,7 +1,7 @@
 //! Opening a VSI: the ETS files of the data directory, each matched with its image of the
 //! `.vsi` tag tree, the slide's stack picked, its levels and properties.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, io::ErrorKind, sync::Arc};
 
 use futures_util::future::join_all;
 use smallvec::smallvec;
@@ -70,12 +70,17 @@ impl Driver for Vsi {
 }
 
 /// The ETS files of the data directory `data` (relative to the slide's directory):
-/// `stack*/frame_*.ets`, with the stack's folder name and the file's size, sorted by path.
-async fn stacks(cx: &OpenCtx<'_>, data: &str) -> Result<Vec<(String, String, u64)>> {
+/// `stack*/frame_*.ets`, with the stack's folder name and the file's size, sorted by path. None
+/// when there is no such directory.
+async fn ets_files(cx: &OpenCtx<'_>, data: &str) -> Result<Vec<(String, String, u64)>> {
     let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-    let dirs: Vec<String> = cx
-        .list(data)
-        .await?
+    let entries = match cx.list(data).await {
+        Ok(entries) => entries,
+        // a file of that name next to the slide
+        Err(Error::Io(e)) if e.kind() == ErrorKind::NotADirectory => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let dirs: Vec<String> = entries
         .into_iter()
         .filter(|e| e.is_dir)
         .map(|e| name(&e.path))
@@ -105,10 +110,25 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
     let name = path.rsplit('/').next().unwrap_or(path);
     // the probe saw it end in `.vsi`, four ASCII bytes
     let stem = name.get(..name.len().saturating_sub(4)).unwrap_or_default();
-    let data_dir = format!("_{stem}_");
-    let stacks = stacks(cx, &data_dir).await?;
+    // the data directory: the first of these names that holds a stack
+    let mut data_dirs = vec![format!("_{stem}_")];
+    // the stem alone may name no directory of its own (`.vsi`, `...vsi`)
+    if !matches!(stem, "" | "." | "..") {
+        data_dirs.push(stem.to_string());
+    }
+    let mut stacks = Vec::new();
+    for dir in &data_dirs {
+        stacks = ets_files(cx, dir).await?;
+        if !stacks.is_empty() {
+            break;
+        }
+    }
     if stacks.is_empty() {
-        bail!(Other, "VSI: no stack*/frame_*.ets in {data_dir}");
+        bail!(
+            Other,
+            "VSI: no stack*/frame_*.ets in {}",
+            data_dirs.join(" or ")
+        );
     }
 
     let main = cx.main();

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Format | A small TIFF (`.vsi`: previews plus a binary Olympus tag tree) next to a directory of ETS files, one tiled pyramid each (JPEG 2000, JPEG or raw tiles, levels halving) |
-| File extensions | `.vsi`, with `_<stem>_/stack*/frame_*.ets` |
+| File extensions | `.vsi`, with `_<stem>_/stack*/frame_*.ets` or `<stem>/stack*/frame_*.ets` |
 | Vendor / scanners | Olympus, now Evident: VS110, VS120, VS200 slide scanners, cellSens / VS-ASW software |
 | lamelle | `Container::Vsi`, vendor `Vendor::Olympus`, reader in [`crates/lamelle-core/src/formats/vsi/`](../crates/lamelle-core/src/formats/vsi/) |
 | Support | Brightfield 8-bit RGB stacks (JPEG 2000, JPEG, raw); `macro` and `label` associated images. Refused with `Error::Unsupported`: a primary stack of 16-bit samples or not 3 channels (fluorescence, multi-channel, Z or T stacks). Stacks with another codec are skipped |
@@ -23,7 +23,8 @@ previews (a thumbnail, the slide macro photo, a label or mask, a focus map). Bet
 those directories the file holds a binary tag tree (the "Olympus tag tree") that describes every
 acquired image: its name, its true pixel size (the "boundary"), its physical pixel size, its
 channels and dimensions. The pixels of the acquired images are not in the `.vsi`: each is an ETS
-file in a sibling directory named after the `.vsi`, `_<stem>_/stack<N>/frame_t.ets`.
+file in a sibling directory named after the `.vsi`, `_<stem>_/stack<N>/frame_t.ets` (some
+slides: `<stem>/stack<N>/frame_t.ets`).
 
 An ETS file is one image pyramid: a fixed header, the ETS header (pixel type, channels, codec,
 tile size, background colour), the tile payloads, and a table of tile records (coordinates,
@@ -39,8 +40,9 @@ lamelle picks the VSI reader by extension, because the pixels are in other files
    check comes before every content check (DICOM, VMS, iSyntax, CZI, TIFF): IFD 0 of a `.vsi` is a
    small stripped RGB image that a generic TIFF reader would otherwise claim.
 2. The data directory is `<parent>/_<stem>_/`, the stem keeping its case (`OS.vsi` →
-   `_OS_/`). No existence check is made first: the open fails with a corrupt-file error when the
-   directory holds no `stack*/frame_*.ets`.
+   `_OS_/`). When it does not exist or holds no `stack*/frame_*.ets`, it is `<parent>/<stem>/`,
+   under the same rules; `_<stem>_/` wins when both hold stacks. When neither does, the open fails
+   with a corrupt-file error naming both. A listing that fails in the storage fails the open.
 
 A bare `.ets` or a data directory given alone is not opened (no `.vsi`: no true size, no pixel
 size, no associated images). Extra signals, not used for detection *(sample)*: IFD 0 `Make` is
@@ -57,6 +59,8 @@ _<stem>_/stack1/frame_t.ets        overview pyramid          (sample: 494 tiles,
 _<stem>_/stack10001/frame_t.ets    scanned region at 20x     (sample: 19,312 tiles, 9 levels)
 _<stem>_/stack*/blob_*.ets         vector layers, masks: not pixel data, never opened
 ```
+
+Some slides name the data directory `<stem>/`, without the underscores; its content is the same.
 
 - A stack folder is a directory of the data directory whose name starts with `stack`
   (case-sensitive).
@@ -447,7 +451,7 @@ None is read.
 
 Open ([`open.rs`](../crates/lamelle-core/src/formats/vsi/open.rs)):
 
-1. List `_<stem>_/`, then every `stack*` folder in it at once (a request each on an object
+1. List `_<stem>_/` (then `<stem>/` when it holds no stack), then every `stack*` folder in it at once (a request each on an object
    store, at most 10,000 entries each; the listing gives every object's size: no HEAD). Keep `stack*/frame_*.ets` exactly
    two levels down; sort by path components.
 2. Read the `.vsi` in one read, at most its first 256 MiB, and parse the tag tree
