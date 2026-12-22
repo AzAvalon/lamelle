@@ -10,8 +10,11 @@ import pytest
 # A thread hands a record to `logging` while it holds a lock of the library, and `call` waits for
 # that lock. The handler sleeps, so the GIL is free and `call` starts while the lock is held.
 SCRIPT = """
-import http.server, logging, pathlib, re, sys, threading, time
+import faulthandler, http.server, logging, pathlib, re, sys, threading, time
 import lamelle
+
+# a process that hangs says where each of its threads waits
+faulthandler.dump_traceback_later(25, exit=True)
 
 class Ranges(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -90,8 +93,5 @@ def test_a_call_does_not_hold_the_gil_while_another_thread_logs(
     cache = tmp_path / "cache"
     cache.mkdir()
     args = [sys.executable, "-c", SCRIPT, str(tmp_path), str(cache), waited, before, call]
-    try:
-        done = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
-    except subprocess.TimeoutExpired:
-        pytest.fail(f"{call} waits for a thread that waits for the GIL")
-    assert done.stdout == "done\n", done.stderr
+    done = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+    assert done.stdout == "done\n", f"{call} failed, or waits for a thread that waits for the GIL:\n{done.stderr}"

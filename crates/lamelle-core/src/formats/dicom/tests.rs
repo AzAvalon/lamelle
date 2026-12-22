@@ -2393,7 +2393,7 @@ fn a_per_frame_sequence_far_longer_than_the_frames_is_refused() {
 }
 
 /// The process's peak resident memory, MiB (Linux).
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(lamelle_asan)))]
 fn peak_mib() -> u64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap();
     let l = s.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
@@ -2401,8 +2401,9 @@ fn peak_mib() -> u64 {
 }
 
 /// 100,000 per-frame items, about 1 KiB each once parsed, are held one at a time: the read
-/// that finds the frames grows by little more than the file.
-#[cfg(target_os = "linux")]
+/// that finds the frames grows by little more than the file. Not under AddressSanitizer, which
+/// holds freed memory back.
+#[cfg(all(target_os = "linux", not(lamelle_asan)))]
 #[test]
 fn per_frame_items_are_held_one_at_a_time() {
     let d = Dcm {
@@ -2457,7 +2458,8 @@ fn a_per_frame_item_holds_no_more_than_a_dataset() {
 
 /// Four levels, each a file whose dataset holds 2^16 items of one element (1 MB of file, some
 /// 35 MiB parsed): the elements of a file are dropped once it is read, not kept by the slide.
-#[cfg(target_os = "linux")]
+/// Not under AddressSanitizer, which holds freed memory back.
+#[cfg(all(target_os = "linux", not(lamelle_asan)))]
 #[test]
 fn the_elements_of_the_files_are_not_kept() {
     let mut dir = MemDir::new();
