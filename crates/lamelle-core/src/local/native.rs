@@ -299,6 +299,59 @@ mod files {
         }
     }
 
+    impl LocalDir {
+        /// Regular files and directories directly in `path`, sorted. Links are not listed (they
+        /// could lead out of the directory), nor FIFOs or devices. A directory that does not
+        /// exist lists nothing, as a store answers for a prefix without objects; a file removed
+        /// while it is listed is left out.
+        fn entries(&self, path: &str, max: usize) -> Result<Vec<Entry>> {
+            let full = self.path(path)?;
+            let entries = match std::fs::read_dir(&full) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(e) => return Err(Error::Io(e)),
+            };
+            let mut out = Vec::new();
+            for e in entries {
+                let e = e?;
+                let kind = match e.file_type() {
+                    Ok(kind) => kind,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(Error::Io(e)),
+                };
+                if kind.is_symlink() || !(kind.is_file() || kind.is_dir()) {
+                    continue;
+                }
+                if out.len() >= max {
+                    return Err(corrupt(
+                        CorruptKind::OutOfRange,
+                        format!("{path:?}: more than {max} entries"),
+                    ));
+                }
+                #[cfg(test)]
+                if let Some(hook) = self.before_stat {
+                    hook(&e.path());
+                }
+                let len = if kind.is_file() {
+                    match e.metadata() {
+                        Ok(meta) => meta.len(),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(Error::Io(e)),
+                    }
+                } else {
+                    0
+                };
+                out.push(Entry {
+                    path: join(path, &e.file_name().to_string_lossy()),
+                    len,
+                    is_dir: kind.is_dir(),
+                });
+            }
+            out.sort_by(|a, b| a.path.cmp(&b.path));
+            Ok(out)
+        }
+    }
+
     impl Dir for LocalDir {
         /// Not through a symbolic link in the last component: a link planted beside a slide
         /// would make it read a file outside its directory.
@@ -311,57 +364,8 @@ mod files {
             })
         }
 
-        /// Regular files and directories directly in `path`, sorted. Links are not listed (they
-        /// could lead out of the directory), nor FIFOs or devices. A directory that does not
-        /// exist lists nothing, as a store answers for a prefix without objects; a file removed
-        /// while it is listed is left out.
         fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, Result<Vec<Entry>>> {
-            Box::pin(async move {
-                let full = self.path(path)?;
-                let entries = match std::fs::read_dir(&full) {
-                    Ok(entries) => entries,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-                    Err(e) => return Err(Error::Io(e)),
-                };
-                let mut out = Vec::new();
-                for e in entries {
-                    let e = e?;
-                    let kind = match e.file_type() {
-                        Ok(kind) => kind,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(e) => return Err(Error::Io(e)),
-                    };
-                    if kind.is_symlink() || !(kind.is_file() || kind.is_dir()) {
-                        continue;
-                    }
-                    if out.len() >= max {
-                        return Err(corrupt(
-                            CorruptKind::OutOfRange,
-                            format!("{path:?}: more than {max} entries"),
-                        ));
-                    }
-                    #[cfg(test)]
-                    if let Some(hook) = self.before_stat {
-                        hook(&e.path());
-                    }
-                    let len = if kind.is_file() {
-                        match e.metadata() {
-                            Ok(meta) => meta.len(),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                            Err(e) => return Err(Error::Io(e)),
-                        }
-                    } else {
-                        0
-                    };
-                    out.push(Entry {
-                        path: join(path, &e.file_name().to_string_lossy()),
-                        len,
-                        is_dir: kind.is_dir(),
-                    });
-                }
-                out.sort_by(|a, b| a.path.cmp(&b.path));
-                Ok(out)
-            })
+            Box::pin(async move { self.entries(path, max) })
         }
 
         /// A directory, not through a link.

@@ -119,7 +119,7 @@ export class Pool {
     // or the reads it holds would wait forever
     w.worker.onerror = (e) => {
       e.preventDefault?.();
-      this.#restart(w, null, { kind: "Panic", message: e.message || "the worker stopped", fatal: true });
+      void this.#restart(w, null, { kind: "Panic", message: e.message || "the worker stopped", fatal: true });
     };
     // the parsed state given so far: a worker started late (or again) has it too
     const shared = [...this.shared].map(([key, bytes]) => ({ key, bytes: bytes.slice() }));
@@ -168,7 +168,7 @@ export class Pool {
     w.busy.delete(id);
     p.signal?.removeEventListener("abort", p.onAbort);
     if (error?.fatal) {
-      this.#restart(w, p, error);
+      void this.#restart(w, p, error);
     } else if (p.signal?.aborted) {
       result?.close?.();
       p.reject(p.signal.reason);
@@ -406,7 +406,7 @@ export class Pool {
       for (const p of pending) p.reject(err instanceof LamelleError ? err : new LamelleError(error));
       // the new worker did not start: started once more (a trap meanwhile already did)
       if (!fresh.stopped) {
-        this.#restart(fresh, null, { kind: err?.kind ?? "Other", message: `not started again: ${err?.message ?? err}`, fatal: true });
+        void this.#restart(fresh, null, { kind: err?.kind ?? "Other", message: `not started again: ${err?.message ?? err}`, fatal: true });
       }
       return;
     }

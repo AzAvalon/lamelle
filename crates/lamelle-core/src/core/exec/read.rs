@@ -414,12 +414,7 @@ pub async fn read_owned_until(
 ) -> Result<Vec<u8>> {
     // refused before any work; `read_depth` checks it again before it allocates. The limit comes
     // first: a window too large for a 32-bit address space is a wrong request, not a bad file
-    let bytes = job
-        .rect
-        .size()
-        .pixels()
-        .saturating_mul(wide(format.bytes_per_pixel()));
-    limits(core, job.slide).within(Limit::ReadBytes, bytes)?;
+    limits(core, job.slide).within(Limit::ReadBytes, bytes_of(job.rect.size(), format))?;
     let depth = Depth::top(core, &job);
     read_depth(core, &job, Out::Owned(format), mode, depth, cancel)
         .await?
@@ -1227,7 +1222,7 @@ fn prepare<'a>(
 /// The largest window, in bytes, that [`read_owned_cached`] paints: a scan's or a viewer's
 /// tile (512 x 512 RGBA). A larger window may take milliseconds to paint, which a caller's
 /// executor must not run.
-const CACHED_PAINT_BYTES: usize = 1 << 20;
+const CACHED_PAINT_BYTES: u64 = 1 << 20;
 
 /// [`read_owned`] of a window of at most [`CACHED_PAINT_BYTES`] whose every chunk is cached
 /// (or that has none), painted here; `None`, with nothing done, when one is not, when one has
@@ -1243,8 +1238,7 @@ pub(crate) fn read_owned_cached(
     job: ReadJob<'_>,
     format: PixelFormat,
 ) -> Result<Option<Vec<u8>>> {
-    let len = bytes_of(job.rect.size(), format)?;
-    if len > CACHED_PAINT_BYTES || !job.cache {
+    if bytes_of(job.rect.size(), format) > CACHED_PAINT_BYTES || !job.cache {
         return Ok(None);
     }
     let out = OutLayout {
@@ -4256,9 +4250,9 @@ fn format_of(layout: SampleLayout) -> Result<PixelFormat> {
     })
 }
 
-fn bytes_of(size: Size, format: PixelFormat) -> Result<usize> {
-    let n = size.pixels().saturating_mul(wide(format.bytes_per_pixel()));
-    usize::try_from(n).map_err(|_| exceeded(Limit::AddressSpace, n, wide(usize::MAX)))
+/// The bytes of a `size` image: more than a 32-bit address space holds, for a large window.
+fn bytes_of(size: Size, format: PixelFormat) -> u64 {
+    size.pixels().saturating_mul(wide(format.bytes_per_pixel()))
 }
 
 fn background_pixel(format: PixelFormat, rgb: [u8; 3]) -> Vec<u8> {
