@@ -3,7 +3,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     core::{
@@ -56,11 +56,45 @@ impl DicomIndex {
         })
     }
 
+    /// The positions of the sparse parts from `first` on that are not at hand, in one need: asked
+    /// one part after the other, each would cost a round, and a cold read of a concatenation of
+    /// many parts would pass `plan_rounds`.
+    fn positions_from(&self, first: usize, t: &Tables<'_>) -> Result<(), PlanError> {
+        let mut wants = SmallVec::new();
+        for (pi, part) in self.parts.iter().enumerate().skip(first) {
+            if !part.sparse {
+                continue;
+            }
+            match part.positions(t, self.ids(pi)?) {
+                Ok(_) => {}
+                Err(PlanError::Need(n)) => wants.extend(n.wants),
+                Err(e) => return Err(e),
+            }
+        }
+        if wants.is_empty() {
+            return Ok(());
+        }
+        Err(PlanError::Need(Need { wants }))
+    }
+
     /// Where tile `idx` is, `None` when no part holds it.
     fn locate(&self, idx: u64, t: &Tables<'_>) -> Result<Option<Loc>, PlanError> {
         for (pi, part) in self.parts.iter().enumerate() {
             let ids = self.ids(pi)?;
-            if let Some(frame) = part.frame_for(idx, t, ids)? {
+            let frame = match part.frame_for(idx, t, ids) {
+                Err(PlanError::Need(mut need)) => {
+                    // the parts after it are asked for with it
+                    if let Err(e) = self.positions_from(pi + 1, t) {
+                        let PlanError::Need(more) = e else {
+                            return Err(e);
+                        };
+                        need.wants.extend(more.wants);
+                    }
+                    return Err(PlanError::Need(need));
+                }
+                got => got?,
+            };
+            if let Some(frame) = frame {
                 let index = part.index(t, ids)?;
                 let (a, n) = part.frame_range(&index, frame, self.max)?;
                 return Ok(Some(Loc {
@@ -126,6 +160,7 @@ impl DataRegions for DicomRegions {
     fn regions(&self, t: &Tables<'_>) -> Result<Vec<Region>, PlanError> {
         let grid = &self.grid;
         let n = grid.cols().saturating_mul(grid.rows());
+        self.index.positions_from(0, t)?;
         let mut cells = Vec::new();
         for (pi, p) in self.index.parts.iter().enumerate() {
             if p.sparse {

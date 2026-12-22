@@ -336,7 +336,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
             .get("HIERARCHICAL", &format!("HIER_0_VAL_{k}_SECTION"))?
             .to_string();
         let f = v.int(&sec, "IMAGE_CONCAT_FACTOR")?;
-        exp += f;
+        exp = f.saturating_add(exp);
         if exp > 30 || f < 0 || (k > 0 && f == 0) {
             bail!(OutOfRange, "MRXS: bad IMAGE_CONCAT_FACTOR");
         }

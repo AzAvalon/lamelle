@@ -487,11 +487,11 @@ You don't need these to migrate, but they are now available:
 | The images of a slide (every format gives one today) | already in 0.2 | `s.images` | `slide.info.images` |
 | Read another image | already in 0.2 | `read(image=i)` | `read({ image })` |
 | Stored tile grid of a level | already in 0.2 | `s.tiles(level)` | `slide.tiles(level)` |
-| Does a window hold data | `slide.has_data(request)` | `s.has_data(level=, location=, size=)` | `await slide.hasData({ level, location, size })` |
+| Does a window hold data | already in 0.2, with other arguments | `s.has_data(level=, location=, size=)` | `await slide.hasData({ level, location, size })` |
 | Tile grid and data regions of another image | `image_tiles`, `image_data_regions` | `tiles(level, image=)`, `data_regions(level, image=)` | `tiles(level, { image })`, `dataRegions(level, { image })` |
-| Every Deep Zoom option | `DeepZoomOptions` | `DeepZoom(...)` | `slide.deepZoom({ ... })`, with `tileRegion`, `composed`, `thumbnail` |
+| Every Deep Zoom option | already in 0.2 | already in 0.2 | `slide.deepZoom({ ... })`, with `tileRegion`, `composed`, `thumbnail` |
 | Options of one slide in a store of yours | `open_store_with`, `open_store_with_blocking` | — | — |
-| Empty the caches | `engine.clear()` | `engine.clear()` | `await engine.clear()` |
+| Empty the caches | already in 0.2 | already in 0.2 | `await engine.clear()` |
 | Statistics of one slide | `slide.stats()` | `s.stats()` | `await slide.stats()` |
 | Read latency and storage histograms | `engine.stats()` | `engine.stats()` | `await engine.stats()` |
 | Byte sizes | `ByteSize` | — (ints or `"1GiB"`) | — (`*MiB` numbers) |

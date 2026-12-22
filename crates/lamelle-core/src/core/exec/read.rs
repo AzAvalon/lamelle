@@ -12,7 +12,7 @@ use std::{
     pin::pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -305,11 +305,20 @@ pub enum Mode {
     Here,
 }
 
+/// The pixels the reads nested in one read may cover to rebuild chunks a level does not store, in
+/// [`Limits::decode_pixels`]: 2^35 by default, more than the whole level 0 of a slide. Each level
+/// may miss all its chunks, and a chunk too large for the cache is rebuilt for every chunk that
+/// needs it: a few KiB could otherwise ask for 4^15 of them.
+const REBUILT: u64 = 256;
+
 /// How deep a read is nested in another, and how deep it may go.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Depth {
     at: u32,
     max: u64,
+    /// The pixels covered by the nested reads that rebuild chunks, counted over all the reads
+    /// nested in one: made with the first of them.
+    rebuilt: Option<Arc<AtomicU64>>,
 }
 
 impl Depth {
@@ -318,6 +327,7 @@ impl Depth {
         Depth {
             at: 0,
             max: limits(core, slide).derive_depth,
+            rebuilt: None,
         }
     }
 
@@ -344,7 +354,7 @@ impl Depth {
         }
     }
 
-    fn check(self) -> Result<()> {
+    fn check(&self) -> Result<()> {
         if u64::from(self.at) > self.max {
             return Err(exceeded(Limit::DeriveDepth, u64::from(self.at), self.max));
         }
@@ -1129,7 +1139,7 @@ async fn read_depth(
         planned,
         bands,
         bg,
-    } = prepare(core, job, &out, depth)?;
+    } = prepare(core, job, &out, &depth)?;
     if bands.len() > 1 {
         advise_rest(core, job, &view, &planned, &bands);
     }
@@ -1168,7 +1178,7 @@ fn prepare<'a>(
     core: &Core,
     job: &ReadJob<'a>,
     out: &OutLayout,
-    depth: Depth,
+    depth: &Depth,
 ) -> Result<Prepared<'a>> {
     depth.check()?;
     let (samples, background, view) = open_level(job.slide, job.image, job.level)?;
@@ -1259,7 +1269,7 @@ pub(crate) fn read_owned_cached(
     let depth = Depth::top(core, &job);
     let Prepared {
         planned, bands, bg, ..
-    } = prepare(core, &job, &out, depth)?;
+    } = prepare(core, &job, &out, &depth)?;
     let origin = Point {
         x: job.rect.x,
         y: job.rect.y,
@@ -1383,7 +1393,7 @@ async fn read_buf(
                 band,
                 access,
                 grid,
-                depth,
+                depth.clone(),
                 active,
                 &tables,
                 &AtomicBool::new(false),
@@ -1450,7 +1460,7 @@ async fn drive(
             band,
             access,
             grid,
-            depth,
+            depth.clone(),
             Some(&active),
             &tables,
             cancel,
@@ -1533,7 +1543,7 @@ fn launch(
                     band,
                     access,
                     grid,
-                    depth,
+                    depth.clone(),
                     Some(&active),
                     &tables,
                     &flag,
@@ -1628,7 +1638,17 @@ async fn produce(
     let mut items: Vec<Item> = Vec::new();
     let got = {
         let mut run = pin!(produce_in(
-            core, job, mode, planned, steps, access, grid, depth, active, tables, cancel,
+            core,
+            job,
+            mode,
+            planned,
+            steps,
+            access,
+            grid,
+            depth.clone(),
+            active,
+            tables,
+            cancel,
             &mut items,
         ));
         if mode == Mode::Here && depth.at == 0 {
@@ -1825,7 +1845,7 @@ async fn produce_in(
         }
         // Nested reads last: one may wait for another read, and every piece whose inputs are
         // complete is published by then (invariant I3).
-        if fill_reads(core, job, mode, depth, active, cancel, items).await? {
+        if fill_reads(core, job, mode, depth.clone(), active, cancel, items).await? {
             progress = true;
         }
         harvest(items, &mut out);
@@ -3486,6 +3506,9 @@ async fn fill_reads(
     // next one starts, as that one may wait for another read (invariant I3). The inputs of a
     // piece are read in order, so a fallback sees the input before it done.
     let mut ran = false;
+    let mut depth = depth.deeper();
+    let rebuilt = Arc::clone(depth.rebuilt.get_or_insert_default());
+    let rebuilds = derive_missing(job).is_some();
     for (i, j) in pending {
         // a dropped Pool read stops between nested reads, not after all of them
         if cancel.load(Ordering::Acquire) && listeners(&items[i]) == 0 {
@@ -3509,6 +3532,21 @@ async fn fill_reads(
             || j.checked_sub(1)
                 .and_then(|before| inputs.and_then(|l| l.get(before)))
                 .is_some_and(|inp| inp.refused);
+        if read_it && rebuilds {
+            let pixels = u64::from(rect.w).saturating_mul(u64::from(rect.h));
+            let most = limits(core, job.slide)
+                .decode_pixels
+                .saturating_mul(REBUILT);
+            let sum = rebuilt
+                .fetch_add(pixels, Ordering::Relaxed)
+                .saturating_add(pixels);
+            if sum > most {
+                return Err(fail_piece(
+                    &mut items[i],
+                    exceeded(Limit::DecodePixels, sum, most),
+                ));
+            }
+        }
         let (chunk, refused) = if read_it {
             let nested = ReadJob {
                 slide: job.slide,
@@ -3519,7 +3557,7 @@ async fn fill_reads(
                 cache: job.cache,
             };
             // The nested read keeps this read's mode: in `Pool` mode its decodes are jobs too.
-            match boxed_buf(core, &nested, mode, depth.deeper(), active, alpha).await {
+            match boxed_buf(core, &nested, mode, depth.clone(), active, alpha).await {
                 Ok(chunk) => (chunk, false),
                 Err(e) if reduce > 0 && refuses_reduce(&e) => (Arc::new(Chunk::Absent), true),
                 Err(e) => return Err(fail_piece(&mut items[i], e)),

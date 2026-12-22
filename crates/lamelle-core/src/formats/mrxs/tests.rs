@@ -846,6 +846,12 @@ fn images_past_the_last_whole_photo_are_not_placed() {
     Some("2147483647"),
     "CONCAT"
 )]
+#[case::concat_i64_max(
+    "LAYER_0_LEVEL_1_SECTION",
+    "IMAGE_CONCAT_FACTOR",
+    Some("9223372036854775807"),
+    "CONCAT"
+)]
 #[case::second_level_concat_zero(
     "LAYER_0_LEVEL_1_SECTION",
     "IMAGE_CONCAT_FACTOR",

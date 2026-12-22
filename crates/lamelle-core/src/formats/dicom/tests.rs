@@ -784,6 +784,34 @@ fn a_sparse_concatenation_may_lack_tiles() {
     });
 }
 
+/// The positions of every sparse part come in one round: a cold read of a tile the last of ten
+/// parts holds, of files that are not mapped, fits `plan_rounds` (8); so do the data regions.
+#[test]
+fn a_cold_read_of_many_sparse_parts_fits_plan_rounds() {
+    let names: Vec<String> = (0..10).map(|i| format!("{i}.dcm")).collect();
+    let files: Vec<_> = (0..10u16)
+        .map(|i| {
+            let d = Dcm {
+                positions: Some(vec![if i == 9 { (5, 5) } else { (1, 1) }]),
+                ..part_of(i + 1, 10, u32::from(i), 1)
+            };
+            (names[usize::from(i)].as_str(), d.bytes())
+        })
+        .collect();
+    let s = series("concat-many", &files);
+    let opened = || {
+        engine()
+            .open_with(
+                s.first.as_path(),
+                crate::OpenOptions::default().with_mmap(false),
+            )
+            .unwrap()
+    };
+    let img = Slide(opened()).read_region(0, 4, 4, 4, 4).unwrap();
+    check(&img, 0, 0, |x, y| px(9, x as u32, y as u32));
+    assert_eq!(opened().data_regions(0).unwrap().len(), 2);
+}
+
 /// Two concatenations of one size are two images, never mixed: the level is the one of the file
 /// opened, or, by the directory, the first listed.
 #[rstest]
