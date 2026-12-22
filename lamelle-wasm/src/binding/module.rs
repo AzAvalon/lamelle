@@ -3,7 +3,7 @@
 
 use wasm_bindgen::prelude::*;
 
-use super::redact::redact_urls;
+use lamelle::redact_urls;
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]

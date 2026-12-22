@@ -783,6 +783,32 @@ fn bad_records_are_refused(
     assert!(e.to_string().contains(what), "{e}");
 }
 
+/// Five images a row in photos of two: the fifth column is part of no whole photo, so no camera
+/// position places it. It is not drawn, above all not at the position of the first photo of the
+/// next row.
+#[test]
+fn images_past_the_last_whole_photo_are_not_placed() {
+    let mut b = build(&Opts {
+        positions: Some(vec![(1, 0, 0), (1, 8, 0), (1, 0, 8), (1, 8, 8)]),
+        ..Default::default()
+    });
+    b.set("GENERAL", "IMAGENUMBER_X", Some("5"));
+    b.set("GENERAL", "IMAGENUMBER_Y", Some("4"));
+    b.set("GENERAL", "CameraImageDivisionsPerSide", Some("2"));
+    // the record of image 3 of the first row becomes that of image 4, the fifth
+    b.patch(b.at.pages[0] + 8 + 3 * 16, 4);
+    let dir = TempDir::new("mrxs-partial-photo");
+    let s = Slide::open(b.write(&dir)).unwrap();
+    let img = s.read_region(0, 0, 0, 16, 16).unwrap();
+    check(&img, 0, 0, |x, y| {
+        if x < 12 && y < 4 {
+            mpx(0, (x / 4) as usize, (x % 4) as u32, y as u32)
+        } else {
+            BG
+        }
+    });
+}
+
 /// Values of `Slidedat.ini` out of range, missing or of the wrong type fail the open with the
 /// key named.
 #[rstest]
@@ -1555,10 +1581,9 @@ impl Blob for FaultBlob {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             if n == self.fail_at && !self.short {
-                return Err(Error::Storage(StorageError::new(
+                return Err(Error::Storage(StorageError::of(
                     StorageClass::Server,
                     "fault",
-                    true,
                 )));
             }
             let mut got = self.bytes.get(ranges, why).await?;

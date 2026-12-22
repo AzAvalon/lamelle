@@ -24,7 +24,7 @@ use crate::core::telemetry::{Count, Histogram, LiveHistogram, Sharded, Stamp, me
 /// before (`bytes_requested - bytes_refetched`: the distinct bytes, and the hedges' bytes);
 /// speculation's blocks are `prefetched_bytes`, of which `prefetch_used_bytes` were read and
 /// `prefetch_unused_bytes` left the cache unread.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StoreStats {
     /// GET requests sent, opens and prefetches included (reads served by a cache send none).

@@ -28,6 +28,14 @@ impl OnRuntime {
     }
 }
 
+/// The engine and its slides are gone: what they read is recorded (`keep`) before the drop
+/// returns.
+impl Drop for OnRuntime {
+    fn drop(&mut self) {
+        self.disk.finish();
+    }
+}
+
 /// One object's copy, and the runtime its blocking reads run on.
 struct Object {
     mirror: Arc<Mirror>,
@@ -74,8 +82,12 @@ impl DiskObject for Object {
         self.mirror.has_if_free(r)
     }
 
-    fn read_nowait(&self, r: &Range<u64>) -> Result<Option<Bytes>, OnDisk> {
-        self.mirror.read_nowait(r).map_err(|MirrorOnDisk| OnDisk)
+    fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
+        self.mirror
+            .read_nowait(ranges)
+            .into_iter()
+            .map(|got| got.map_err(|MirrorOnDisk| OnDisk))
+            .collect()
     }
 
     fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {

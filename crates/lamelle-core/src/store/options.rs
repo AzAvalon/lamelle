@@ -12,13 +12,26 @@ use crate::core::{
 /// How an engine reads slides in object stores: its requests, its caches of object bytes, and
 /// the work it does ahead of the reads.
 ///
+/// A slide keeps to the version of each object it opened, named by the object's strong ETag: once
+/// the object is replaced, reads fail and the slide must be opened again. A store that gives no
+/// strong ETag (some HTTP servers) cannot tell two versions apart: if such an object is replaced
+/// while a slide is open, a read may mix the bytes of both. Do not replace those objects in
+/// place. Their bytes are not kept in the disk cache either.
+///
+/// The library builds one client per bucket or host, at its first URL, and keeps it while the
+/// engine lives (`max_clients`). The client reads the environment then, once: credentials set in
+/// environment variables (`AWS_SESSION_TOKEN`) and changed later are not seen, and once they
+/// expire its requests are refused ([`StorageClass::Denied`](crate::StorageClass::Denied)). For
+/// credentials that expire, let the client fetch them (an instance or container role, a web
+/// identity), open a new engine, or hand in a client of your own that renews them.
+///
 /// The settings of the clients the library builds from URLs (`io_threads`, the timeouts and
 /// retries, `max_clients`, `max_listed`) do not apply to a back-end a binding hands in, which
 /// keeps its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StoreOptions {
-    /// Threads of the runtime that sends the requests (default 4).
+    /// Threads of the runtime that sends the requests (default 4, 1 to 256).
     pub io_threads: usize,
     /// Requests in flight for the whole store (default 64, at least 1, at most 2^61 - 1 on
     /// 64-bit targets): stores answer overload with errors, and more requests do not add
@@ -32,12 +45,12 @@ pub struct StoreOptions {
     /// Longest wait for one request, its body included (default 30 s, at most 120 s: a read of a
     /// large block on a slow link needs more than the default).
     pub request_timeout: Duration,
-    /// Retries of a failed request (default 3).
+    /// Retries of a failed request (default 3, and at most 3; 0 for none).
     pub max_retries: usize,
     /// Longest time a request is retried for, from its first try (default 30 s, at most 120 s):
     /// past it the read fails.
     pub retry_timeout: Duration,
-    /// Clients kept, one per bucket or host (default 256): past it, the clients no open slide
+    /// Clients kept, one per bucket or host (default 256, 1 to 256): past it, the clients no open slide
     /// uses are dropped.
     pub max_clients: usize,
     /// Most objects one listing reads, at any depth (default and most 10,000, at least 1): a
@@ -57,7 +70,8 @@ pub struct StoreOptions {
     pub max_block_bytes: ByteSize,
     /// Hedged requests (default on): a request still unanswered after the 95th percentile of
     /// the recent ones of its size (10 ms at least) sends a second, identical one, and the
-    /// first answer wins. Only with a free request slot, at most one request in twenty.
+    /// first answer wins; when one of the two fails, the other is waited for. Only with a free
+    /// request slot, at most one request in twenty.
     pub hedge: bool,
     /// Readahead (default on): a read that continues one of the last reads of its file fetches
     /// the next bytes of the file in the background, and the reads after it wait for those
@@ -70,8 +84,8 @@ pub struct StoreOptions {
     /// only). The first open of a slide records what it read; the next open, in this process
     /// or another one using the directory, fetches all of it at once instead of one dependent
     /// request after the other. A trace only decides what to fetch early, so a stale one costs
-    /// requests, never correctness. The files go in `lamelle-<uid>` inside the directory,
-    /// readable by their owner only. Not in a browser.
+    /// requests, never correctness. On Unix the files go in `lamelle-<uid>` inside the directory,
+    /// readable by their owner only; elsewhere they go in the directory itself. Not in a browser.
     pub open_traces: Option<PathBuf>,
 }
 
@@ -81,16 +95,25 @@ pub struct StoreOptions {
 #[non_exhaustive]
 pub struct DiskCache {
     /// The directory of the cache: give the library a directory of its own, used by one process
-    /// at a time. The cache's files go in `lamelle-<uid>` inside it (mode 0700, files readable
-    /// by their owner only); the cache is off when that subdirectory is someone else's or open
-    /// to others. A second process runs without the cache until it gets the first one's lock,
-    /// tried in the background (every 100 ms for 3 s, every 30 s after).
+    /// at a time. On Unix the cache's files go in `lamelle-<uid>` inside it (mode 0700, files
+    /// readable by their owner only), and the cache is off when that subdirectory is someone
+    /// else's or open to others. On Windows they go in the directory itself, under its own
+    /// permissions: give it one that other users cannot read or write. A second process runs
+    /// without the cache until it gets the first one's lock, tried in the background (every
+    /// 100 ms for 3 s, every 30 s after). If the lock file (`.lock`) is removed while the engine
+    /// lives, its cache is off from then on.
     pub dir: PathBuf,
-    /// Byte budget (default 16 GiB): past it, the least recently used objects are dropped.
+    /// Byte budget (default 16 GiB): past it, the least recently used objects are dropped. On a
+    /// disk that is full before that, the budget becomes what the cache holds then.
     pub max_bytes: ByteSize,
     /// Keep the cache across processes (default false: its files are removed on first use).
     /// The spans of each object on disk are recorded beside it, and a later process using the
     /// directory starts with them. An object replaced in its store is fetched again.
+    ///
+    /// The spans are recorded at most every 2 seconds, soon after a slide is closed, and when the
+    /// engine and its slides are dropped, which may take about a second. A process that ends
+    /// without dropping its engine (the global one is never dropped) may leave out the bytes of
+    /// its last 2 seconds: the next process fetches them again.
     pub keep: bool,
 }
 
@@ -191,7 +214,7 @@ impl StoreOptions {
         self
     }
 
-    /// Retries of a failed request, and how long they may go on for.
+    /// Retries of a failed request (at most 3), and how long they may go on for (at most 120 s).
     #[must_use]
     pub fn retries(mut self, n: usize, within: Duration) -> StoreOptions {
         self.max_retries = n;
@@ -199,7 +222,7 @@ impl StoreOptions {
         self
     }
 
-    /// Clients kept, one per bucket or host.
+    /// Clients kept, one per bucket or host (1 to 256).
     #[must_use]
     pub fn max_clients(mut self, n: usize) -> StoreOptions {
         self.max_clients = n;

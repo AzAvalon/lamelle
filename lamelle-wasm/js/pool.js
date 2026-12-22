@@ -5,7 +5,7 @@
 // reads once its slides are open again; parsed state one worker built at a high cost (a DICOM
 // frame index) given to the others; byte ranges one worker fetched given to the others.
 
-import { LamelleError, abortError } from "./errors.js";
+import { LamelleError } from "./errors.js";
 
 /** Parsed state the workers gave (each a few bytes a frame), the newest kept. */
 const MAX_SHARED = 256;
@@ -54,7 +54,7 @@ function budget(memoryMiB, workers) {
   };
 }
 
-/** The failure of calls made after `dispose`. */
+/** The failure of calls running at `dispose`, or made after it. */
 const disposed = () => new LamelleError({ kind: "InvalidArgument", message: "the engine is disposed" });
 
 /** The failure of reads once every worker left the pool. */
@@ -107,7 +107,8 @@ export class Pool {
     const worker = this.workerUrl
       ? new Worker(this.workerUrl, { type: "module" })
       : new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-    const w = { worker, busy: new Map() };
+    // `unopened`: the slides this worker could not open again after a restart, and why
+    const w = { worker, busy: new Map(), unopened: new Map() };
     w.worker.onmessage = (e) => {
       const type = String(e.data?.type);
       if (type.startsWith("shared-")) this.#shared(w, e.data);
@@ -144,13 +145,20 @@ export class Pool {
       p.resolve = settle(resolve);
       p.reject = settle(reject);
       if (signal) {
-        // the worker aborts its requests, and answers with an AbortError
+        // the worker aborts its requests, then answers
         p.onAbort = () => w.worker.postMessage({ type: "cancel", target: id });
         signal.addEventListener("abort", p.onAbort, { once: true });
       }
       this.direct.add(p);
       w.busy.set(id, p);
-      w.worker.postMessage({ ...msg, id }, transfer);
+      try {
+        w.worker.postMessage({ ...msg, id }, transfer);
+      } catch (err) {
+        // the browser cannot copy the message (a DataCloneError): no answer will come
+        w.busy.delete(id);
+        signal?.removeEventListener("abort", p.onAbort);
+        p.reject(err);
+      }
     });
   }
 
@@ -161,11 +169,11 @@ export class Pool {
     p.signal?.removeEventListener("abort", p.onAbort);
     if (error?.fatal) {
       this.#restart(w, p, error);
-    } else if (error) {
-      p.reject(error.name === "AbortError" ? abortError() : new LamelleError(error));
     } else if (p.signal?.aborted) {
       result?.close?.();
-      p.reject(abortError());
+      p.reject(p.signal.reason);
+    } else if (error) {
+      p.reject(new LamelleError(error));
     } else {
       // a read answered: the worker works again
       if (!p.direct) w.restarts = 0;
@@ -348,8 +356,9 @@ export class Pool {
 
   /**
    * A worker that trapped (a fatal reply, or an error outside any reply): a new one, given no
-   * read until the slides are open in it again, then its reads sent once more. Once per worker (a
-   * trap reports itself both ways). After `MAX_RESTARTS` restarts in a row without an answer, it
+   * read until the slides are open in it again, then its reads sent once more. A slide that does
+   * not open again is left out of this worker only (`unopened`). Once per worker (a trap reports
+   * itself both ways). After `MAX_RESTARTS` restarts in a row without an answer, it
    * leaves the pool and its reads fail; the other workers go on, and with none left reads fail.
    */
   async #restart(w, failed, error) {
@@ -381,20 +390,31 @@ export class Pool {
     this.workers[i] = fresh;
     try {
       fresh.reopening = fresh.ready.then(async () => {
-        for (const msg of this.slides.values()) await this.#send(fresh, msg);
+        for (const [id, msg] of this.slides) {
+          try {
+            await this.#send(fresh, msg);
+          } catch (err) {
+            if (fresh.stopped) throw err;
+            // an expired URL, a file that is gone: the worker still serves the other slides
+            fresh.unopened.set(id, err);
+            console.error("lamelle slide not opened again in a restarted worker:", err.message);
+          }
+        }
       });
       await fresh.reopening;
     } catch (err) {
       for (const p of pending) p.reject(err instanceof LamelleError ? err : new LamelleError(error));
-      // a slide that did not open again: started once more (a trap meanwhile already did)
+      // the new worker did not start: started once more (a trap meanwhile already did)
       if (!fresh.stopped) {
-        this.#restart(fresh, null, { kind: err?.kind ?? "Other", message: `slides not opened again: ${err?.message ?? err}`, fatal: true });
+        this.#restart(fresh, null, { kind: err?.kind ?? "Other", message: `not started again: ${err?.message ?? err}`, fatal: true });
       }
       return;
     }
     fresh.opening = false;
     for (const p of pending) {
-      if (p.replayed && this.slides.has(p.msg.slide)) {
+      if (p.replayed && fresh.unopened.has(p.msg.slide)) {
+        p.reject(fresh.unopened.get(p.msg.slide));
+      } else if (p.replayed && this.slides.has(p.msg.slide)) {
         // the fresh worker opened the slide again (above)
         p.resolve(null);
       } else if (p.direct || p.retried) {
@@ -418,13 +438,17 @@ export class Pool {
       const p = this.queue[k];
       if (p.signal?.aborted) {
         this.queue.splice(k, 1);
-        p.reject(abortError());
+        p.reject(p.signal.reason);
         continue;
       }
-      const w = p.route === undefined ? this.#pick() : this.#owner(p.route);
+      const holders = this.workers.filter((w) => !w.unopened.has(p.msg.slide));
+      if (holders.length === 0) {
+        this.queue.splice(k, 1);
+        p.reject(this.workers[0].unopened.get(p.msg.slide));
+        continue;
+      }
+      const w = p.route === undefined ? this.#pick(holders) : this.#owner(holders, p.route);
       if (w === null) {
-        // every worker full: nothing after it can go either
-        if (p.route === undefined) return;
         k++;
         continue;
       }
@@ -436,27 +460,34 @@ export class Pool {
         p.onAbort = () => w.worker.postMessage({ type: "cancel", target: id });
         p.signal.addEventListener("abort", p.onAbort, { once: true });
       }
-      w.worker.postMessage({ ...p.msg, id }, p.transfer ?? []);
+      try {
+        w.worker.postMessage({ ...p.msg, id }, p.transfer ?? []);
+      } catch (err) {
+        // the browser cannot copy the message (a DataCloneError): no answer will come
+        w.busy.delete(id);
+        p.signal?.removeEventListener("abort", p.onAbort);
+        p.reject(err);
+      }
     }
   }
 
   /**
-   * The worker that owns route `key` (a slide's tile): always the same one while the pool
-   * keeps its size, so the tile's bytes and pixels stay in that worker's caches and a read of
+   * The worker of `holders` (those with the slide open) that owns route `key` (a slide's tile):
+   * always the same one while the holders stay the same, so the tile's bytes and pixels stay in that worker's caches and a read of
    * it again hits them. `null` while that worker is full (or reopening its slides).
    */
-  #owner(key) {
-    const w = this.workers[key % this.workers.length];
+  #owner(holders, key) {
+    const w = holders[key % holders.length];
     return w && !w.opening && w.busy.size < this.inFlight ? w : null;
   }
 
   /**
-   * The least busy worker, the first one on ties, of those with their slides open; `null` when
-   * all are full. For what has no tile (associated images, regions).
+   * The least busy worker of `holders` (those with the slide open), the first one on ties;
+   * `null` when all are full or reopening their slides. For what has no tile (associated images, regions).
    */
-  #pick() {
+  #pick(holders) {
     let best = null;
-    for (const w of this.workers) {
+    for (const w of holders) {
       if (!w.opening && (best === null || w.busy.size < best.busy.size)) best = w;
     }
     return best !== null && best.busy.size < this.inFlight ? best : null;
@@ -466,14 +497,14 @@ export class Pool {
    *  least busy one. */
   request(msg, signal, route) {
     if (this.disposed) return Promise.reject(disposed());
-    if (signal?.aborted) return Promise.reject(abortError());
+    if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise((resolve, reject) => {
       // cancelled while queued; the listener goes once the read settles (a signal may outlive it)
       const queued = () => {
         const i = this.queue.indexOf(p);
         if (i >= 0) {
           this.queue.splice(i, 1);
-          p.reject(abortError());
+          p.reject(signal.reason);
         }
       };
       const done = () => signal?.removeEventListener("abort", queued);
@@ -493,6 +524,7 @@ export class Pool {
   /** Resolves once every worker is ready. */
   async ready() {
     await Promise.all(this.workers.map((w) => w.ready));
+    if (this.disposed) throw disposed();
     if (this.workers.length === 0) throw stopped();
   }
 
@@ -504,17 +536,17 @@ export class Pool {
    */
   async open(source, { signal }) {
     if (this.disposed) throw disposed();
-    if (signal?.aborted) throw abortError();
+    if (signal?.aborted) throw signal.reason;
     await this.ready();
     const id = ++this.nextSlide;
     const msg = { type: "open", slide: id, source };
     // the opens' own signal: the caller's, or the failure of one of them
     const opens = new AbortController();
     const aborted = new Promise((_, reject) => {
-      opens.signal.addEventListener("abort", () => reject(abortError()), { once: true });
+      opens.signal.addEventListener("abort", () => reject(opens.signal.reason), { once: true });
     });
     aborted.catch(() => {});
-    const abort = () => opens.abort();
+    const abort = () => opens.abort(signal.reason);
     signal?.addEventListener("abort", abort, { once: true });
     try {
       // one open fetches, the others start from what it fetched
@@ -537,13 +569,16 @@ export class Pool {
         ),
         aborted,
       ]);
-      if (signal?.aborted) throw abortError();
+      if (signal?.aborted) throw signal.reason;
       return { id, info };
     } catch (err) {
       // the opens still running cancelled, and the slide closed where it opened
       opens.abort();
       this.slides.delete(id);
-      for (const w of this.workers) this.#send(w, { type: "close", slide: id }).catch(() => {});
+      for (const w of this.workers) {
+        w.unopened.delete(id);
+        this.#send(w, { type: "close", slide: id }).catch(() => {});
+      }
       throw err;
     } finally {
       signal?.removeEventListener("abort", abort);
@@ -564,27 +599,34 @@ export class Pool {
     await this.ready();
     const workers = this.workers.slice();
     if (slide !== undefined) await Promise.all(workers.map((w) => w.reopening));
-    return Promise.all(workers.map((w) => this.#send(w, { type: "stats", slide })));
+    const holders = workers.filter((w) => !w.unopened.has(slide));
+    if (holders.length === 0) throw workers[0].unopened.get(slide);
+    return Promise.all(holders.map((w) => this.#send(w, { type: "stats", slide })));
   }
 
   close(id) {
     if (!this.slides.delete(id)) return;
-    for (const w of this.workers) this.#send(w, { type: "close", slide: id }).catch(() => {});
+    for (const w of this.workers) {
+      w.unopened.delete(id);
+      this.#send(w, { type: "close", slide: id }).catch(() => {});
+    }
   }
 
-  /** Stops every worker; reads and opens waiting or running fail. */
+  /** Stops every worker. The reads and opens waiting or running fail as the calls made later do,
+   *  but those already cancelled, which reject with their signal's reason. */
   dispose() {
     this.disposed = true;
+    const fail = (p) => p.reject(p.signal?.aborted ? p.signal.reason : disposed());
     for (const w of this.workers) {
       w.stopped = true;
       w.worker.terminate();
-      for (const p of w.busy.values()) p.reject(abortError());
+      for (const p of w.busy.values()) fail(p);
       w.busy.clear();
     }
     // those sent to a worker that stopped before
-    for (const p of [...this.direct]) p.reject(abortError());
+    for (const p of [...this.direct]) fail(p);
     this.workers = [];
-    for (const p of this.queue.splice(0)) p.reject(abortError());
+    for (const p of this.queue.splice(0)) fail(p);
     this.slides.clear();
     this.shared.clear();
     this.sharedBytes = 0;

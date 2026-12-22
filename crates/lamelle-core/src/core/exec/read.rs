@@ -6,7 +6,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
+    future::poll_fn,
     ops::Range,
+    panic::AssertUnwindSafe,
+    pin::pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,7 +18,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::future::join_all;
+use futures_util::{FutureExt, future::join_all};
 
 #[allow(
     unused_imports,
@@ -32,7 +35,7 @@ use crate::core::{
     chunk::{Chunk, ChunkKey, ChunkKind, pack_region},
     cursor::{saturating_usize, wide},
     error::{
-        ChunkAt, CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, exceeded,
+        ChunkAt, CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, exceeded, panicked,
         refuses_reduce,
     },
     geom::{Extent, Grid, Point, Rect, Region, Size},
@@ -86,14 +89,23 @@ pub struct ExtraLevel {
 #[derive(Default)]
 pub struct ExtraLevels {
     levels: Vec<Option<ExtraLevel>>,
-    groups: Vec<(u32, std::sync::Weak<ExtraGroup>)>,
+    groups: Vec<GroupEntry>,
+}
+
+/// A group alive, as the slide finds it: by its options or by one of its levels. What it is
+/// looked up by is here, so a lookup takes a handle of the group it returns only: another
+/// handle, dropped as the last one while the levels are locked, would lock them again.
+struct GroupEntry {
+    variant: u32,
+    image: u16,
+    levels: Vec<u16>,
+    group: std::sync::Weak<ExtraGroup>,
 }
 
 /// Extra levels registered together under one variant (one set of Deep Zoom options). Their
 /// slots are released when the last handle of the group drops, and taken again by later groups.
 pub struct ExtraGroup {
     slide: std::sync::Weak<SlideState>,
-    image: u16,
     /// Slots in [`ExtraLevels`], in the order the group gave its levels.
     slots: Vec<usize>,
     /// The level number of each slot, as a job names it.
@@ -126,7 +138,7 @@ impl Drop for ExtraGroup {
             extra.levels.pop();
         }
         // this group's entry, and any other whose last handle is gone
-        extra.groups.retain(|(_, g)| g.strong_count() > 0);
+        extra.groups.retain(|g| g.group.strong_count() > 0);
     }
 }
 
@@ -168,9 +180,8 @@ impl SlideState {
         if let Some(group) = extra
             .groups
             .iter()
-            .filter(|(v, _)| *v == variant)
-            .find_map(|(_, g)| g.upgrade())
-            .filter(|g| g.image == image && g.levels.len() == count)
+            .filter(|g| g.variant == variant && g.image == image && g.levels.len() == count)
+            .find_map(|g| g.group.upgrade())
         {
             return Ok(group);
         }
@@ -219,13 +230,33 @@ impl SlideState {
         }
         let group = Arc::new(ExtraGroup {
             slide: Arc::downgrade(self),
-            image,
             slots,
-            levels,
+            levels: levels.clone(),
         });
-        extra.groups.retain(|(_, g)| g.strong_count() > 0);
-        extra.groups.push((variant, Arc::downgrade(&group)));
+        extra.groups.retain(|g| g.group.strong_count() > 0);
+        extra.groups.push(GroupEntry {
+            variant,
+            image,
+            levels,
+            group: Arc::downgrade(&group),
+        });
         Ok(group)
+    }
+
+    /// The group alive that level `level` of `image` belongs to; `None` for a stored level (no
+    /// lock taken).
+    fn group_of(&self, image: u16, level: u16) -> Option<Arc<ExtraGroup>> {
+        let stored = self.desc.images.get(usize::from(image))?.levels.len();
+        if usize::from(level) < stored {
+            return None;
+        }
+        self.extra
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .groups
+            .iter()
+            .filter(|g| g.image == image && g.levels.contains(&level))
+            .find_map(|g| g.group.upgrade())
     }
 
     /// Extra levels held now: those of the groups alive.
@@ -265,8 +296,12 @@ pub enum Mode {
     /// `Pool` does, by awaiting, so it never parks the lane's thread on a claim.
     Lane,
     /// A `Lane` read run on the caller's executor (a small window of small uncompressed chunks
-    /// of a mapped local file): as `Lane`, but a decode never waits for a slot (with none
-    /// free it is a pool job, awaited) and never fans out.
+    /// of a mapped local file): as `Lane`, but every decode runs at once on this thread, with a
+    /// slot when one is free and without one otherwise. Only its caller's polls drive it, so it
+    /// never waits while it holds claims: a caller that stops polling it would block every other
+    /// read of those chunks. When its first poll cannot end it (another read is building a table
+    /// it needs, or decoding one of its chunks), it gives its claims up and a producer on a lane
+    /// makes its chunks, as for a `Pool` read.
     Here,
 }
 
@@ -377,9 +412,14 @@ pub async fn read_owned_until(
     mode: Mode,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
-    let len = bytes_of(job.rect.size(), format)?;
-    // refused before any work; `read_depth` checks it again before it allocates
-    limits(core, job.slide).within(Limit::ReadBytes, wide(len))?;
+    // refused before any work; `read_depth` checks it again before it allocates. The limit comes
+    // first: a window too large for a 32-bit address space is a wrong request, not a bad file
+    let bytes = job
+        .rect
+        .size()
+        .pixels()
+        .saturating_mul(wide(format.bytes_per_pixel()));
+    limits(core, job.slide).within(Limit::ReadBytes, bytes)?;
     let depth = Depth::top(core, &job);
     read_depth(core, &job, Out::Owned(format), mode, depth, cancel)
         .await?
@@ -538,7 +578,7 @@ pub async fn chunk_until(
             &bands_out,
             &acks,
         );
-        let _bomb = Bomb(Arc::clone(&cancel));
+        let _stop = StopOnDrop(Arc::clone(&cancel));
         let _acks_closed = CloseOnDrop(acks);
         bands_out.recv().await.ok_or(Error::Cancelled)??
     } else {
@@ -964,20 +1004,22 @@ pub async fn whole(
             (None, Some(loc)) => whole_chunk(core, slide, src, loc, i, mode).await?,
             (None, None) => continue,
         };
-        let Chunk::U8 {
-            size,
-            layout,
-            data: px,
-        } = &chunk
-        else {
-            continue;
-        };
-        if *layout != SampleLayout::RGB8 {
-            return Err(InvalidRequest::Format {
-                format: PixelFormat::Rgb8,
+        let (size, px) = match &chunk {
+            Chunk::U8 {
+                size,
+                layout: SampleLayout::RGB8,
+                data,
+            } => (size, data),
+            // the file holds no pixels there: white, as for a chunk it does not list
+            Chunk::Absent => continue,
+            // samples the image cannot hold
+            _ => {
+                return Err(InvalidRequest::Format {
+                    format: PixelFormat::Rgb8,
+                }
+                .into());
             }
-            .into());
-        }
+        };
         // the chunk's place, clipped to the image
         let x0 = (i % cols).saturating_mul(u64::from(grid.tile.w));
         let y0 = (i / cols).saturating_mul(u64::from(grid.tile.h));
@@ -1038,10 +1080,6 @@ async fn whole_chunk(
         )
     })?;
     let parts = read_many(blob.as_ref(), &loc.ranges, Access::Tiles).await?;
-    let cx = DecodeCx {
-        bufs: core.bufs(),
-        limits: limits(core, slide),
-    };
     let req = DecodeReq {
         region: None,
         reduce: 0,
@@ -1052,18 +1090,16 @@ async fn whole_chunk(
             index,
         },
     };
+    let job = DecodeJob::Stored {
+        codec: codec.clone(),
+        parts,
+        req,
+        limits: slide.limits.clone(),
+    };
     match mode {
-        Mode::Caller | Mode::Lane | Mode::Here => core.decoders().decode(codec, &parts, &req, &cx),
-        Mode::Pool => {
-            core.pool()
-                .submit(DecodeJob::Stored {
-                    codec: codec.clone(),
-                    parts,
-                    req,
-                    limits: slide.limits.clone(),
-                })
-                .await
-        }
+        Mode::Caller | Mode::Lane => core.pool().run_inline(job),
+        Mode::Here => core.pool().run_now(job),
+        Mode::Pool => core.pool().submit(job).await,
     }
 }
 
@@ -1132,9 +1168,9 @@ fn prepare<'a>(
     depth.check()?;
     let (samples, background, view) = open_level(job.slide, job.image, job.level)?;
     if out.size.w != job.rect.w || out.size.h != job.rect.h {
-        return Err(InvalidRequest::BufferSize {
-            expected: bytes_of(job.rect.size(), out.format)?,
-            actual: bytes_of(out.size, out.format)?,
+        return Err(InvalidRequest::BufferShape {
+            expected: (job.rect.w, job.rect.h),
+            actual: (out.size.w, out.size.h),
         }
         .into());
     }
@@ -1431,6 +1467,9 @@ async fn drive(
 /// The producer closes `bands_out` however it ends, including when the spawner drops it
 /// unpolled, so the read never waits for a band that will not come. It stops when `acks` is
 /// closed: the read is gone.
+///
+/// The producer keeps the group of an extra level: it may outlive the read, and the caller's
+/// handle with it, and the level's number would then go to another group's level.
 #[allow(clippy::too_many_arguments)]
 fn launch(
     core: &Core,
@@ -1446,6 +1485,7 @@ fn launch(
 ) {
     let core_b = core.clone();
     let slide = Arc::clone(job.slide);
+    let group = slide.group_of(job.image, job.level);
     let image = job.image;
     let level = job.level;
     let rect = job.rect;
@@ -1461,6 +1501,7 @@ fn launch(
         blocking,
         Box::pin(async move {
             let send = send;
+            let _group = group;
             let job = ReadJob {
                 slide: &slide,
                 image,
@@ -1480,7 +1521,7 @@ fn launch(
                 if flag.load(Ordering::Acquire) {
                     break;
                 }
-                let got = produce(
+                let made = AssertUnwindSafe(produce(
                     &core_b,
                     &job,
                     Mode::Pool,
@@ -1492,8 +1533,11 @@ fn launch(
                     Some(&active),
                     &tables,
                     &flag,
-                )
+                ))
+                .catch_unwind()
                 .await;
+                // a panic dropped the claims it unwound through; the read gets it as an error
+                let got = made.unwrap_or_else(|payload| Err(panicked(payload)));
                 let failed = got.is_err();
                 send.0.push(got);
                 if failed || i + 1 == bands_task.len() {
@@ -1538,7 +1582,7 @@ async fn pool_drive(
         core, job, planned, bands, access, grid, depth, &cancel, &bands_out, &acks,
     );
     // Dropped with this future: the producer sees the flag, and an ack it waits for never comes.
-    let _bomb = Bomb(Arc::clone(&cancel));
+    let _stop = StopOnDrop(Arc::clone(&cancel));
     let acks = CloseOnDrop(acks);
     for (i, _) in bands.iter().enumerate() {
         let Some(got) = bands_out.recv().await else {
@@ -1554,9 +1598,15 @@ async fn pool_drive(
     target.finish(bg)
 }
 
-/// Runs the read's state machine over `steps`. A failure is published on every claim the
-/// read still holds before it returns (7.3, claims resolve): a waiter learns the error, not
-/// `Abandoned`, which only a dropped claim reports (a panic, a future dropped half way).
+/// Runs the read's state machine over `steps`. Every claim the read holds is resolved before it
+/// returns an error. The chunk or piece that failed was told the error where it failed
+/// ([`fail_piece`]). The others are not damaged: their claims are abandoned, and their waiters
+/// claim them again. A failure of the storage is published on all of them instead: each waiter
+/// would otherwise ask the failing storage in its turn, with all its retries.
+///
+/// A [`Mode::Here`] read is polled once here. When that does not end it, its claims are abandoned
+/// at once and a producer on a lane runs `steps` instead: the read then waits for the producer,
+/// holding no claim.
 #[allow(clippy::too_many_arguments)]
 async fn produce(
     core: &Core,
@@ -1572,12 +1622,42 @@ async fn produce(
     cancel: &AtomicBool,
 ) -> Result<Got> {
     let mut items: Vec<Item> = Vec::new();
-    let got = produce_in(
-        core, job, mode, planned, steps, access, grid, depth, active, tables, cancel, &mut items,
-    )
-    .await;
+    let got = {
+        let mut run = pin!(produce_in(
+            core, job, mode, planned, steps, access, grid, depth, active, tables, cancel,
+            &mut items,
+        ));
+        if mode == Mode::Here && depth.at == 0 {
+            poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await
+        } else {
+            Poll::Ready(run.await)
+        }
+    };
+    let Poll::Ready(got) = got else {
+        drop(items);
+        let stop = Arc::new(AtomicBool::new(false));
+        let bands_out: Chan<Result<Got>> = Chan::new();
+        let acks: Chan<()> = Chan::new();
+        launch(
+            core,
+            job,
+            planned,
+            &[steps.to_vec()],
+            access,
+            grid,
+            depth,
+            &stop,
+            &bands_out,
+            &acks,
+        );
+        let _stop = StopOnDrop(stop);
+        let _acks_closed = CloseOnDrop(acks);
+        // the producer counts as the read in progress meanwhile
+        let _parked = active.map(ActiveRead::parked);
+        return bands_out.recv().await.ok_or(Error::Cancelled)?;
+    };
     match got {
-        Err(err) if holds_claims(&items) => {
+        Err(err) if err.storage_failed() && holds_claims(&items) => {
             let err = Arc::new(err);
             fail_held(&mut items, &err);
             drop(items);
@@ -1613,6 +1693,17 @@ fn fail_held(items: &mut [Item], err: &Arc<Error>) {
             let _ = claim.publish(Err(Error::Shared(Arc::clone(err))));
         }
     }
+}
+
+/// Ends the claim of the derived piece `item` with `err`, the error its inputs or its plan
+/// failed with, and gives the error back for the read.
+fn fail_piece(item: &mut Item, err: Error) -> Error {
+    let Some(claim) = item.hold.take() else {
+        return err;
+    };
+    let err = Arc::new(err);
+    let _ = claim.publish(Err(Error::Shared(Arc::clone(&err))));
+    arc_err(err)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1749,7 +1840,9 @@ async fn produce_in(
                 .take()
                 .unwrap();
             let outcome = wait_waiter(mode, active, waiter).await;
-            apply_input_outcome(&mut items[item_i], input_i, outcome, core, job)?;
+            if let Err(e) = apply_input_outcome(&mut items[item_i], input_i, outcome, core, job) {
+                return Err(fail_piece(&mut items[item_i], e));
+            }
             continue;
         }
         if let Some(pos) = waiting.iter().position(|p| p.waiter.is_some()) {
@@ -2333,14 +2426,16 @@ async fn expand(
                 Ok(list) => {
                     // A stored input's location is checked as `resolve` checks a step's.
                     for input in &list {
-                        if let Input::Stored { level, loc, .. } = input {
-                            plan::check_input_loc(
+                        if let Input::Stored { level, loc, .. } = input
+                            && let Err(e) = plan::check_input_loc(
                                 &job.slide.desc,
                                 job.image,
                                 *level,
                                 loc,
                                 limits(core, job.slide),
-                            )?;
+                            )
+                        {
+                            return Err(fail_piece(item, e));
                         }
                     }
                     let inputs: Vec<Inp> = list
@@ -2361,7 +2456,7 @@ async fn expand(
                 Err(PlanError::Wait(w)) => {
                     wait.get_or_insert(w);
                 }
-                Err(PlanError::Fail(e)) => return Err(e),
+                Err(PlanError::Fail(e)) => return Err(fail_piece(item, e)),
             }
         }
         if let Some(w) = wait {
@@ -2603,7 +2698,10 @@ async fn satisfy(blobs: &[Arc<dyn Blob>], tables: &Tables<'_>, need: plan::Need)
             }
             spans.push(first..ranges.len());
         }
-        let got = read_many(blob.as_ref(), &ranges, Access::Metadata).await?;
+        let got = match read_many(blob.as_ref(), &ranges, Access::Metadata).await {
+            Ok(got) => got,
+            Err(e) => return Err(tables.fail_claims(e)),
+        };
         for ((s, w), c) in stretches.iter().zip(&mut whole).zip(cut) {
             if w.is_none() {
                 *w = Some(match &got[c] {
@@ -3143,6 +3241,7 @@ async fn decode(
             match publish_held(&mut inp.hold, chunk) {
                 Ok(arc) => inp.ready = Some(arc),
                 Err(err) => {
+                    let err = fail_piece(&mut items[w.item], err);
                     first_err.get_or_insert(err);
                 }
             }
@@ -3324,7 +3423,7 @@ async fn fill_reads(
             match boxed_buf(core, &nested, mode, depth.deeper(), active, alpha).await {
                 Ok(chunk) => (chunk, false),
                 Err(e) if reduce > 0 && refuses_reduce(&e) => (Arc::new(Chunk::Absent), true),
-                Err(e) => return Err(e),
+                Err(e) => return Err(fail_piece(&mut items[i], e)),
             }
         } else {
             (Arc::new(Chunk::Absent), false)
@@ -3440,6 +3539,9 @@ async fn run_many(
         return Vec::new();
     }
     let pool = core.pool();
+    if mode == Mode::Here {
+        return jobs.into_iter().map(|job| pool.run_now(job)).collect();
+    }
     let tuning = core.tuning();
     let submit_all =
         mode == Mode::Pool || decode_on_pool(pool.active(), pool.threads(), tuning, false);
@@ -3474,30 +3576,10 @@ async fn run_many(
     // leave a slot), and always from a lane: its thread runs other reads' futures too (cache
     // hits, reads waiting on this one's chunks), which wait behind every decode it runs inline
     // but not behind a queued one; its decodes still take the pool's slots.
-    let fan = mode != Mode::Here
-        && (mode == Mode::Lane || fan_out(pool.busy() + 1, pool.threads(), tuning))
+    let fan = (mode == Mode::Lane || fan_out(pool.busy() + 1, pool.threads(), tuning))
         && tuning.fan_out
         && jobs.len() > 1
         && heavy.iter().any(|h| *h);
-    // on the caller's executor a decode takes a free slot or goes to the pool: no wait there
-    // for a slot another read's decode holds
-    if mode == Mode::Here {
-        let started: Vec<_> = jobs
-            .into_iter()
-            .map(|job| {
-                pool.try_run_now(job)
-                    .map_err(|job| pool.submit_for(*job, active))
-            })
-            .collect();
-        let mut out = Vec::with_capacity(started.len());
-        for s in started {
-            out.push(match s {
-                Ok(chunk) => chunk,
-                Err(ticket) => ticket.await,
-            });
-        }
-        return out;
-    }
     if !fan {
         return jobs.into_iter().map(|job| pool.run_inline(job)).collect();
     }
@@ -4194,9 +4276,10 @@ fn background_pixel(format: PixelFormat, rgb: [u8; 3]) -> Vec<u8> {
     }
 }
 
-struct Bomb(Arc<AtomicBool>);
+/// Sets its flag when dropped: the work done for a read sees that the read is gone, and stops.
+pub(crate) struct StopOnDrop(pub(crate) Arc<AtomicBool>);
 
-impl Drop for Bomb {
+impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
     }
@@ -4256,7 +4339,7 @@ impl<T> Chan<T> {
     }
 
     async fn recv(&self) -> Option<T> {
-        std::future::poll_fn(|cx| {
+        poll_fn(|cx| {
             let mut g = lock(&self.inner);
             if let Some(v) = g.q.pop_front() {
                 return Poll::Ready(Some(v));
@@ -4757,12 +4840,12 @@ mod tests {
         );
     }
 
-    /// A `Here` read (on the caller's executor) never waits for a decode slot.
-    /// With every slot held by other decodes, its first poll queues its decodes and returns
-    /// pending at once; once the slots are free the pool decodes them, the same chunks as a
-    /// `Caller` read's.
+    /// A `Here` read (on the caller's executor) decodes at its first poll, whatever the pool
+    /// does: with every slot held by other decodes, and with more reads in progress than
+    /// threads. It holds claims meanwhile, so waiting would let a caller that stops polling it
+    /// block the other reads of its chunks. The chunks are the same as a `Caller` read's.
     #[test]
-    fn a_here_read_never_waits_for_a_slot() {
+    fn a_here_read_never_waits() {
         use std::{
             collections::BTreeSet,
             future::Future,
@@ -4789,29 +4872,22 @@ mod tests {
             || dec.decoded().len() == 3,
             "the pool threads took every slot",
         );
-        let jobs = vec![decode_job(0), decode_job(1), decode_job(2)];
-        let mut here = pin!(run_many(&core, Mode::Here, jobs, &[false; 3], None));
+        let reads: Vec<_> = (0..4).map(|_| pool.begin_read()).collect();
+        let jobs = || vec![decode_job(0), decode_job(1), decode_job(2)];
+        let mut here = pin!(run_many(&core, Mode::Here, jobs(), &[false; 3], None));
         let mut cx = Context::from_waker(Waker::noop());
-        assert!(
-            matches!(here.as_mut().poll(&mut cx), Poll::Pending),
-            "no slot: the read is pending, not blocked"
-        );
-        assert_eq!(pool.queued(), 3, "its decodes are pool jobs");
-        assert_eq!(dec.decoded().len(), 3, "none decoded on the caller");
+        let Poll::Ready(got) = here.as_mut().poll(&mut cx) else {
+            panic!("the read waits");
+        };
+        assert_eq!(pool.queued(), 0);
+        drop(reads);
         for i in [97, 98, 99] {
             dec.release(i);
         }
-        let got = block_on(here);
         for t in blockers {
             block_on(t).unwrap();
         }
-        let want = block_on(run_many(
-            &core,
-            Mode::Caller,
-            vec![decode_job(0), decode_job(1), decode_job(2)],
-            &[false; 3],
-            None,
-        ));
+        let want = block_on(run_many(&core, Mode::Caller, jobs(), &[false; 3], None));
         assert_eq!(got.len(), 3);
         for (g, w) in got.iter().zip(&want) {
             assert_eq!(bytes(g.as_ref().unwrap()), bytes(w.as_ref().unwrap()));

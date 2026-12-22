@@ -183,7 +183,11 @@ impl Strip {
         let (header, h) = loop {
             let b = read_upto(blob, offset, n.min(len)).await?;
             match jpeg_header(&b)? {
-                Some(h) => break (b.slice(..h.len), h),
+                Some(h) => {
+                    // the header is kept with the bytes read for it
+                    tiff.charge_tag_bytes(wide(b.len()))?;
+                    break (b.slice(..h.len), h);
+                }
                 None if n < len && n < 16 << 20 => n *= 4,
                 None => bail!(Truncated, "NDPI directory {ifd}: no JPEG scan"),
             }

@@ -160,6 +160,31 @@ fn ndpi_broken_macro_fails_alone() {
     }
 }
 
+/// Each read of the open failing in turn, the first directory's included: the storage's error
+/// fails the open. It does not make the file a classic TIFF, nor the offset of a short text the
+/// text itself.
+#[test]
+fn a_storage_fault_fails_the_open_of_an_ndpi() {
+    let (bytes, _) = ndpi(&[MACRO_JPEG, b"XYZ\0"], |at| {
+        let level = |lens: f32| -> Vec<NdpiEnt> {
+            vec![
+                (256, LONG, 1, 24, 0),
+                (257, LONG, 1, 16, 0),
+                (259, SHORT, 1, 7, 0),
+                (273, LONG, 1, at[0], 0),
+                (279, LONG, 1, MACRO_JPEG.len() as u32, 0),
+                (65420, LONG, 1, 1, 0),
+                (SOURCE_LENS, FLOAT, 1, lens.to_bits(), 0),
+                (REFERENCE, ASCII, 4, at[1], 0),
+            ]
+        };
+        vec![level(20.0), level(-1.0)]
+    });
+    let (s, _dir) = open_ok("clean.ndpi", &bytes);
+    assert_eq!(s.properties()["hamamatsu.Reference"], "XYZ");
+    crate::formats::restart_damage::faults_leave_nothing_out("slide.ndpi", bytes);
+}
+
 /// An NDPI (one JPEG strip level and a macro), and one cut by restart markers with McuStarts:
 /// damaged anywhere, the JPEG included, it fails cleanly.
 #[test]
@@ -439,7 +464,7 @@ fn a_long_strip_without_mcu_starts_is_scanned_in_bounded_pieces() {
     };
     let opts = crate::OpenOptions::default().with_limits(limits);
     let pread = engine();
-    let s = pread.open_with(&p, opts.with_mmap(false)).unwrap();
+    let s = pread.open_with(&p, opts.clone().with_mmap(false)).unwrap();
     let opened = vec![("pread", pread, s)];
     #[cfg(feature = "object-store")]
     let opened = {

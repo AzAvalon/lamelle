@@ -44,9 +44,9 @@ The calls are those of the Rust and Python APIs, in camelCase:
 - Supply `level`, `size` (a square side or `[width, height]`) and exactly one origin.
   `location: [x, y]` uses pixels of the selected level. `locationLevel0: [x, y]` uses level-0
   pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels. The origin
-  is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
-  resamples at the fractional position instead, so when it is not a multiple of the
-  downsample the window is shifted by a fraction of a pixel and the pixels differ.
+  is divided by the level's downsample and rounded down to a whole level pixel (a negative one
+  too). OpenSlide resamples at the fractional position instead, so when it is not a multiple of
+  the downsample the window is shifted by a fraction of a pixel and the pixels differ.
   The earlier arguments `x`, `y`, `width`, `height` and `coords` are rejected with an
   `InvalidArgument` error naming their replacement.
 - `reduce: n` reads the level at 1/2^n of its resolution, decoded smaller where the codec can.
@@ -60,16 +60,23 @@ The calls are those of the Rust and Python APIs, in camelCase:
 - `slide.deepZoom` and `slide.tileSource` require `tileSize` (a positive integer). `overlap`
   (a non-negative integer) defaults to zero.
   Use `{ tileSize: 254, overlap: 1 }` for OpenSlide's `deepzoom.py` geometry.
+  `tileSource` is for OpenSeadragon 4 and 5; version 6 is not tested.
 - The other Deep Zoom options are Rust's and Python's: `limitBounds`, `composedLevels`,
   `levelSelection` (`"finer_within"`, the default, with `tolerance`; `"finer"`; `"closest"`),
   `resizeFilter` (default `"lanczos3"`), `reducedDecode` and `pixelFormat`. Tiles are `"rgba"`
   by default here (RGB in Rust and Python), or `"rgb"`. A tile's or `thumbnail`'s `as` is
   `"bitmap"` or the pyramid's `pixelFormat`. `dz.tileRegion(level, col, row)` and
   `dz.composed(level)` say where a tile comes from.
+- An option or setting given as `null` or `undefined` keeps its default, as when it is left
+  out. One that a call does not know is an `InvalidArgument` error naming it.
 
 The types are in `lamelle.d.ts`. Errors are `LamelleError`s with a `kind` (`"NotFound"`,
-`"UnknownFormat"`, `"Storage"`, `"Corrupt"`, ...). A cancelled read rejects with an
-`AbortError`. [examples/wasm](../examples/wasm/README.md) is a slide viewer built on this API.
+`"UnknownFormat"`, `"Storage"`, `"Corrupt"`, ...). `"Changed"` means that the file was replaced
+since the slide was opened: open it again. An index that is negative or past the last one (a level,
+an image, a column, a row) is `"OutOfRange"`; another bad argument is `"InvalidArgument"`. A call
+cancelled with a signal rejects with the signal's `reason`: an `AbortError` by default, a
+`TimeoutError` for `AbortSignal.timeout`. `engine.dispose()` rejects the calls still running with an
+`"InvalidArgument"`, as every later call. [examples/wasm](../examples/wasm/README.md) is a slide viewer built on this API.
 
 [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists what changed since
 0.2.
@@ -81,8 +88,30 @@ npm install lamelle
 ```
 
 Then `import { createEngine } from "lamelle"`. Bundlers such as Vite and webpack pick up the
-worker and the WebAssembly module on their own. Without a bundler, serve the package's folder
-and import its `lamelle.js`. The package has the same version as the Rust crate.
+worker and the WebAssembly module on their own. Vite's development server needs one setting, or it
+does not find the worker script: it moves the package's code to a cache folder without the worker
+([vitejs/vite#10839](https://github.com/vitejs/vite/issues/10839)).
+
+```js
+// vite.config.js
+export default { optimizeDeps: { exclude: ["lamelle"] } };
+```
+
+Without a bundler, serve the package's folder and import its `lamelle.js`. Serve it from the origin
+of your page: a browser refuses to start a worker from a script of another origin, so importing
+the package from a CDN (unpkg, jsDelivr) does not work. The package has the same version as the
+Rust crate. Its types need TypeScript 5.7 or later.
+
+A page with a Content Security Policy must allow:
+
+| Directive | For |
+|---|---|
+| `script-src 'self' 'wasm-unsafe-eval'` | the scripts, and compiling the WebAssembly module |
+| `worker-src 'self'` | the workers (it falls back to `script-src` when absent) |
+| `connect-src 'self' https://bucket.example.org` | the module's file, and each server that holds slides |
+
+The workers follow the policy sent with `worker.js`, when there is one, not the page's: send the same
+header with both.
 
 ## Build and test
 
@@ -114,8 +143,9 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | `logLevel` | `"warn"` | lamelle's records on the console: `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"` |
 | `tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
 
-A setting out of range makes `createEngine` reject (`workers`, `inFlight` and `memoryMiB` with an
-`InvalidArgument` `LamelleError` before any worker starts); no worker is left running.
+An unknown setting, a setting of a wrong type (`hedge: "no"`, `diskCacheMiB: "2048"`) or one out
+of range makes `createEngine` reject with an `InvalidArgument` `LamelleError`; no worker is left
+running. Sizes in MiB and KiB, counts and times are whole numbers, except `memoryMiB`.
 
 An engine is a JavaScript object: a page may have several, and each has its own workers and
 caches.
@@ -153,15 +183,17 @@ then capped at 2^40). Browser clock precision may be coarser than a bucket.
   the others through the page; each checks it as untrusted input before using it.
 - A worker that stops (a WebAssembly trap, which is a bug: its message is on the console) is
   started again with its slides open, and the read it was running is sent once more. A worker
-  that keeps stopping leaves the pool.
+  that keeps stopping leaves the pool. A slide that this worker cannot open again (a presigned
+  URL that expired) is read by the other workers; when none has it open, its reads reject with
+  the error of that open.
 - The binding is a plain user of the library: a store back-end over `fetch`, the browser's event
   loop as spawner, and the library's own store logic (merged requests, the block cache).
 
 ## Slides on servers
 
 - The server must answer `Range` requests with `206`. For a page on another origin, its CORS
-  rules must allow `GET` and `HEAD`, the request header `Range`, and expose `Content-Range`,
-  `Content-Length` and `ETag`.
+  rules must allow `GET` and `HEAD`, the request headers `Range`, `If-Match` and
+  `If-None-Match`, and expose `Content-Range`, `Content-Length` and `ETag`.
 - Slides of several files (MRXS, VMS, VSI, a DICOM series) need a `manifest`: each path of the
   slide and its URL, since a server cannot list a directory.
 - Serve slides over HTTP/2 or later. Over HTTP/1.1 a browser opens at most 6 connections to one

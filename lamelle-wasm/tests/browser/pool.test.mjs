@@ -21,6 +21,7 @@ class FakeWorker {
     made.push(this);
   }
   postMessage(m) {
+    structuredClone(m); // a browser copies the message, or throws a DataCloneError
     if (this.terminated) return; // a terminated worker drops messages, as a browser does
     if (m.type === "bytes-answer") {
       this.answers.push(m);
@@ -35,6 +36,9 @@ class FakeWorker {
     } else if (m.type === "open") {
       setTimeout(() => {
         if (this.terminated) return;
+        if (FakeWorker.badUrl !== undefined && m.source?.url === FakeWorker.badUrl) {
+          return this.onmessage?.({ data: { id: m.id, error: { name: "LamelleError", kind: "Storage", message: `${m.source.url} expired` } } });
+        }
         this.slides.add(m.slide);
         const info = { levels: [{ width: 4096, height: 4096, downsample: 1, tileWidth: 256, tileHeight: 256 }] };
         if (m.keepSeed) info.seed = { metas: [], pieces: [] };
@@ -100,6 +104,7 @@ async function pool(n, inFlight = 2) {
   made = [];
   FakeWorker.openDelay = 5;
   FakeWorker.holdReads = false;
+  FakeWorker.badUrl = undefined;
   const p = new Pool({ workers: n, workerUrl: "x", inFlight });
   await p.ready();
   return p;
@@ -250,10 +255,13 @@ test("an open caught by a trap rejects when the caller aborts, and when the pool
 test("an open pending in a stopped worker is failed by dispose", async () => {
   const p = await pool(2);
   for (const w of made) w.openDelay = 1000;
-  const o = p.open({ url: "u" }, {}).then(() => "opened", (e) => `rejected ${e.name}`);
+  const o = p.open({ url: "u" }, {});
+  o.catch(() => {});
   await sleep(10);
   p.dispose();
-  assert.equal((await within(o, 500)).ok, "rejected AbortError");
+  const got = await within(o, 500);
+  assert.equal(got.err?.kind, "InvalidArgument");
+  assert.equal(got.err?.message, "the engine is disposed");
 });
 
 test("a trap between two workers' opens: the restarted worker opens the slide too", async () => {
@@ -391,7 +399,7 @@ test("Deep Zoom requires tile size and defaults to no overlap", async () => {
   assert.equal(ts.tileSize, 254);
   assert.equal(ts.tileOverlap, 0);
   assert.equal(slide.tileSource({ tileSize: 256, overlap: 1 }).tileOverlap, 1);
-  for (const overlap of [-1, "1", 1.5, NaN, null, 2 ** 32, 1n]) {
+  for (const overlap of [-1, "1", 1.5, NaN, 2 ** 32, 1n]) {
     const message = "overlap must be a non-negative integer";
     await assert.rejects(slide.deepZoom({ tileSize: 254, overlap }), { kind: "InvalidArgument", message });
     assert.throws(() => slide.tileSource({ tileSize: 254, overlap }), { kind: "InvalidArgument", message });
@@ -807,5 +815,436 @@ test("calls after dispose say the engine is disposed", async () => {
   await assert.rejects(engine.stats(), error);
   await assert.rejects(engine.clear(), error);
   slide.close();
+  engine.dispose();
+});
+
+test("a message the browser cannot copy rejects, and leaves no place taken nor listener", async () => {
+  const p = await pool(1, 1);
+  const { id } = await p.open({ url: "u" }, {});
+  const listeners = { added: 0, removed: 0 };
+  const signal = {
+    aborted: false,
+    addEventListener: () => listeners.added++,
+    removeEventListener: () => listeners.removed++,
+  };
+  // one read at a time: a place still taken would hold back every later read
+  for (let i = 0; i < 3; i++) {
+    const got = await within(p.request({ type: "read", slide: id, as: () => {} }, signal, 0), 200);
+    assert.equal(got.err?.name, "DataCloneError");
+  }
+  const opened = await within(p.open({ url: () => {} }, { signal }), 200);
+  assert.equal(opened.err?.name, "DataCloneError");
+  assert.equal(listeners.added, listeners.removed, "a listener stays on the signal");
+  await sleep(10); // the close that follows a failed open is answered
+  assert.equal(p.direct.size, 0);
+  assert.ok((await within(p.request({ type: "read", slide: id }, undefined, 0), 200)).ok, "the next read is answered");
+  p.dispose();
+});
+
+test("a slide that does not open again is left out of the restarted worker only", async () => {
+  const p = await pool(2);
+  const good = await p.open({ url: "good" }, {});
+  const bad = await p.open({ url: "bad" }, {});
+  FakeWorker.badUrl = "bad";
+  made[0].trap();
+  await sleep(100);
+  assert.equal(made.length, 3, "the worker is started again once");
+  // every route of the other slide, on both workers
+  const reads = await within(Promise.all([0, 1, 2, 3].map((k) => p.request({ type: "read", slide: good.id }, undefined, k))), 500);
+  assert.deepEqual(reads.ok?.map((v) => v.worker), [2, 1, 2, 1]);
+  // the slide is read by the worker that still has it open, and its stats are that worker's
+  const others = await within(Promise.all([0, 1, undefined].map((k) => p.request({ type: "read", slide: bad.id }, undefined, k))), 500);
+  assert.deepEqual(others.ok?.map((v) => v.worker), [1, 1, 1]);
+  assert.equal((await p.stats(bad.id)).length, 1);
+  // no worker has it open any more: its reads say why, the other slide's go on
+  made[1].trap();
+  await sleep(100);
+  assert.equal(made.length, 4);
+  const expired = { kind: "Storage", message: "bad expired" };
+  await assert.rejects(p.request({ type: "read", slide: bad.id }, undefined, 0), expired);
+  await assert.rejects(p.request({ type: "read", slide: bad.id }), expired);
+  await assert.rejects(p.stats(bad.id), expired);
+  assert.ok((await within(p.request({ type: "read", slide: good.id }, undefined, 1), 500)).ok);
+  p.close(bad.id);
+  assert.ok(p.workers.every((w) => w.unopened.size === 0), "nothing kept of a closed slide");
+  p.dispose();
+});
+
+test("an open and a dispose in the same tick: the open says the engine is disposed", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 2, workerUrl: "x" });
+  const opening = engine.open({ url: "u" });
+  engine.dispose();
+  await assert.rejects(opening, { kind: "InvalidArgument", message: "the engine is disposed" });
+});
+
+test("null and undefined settings reach the workers as the defaults", async () => {
+  made = [];
+  const plain = await createEngine({ workers: 2, memoryMiB: 512, workerUrl: "x" });
+  const { options } = made[0];
+  plain.dispose();
+  for (const none of [null, undefined]) {
+    made = [];
+    const store = { diskCacheMiB: none, blockCacheMiB: none, maxRequests: none, hedge: none };
+    const engine = await createEngine({ workers: 2, memoryMiB: 512, workerUrl: "x", tileCacheMiB: none, inFlight: none, store });
+    assert.deepEqual(made[0].options, options, `${none}`);
+    assert.equal(store.diskCacheMiB, none, "the caller's object is left as it is");
+    engine.dispose();
+  }
+});
+
+test("null is the default of the optional arguments of read, hasData, tiles and deepZoom", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  const window = { level: 0, location: [0, 0], size: 8, reduce: null, image: null };
+  for (const { msg } of [await slide.read(window), await slide.hasData(window)]) {
+    assert.deepEqual([msg.reduce, msg.image], [0, 0]);
+  }
+  assert.equal(slide.tiles(0, { image: null }), null);
+  const nulls = {
+    overlap: null, limitBounds: null, composedLevels: null, reducedDecode: null,
+    levelSelection: null, tolerance: null, resizeFilter: null, pixelFormat: null,
+  };
+  const defaults = await (await slide.deepZoom({ tileSize: 254 })).tile(0, 0, 0);
+  const given = await (await slide.deepZoom({ tileSize: 254, ...nulls })).tile(0, 0, 0);
+  assert.deepEqual(given.msg.options, defaults.msg.options);
+  assert.equal(slide.tileSource({ tileSize: 254, ...nulls }).tileOverlap, 0);
+  await assert.rejects(slide.deepZoom({ tileSize: null }), { kind: "InvalidArgument", message: "tileSize must be a positive integer" });
+  engine.dispose();
+});
+
+/** A job of OpenSeadragon 4 and 5 (`ImageJob`): `start` replaces `abort`, and a job that times
+ *  out is finished without telling the tile source. */
+class ImageJob {
+  constructor(source, src) {
+    Object.assign(this, { source, src, data: null, userData: {}, errorMsg: null, finished: [] });
+  }
+  start() {
+    this.abort = () => this.source.downloadTileAbort(this);
+    this.source.downloadTileStart(this);
+  }
+  timeOut() {
+    this.finish(null, null, "Image load exceeded timeout");
+  }
+  finish(data, request, errorMessage) {
+    this.data = data;
+    this.errorMsg = errorMessage;
+    this.finished.push(data ?? errorMessage);
+  }
+}
+
+test("the tile source cancels an aborted OpenSeadragon job, and finishes a job once", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  const source = slide.tileSource({ tileSize: 254 });
+  const src = source.getTileUrl(0, 0, 0);
+  // tiles held by the worker, answered when the test says
+  const [w] = made;
+  const held = [];
+  const cancelled = [];
+  const post = w.postMessage.bind(w);
+  w.postMessage = (m) => {
+    if (m.type === "cancel") {
+      cancelled.push(m.target);
+      w.say({ id: m.target, error: { name: "AbortError", message: "aborted" } });
+    } else if (m.type === "tile") held.push(m.id);
+    else post(m);
+  };
+  let closed = 0;
+  const bitmap = () => ({ close: () => closed++ });
+
+  const done = new ImageJob(source, src);
+  done.start();
+  await sleep(10);
+  const drawn = bitmap();
+  w.say({ id: held.shift(), result: drawn });
+  await sleep(0);
+  assert.deepEqual([done.finished, closed], [[drawn], 0]);
+
+  const aborted = new ImageJob(source, src);
+  aborted.start();
+  await sleep(10);
+  aborted.abort();
+  await sleep(0);
+  assert.deepEqual(cancelled, [held.shift()], "the worker is told");
+  assert.deepEqual(aborted.finished, [], "OpenSeadragon expects no finish of an aborted job");
+
+  const late = new ImageJob(source, src);
+  late.start();
+  await sleep(10);
+  late.timeOut();
+  w.say({ id: held.shift(), result: bitmap() });
+  await sleep(0);
+  assert.deepEqual([late.finished, closed], [["Image load exceeded timeout"], 1], "the late tile is freed");
+
+  // `tileRetryMax`: the same job started again after its timeout
+  const retried = new ImageJob(source, src);
+  retried.start();
+  await sleep(10);
+  retried.timeOut();
+  retried.start();
+  await sleep(10);
+  assert.equal(cancelled.at(-1), held.shift(), "the read of the first try is cancelled");
+  const second = bitmap();
+  w.say({ id: held.shift(), result: second });
+  await sleep(0);
+  assert.deepEqual(retried.finished, ["Image load exceeded timeout", second]);
+  engine.dispose();
+});
+
+test("createEngine refuses values of a wrong type, naming the option, before starting a worker", async () => {
+  const whole = ["maxRegionMiB", "tileCacheMiB", "metadataCacheMiB", "deepZoomCacheMiB"];
+  const wholeStore = ["diskCacheMiB", "blockCacheMiB", "requestTimeoutMs", "maxRetries", "maxRequests", "maxBlockKiB"];
+  const notWhole = ["2048", NaN, -1, 1.5, Infinity, true, {}, 1n];
+  const cases = [
+    ...whole.flatMap((key) => notWhole.map((v) => [{ [key]: v }, `${key} must be a non-negative integer`])),
+    ...wholeStore.flatMap((key) => notWhole.map((v) => [{ store: { [key]: v } }, `store.${key} must be a non-negative integer`])),
+    ...["no", 0, 1, {}].map((hedge) => [{ store: { hedge } }, "store.hedge must be true or false"]),
+    [{ logLevel: 3 }, "logLevel must be a string"],
+    [{ workerUrl: 3 }, "workerUrl must be a string or a URL"],
+    [{ store: 5 }, "store must be an object"],
+    [{ store: { toString: 1 } }, "unknown store option: toString"],
+    [{ toString: 1 }, "unknown option: toString"],
+  ];
+  for (const [options, message] of cases) {
+    made = [];
+    await assert.rejects(createEngine({ workerUrl: "x", ...options }), { name: "LamelleError", kind: "InvalidArgument", message });
+    assert.equal(made.length, 0, `no worker started: ${message}`);
+  }
+  made = [];
+  const store = { diskCacheMiB: 0, blockCacheMiB: 1, requestTimeoutMs: 1, maxRetries: 0, maxRequests: 1, maxBlockKiB: 0, hedge: true };
+  const engine = await createEngine({ workers: 1, workerUrl: new URL("http://h/w.js"), logLevel: "off", tileCacheMiB: 0, store });
+  for (const [key, value] of Object.entries(store)) assert.equal(made[0].options[key], value);
+  engine.dispose();
+});
+
+test("every call refuses an option it does not know", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  const dz = await slide.deepZoom({ tileSize: 254 });
+  const window = { level: 0, location: [0, 0], size: 8 };
+  const calls = {
+    open: (o) => engine.open({ url: "u" }, o),
+    read: (o) => slide.read({ ...window, ...o }),
+    hasData: (o) => slide.hasData({ ...window, ...o }),
+    readAssociated: (o) => slide.readAssociated("label", o),
+    thumbnail: (o) => slide.thumbnail(8, 8, o),
+    dataRegions: (o) => slide.dataRegions(0, o),
+    iccProfile: (o) => slide.iccProfile(o),
+    icc: (o) => slide.icc(o),
+    deepZoom: (o) => slide.deepZoom({ tileSize: 254 }, o),
+    tile: (o) => dz.tile(0, 0, 0, o),
+    tileRegion: (o) => dz.tileRegion(0, 0, 0, o),
+    pyramidThumbnail: (o) => dz.thumbnail(8, 8, o),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    for (const value of [1, null, undefined]) {
+      const p = call({ sginal: value });
+      assert.ok(p instanceof Promise, name);
+      await assert.rejects(p, { name: "LamelleError", kind: "InvalidArgument", message: "unknown option: sginal" }, name);
+    }
+  }
+  assert.throws(() => slide.tiles(0, { imgae: 1 }), { kind: "InvalidArgument", message: "unknown option: imgae" });
+  await assert.rejects(slide.hasData({ ...window, as: "rgba" }), { kind: "InvalidArgument", message: "unknown option: as" });
+  engine.dispose();
+});
+
+test("a call cancelled with a signal rejects with the signal's reason", async () => {
+  const p = await pool(1);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.holdReads = true;
+  const reason = new Error("the view moved");
+  const read = (signal) => p.request({ type: "read", slide: id }, signal, 0);
+  const calls = [new AbortController(), new AbortController(), new AbortController(), new AbortController()];
+  // two in flight, one queued, and an open under way
+  const running = calls.slice(0, 3).map((c) => read(c.signal));
+  made[0].openDelay = 200;
+  running.push(p.open({ url: "v" }, { signal: calls[3].signal }));
+  for (const call of running) call.catch(() => {}); // awaited below, one by one
+  await sleep(10);
+  for (const c of calls) c.abort(reason);
+  for (const call of running) assert.equal((await within(call, 500)).err, reason);
+  // already aborted
+  assert.equal((await within(read(calls[0].signal), 50)).err, reason);
+  assert.equal((await within(p.open({ url: "v" }, { signal: calls[0].signal }), 50)).err, reason);
+  assert.equal((await within(read(AbortSignal.timeout(10)), 500)).err?.name, "TimeoutError");
+  p.dispose();
+});
+
+test("dispose rejects the reads running and queued as later calls, and those cancelled with their reason", async () => {
+  const p = await pool(1);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.holdReads = true;
+  const cancelled = new AbortController();
+  const reads = [cancelled.signal, undefined, undefined].map((signal) => p.request({ type: "read", slide: id }, signal, 0));
+  await sleep(10); // two in flight, one queued
+  cancelled.abort();
+  p.dispose();
+  assert.equal((await within(reads[0], 50)).err, cancelled.signal.reason);
+  for (const read of reads.slice(1)) {
+    const { err } = await within(read, 50);
+    assert.deepEqual([err?.kind, err?.message], ["InvalidArgument", "the engine is disposed"]);
+  }
+});
+
+test("the tiles of two tile sources have different URLs", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const one = await engine.open({ url: "u1" });
+  const two = await engine.open({ url: "u2" });
+  // OpenSeadragon keeps the tiles of a viewer's images in one cache, by URL
+  const sources = [
+    one.tileSource({ tileSize: 254 }),
+    two.tileSource({ tileSize: 254 }),
+    one.tileSource({ tileSize: 512 }),
+    (await one.deepZoom({ tileSize: 254, reducedDecode: true })).tileSource(),
+  ];
+  assert.equal(new Set(sources.map((s) => s.getTileUrl(0, 0, 0))).size, sources.length);
+  // each one still reads the tile its URL names
+  const sent = [];
+  const post = made[0].postMessage.bind(made[0]);
+  made[0].postMessage = (m) => {
+    if (m.type === "tile") sent.push([m.slide, m.level, m.col, m.row, m.options.tileSize]);
+    post(m);
+  };
+  for (const source of sources) new ImageJob(source, source.getTileUrl(3, 4, 5)).start();
+  await sleep(50);
+  assert.deepEqual(sent.sort(), [[1, 3, 4, 5, 254], [1, 3, 4, 5, 254], [1, 3, 4, 5, 512], [2, 3, 4, 5, 254]]);
+  engine.dispose();
+});
+
+test("an OpenSeadragon job running or started after dispose is finished with an error", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  const source = (await slide.deepZoom({ tileSize: 254 })).tileSource();
+  const running = new ImageJob(source, source.getTileUrl(0, 0, 0));
+  running.start();
+  engine.dispose();
+  const later = new ImageJob(source, source.getTileUrl(0, 0, 0));
+  later.start();
+  await sleep(10);
+  assert.deepEqual(running.finished, ["the engine is disposed"]);
+  assert.deepEqual(later.finished, ["the engine is disposed"]);
+});
+
+test("a source with a key its form does not have is refused before a worker sees it", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const file = new File(["x"], "s.svs");
+  const cases = [
+    [{ url: "u", headers: {} }, "source { url }: unknown key: headers"],
+    [{ url: "u", name: undefined }, "source { url }: unknown key: name"],
+    [{ manifest: { "s.svs": "u" }, paht: "s.svs" }, "source { manifest, path }: unknown key: paht"],
+    [{ manifest: { "s.svs": { url: "u", etag: "e" } } }, "manifest: s.svs: unknown key: etag"],
+    [{ manifest: { "s.svs": { href: "u" } } }, "manifest: s.svs: not a URL nor { url }"],
+    [{ files: [file], name: "s.svs" }, "source { files, path }: unknown key: name"],
+    [{ files: [{ file, name: "s.svs" }] }, "files: unknown key: name"],
+    [{ blob: file, path: "s.svs" }, "source { blob, name }: unknown key: path"],
+    [{ bytes: new Uint8Array(1), name: "s.svs", path: "s.svs" }, "source { name, bytes }: unknown key: path"],
+    [{ bytes: "II*", name: "s.svs" }, "source { name, bytes }: bytes must be a Uint8Array"],
+    [{ uri: "u" }, "source: { url }, { manifest, path }, { files, path }, { blob, name } or { name, bytes }"],
+    [undefined, "source: { url }, { manifest, path }, { files, path }, { blob, name } or { name, bytes }"],
+  ];
+  const sent = [];
+  const post = made[0].postMessage.bind(made[0]);
+  made[0].postMessage = (m) => {
+    if (m.type === "open") sent.push(m.source);
+    post(m);
+  };
+  for (const [source, message] of cases) {
+    await assert.rejects(engine.open(source), { name: "LamelleError", kind: "InvalidArgument", message }, message);
+  }
+  assert.equal(sent.length, 0);
+  // every form, as the workers get it
+  for (const source of [
+    { url: "http://h/s.svs" },
+    { manifest: { "s.svs": "http://h/s.svs", "t.svs": { url: "http://h/t.svs" } }, path: "s.svs" },
+    { files: [file, { file, path: "d/s.svs" }], path: null },
+    { files: { length: 1, 0: file } }, // a FileList
+    { blob: file, name: "t.svs" },
+  ]) await engine.open(source);
+  assert.deepEqual(sent, [
+    { url: "http://h/s.svs" },
+    { manifest: { "s.svs": "http://h/s.svs", "t.svs": "http://h/t.svs" }, path: "s.svs" },
+    { files: [file, { file, path: "d/s.svs" }], path: null },
+    { files: [file], path: undefined },
+    { blob: file, name: "t.svs" },
+  ]);
+  engine.dispose();
+});
+
+test("bytes reach the workers as one Blob they share", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 2, workerUrl: "x" });
+  const sent = [];
+  for (const w of made) {
+    const post = w.postMessage.bind(w);
+    w.postMessage = (m) => {
+      if (m.type === "open") sent.push(m.source);
+      post(m);
+    };
+  }
+  // a view of a larger buffer: its own bytes only
+  await engine.open({ name: "s.svs", bytes: new Uint8Array([9, 1, 2, 3, 9]).subarray(1, 4) });
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0].blob instanceof Blob);
+  assert.equal(sent[1].blob, sent[0].blob);
+  assert.equal(sent[0].name, "s.svs");
+  assert.deepEqual([...new Uint8Array(await sent[0].blob.arrayBuffer())], [1, 2, 3]);
+  engine.dispose();
+});
+
+test("a negative index is OutOfRange in every call, and one that is not an integer InvalidArgument", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  const dz = await slide.deepZoom({ tileSize: 254 });
+  const window = { level: 0, location: [0, 0], size: 8 };
+  const calls = {
+    "read level": async (i) => slide.read({ ...window, level: i }),
+    "read image": async (i) => slide.read({ ...window, image: i }),
+    "hasData level": async (i) => slide.hasData({ ...window, level: i }),
+    "hasData image": async (i) => slide.hasData({ ...window, image: i }),
+    "tiles level": async (i) => slide.tiles(i),
+    "tiles image": async (i) => slide.tiles(0, { image: i }),
+    "dataRegions level": async (i) => slide.dataRegions(i),
+    "dataRegions image": async (i) => slide.dataRegions(0, { image: i }),
+    "composed level": async (i) => dz.composed(i),
+    "tile level": async (i) => dz.tile(i, 0, 0),
+    "tile col": async (i) => dz.tile(0, i, 0),
+    "tile row": async (i) => dz.tile(0, 0, i),
+    "tileRegion level": async (i) => dz.tileRegion(i, 0, 0),
+    "tileRegion col": async (i) => dz.tileRegion(0, i, 0),
+    "tileRegion row": async (i) => dz.tileRegion(0, 0, i),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    const what = name.split(" ")[1];
+    assert.deepEqual(
+      [(await within(call(-1), 200)).err?.kind, (await within(call(-1), 200)).err?.message],
+      ["OutOfRange", `${what} -1 is out of range: it is negative`],
+      name,
+    );
+    for (const value of [0.5, NaN, "0"]) {
+      const { err } = await within(call(value), 200);
+      assert.deepEqual([err?.kind, err?.message], ["InvalidArgument", `${what} must be an integer`], `${name} ${value}`);
+    }
+  }
   engine.dispose();
 });

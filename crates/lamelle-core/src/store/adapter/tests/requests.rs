@@ -91,9 +91,8 @@ fn a_slide_opened_again_costs_one_conditional_request() {
 /// A server that accepts connections and never answers fails the open within the request
 /// deadline and retries of the settings, instead of the client's minutes: each request reaches
 /// the server and is tried `1 + max_retries` times, each try on a connection of its own that
-/// waits out the whole deadline: the first block, the HEAD the open falls back to, and the
-/// listing. No retries (3 connections) and a quarter of the deadline (nine
-/// tries in less than nine deadlines) fail it.
+/// waits out the whole deadline: the first block, then the listing. No retries (2 connections)
+/// and a quarter of the deadline (six tries in less than six deadlines) fail it.
 #[cfg(feature = "http")]
 #[test]
 #[cfg_attr(
@@ -151,23 +150,23 @@ fn a_store_that_never_answers_fails_within_the_timeouts() {
         "failed for another reason than the server: {e:?}"
     );
     let tries = accepted.load(Ordering::SeqCst);
-    // the first block's GET, the HEAD after it and the listing that asks whether the path is
-    // a directory, each tried three times: a try that timed out leaves its connection
+    // the first block's GET and the listing that asks whether the path is a directory, each
+    // tried three times: a try that timed out leaves its connection
     assert_eq!(
-        tries, 9,
-        "{tries} connections for three requests of three tries each: {e}"
+        tries, 6,
+        "{tries} connections for two requests of three tries each: {e}"
     );
     // one after the other, each waiting out its deadline
     assert!(
-        took >= 9 * deadline,
-        "failed after {took:?}, before nine deadlines of {deadline:?}: {e}"
+        took >= 6 * deadline,
+        "failed after {took:?}, before six deadlines of {deadline:?}: {e}"
     );
-    // nine attempts without an answer; the first block's GET counts its two retries (the HEAD
-    // and the listing carry no count of their attempts), and failed
+    // six attempts without an answer; the first block's GET counts its two retries (the listing
+    // carries no count of its attempts), and failed
     let s = engine.stats().store.unwrap();
     assert_eq!(
         (s.transport_errors, s.retries, s.throttled, s.server_errors),
-        (9, 2, 0, 0)
+        (6, 2, 0, 0)
     );
     assert_eq!((s.failed, s.in_flight), (1, 0));
 }

@@ -120,6 +120,7 @@ pub(crate) fn fail_each_step(files: &[(&str, Vec<u8>)], name: &str) -> usize {
             inner: Arc::clone(&dir),
             steps: Arc::new(AtomicUsize::new(0)),
             fail,
+            error: std::io::ErrorKind::Other,
         });
         let r = engine.open(Location::Dir(faulty.clone(), name.to_string()));
         (r.map(drop), faulty.steps.load(Ordering::SeqCst))
@@ -139,6 +140,15 @@ pub(crate) fn open_each_step_failing(
     files: &[(&str, Vec<u8>)],
     name: &str,
 ) -> Vec<crate::Result<crate::api::Slide>> {
+    open_each_step_failing_as(files, name, std::io::ErrorKind::Other)
+}
+
+/// [`open_each_step_failing`], the steps failing with an I/O error of kind `error`.
+pub(crate) fn open_each_step_failing_as(
+    files: &[(&str, Vec<u8>)],
+    name: &str,
+    error: std::io::ErrorKind,
+) -> Vec<crate::Result<crate::api::Slide>> {
     let engine = Engine::builder().threads(2).build().unwrap();
     let mut dir = MemDir::new();
     for (n, b) in files {
@@ -150,6 +160,7 @@ pub(crate) fn open_each_step_failing(
             inner: Arc::clone(&dir),
             steps: Arc::new(AtomicUsize::new(0)),
             fail,
+            error,
         });
         let r = engine.open(Location::Dir(faulty.clone(), name.to_string()));
         (r, faulty.steps.load(Ordering::SeqCst))
@@ -159,18 +170,57 @@ pub(crate) fn open_each_step_failing(
     (0..steps).map(|k| open(k).0).collect()
 }
 
+/// Each step of the open of the slide `bytes`, a file named `name`, failing in turn: the open
+/// fails for the storage, or gives every level and associated image the clean open does. One
+/// it could not read is never left out, nor is a property. The storage fails for a while, then
+/// refuses access (credentials that expire during the open).
+pub(crate) fn faults_leave_nothing_out(name: &str, bytes: Vec<u8>) {
+    let shape = |s: &crate::api::Slide| {
+        let names: Vec<String> = s.associated().iter().map(|a| a.name.clone()).collect();
+        (
+            s.info().flavor,
+            s.levels().len(),
+            names,
+            s.properties().clone(),
+        )
+    };
+    let engine = Engine::builder().threads(2).build().unwrap();
+    let dir = Arc::new(MemDir::new().with(name, bytes.clone()).unwrap());
+    let clean = shape(&engine.open(Location::Dir(dir, name.to_string())).unwrap());
+    for (error, kind) in [
+        (std::io::ErrorKind::Other, crate::ErrorKind::Retryable),
+        (
+            std::io::ErrorKind::PermissionDenied,
+            crate::ErrorKind::Caller,
+        ),
+    ] {
+        let opens = open_each_step_failing_as(&[(name, bytes.clone())], name, error);
+        assert!(opens.iter().any(Result::is_err), "{name}");
+        for (k, r) in opens.iter().enumerate() {
+            match r {
+                Ok(s) => assert_eq!(shape(s), clean, "{name}: {error:?} at step {k}"),
+                Err(e) => assert_eq!(e.kind(), kind, "{name}: {error:?} at step {k}: {e}"),
+            }
+        }
+    }
+}
+
 /// A directory whose step `fail` (opens, listings and awaited reads, counted together) fails
-/// with an I/O error; its files hold nothing at hand.
+/// with an I/O error of kind `error`; its files hold nothing at hand.
 struct Faulty {
     inner: Arc<MemDir>,
     steps: Arc<AtomicUsize>,
     fail: usize,
+    error: std::io::ErrorKind,
 }
 
 impl Faulty {
-    fn step(steps: &AtomicUsize, fail: usize) -> crate::Result<()> {
+    fn step(steps: &AtomicUsize, fail: usize, error: std::io::ErrorKind) -> crate::Result<()> {
         if steps.fetch_add(1, Ordering::SeqCst) == fail {
-            return Err(crate::Error::Io(std::io::Error::other("an injected fault")));
+            return Err(crate::Error::Io(std::io::Error::new(
+                error,
+                "an injected fault",
+            )));
         }
         Ok(())
     }
@@ -179,12 +229,13 @@ impl Faulty {
 impl Dir for Faulty {
     fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<Arc<dyn Blob>>> {
         Box::pin(async move {
-            Faulty::step(&self.steps, self.fail)?;
+            Faulty::step(&self.steps, self.fail, self.error)?;
             let inner = self.inner.open(path).await?;
             let blob: Arc<dyn Blob> = Arc::new(FaultyBlob {
                 inner,
                 steps: Arc::clone(&self.steps),
                 fail: self.fail,
+                error: self.error,
             });
             Ok(blob)
         })
@@ -192,7 +243,7 @@ impl Dir for Faulty {
 
     fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, crate::Result<Vec<Entry>>> {
         Box::pin(async move {
-            Faulty::step(&self.steps, self.fail)?;
+            Faulty::step(&self.steps, self.fail, self.error)?;
             self.inner.list(path, max).await
         })
     }
@@ -206,6 +257,7 @@ struct FaultyBlob {
     inner: Arc<dyn Blob>,
     steps: Arc<AtomicUsize>,
     fail: usize,
+    error: std::io::ErrorKind,
 }
 
 impl Blob for FaultyBlob {
@@ -227,7 +279,7 @@ impl Blob for FaultyBlob {
         why: Access,
     ) -> BoxFut<'a, crate::Result<Vec<Bytes>>> {
         Box::pin(async move {
-            Faulty::step(&self.steps, self.fail)?;
+            Faulty::step(&self.steps, self.fail, self.error)?;
             self.inner.get(ranges, why).await
         })
     }

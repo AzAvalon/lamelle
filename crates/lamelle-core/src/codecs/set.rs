@@ -1023,7 +1023,9 @@ mod tests {
         let t = TestEnv::new();
         assert_eq!(
             full[..],
-            jpeg::decode_scaled(t.env(), &j, 1, None).unwrap().data[..]
+            jpeg::decode_scaled(t.env(), &j, 1, JpegColor::Auto, None)
+                .unwrap()
+                .data[..]
         );
         for shift in 1..=3u8 {
             let c = block(shift).unwrap();
@@ -1035,7 +1037,9 @@ mod tests {
             };
             assert_eq!(
                 data[..],
-                jpeg::decode_scaled(t.env(), &j, d, None).unwrap().data[..]
+                jpeg::decode_scaled(t.env(), &j, d, JpegColor::Auto, None)
+                    .unwrap()
+                    .data[..]
             );
         }
         let e = block(4).err().unwrap();

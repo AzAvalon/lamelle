@@ -90,7 +90,7 @@ bounded by the TIFF tag limit (`Limits::tag_bytes`, 64 MiB by default), cut at i
 most, counted from the markup, quoted values, comments and CDATA skipped, as every reader's XML)
 before roxmltree,
 which parses recursively and overflows the stack on deep documents, and parsed with a node limit
-of 2^20. Opening reads the level-0 tile table for the bounds. Fetches use the generic TIFF
+of 2^20. A property whose name is over 1024 bytes is left out. Opening reads the level-0 tile table for the bounds. Fetches use the generic TIFF
 profile.
 
 ## Compatibility

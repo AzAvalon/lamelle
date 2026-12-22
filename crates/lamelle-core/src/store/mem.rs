@@ -326,8 +326,7 @@ impl MemBackend {
     }
 
     fn failure(key: &str, class: StorageClass, why: &str) -> Error {
-        let retryable = matches!(class, StorageClass::Server);
-        Error::Storage(StorageError::new(class, key, retryable).with_source(why.to_string()))
+        Error::Storage(StorageError::of(class, key).with_source(why.to_string()))
     }
 
     fn get_now(

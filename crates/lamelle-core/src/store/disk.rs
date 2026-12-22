@@ -7,7 +7,7 @@
 
 use std::ops::Range;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::future::{join, join_all, try_join_all};
 
 use super::{limiter::Target, state::Inner};
@@ -45,9 +45,11 @@ pub(crate) trait DiskObject: MaybeSend + MaybeSync {
     fn has_if_free(&self, r: &Range<u64>) -> Option<bool> {
         Some(self.has(r))
     }
-    /// The bytes of `r` without waiting for the disk: `Ok(None)` when they are not all on
-    /// disk, `Err(OnDisk)` when they are but not in memory (read them with [`Self::read`]).
-    fn read_nowait(&self, r: &Range<u64>) -> std::result::Result<Option<Bytes>, OnDisk>;
+    /// The bytes of each of `ranges` without waiting for the disk: `Ok(None)` when they are not
+    /// all on disk, `Err(OnDisk)` when they are but not in memory (read them with
+    /// [`Self::read`]). One answer per range, in the order asked.
+    fn read_nowait(&self, ranges: &[Range<u64>])
+    -> Vec<std::result::Result<Option<Bytes>, OnDisk>>;
     /// The bytes of `r` when all are on disk, read on a thread that may block.
     fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>>;
     /// What a request for `r` must do: the parts it fetches itself, claimed until the guard is
@@ -108,15 +110,50 @@ impl Inner {
         }
         let fetched = try_join_all(gaps.iter().map(|g| self.limiter.get(t, g.clone())));
         let (got, _) = join(fetched, join_all(waits)).await;
-        for (g, b) in gaps.iter().zip(&got?) {
+        let got = got?;
+        for (g, b) in gaps.iter().zip(&got) {
             d.write(g.start, b);
         }
         drop(guard);
         if let Some(b) = read_disk(d.as_ref(), &r).await {
             return Ok(b);
         }
-        // dropped again before the read: from the store, whole
-        self.limiter.get(t, r).await
+        // Not all on disk: dropped again before the read, or never kept (the disk is behind).
+        // The parts fetched here are not fetched again, only those between them that the disk
+        // does not have.
+        let mut between = Vec::new();
+        let mut from = r.start;
+        for g in &gaps {
+            if from < g.start {
+                between.push(from..g.start);
+            }
+            from = g.end;
+        }
+        if from < r.end {
+            between.push(from..r.end);
+        }
+        let rest = try_join_all(between.iter().map(|p| async move {
+            match read_disk(d.as_ref(), p).await {
+                Some(b) => Ok(b),
+                None => self.limiter.get(t, p.clone()).await,
+            }
+        }))
+        .await?;
+        let mut parts: Vec<(u64, Bytes)> = gaps
+            .iter()
+            .chain(&between)
+            .map(|p| p.start)
+            .zip(got.into_iter().chain(rest))
+            .collect();
+        if parts.len() == 1 {
+            return Ok(parts.remove(0).1);
+        }
+        parts.sort_unstable_by_key(|(at, _)| *at);
+        let mut whole = BytesMut::new();
+        for (_, b) in &parts {
+            whole.extend_from_slice(b);
+        }
+        Ok(whole.freeze())
     }
 
     /// The bytes of `r` put on disk for a whole-object prefetch: only the parts not on disk and
@@ -144,8 +181,70 @@ impl Inner {
 /// The bytes of `r` from disk, if all are there: read here when they are in memory, else on a
 /// thread that may block (a request's thread waiting for the disk stalls every request).
 pub(super) async fn read_disk(d: &dyn DiskObject, r: &Range<u64>) -> Option<Bytes> {
-    match d.read_nowait(r) {
+    match d.read_nowait(std::slice::from_ref(r)).pop()? {
         Ok(b) => b,
         Err(OnDisk) => d.read(r.clone()).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{
+        core::task::block_on,
+        store::mem::{Rig, pattern},
+    };
+
+    /// A disk that holds the bytes 100..200 of an object and keeps nothing more.
+    struct Behind(Bytes);
+
+    const HELD: Range<u64> = 100..200;
+
+    impl DiskObject for Behind {
+        fn has(&self, r: &Range<u64>) -> bool {
+            HELD.start <= r.start && r.end <= HELD.end
+        }
+
+        fn read_nowait(
+            &self,
+            ranges: &[Range<u64>],
+        ) -> Vec<std::result::Result<Option<Bytes>, OnDisk>> {
+            let held = |r: &Range<u64>| self.0.slice(r.start as usize..r.end as usize);
+            ranges
+                .iter()
+                .map(|r| Ok(self.has(r).then(|| held(r))))
+                .collect()
+        }
+
+        fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
+            let read = self.read_nowait(&[r]).remove(0).unwrap();
+            Box::pin(async move { read })
+        }
+
+        fn claim(&self, r: &Range<u64>, _: u64) -> Claimed {
+            Claimed {
+                gaps: vec![r.start..HELD.start, HELD.end..r.end],
+                guard: None,
+                waits: Vec::new(),
+            }
+        }
+
+        fn write(&self, _: u64, _: &Bytes) {}
+    }
+
+    /// The bytes a request fetched are not fetched again when the disk did not keep them.
+    #[test]
+    fn bytes_the_disk_does_not_keep_are_fetched_once() {
+        let data = pattern(1_000);
+        let rig = Rig::new();
+        rig.mem.put("f", data.clone());
+        let f = rig.open("f");
+        let mut t = f.target.clone();
+        t.disk = Some(Arc::new(Behind(data.clone().into())));
+        let got = block_on(rig.store.inner().fetch(&t, 50..400)).unwrap();
+        assert_eq!(&got[..], &data[50..400]);
+        assert_eq!((rig.mem.gets(), rig.mem.bytes()), (2, 50 + 200));
     }
 }

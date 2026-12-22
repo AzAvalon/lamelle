@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use bytes::Bytes;
 use smallvec::SmallVec;
 
 use super::{Endian, Entry, Ifd, IntArray, Tiff, fits, tag};
@@ -26,6 +27,10 @@ pub(crate) const MAX_LEVEL_SIDE: u64 = 1 << 31;
 /// Most tiles (of every plane) one image may declare.
 const MAX_TILES: u64 = 1 << 26;
 
+/// Largest `JPEGTables` of an image: four quantization and eight Huffman tables, all a stream may
+/// define, take under 3 KiB, and the samples' about 600 bytes.
+const MAX_JPEG_TABLES: usize = 64 << 10;
+
 /// A damaged TIFF image, described by `detail`.
 #[cold]
 fn damaged(detail: String) -> Error {
@@ -42,8 +47,13 @@ fn not_read(feature: Feature) -> Error {
 #[derive(Clone, Debug)]
 pub(crate) struct TiffImage {
     pub ifd: usize,
+    /// The size its directory gives.
     pub width: u64,
     pub height: u64,
+    /// The size of the level it is read as: the directory's, or the smaller one a driver knows
+    /// (Philips pads its levels to whole tiles). The rows of the tile tables stay those of the
+    /// directory's size.
+    pub level: Extent,
     /// Tile size, or for strips the image width by the rows of a strip as read.
     pub tile: Size,
     /// Tiles (true) or strips (false).
@@ -53,8 +63,12 @@ pub(crate) struct TiffImage {
     strip_rows: u32,
     pub compression: u16,
     pub photometric: u16,
+    /// What the components of its JPEG streams are, by its photometric; as the streams say when
+    /// it gives none.
+    jpeg_color: JpegColor,
     pub samples: Samples,
-    pub jpeg_tables: Option<Vec<u8>>,
+    /// Shared by the copies of the image (its codec, its index, its regions).
+    pub jpeg_tables: Option<Bytes>,
     /// 1, or 3 when red, green and blue are stored as separate planes (planar configuration 2).
     pub planes: u16,
     /// The entries of the tile offsets and byte counts, and the byte order to read them: the
@@ -141,6 +155,11 @@ impl TiffImage {
         }
         let compression = tiff.int(ifd, tag::COMPRESSION, 1)?;
         let mut photometric = tiff.int(ifd, tag::PHOTOMETRIC, 2)?;
+        let mut jpeg_color = match photometric {
+            2 if tiff.has(ifd, tag::PHOTOMETRIC) => JpegColor::Rgb,
+            6 => JpegColor::YCbCr,
+            _ => JpegColor::Auto,
+        };
         // JPEG: the stream says how chroma is stored
         let ycbcr = if photometric == 6 && SAMPLE_COMPRESSIONS.contains(&compression) {
             ycbcr_tags(tiff, blob, ifd).await?
@@ -195,6 +214,7 @@ impl TiffImage {
             }
             planes = 3;
             photometric = 1;
+            jpeg_color = JpegColor::Auto;
             samples.per_pixel = 1;
             samples.photometric = 1;
         }
@@ -227,10 +247,20 @@ impl TiffImage {
         } else {
             None
         };
+        if let Some(t) = jpeg_tables.as_ref().filter(|t| t.len() > MAX_JPEG_TABLES) {
+            return Err(damaged(format!(
+                "TIFF directory {index}: JPEG tables of {} bytes",
+                t.len()
+            )));
+        }
         let mut image = TiffImage {
             ifd: index,
             width,
             height,
+            level: Extent {
+                w: width,
+                h: height,
+            },
             tile: Size {
                 w: tile_w,
                 h: tile_h,
@@ -239,8 +269,9 @@ impl TiffImage {
             strip_rows: tile_h,
             compression,
             photometric,
+            jpeg_color,
             samples,
-            jpeg_tables,
+            jpeg_tables: jpeg_tables.map(Bytes::from),
             planes,
             offsets: None,
             counts: None,
@@ -265,7 +296,7 @@ impl TiffImage {
     /// Tiles or strips the file stores, every plane's: at most [`MAX_TILES`].
     fn stored_count(&self, index: usize) -> Result<u64> {
         let n = if self.tiled {
-            self.grid().chunks()
+            self.stored_grid().chunks()
         } else {
             Some(self.height.div_ceil(u64::from(self.strip_rows)))
         };
@@ -306,17 +337,34 @@ impl TiffImage {
         Ok(())
     }
 
-    /// The grid of the image: tiles stored at full size, strips clipped at the bottom.
+    /// The grid of the level: tiles stored at full size, strips clipped at the bottom.
     pub fn grid(&self) -> Grid {
+        Grid {
+            extent: self.level,
+            tile: self.tile,
+            origin: Point::default(),
+            clipped_edge: !self.tiled,
+        }
+    }
+
+    /// The grid the tile tables follow, of the directory's size.
+    fn stored_grid(&self) -> Grid {
         Grid {
             extent: Extent {
                 w: self.width,
                 h: self.height,
             },
-            tile: self.tile,
-            origin: Point::default(),
-            clipped_edge: !self.tiled,
+            ..self.grid()
         }
+    }
+
+    /// Where the tables hold tile `index` of the level's grid, in the first plane: a level
+    /// narrower than its directory leaves out the last tiles of each row.
+    fn stored_index(&self, index: u64) -> u64 {
+        let (cols, stored) = (self.grid().cols().max(1), self.stored_grid().cols());
+        (index / cols)
+            .saturating_mul(stored)
+            .saturating_add(index % cols)
     }
 
     /// How a tile of the image decodes: separate planes as three grey tiles of the plane's
@@ -335,12 +383,8 @@ impl TiffImage {
         let frame = FrameRule::Within(self.tile);
         match self.compression {
             7 => Codec::Jpeg {
-                tables: self.jpeg_tables.clone().map(Into::into),
-                color: if self.photometric == 2 {
-                    JpegColor::Rgb
-                } else {
-                    JpegColor::Auto
-                },
+                tables: self.jpeg_tables.clone(),
+                color: self.jpeg_color,
                 // white is zero
                 invert: self.photometric == 0,
                 frame,
@@ -418,7 +462,7 @@ impl TiffImage {
         // the table loaded: the grid's tiles counted and bounded
         let n = self.grid().chunks().unwrap_or(0);
         Ok((0..n)
-            .filter(|&i| self.location(&table, i).1 == 0)
+            .filter(|&i| self.location(&table, self.stored_index(i)).1 == 0)
             .collect())
     }
 
@@ -457,13 +501,15 @@ impl TiffImage {
     fn held(&self, table: &TileTable, tile_bytes: u64) -> Option<Vec<Region>> {
         let grid = self.grid();
         // the table loaded: the grid's tiles counted and bounded
-        let per_plane = grid.chunks().unwrap_or(0);
+        let tiles = grid.chunks().unwrap_or(0);
+        let per_plane = self.stored_grid().chunks().unwrap_or(0);
         let held = |i: u64| {
             let (off, len) = self.location(table, i);
             off != 0 && len != 0 && len <= tile_bytes
         };
-        let present: Vec<bool> = (0..per_plane)
+        let present: Vec<bool> = (0..tiles)
             .map(|i| {
+                let i = self.stored_index(i);
                 (0..u64::from(self.planes))
                     .all(|p| held(i.saturating_add(p.saturating_mul(per_plane))))
             })
@@ -505,7 +551,7 @@ impl TiffImage {
             .unwrap_or(Size { w: 0, h: 0 })
     }
 
-    /// File range of tile `index` as the table says, `(0, 0)` when absent: a stored tile or
+    /// File range of tile `index` of the table, `(0, 0)` when absent: a stored tile or
     /// strip, or the rows of a stored strip that a part of a split strip covers.
     fn location(&self, t: &TileTable, index: u64) -> (u64, u64) {
         // an index past the table (it never is: the grid sized it) reads as absent
@@ -636,12 +682,13 @@ impl ChunkIndex for TiffIndex {
         // one table taken for the whole call, not one per chunk
         let table = t.parsed::<TileTable>(self.table, |t| self.load(t))?;
         let img = &self.image;
-        let per_plane = img.grid().chunks().unwrap_or(0);
+        let per_plane = img.stored_grid().chunks().unwrap_or(0);
         for &index in chunks {
             let mut ranges = SmallVec::new();
             let mut held = true;
+            let stored = img.stored_index(index);
             for p in 0..u64::from(img.planes) {
-                let i = index.saturating_add(p.saturating_mul(per_plane));
+                let i = stored.saturating_add(p.saturating_mul(per_plane));
                 let (off, len) = img.location(&table, i);
                 // offset 0 or count 0: the file does not hold the tile
                 if off == 0 || len == 0 {
@@ -901,9 +948,43 @@ mod tests {
             Some(V::Short(vec![7])),
         );
         let img = image(set(d, tag::JPEG_TABLES, Some(tables.clone())));
-        assert_eq!(img.jpeg_tables, Some(vec![0xff, 0xd8, 1, 2, 0xff, 0xd9]));
+        assert_eq!(
+            img.jpeg_tables,
+            Some(vec![0xff, 0xd8, 1, 2, 0xff, 0xd9].into())
+        );
         let img = image(set(strip_dir(4, 4, None), tag::JPEG_TABLES, Some(tables)));
         assert_eq!(img.jpeg_tables, None);
+    }
+
+    /// JPEG tables larger than any stream defines are refused; the copies of an image, one for
+    /// each use of a level, share its tables.
+    #[rstest]
+    #[case::at_the_limit(MAX_JPEG_TABLES, true)]
+    #[case::one_over(MAX_JPEG_TABLES + 1, false)]
+    fn jpeg_tables_are_bounded_and_shared(#[case] n: usize, #[case] ok: bool) {
+        let d = set(
+            strip_dir(4, 4, None),
+            tag::COMPRESSION,
+            Some(V::Short(vec![7])),
+        );
+        let tables = V::Raw(7, u32::try_from(n).unwrap(), vec![0; n]);
+        let (f, t) = testutil::open(&[set(d, tag::JPEG_TABLES, Some(tables))], &[]);
+        match block_on(TiffImage::new(&t, &f, 0)) {
+            Ok(img) => {
+                assert!(ok);
+                let Codec::Jpeg { tables, .. } = img.codec() else {
+                    panic!("not JPEG");
+                };
+                assert_eq!(
+                    tables.unwrap().as_ptr(),
+                    img.jpeg_tables.as_ref().unwrap().as_ptr()
+                );
+            }
+            Err(e) => {
+                assert!(!ok);
+                assert!(e.to_string().contains("JPEG tables of 65537 bytes"), "{e}");
+            }
+        }
     }
 
     /// Samples of different sizes in one pixel are refused (libtiff refuses them too); values
@@ -1031,7 +1112,8 @@ mod tests {
     /// Codec of each compression, with the tile as the largest frame.
     #[rstest]
     #[case::jpeg_rgb(7, 2, "jpeg-rgb")]
-    #[case::jpeg_ycbcr(7, 6, "jpeg-auto")]
+    #[case::jpeg_ycbcr(7, 6, "jpeg-ycbcr")]
+    #[case::jpeg_grey(7, 1, "jpeg-auto")]
     #[case::jpeg_white_is_zero(7, 0, "jpeg-invert")]
     #[case::aperio_ycbcr(33003, 2, "j2k-ycbcr")]
     #[case::aperio_rgb(33005, 2, "j2k-rgb")]
@@ -1056,6 +1138,7 @@ mod tests {
                 ..
             } if frame == tile => match (color, invert) {
                 (JpegColor::Rgb, false) => "jpeg-rgb".to_string(),
+                (JpegColor::YCbCr, false) => "jpeg-ycbcr".to_string(),
                 (JpegColor::Auto, false) => "jpeg-auto".to_string(),
                 (JpegColor::Auto, true) => "jpeg-invert".to_string(),
                 other => format!("{other:?}"),

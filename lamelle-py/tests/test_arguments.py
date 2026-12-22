@@ -94,6 +94,22 @@ def test_a_size_of_the_wrong_type_or_shape_is_a_type_error(slide: lamelle.Slide,
         slide.has_data(level=0, location=(0, 0), size=size)
 
 
+@pytest.mark.parametrize("name", ["location", "location_level0"])
+@pytest.mark.parametrize("at", [(1 << 63, 0), (0, BIG), [0, -BIG], (-(1 << 63) - 1, 0)])
+def test_a_coordinate_past_64_bits_is_a_value_error(slide: lamelle.Slide, name: str, at: Any) -> None:
+    origin: dict[str, Any] = {"location": None, name: at}
+    with pytest.raises(ValueError, match=f"{name}: the coordinate -?[0-9]+ is out of range"):
+        _read(slide, **origin)
+    with pytest.raises(ValueError, match=name):
+        slide.has_data(level=0, size=8, **{name: at})
+
+
+@pytest.mark.parametrize("at", [8, "88", b"88", (8,), (8, 8, 8), (8.0, 8), ("8", 8)])
+def test_a_location_of_the_wrong_type_or_shape_is_a_type_error(slide: lamelle.Slide, at: Any) -> None:
+    with pytest.raises(TypeError, match=r"location must be a pair of ints \(x, y\)"):
+        _read(slide, location=at)
+
+
 def test_a_level_of_the_wrong_type_is_a_type_error(slide: lamelle.Slide, dz: lamelle.DeepZoom) -> None:
     with pytest.raises(TypeError):
         _read(slide, level=0.0)

@@ -37,12 +37,13 @@ stores do.
   never sees credentials. The viewer shows the URL without its query, so the signature is not
   displayed.
 - **CORS** must be set on the bucket when the page is on another origin. Allow your origin, the
-  methods `GET` (and `HEAD`), the request header `Range`, and expose `Content-Range`,
-  `Content-Length` and `ETag`:
+  methods `GET` (and `HEAD`), the request headers `Range`, `If-Match` and `If-None-Match`, and
+  expose `Content-Range`, `Content-Length` and `ETag`:
 
   ```json
   [{ "AllowedOrigins": ["https://viewer.example.org"], "AllowedMethods": ["GET", "HEAD"],
-     "AllowedHeaders": ["Range"], "ExposeHeaders": ["Content-Range", "Content-Length", "ETag"] }]
+     "AllowedHeaders": ["Range", "If-Match", "If-None-Match"],
+     "ExposeHeaders": ["Content-Range", "Content-Length", "ETag"] }]
   ```
 
 - **Slides of several files** (MRXS, VMS, VSI, a DICOM series) need a **manifest**, because a
@@ -79,9 +80,9 @@ const label = await slide.readAssociated("label"); // an ImageBitmap, drawn in a
 
 - `engine.open` opens the slide in one worker, and hands what that open read to the others, so
   they open without a request.
-- The tile source queues tiles on the page; each worker gets a few at a time. When OpenSeadragon
-  no longer needs a tile (`downloadTileAbort`), the tile is dropped before it is sent, or its
-  requests are aborted.
+- The tile source, for OpenSeadragon 4 and 5 (version 6 is not tested), queues tiles on the page;
+  each worker gets a few at a time. When the job of a tile is aborted (`downloadTileAbort`), the
+  tile is dropped before it is sent, or its requests are aborted.
 - If a worker stops (a bug: its message is on the console), it is started again with its slides
   open, and its read is sent again.
 

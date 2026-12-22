@@ -3,7 +3,7 @@
 //! here is not fetched, and a range fetched is written here in the background.
 //!
 //! Only files with a strong entity tag are kept: the key holds it with the file's place (its
-//! URL without its fragment, query kept) and size, so a changed file, or another file at the
+//! URL without its fragment, a hash in place of its query) and size, so a changed file, or another file at the
 //! same path, is never read from here. Every failure is a miss: the range is fetched.
 
 use std::{cell::Cell, ops::Range, rc::Rc};

@@ -15,20 +15,25 @@ const J2K: [u8; 4] = [0xff, 0x4f, 0xff, 0x51];
 /// The start of a JP2 file: its signature box.
 const JP2: [u8; 8] = [0, 0, 0, 0x0c, b'j', b'P', b' ', b' '];
 
-/// JPEG 2000 and JPEG by their first bytes, raw RGB as declared (`raw`); a stream may declare
-/// at most `declared`, the level's tile, and decodes to any non-empty size within it.
+/// Raw RGB when the stack declares it (`raw`) and `data` is exactly a tile's pixels, which may
+/// start with any bytes; else JPEG 2000 and JPEG by their first bytes, then raw RGB with bytes
+/// after its pixels. A stream may declare at most `declared`, the level's tile, and decodes to any
+/// non-empty size within it.
 pub(crate) fn decode(env: Env<'_>, data: &[u8], declared: (u32, u32), raw: bool) -> Result<Tile> {
     let (tile_w, tile_h) = declared;
     let declared = Some(declared);
-    let t = if data.starts_with(&J2K) || data.starts_with(&JP2) {
+    // checked: the header's tile size can overflow a 32-bit usize
+    let raw_len = (tile_w as usize)
+        .checked_mul(tile_h as usize)
+        .and_then(|n| n.checked_mul(3));
+    let t = if raw && raw_len == Some(data.len()) {
+        Tile::new(tile_w, tile_h, env.bufs.pixels_from(data))
+    } else if data.starts_with(&J2K) || data.starts_with(&JP2) {
         j2k::decode(env, data, false, declared)?
     } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
         jpeg::decode(env, data, None, JpegColor::Auto, declared)?
     } else if raw {
-        // checked: the header's tile size can overflow a 32-bit usize
-        let n = (tile_w as usize)
-            .checked_mul(tile_h as usize)
-            .and_then(|n| n.checked_mul(3))
+        let n = raw_len
             .filter(|&n| n <= data.len())
             .ok_or_else(|| corrupt(CorruptKind::Truncated, "VSI: short raw tile"))?;
         Tile::new(tile_w, tile_h, env.bufs.pixels_from(&data[..n]))
@@ -68,5 +73,19 @@ mod tests {
         let e = decode(t.env(), &px, (0, 2), true).err().unwrap();
         assert_eq!(e.to_string(), "corrupt file: VSI: empty tile");
         assert!(decode(t.env(), &px, (u32::MAX, u32::MAX), true).is_err());
+    }
+
+    /// Raw pixels may start with any bytes, those of a JPEG or JPEG 2000 stream among them: a
+    /// tile declared raw that has exactly its pixels' bytes is raw.
+    #[test]
+    fn raw_tiles_that_start_like_a_stream_are_raw() {
+        let t = TestEnv::new();
+        for start in [&[0xff, 0xd8, 0xff][..], &J2K, &JP2] {
+            let mut px = vec![7; 18];
+            px[..start.len()].copy_from_slice(start);
+            let tile = decode(t.env(), &px, (3, 2), true).unwrap();
+            assert_eq!((tile.width, tile.height), (3, 2));
+            assert_eq!(tile.data[..], px[..]);
+        }
     }
 }

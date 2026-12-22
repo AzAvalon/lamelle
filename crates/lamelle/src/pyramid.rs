@@ -47,8 +47,12 @@ impl DeepZoomOptions {
         /// `false`).
         #[builder(default)]
         reduced_decode: bool,
-        /// Build coarse levels from finer composed blocks instead of a stored level (default
-        /// `false`).
+        /// Make the levels coarser than the slide's smallest one block by block, each from the
+        /// next finer level, instead of from one read of a stored level (default `false`). Turn
+        /// it on for slides without small levels: without it, their overview tiles and
+        /// thumbnails read a large region of the slide at once, and fail past
+        /// [`Limits::read_bytes`](crate::config::Limits::read_bytes). The pixels of those levels
+        /// differ slightly from those made without it.
         #[builder(default)]
         composed_levels: bool,
     ) -> Self {

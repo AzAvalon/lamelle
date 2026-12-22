@@ -296,6 +296,73 @@ fn a_dropped_local_async_read_leaves_no_claim() {
     }
 }
 
+/// Holds the one local-I/O thread of `engine` until the sender given back is dropped.
+fn hold_lane(engine: &Engine) -> std::sync::mpsc::Sender<()> {
+    let (hold, held) = std::sync::mpsc::channel();
+    let (entered, on_lane) = std::sync::mpsc::channel();
+    engine.core().spawn_on(
+        true,
+        Box::pin(async move {
+            entered.send(()).unwrap();
+            let _ = held.recv();
+        }),
+    );
+    on_lane.recv().unwrap();
+    hold
+}
+
+/// Async reads of a local slide dropped while they wait for their lane decode nothing once it
+/// is free: the reads still wanted do not wait for them.
+#[test]
+fn local_async_reads_dropped_before_their_turn_decode_nothing() {
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("dropped-queued");
+    let [_, packed] = write_caller_and_lane_slides(&dir);
+    let engine = Engine::builder().threads(1).build().unwrap();
+    let slide = engine.open(&packed).unwrap();
+    let handles = slide.handles();
+    let hold = hold_lane(&engine);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..8 {
+        let mut read = Box::pin(slide.read_async(crate::ReadRequest::at_level(0, 0, 0, 40, 24)));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(slide.handles(), handles + 8, "one lane task a read");
+    drop(hold);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while slide.handles() > handles {
+        assert!(
+            Instant::now() < deadline,
+            "a dropped read's task never ends"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(engine.stats().pool.decode.count(), 0);
+    let got = block_on(slide.read_async(crate::ReadRequest::at_level(0, 0, 0, 40, 24))).unwrap();
+    assert_eq!(got.into_bytes(), expected(0, 0, 40, 24, false));
+}
+
+/// `has_data_of_async` of a local slide reads its tables on a local-I/O thread, not on the
+/// caller's executor: with that thread held, it waits.
+#[test]
+fn has_data_of_async_runs_on_the_lane() {
+    let dir = scratch("has-data-lane");
+    let path = write_slide(&dir, false);
+    let engine = Engine::builder().threads(1).build().unwrap();
+    let slide = engine.open(&path).unwrap();
+    let hold = hold_lane(&engine);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut asked =
+        Box::pin(slide.has_data_of_async(crate::ReadRequest::at_level(0, 0, 0, 40, 24)));
+    assert!(
+        asked.as_mut().poll(&mut cx).is_pending(),
+        "answered on the caller's thread"
+    );
+    drop(hold);
+    assert!(block_on(asked).unwrap());
+}
+
 /// An async read on the caller's executor (small, uncompressed, local) waiting on
 /// another read's claim is pending, not blocked. Dropped there, it leaves no claim open: its own
 /// claims are abandoned, a read waiting on the other claim claims again once that one is
@@ -529,7 +596,7 @@ fn more_than_64_levels_are_refused() {
             panic!("{n} levels opened");
         };
         assert!(
-            matches!(e, Error::Corrupt(_)) && e.to_string().contains(&format!("{n} levels")),
+            matches!(e, Error::Corrupt(_)) && e.to_string().contains("more than 64 levels"),
             "{e}"
         );
     }
@@ -1942,29 +2009,84 @@ fn read_into_writes_what_read_returns() {
             assert_eq!(b.data, want, "{format:?} async {level} {x},{y}");
         }
     }
-    let mut small = buf(4, 4, PixelFormat::Rgb8);
-    assert!(
-        slide
-            .read_into(crate::ReadRequest::at_level(0, 0, 0, 8, 8), &mut small)
-            .is_err()
-    );
+    // as many bytes as the window, in another shape
+    let mut turned = buf(4, 16, PixelFormat::Rgb8);
+    assert!(matches!(
+        slide.read_into(crate::ReadRequest::at_level(0, 0, 0, 16, 4), &mut turned),
+        Err(Error::InvalidRequest(InvalidRequest::BufferShape {
+            expected: (16, 4),
+            actual: (4, 16),
+        }))
+    ));
     let mut rgba = buf(8, 8, PixelFormat::Rgba8);
-    assert!(
-        slide
-            .read_into(crate::ReadRequest::at_level(0, 0, 0, 8, 8), &mut rgba)
-            .is_err()
-    );
+    assert!(matches!(
+        slide.read_into(crate::ReadRequest::at_level(0, 0, 0, 8, 8), &mut rgba),
+        Err(Error::InvalidRequest(InvalidRequest::BufferFormat {
+            expected: PixelFormat::Rgb8,
+            actual: PixelFormat::Rgba8,
+        }))
+    ));
+}
+
+/// A window past the read limit is a wrong request on every target, also when its bytes do not
+/// fit a 32-bit address space: the file is not at fault.
+#[test]
+fn a_window_past_4_gib_is_refused_by_the_read_limit() {
+    let dir = scratch("past-4-gib");
+    let path = two_level_file(&dir);
+    let slide = engine().open(&path).unwrap();
+    let r = crate::ReadRequest::at_level(0, 0, 0, 40_000, 40_000);
+    for got in [slide.read(r), block_on(slide.read_async(r))] {
+        let e = got.unwrap_err();
+        assert!(
+            matches!(
+                e.root(),
+                Error::LimitExceeded {
+                    limit: Limit::ReadBytes,
+                    value: 4_800_000_000,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        assert_eq!(e.kind(), crate::ErrorKind::Caller);
+    }
+}
+
+/// A grid compares equal to itself, and its columns and rows index it without a conversion.
+#[test]
+fn a_tile_grid_takes_its_own_columns_and_rows() {
+    let dir = scratch("grid-index");
+    let path = two_level_file(&dir);
+    let slide = engine().open(&path).unwrap();
+    let grid = slide.tiles(0).unwrap();
+    assert_eq!(Some(grid), slide.tiles(0));
+    assert_ne!(Some(grid), slide.tiles(1));
+    let indexes: Vec<u64> = (0..grid.rows())
+        .flat_map(|row| (0..grid.cols()).map(move |col| (col, row)))
+        .map(|(col, row)| grid.index(col, row).unwrap())
+        .collect();
+    assert_eq!(indexes, (0..grid.cols() * grid.rows()).collect::<Vec<_>>());
+    // a column past 32 bits is outside the grid, not one of its first columns
+    assert_eq!(grid.rect(1 << 32, 0), None);
+    assert_eq!(grid.valid_size(0, 1 << 32), None);
 }
 
 /// `crate::ReadRequest::level0` takes the origin in level-0 pixels and divides it by the level's
-/// downsample, truncated toward zero, as `openslide_read_region`; the size stays in the
-/// level's pixels.
+/// downsample, rounded down for negative origins too; the size stays in the level's pixels.
+/// `has_data_of` places its window at the same pixel.
 #[test]
 fn level0_origins_are_divided_by_the_downsample() {
     let dir = scratch("level0");
     let path = two_level_file(&dir);
     let slide = engine().open(&path).unwrap();
-    for (x0, y0, x, y) in [(10, 7, 5, 3), (11, 9, 5, 4), (-3, -1, -1, 0), (0, 0, 0, 0)] {
+    for (x0, y0, x, y) in [
+        (10, 7, 5, 3),
+        (11, 9, 5, 4),
+        (-1, -2, -1, -1),
+        (-3, -4, -2, -2),
+        (0, 0, 0, 0),
+    ] {
         assert_eq!(
             slide
                 .read(crate::ReadRequest::at_level0(1, x0, y0, 9, 5))

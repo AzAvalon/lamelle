@@ -22,7 +22,9 @@ mod trace_files;
 #[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
 mod remotes {
     use std::{
-        collections::HashMap,
+        collections::{HashMap, HashSet},
+        error::Error as StdError,
+        future::ready,
         ops::Range,
         sync::{Arc, Mutex},
     };
@@ -49,7 +51,7 @@ mod remotes {
         core::{
             cursor::saturating_usize,
             error::{Error, InvalidRequest, Result, StorageClass, StorageError},
-            io::{BoxFut, Dir, Entry, Version, redact},
+            io::{BoxFut, Dir, Entry, Version, redact, redact_urls},
             limits::Limits,
             log,
             sync::lock,
@@ -141,18 +143,25 @@ mod remotes {
             if name.is_empty() {
                 return Err(InvalidRequest::location(path, "no object name").into());
             }
+            if object_path(key).is_none() {
+                return Err(InvalidRequest::location(path, NO_KEY).into());
+            }
             let live = self.live()?;
             let backend = live.caller(store);
             let dir = self.base.backend_dir(backend, parent)?;
             Ok((dir, name.to_string()))
         }
 
-        /// The directory of the object at `url`, and its name in it.
+        /// The directory of the object at `url`, and its name in it. The text after the bucket
+        /// is the object's key as it is, whatever characters it holds; only the path of an
+        /// HTTP(S) URL is percent-decoded, once, here: the keys of the store are never encoded,
+        /// and the client encodes them in its requests.
         ///
         /// # Errors
         ///
-        /// The scheme's feature is off, the URL is not one the client understands, or the
-        /// runtime cannot start.
+        /// The scheme's feature is off, the URL is not one the client understands, no object of
+        /// a client has its key, an HTTP(S) URL has a query or a fragment, or the runtime cannot
+        /// start.
         pub(crate) fn dir_of(&self, url: &str) -> Result<UrlDir> {
             let u = split(url)?;
             // a scheme no client of this build reads (unknown, or its feature off) is refused
@@ -160,16 +169,36 @@ mod remotes {
             if !feature_of(&u.scheme).is_some_and(built) && lock(&self.live).is_none() {
                 return Err(refuse(url));
             }
-            let live = self.live()?;
-            let backend = live.client(&u, url)?;
-            let (parent, name) = parent_and_name(u.key);
-            if name.is_empty() {
+            let web = matches!(u.scheme.as_str(), "http" | "https");
+            if web && url.contains(['?', '#']) {
+                return Err(InvalidRequest::location(
+                    url,
+                    "an HTTP(S) URL with a query or a fragment (a presigned URL) cannot be read",
+                )
+                .into());
+            }
+            if parent_and_name(u.key).1.is_empty() {
                 return Err(InvalidRequest::location(url, "no object name").into());
             }
-            // the open is traced: its client's name and the object's key, never a query (it
-            // may hold a signature)
+            let path = if !web {
+                object_path(u.key)
+            } else if u.key.starts_with('/') || u.key.to_ascii_lowercase().contains("%2f") {
+                // an empty segment, or a slash inside a name: decoded, another object's path
+                None
+            } else {
+                ObjPath::from_url_path(u.key).ok()
+            };
+            let Some(path) = path else {
+                return Err(InvalidRequest::location(url, NO_KEY).into());
+            };
+            let key = path.as_ref();
+            let (parent, name) = parent_and_name(key);
+            let live = self.live()?;
+            let backend = live.client(&u, url)?;
+            // the open is traced: its client's name and the object's key, cut at a `?` (what
+            // follows may be a signature)
             let client = redact(&format!("{}://{}", u.scheme, u.bucket)).into_owned();
-            let location = u.key.split('?').next().unwrap_or_default();
+            let location = key.split('?').next().unwrap_or_default();
             let (dir, session) = live.store.traced_dir(backend, &client, parent, location);
             Ok((dir, name.to_string(), Some(session)))
         }
@@ -363,7 +392,7 @@ mod remotes {
                 let _abort = abort;
                 task.await.unwrap_or_else(|e| {
                     Err(Error::Storage(
-                        StorageError::new(StorageClass::Other, &location, false)
+                        StorageError::of(StorageClass::Other, &location)
                             .with_source(format!("the request's task ended: {e}")),
                     ))
                 })
@@ -380,6 +409,139 @@ mod remotes {
         }
     }
 
+    /// Why a key is refused: [`object_path`] has none for it.
+    const NO_KEY: &str = "no object has such a key: it holds an empty, `.` or `..` part between \
+                          slashes, an encoded slash or a control character";
+
+    /// The path of the object whose key is `key`, byte for byte; `None` when the clients cannot
+    /// name such an object (an empty, `.` or `..` part, or a control character).
+    fn object_path(key: &str) -> Option<ObjPath> {
+        // `parse` drops a slash at either end, which would name another object
+        ObjPath::parse(key).ok().filter(|p| p.as_ref() == key)
+    }
+
+    /// What precedes the status and the body of a failed reply in object_store's messages, whose
+    /// type is private.
+    const STATUS: &str = "Server returned non-2xx status code: ";
+    /// The same, for a reply of status 200 whose body is an error (S3).
+    const ERROR_REPLY: &str = "Server returned error response: ";
+
+    /// The most characters of a server's own message that an error shows.
+    const TOLD: usize = 300;
+    /// The most characters of a client's message that an error shows.
+    const TEXT: usize = 2_000;
+
+    /// The message of a client's error and of its causes, redacted, without the bodies of the
+    /// server's replies ([`said`]). Never the error itself: its text holds the URL of the
+    /// request, with its credentials and its query.
+    fn redacted(e: &dyn StdError) -> String {
+        let text = full_text(e);
+        let shown = if let Some((before, reply)) = text.split_once(STATUS) {
+            let (status, body) = reply.split_once(": ").unwrap_or((reply, ""));
+            format!("{before}{STATUS}{status}{}", said(body))
+        } else if let Some((before, body)) = text.split_once(ERROR_REPLY) {
+            format!("{before}{ERROR_REPLY}{}", said(body))
+        } else {
+            text
+        };
+        redact_urls(&shown).chars().take(TEXT).collect()
+    }
+
+    /// The code and the message of a server's error reply, in S3's and Azure's XML or in
+    /// Google's JSON. Nothing else of the body is shown: S3 answers a wrong signature with the
+    /// signed request, whose headers hold the session token, and any server may send back what
+    /// it was asked.
+    fn said(body: &str) -> String {
+        let between = |open: &str, close: &str| {
+            let (_, rest) = body.split_once(open)?;
+            let (text, _) = rest.split_once(close)?;
+            Some(text.trim().chars().take(TOLD).collect::<String>())
+        };
+        let code = between("<Code>", "</Code>");
+        let message =
+            between("<Message>", "</Message>").or_else(|| between("\"message\": \"", "\""));
+        [code, message]
+            .into_iter()
+            .flatten()
+            .fold(String::new(), |out, part| format!("{out}: {part}"))
+    }
+
+    /// The message of an error and of its causes.
+    fn full_text(e: &dyn StdError) -> String {
+        let mut text = e.to_string();
+        let mut cause = e.source();
+        while let Some(c) = cause {
+            let c_text = c.to_string();
+            // most errors already quote their cause
+            if !text.contains(&c_text) {
+                text.push_str(": ");
+                text.push_str(&c_text);
+            }
+            cause = c.source();
+        }
+        text
+    }
+
+    /// The class of a request that failed without an answer, when `e` or one of its causes is
+    /// the HTTP client's error: sent again, it may be answered.
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+    fn unanswered(e: &(dyn StdError + 'static)) -> Option<StorageClass> {
+        use object_store::client::{HttpError, HttpErrorKind};
+        let mut cause = Some(e);
+        while let Some(c) = cause {
+            if let Some(http) = c.downcast_ref::<HttpError>() {
+                return match http.kind() {
+                    HttpErrorKind::Timeout => Some(StorageClass::Timeout),
+                    HttpErrorKind::Connect
+                    | HttpErrorKind::Request
+                    | HttpErrorKind::Interrupted => Some(StorageClass::Server),
+                    _ => None,
+                };
+            }
+            cause = c.source();
+        }
+        None
+    }
+
+    /// Without the clients of this library's features there is no HTTP error to look for.
+    #[cfg(not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")))]
+    fn unanswered(_: &(dyn StdError + 'static)) -> Option<StorageClass> {
+        None
+    }
+
+    /// The errors S3 and its token service answer with status 400 when the credentials are at
+    /// fault: a session token that expired or is not valid.
+    const BAD_TOKEN: [&str; 5] = [
+        "ExpiredToken",
+        "InvalidToken",
+        "InvalidIdentityToken",
+        "RequestExpired",
+        "TokenRefreshRequired",
+    ];
+
+    /// The class of a failed request by the status of its reply. The status is read in the
+    /// message: object_store's error does not give it.
+    fn class_of(e: &object_store::Error) -> StorageClass {
+        if let Some(class) = unanswered(e) {
+            return class;
+        }
+        let text = full_text(e);
+        if text.contains(ERROR_REPLY) {
+            return StorageClass::Server;
+        }
+        let status = text
+            .split_once(STATUS)
+            .and_then(|(_, reply)| reply.get(..3)?.parse::<u16>().ok());
+        match status {
+            Some(400) if BAD_TOKEN.iter().any(|t| text.contains(t)) => StorageClass::Denied,
+            Some(401 | 403) => StorageClass::Denied,
+            Some(412) => StorageClass::Changed,
+            Some(408 | 429 | 500..=599) => StorageClass::Server,
+            Some(400..=499) => StorageClass::Client,
+            _ => StorageClass::Other,
+        }
+    }
+
     /// The library's error for a failed request on `location`.
     fn store_err(location: &str) -> impl Fn(object_store::Error) -> Error + '_ {
         move |e| {
@@ -388,17 +550,15 @@ mod remotes {
                 object_store::Error::Precondition { .. } => StorageClass::Changed,
                 object_store::Error::PermissionDenied { .. }
                 | object_store::Error::Unauthenticated { .. } => StorageClass::Denied,
-                _ => StorageClass::Other,
+                e => class_of(e),
             };
-            Error::Storage(StorageError::new(class, location, false).with_source(e))
+            Error::Storage(StorageError::of(class, location).with_source(redacted(&e)))
         }
     }
 
     /// A reply that is not what was asked.
     fn wrong(location: &str, what: String) -> Error {
-        Error::Storage(
-            StorageError::new(StorageClass::ShortRead, location, false).with_source(what),
-        )
+        Error::Storage(StorageError::of(StorageClass::ShortRead, location).with_source(what))
     }
 
     /// The `If-Match` / `If-None-Match` value of a version.
@@ -562,8 +722,11 @@ mod remotes {
 
     impl Backend for ObjectBackend {
         fn head<'a>(&'a self, key: &'a str) -> BoxFut<'a, Result<ObjectMeta>> {
-            let (store, path) = (Arc::clone(&self.store), ObjPath::from(key));
             let location = format!("{}/{key}", self.name);
+            let Some(path) = object_path(key) else {
+                return Box::pin(ready(Err(Error::not_found(&location))));
+            };
+            let store = Arc::clone(&self.store);
             self.run(key, async move {
                 let m = store.head(&path).await.map_err(store_err(&location))?;
                 Ok(ObjectMeta {
@@ -579,8 +742,11 @@ mod remotes {
             first: u64,
             unless: Option<&'a Version>,
         ) -> BoxFut<'a, Result<Opened>> {
-            let (store, path) = (Arc::clone(&self.store), ObjPath::from(key));
             let location = format!("{}/{key}", self.name);
+            let Some(path) = object_path(key) else {
+                return Box::pin(ready(Err(Error::not_found(&location))));
+            };
+            let store = Arc::clone(&self.store);
             let unless = etag(unless);
             let hedge = self.hedge.clone();
             self.run(key, async move {
@@ -606,8 +772,11 @@ mod remotes {
             version: Option<&'a Version>,
             ranges: &'a [Range<u64>],
         ) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            let (store, path) = (Arc::clone(&self.store), ObjPath::from(key));
             let location = format!("{}/{key}", self.name);
+            let Some(path) = object_path(key) else {
+                return Box::pin(ready(Err(Error::not_found(&location))));
+            };
+            let store = Arc::clone(&self.store);
             let if_match = etag(version);
             let ranges = ranges.to_vec();
             let hedge = self.hedge.clone();
@@ -645,11 +814,14 @@ mod remotes {
             let store = Arc::clone(&self.store);
             let location = format!("{}/{prefix}", self.name);
             let listed = self.listed;
-            let at = (!prefix.is_empty()).then(|| ObjPath::from(prefix));
-            let below = if prefix.is_empty() {
-                String::new()
+            let (at, below) = if prefix.is_empty() {
+                (None, String::new())
             } else {
-                format!("{prefix}/")
+                let Some(at) = object_path(prefix) else {
+                    // no object lies under a prefix no key can have
+                    return Box::pin(ready(Ok(Vec::new())));
+                };
+                (Some(at), format!("{prefix}/"))
             };
             self.run(prefix, async move {
                 // streamed, and stopped once it holds `max` entries, or past
@@ -659,6 +831,8 @@ mod remotes {
                 // in its own)
                 let mut objects = store.list(at.as_ref());
                 let mut out: Vec<Entry> = Vec::new();
+                // the entries of `out`: the objects of one subdirectory are one entry
+                let mut entries: HashSet<(String, bool)> = HashSet::new();
                 let mut seen = 0usize;
                 while let Some(o) = objects.try_next().await.map_err(store_err(&location))? {
                     seen += 1;
@@ -684,7 +858,7 @@ mod remotes {
                             is_dir: false,
                         },
                     };
-                    if !out.contains(&entry) {
+                    if entries.insert((entry.path.clone(), entry.is_dir)) {
                         out.push(entry);
                         // `max` entries are an answer: a caller that must know whether there
                         // are more asks for one more (`is_dir` asks for one, and stops at the
@@ -733,12 +907,22 @@ mod remotes {
             },
         };
 
+        use bytes::Bytes;
+        use futures_util::TryStreamExt;
         use object_store::client::{
-            ClientOptions, HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse,
-            HttpService, ReqwestConnector,
+            ClientOptions, HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest,
+            HttpResponse, HttpResponseBody, HttpService, ReqwestConnector,
         };
 
         use crate::store::stats::Meter;
+
+        /// The most bytes read of the body of a failed reply: object_store keeps it whole, and
+        /// the errors show its code and message only.
+        const ERROR_BODY: usize = 64 << 10;
+        /// The most bytes of a reply that is not an object's: a listing or credentials.
+        /// object_store reads those whole. A page of a listing holds 1,000 objects; a WebDAV
+        /// server lists everything in one reply, of about 1 KiB an object.
+        const OTHER_BODY: usize = 64 << 20;
 
         /// The attempts of one GET so far, in its request's extensions, which object_store
         /// copies into every attempt: the second and later are retries.
@@ -781,6 +965,46 @@ mod remotes {
             }
         }
 
+        /// The first bytes of `body`, more than `max` when it goes on past them; the rest is
+        /// not read.
+        async fn start_of(body: HttpResponseBody, max: usize) -> Result<Vec<u8>, HttpError> {
+            let mut chunks = body.bytes_stream();
+            let mut read = Vec::new();
+            while read.len() <= max
+                && let Some(chunk) = chunks.try_next().await?
+            {
+                read.extend_from_slice(&chunk);
+            }
+            Ok(read)
+        }
+
+        /// The reply with a body of a bounded length. The body of a failed one is cut (and is
+        /// text: object_store loses the status of a reply whose body is not). A whole one longer
+        /// than its limit is an error. The bytes of an object are left as they are: they are
+        /// counted where they are read.
+        async fn bounded(reply: HttpResponse, is_object: bool) -> Result<HttpResponse, HttpError> {
+            if reply.status().is_success() && is_object {
+                return Ok(reply);
+            }
+            let (parts, body) = reply.into_parts();
+            let body = if parts.status.is_success() {
+                let read = start_of(body, OTHER_BODY).await?;
+                if read.len() > OTHER_BODY {
+                    let long = format!("a reply longer than {OTHER_BODY} bytes");
+                    return Err(HttpError::new(
+                        HttpErrorKind::Decode,
+                        std::io::Error::other(long),
+                    ));
+                }
+                HttpResponseBody::from(read)
+            } else {
+                let mut read = start_of(body, ERROR_BODY).await?;
+                read.truncate(ERROR_BODY);
+                HttpResponseBody::from(Bytes::from(String::from_utf8_lossy(&read).into_owned()))
+            };
+            Ok(HttpResponse::from_parts(parts, body))
+        }
+
         /// A client whose attempts are counted.
         struct Service {
             inner: HttpClient,
@@ -807,11 +1031,9 @@ mod remotes {
                 Self: 'async_trait,
             {
                 Box::pin(async move {
-                    if req
-                        .extensions()
-                        .get::<Attempts>()
-                        .is_some_and(|a| a.0.fetch_add(1, Ordering::Relaxed) > 0)
-                    {
+                    let attempts = req.extensions().get::<Attempts>();
+                    let is_object = attempts.is_some();
+                    if attempts.is_some_and(|a| a.0.fetch_add(1, Ordering::Relaxed) > 0) {
                         self.meter.retried();
                     }
                     let got = self.inner.execute(req).await;
@@ -819,7 +1041,10 @@ mod remotes {
                         Ok(r) => self.meter.answered(r.status().as_u16()),
                         Err(_) => self.meter.transport_error(),
                     }
-                    got
+                    match got {
+                        Ok(reply) => bounded(reply, is_object).await,
+                        Err(e) => Err(e),
+                    }
                 })
             }
         }
@@ -849,12 +1074,13 @@ mod remotes {
         meter: &Arc<Meter>,
     ) -> Result<Arc<dyn ObjectStore>> {
         let err = |e: object_store::Error| -> Error {
-            // the builder's message may quote the URL with its credentials: none of it then
+            // the builder's message may quote the URL, or the endpoint of the environment, with
+            // its credentials: none of it when they could be cut wrongly (a space in a password)
             let reason = e.to_string();
             let shown = if reason.contains(url) || reason.contains('@') {
                 "invalid URL".to_string()
             } else {
-                reason
+                redact_urls(&reason)
             };
             InvalidRequest::location(url, shown).into()
         };
@@ -1677,6 +1903,109 @@ mod remotes {
         /// An engine whose remotes the tests below look into.
         fn engine() -> crate::api::Engine {
             crate::api::Engine::builder().threads(1).build().unwrap()
+        }
+
+        /// A slide's key is read as it is written, whatever its characters, by a URL and by a
+        /// caller's client: neither encoded nor cut. A listing gives keys of the same form,
+        /// which open the objects they name.
+        #[rstest::rstest]
+        #[case::brackets_and_space("slide [1].svs")]
+        #[case::tilde("lab~a/slide.svs")]
+        #[case::percent("my%20slides/a%20b.svs")]
+        #[case::query("a/x.svs?versionId=1")]
+        #[case::hash("a#1/x#2.svs")]
+        #[case::accents("été/lame*{1}.svs")]
+        fn keys_are_read_as_they_are(#[case] key: &str) {
+            let rt = IoRuntime::new(1).unwrap();
+            let mem: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+            // the key itself: `ObjPath::from` would encode it
+            let at = ObjPath::parse(key).unwrap();
+            assert_eq!(at.as_ref(), key);
+            rt.handle
+                .block_on(mem.put(&at, pattern(100).into()))
+                .unwrap();
+            let engine = engine();
+            let remotes = engine.remotes();
+            remotes.with_client("mem://b", Arc::clone(&mem)).unwrap();
+            let (by_url, url_name, _) = remotes.dir_of(&format!("mem://b/{key}")).unwrap();
+            let (by_client, client_name) = remotes.store_dir(mem, key).unwrap();
+            for (dir, name) in [(by_url, url_name), (by_client, client_name)] {
+                assert!(key.ends_with(&name), "{name}");
+                assert_eq!(block_on(dir.open(&name)).unwrap().len(), 100);
+                let listed = block_on(dir.list("", 10)).unwrap();
+                assert_eq!(listed.len(), 1, "{listed:?}");
+                assert_eq!(
+                    (listed[0].path.as_str(), listed[0].len),
+                    (name.as_str(), 100)
+                );
+                assert_eq!(block_on(dir.open(&listed[0].path)).unwrap().len(), 100);
+            }
+        }
+
+        /// A key the clients cannot name is refused: read without its empty part, it would be
+        /// another object's.
+        #[rstest::rstest]
+        #[case::empty_part("a//b.svs")]
+        #[case::dot("a/./b.svs")]
+        #[case::dot_dot("a/../b.svs")]
+        #[case::control_character("a/b\n.svs")]
+        fn keys_no_object_has_are_refused(#[case] key: &str) {
+            let engine = engine();
+            let remotes = engine.remotes();
+            let mem: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+            remotes.with_client("mem://b", Arc::clone(&mem)).unwrap();
+            let refused = |e: Option<Error>| {
+                let location = matches!(
+                    e,
+                    Some(Error::InvalidRequest(InvalidRequest::Location { .. }))
+                );
+                assert!(location, "{key:?}: {e:?}");
+            };
+            refused(remotes.dir_of(&format!("mem://b/{key}")).err());
+            refused(remotes.dir_of(&format!("mem://b//{key}")).err());
+            refused(remotes.store_dir(mem, key).err());
+        }
+
+        /// A file a slide names with such a key does not exist: it is not a wrong request of
+        /// the caller's.
+        #[test]
+        fn companions_no_object_can_be_are_not_found() {
+            let rt = IoRuntime::new(1).unwrap();
+            let (b, _) = backend(&rt);
+            for key in ["a//x.bin", "a/x.bin\n", "/a/x.bin"] {
+                let missing = |e: Option<Error>| {
+                    assert!(matches!(e, Some(Error::NotFound { .. })), "{key:?}: {e:?}");
+                };
+                missing(block_on(b.head(key)).err());
+                missing(block_on(b.open(key, 10, None)).err());
+                missing(block_on(b.get_ranges(key, None, &[0..1])).err());
+                assert_eq!(block_on(b.list(key, 10)).unwrap(), []);
+            }
+        }
+
+        /// An HTTP(S) URL with a query or a fragment is refused, its secrets left out of the
+        /// message, before the I/O runtime starts; so is one whose path is no key.
+        #[cfg(feature = "http")]
+        #[rstest::rstest]
+        #[case::query("https://u:hunter2@h/x.svs?X-Amz-Signature=hunter2", "https://h/x.svs")]
+        #[case::query_without_path("https://h?sig=hunter2", "https://h")]
+        #[case::fragment("http://h/x.svs#hunter2", "http://h/x.svs")]
+        #[case::hash_in_password("https://u:hunter2#hunter2@h/x.svs", "https://h/x.svs")]
+        #[case::empty_part("https://h/a//x.svs", "https://h/a//x.svs")]
+        #[case::empty_first_part("https://h//x.svs", "https://h//x.svs")]
+        #[case::encoded_slash("https://h/a%2Fx.svs", "https://h/a%2Fx.svs")]
+        #[case::encoded_dots("https://h/%2e%2e/x.svs", "https://h/%2e%2e/x.svs")]
+        fn http_urls_that_name_no_object_are_refused(#[case] url: &str, #[case] shown: &str) {
+            let engine = engine();
+            let remotes = engine.remotes();
+            let e = remotes.dir_of(url).err().expect("refused");
+            assert!(
+                matches!(&e, Error::InvalidRequest(InvalidRequest::Location { location, .. })
+                    if location == shown),
+                "{e:?}"
+            );
+            assert!(!format!("{e} {e:?}").contains("hunter2"), "{e:?}");
+            assert!(lock(&remotes.live).is_none(), "the I/O runtime started");
         }
 
         /// A URL no client reads is refused before the I/O runtime starts: an

@@ -202,7 +202,8 @@ from TIFF resolution tags, no bounds, no background colour. Keys such as `Date`,
 OpenSlide converts `MPP` and `AppMag` as numbers: every `,` replaced by `.`, then the whole string
 parsed as a C-locale double (trailing garbage, overflow or underflow: no property), output with
 `%.17g` (`0.499` -> `0.499`, `0.2527` -> `0.25269999999999998`, `20.0` -> `20`). lamelle copies the
-trimmed strings unchanged (see Compatibility).
+trimmed strings unchanged (see Compatibility). `Metadata::mpp`, a number, reads the property with a
+point or a comma as its decimal separator.
 
 ## ICC profile
 
@@ -257,7 +258,7 @@ missing tiles differ (different resampling filter).
 
 | Topic | OpenSlide | lamelle |
 |---|---|---|
-| `openslide.mpp-*`, `openslide.objective-power` | parsed (comma -> dot) and reformatted `%.17g`; absent when not a number | raw trimmed string of `MPP` / `AppMag` |
+| `openslide.mpp-*`, `openslide.objective-power` | parsed (comma -> dot) and reformatted `%.17g`; absent when not a number | raw trimmed string of `MPP` / `AppMag`; `Metadata::mpp` parsed (comma -> dot) |
 | `ImageDepth` != 1 | open fails | not checked |
 | Non-monotonic level downsamples | open fails | accepted, file order |
 | Unreadable associated directory | open fails | skipped |

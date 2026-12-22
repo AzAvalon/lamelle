@@ -1,8 +1,8 @@
-// Errors of lamelle.js: `LamelleError` (exported by lamelle.js) and cancellations.
+// The error of lamelle.js: `LamelleError` (exported by lamelle.js).
 
 /** An error of lamelle: `kind` is `"NotFound"`, `"UnknownFormat"`, `"Unsupported"`,
- *  `"Corrupt"`, `"Decode"`, `"Storage"`, `"OutOfRange"`, `"TooLarge"`, `"InvalidArgument"`,
- *  `"Panic"` or `"Other"`. */
+ *  `"Corrupt"`, `"Decode"`, `"Storage"`, `"Changed"`, `"OutOfRange"`, `"TooLarge"`,
+ *  `"InvalidArgument"`, `"Panic"` or `"Other"`. */
 export class LamelleError extends Error {
   constructor({ message, kind, fatal }) {
     super(message);
@@ -11,5 +11,3 @@ export class LamelleError extends Error {
     this.fatal = !!fatal;
   }
 }
-
-export const abortError = () => new DOMException("aborted", "AbortError");

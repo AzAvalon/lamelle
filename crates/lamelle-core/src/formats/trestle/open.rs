@@ -12,8 +12,8 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, fails_the_open, mean_downsample,
-    mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count, fails_the_open,
+    mean_downsample, mpp,
     placed::Items,
     properties::{Properties, fmt_f64},
     restart::jpeg_image,
@@ -133,6 +133,8 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
         })
         .unwrap_or_default();
 
+    // each directory is a level
+    check_level_count(tiff.ifds.len())?;
     let mut items_made = Items::default();
     let mut levels = Vec::new();
     let mut first_ifd = None;
@@ -251,7 +253,8 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
         mpp: mpp(&props),
         objective_power: props
             .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok()),
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0),
         bounds: bounds(&props),
         background: bg,
     };

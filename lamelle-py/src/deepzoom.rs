@@ -2,33 +2,34 @@
 
 use std::sync::Arc;
 
-use lamelle::deepzoom::{self, DeepZoomOptions, LevelSelection, ResizeFilter};
+use lamelle::deepzoom::{DeepZoomOptions, LevelSelection, ResizeFilter};
 use pyo3::{
     exceptions::{PyIndexError, PyValueError},
     prelude::*,
 };
 
-use crate::{
-    args::Int,
-    error::OrRaise,
-    pixels::Pixels,
-    slide::Slide,
-    wait::{Born, wait},
-};
+use crate::{args::Int, error::OrRaise, pixels::Pixels, slide::Slide, wait::wait};
 
-/// A Deep Zoom pyramid over a slide.
+/// A Deep Zoom pyramid over a slide. The slide holds the library's pyramid, so that closing the
+/// slide closes its files whatever the pyramids over it: every call but `slide` then raises
+/// `ValueError`.
 #[pyclass(frozen, module = "lamelle")]
 pub(crate) struct DeepZoom {
-    inner: Arc<deepzoom::DeepZoom>,
     slide: Py<Slide>,
-    /// Tiles of a local slide are made on the calling thread, the GIL released.
-    local: bool,
-    born: Born,
+    /// The pyramid's key in the slide.
+    key: u64,
+}
+
+impl Drop for DeepZoom {
+    fn drop(&mut self) {
+        drop(self.slide.get().remove_pyramid(self.key));
+    }
 }
 
 /// The native pixels a Deep Zoom tile is made of: `width` x `height` pixels of native `level`
 /// at (`x`, `y`), resized to `tile_width` x `tile_height`.
-#[pyclass(frozen, get_all, module = "lamelle")]
+#[pyclass(frozen, eq, hash, get_all, module = "lamelle")]
+#[derive(PartialEq, Hash)]
 pub(crate) struct TileRegion {
     level: usize,
     x: i64,
@@ -123,14 +124,8 @@ impl DeepZoom {
             .with_pixel_format(crate::pixels::pixel_format(pixel_format)?)
             .with_reduced_decode(reduced_decode)
             .with_composed_levels(composed_levels);
-        let (inner, local, born) = slide.get().open_inner(py)?;
-        let inner = deepzoom::DeepZoom::new(&inner, options).or_raise(py)?;
-        Ok(DeepZoom {
-            inner: Arc::new(inner),
-            slide,
-            local,
-            born,
-        })
+        let key = slide.get().add_pyramid(py, options)?;
+        Ok(DeepZoom { slide, key })
     }
 
     /// The slide the pyramid reads.
@@ -140,38 +135,39 @@ impl DeepZoom {
     }
 
     #[getter]
-    fn level_count(&self) -> usize {
-        self.inner.level_count()
+    fn level_count(&self) -> PyResult<usize> {
+        self.slide.get().pyramid(self.key, |dz| dz.level_count())
     }
 
     /// Width and height of each Deep Zoom level, 1x1 first.
     #[getter]
-    fn level_dimensions(&self) -> Vec<(u64, u64)> {
-        self.inner.level_dimensions().to_vec()
+    fn level_dimensions(&self) -> PyResult<Vec<(u64, u64)>> {
+        self.slide
+            .get()
+            .pyramid(self.key, |dz| dz.level_dimensions().to_vec())
     }
 
     /// Columns and rows of tiles of each level.
     #[getter]
-    fn level_tiles(&self) -> Vec<(u64, u64)> {
-        self.inner.level_tiles().to_vec()
+    fn level_tiles(&self) -> PyResult<Vec<(u64, u64)>> {
+        self.slide
+            .get()
+            .pyramid(self.key, |dz| dz.level_tiles().to_vec())
     }
 
     #[getter]
-    fn tile_count(&self) -> u64 {
-        self.inner.tile_count()
+    fn tile_count(&self) -> PyResult<u64> {
+        self.slide.get().pyramid(self.key, |dz| dz.tile_count())
     }
 
     /// Tile (`col`, `row`) of Deep Zoom `level`, resized from the native level it reads.
     fn tile(&self, py: Python<'_>, level: Int, col: Int, row: Int) -> PyResult<Pixels> {
         let (level, col, row) = tile_address(level, col, row)?;
-        if self.local {
-            self.born.check(py)?;
-        } else {
-            self.born.check_threads(py)?;
-        }
-        let dz = Arc::clone(&self.inner);
-        if self.local {
-            py.detach(|| dz.tile(level, col, row))
+        let slide = self.slide.get();
+        slide.check(py)?;
+        let dz = slide.pyramid(self.key, Arc::clone)?;
+        if slide.is_local() {
+            py.detach(move || dz.tile(level, col, row))
         } else {
             wait(py, async move { dz.tile_async(level, col, row).await })?
         }
@@ -183,13 +179,16 @@ impl DeepZoom {
     /// `composed_levels` only), not read.
     fn composed(&self, level: Int) -> PyResult<bool> {
         let level: usize = level.index("level")?;
-        if level >= self.inner.level_count() {
+        let (levels, composed) = self
+            .slide
+            .get()
+            .pyramid(self.key, |dz| (dz.level_count(), dz.composed(level)))?;
+        if level >= levels {
             return Err(PyIndexError::new_err(format!(
-                "level {level} is out of range: the pyramid has {} levels",
-                self.inner.level_count()
+                "level {level} is out of range: the pyramid has {levels} levels"
             )));
         }
-        Ok(self.inner.composed(level))
+        Ok(composed)
     }
 
     /// The pyramid fitting in `max_width` x `max_height`, aspect ratio kept, in the pyramid's
@@ -199,14 +198,11 @@ impl DeepZoom {
             max_width.count("max_width")?,
             max_height.count("max_height")?,
         );
-        if self.local {
-            self.born.check(py)?;
-        } else {
-            self.born.check_threads(py)?;
-        }
-        let dz = Arc::clone(&self.inner);
-        if self.local {
-            py.detach(|| dz.thumbnail(max_width, max_height))
+        let slide = self.slide.get();
+        slide.check(py)?;
+        let dz = slide.pyramid(self.key, Arc::clone)?;
+        if slide.is_local() {
+            py.detach(move || dz.thumbnail(max_width, max_height))
         } else {
             wait(py, async move {
                 dz.thumbnail_async(max_width, max_height).await
@@ -219,7 +215,11 @@ impl DeepZoom {
     /// The native region tile (`col`, `row`) of `level` reads.
     fn tile_region(&self, py: Python<'_>, level: Int, col: Int, row: Int) -> PyResult<TileRegion> {
         let (level, col, row) = tile_address(level, col, row)?;
-        let r = self.inner.tile_region(level, col, row).or_raise(py)?;
+        let r = self
+            .slide
+            .get()
+            .pyramid(self.key, |dz| dz.tile_region(level, col, row))?
+            .or_raise(py)?;
         Ok(TileRegion {
             level: r.level,
             x: r.x,
@@ -232,10 +232,13 @@ impl DeepZoom {
     }
 
     fn __repr__(&self) -> String {
-        format!(
-            "DeepZoom(level_count={}, tile_count={})",
-            self.inner.level_count(),
-            self.inner.tile_count()
-        )
+        let shown = self
+            .slide
+            .get()
+            .pyramid(self.key, |dz| (dz.level_count(), dz.tile_count()));
+        match shown {
+            Ok((levels, tiles)) => format!("DeepZoom(level_count={levels}, tile_count={tiles})"),
+            Err(_) => "DeepZoom(closed)".into(),
+        }
     }
 }

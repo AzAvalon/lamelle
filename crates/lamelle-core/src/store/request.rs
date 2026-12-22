@@ -182,7 +182,7 @@ fn cut(out: &mut Vec<Range<u64>>, r: Range<u64>, piece: u64) {
 pub(super) fn exact(mut reply: Vec<Bytes>, range: &Range<u64>, location: &str) -> Result<Bytes> {
     let (Some(b), true) = (reply.pop(), reply.is_empty()) else {
         return Err(Error::Storage(
-            StorageError::new(StorageClass::ShortRead, location, false)
+            StorageError::of(StorageClass::ShortRead, location)
                 .with_source("another count of replies than the one range asked"),
         ));
     };
@@ -196,7 +196,7 @@ pub(super) fn exact(mut reply: Vec<Bytes>, range: &Range<u64>, location: &str) -
 #[cold]
 pub(super) fn short(location: &str, asked: &Range<u64>, got: usize) -> Error {
     Error::Storage(
-        StorageError::new(StorageClass::ShortRead, location, false).with_source(format!(
+        StorageError::of(StorageClass::ShortRead, location).with_source(format!(
             "{got} bytes for the range {}..{}",
             asked.start, asked.end
         )),

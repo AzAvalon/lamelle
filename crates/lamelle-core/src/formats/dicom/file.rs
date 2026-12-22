@@ -188,7 +188,6 @@ pub(super) struct DcmFile {
     pub(super) len: u64,
     pub(super) path: String,
     pub(super) elems: Elems,
-    pub(super) implicit: bool,
     pub(super) codec: Codec,
     /// Samples of uncompressed frames: components (1 grey, 3 RGB), BitsAllocated (8 or 16) and
     /// BitsStored.
@@ -202,7 +201,10 @@ pub(super) struct DcmFile {
     pub(super) tile_h: u32,
     pub(super) frames: u64,
     pub(super) frame_offset: u64,
+    /// The concatenation this file is a part of: its UID and the part's number.
     pub(super) concat: Option<(String, u64)>,
+    /// The number of parts of the concatenation, when the file says it.
+    pub(super) concat_total: Option<u64>,
     pub(super) sparse: bool,
     pub(super) pixel: PixelData,
 }
@@ -254,7 +256,7 @@ pub(super) async fn parse_file(
     }
     let ts = get_str(&meta, tags::TRANSFER_SYNTAX).unwrap_or_default();
     let implicit = ts == "1.2.840.10008.1.2";
-    let (elems, end) = parse_elems(&mut rd, pos, None, implicit, 0, true).await?;
+    let (elems, end) = parse_elems(&mut rd, pos, None, u64::MAX, implicit, 0, true).await?;
     pos = end;
     let mut eot = None;
     let mut eotl = None;
@@ -480,6 +482,7 @@ pub(super) async fn parse_file(
     let sparse = dim != "TILED_FULL" && elems.contains_key(&tags::PER_FRAME_GROUPS);
     let concat = get_str(&elems, tags::CONCAT_UID)
         .map(|u| (u, get_uint(&elems, tags::IN_CONCAT_NUMBER).unwrap_or(1)));
+    let concat_total = get_uint(&elems, tags::IN_CONCAT_TOTAL);
     Ok(Some(DcmFile {
         frame_offset: get_uint(&elems, tags::CONCAT_FRAME_OFFSET).unwrap_or(0),
         series: get_str(&elems, tags::SERIES_UID).unwrap_or_default(),
@@ -488,7 +491,6 @@ pub(super) async fn parse_file(
         len,
         path: path.to_string(),
         elems,
-        implicit,
         codec,
         samples,
         flavor,
@@ -498,6 +500,7 @@ pub(super) async fn parse_file(
         tile_h,
         frames,
         concat,
+        concat_total,
         sparse,
         pixel,
     }))
@@ -635,7 +638,8 @@ impl DcmFile {
                             .and_then(|s| s.checked_add(l[i]))
                             .ok_or_else(past)?,
                         (None, Some(next)) => first.checked_add(*next).ok_or_else(past)?,
-                        // last frame: up to the sequence delimiter
+                        // last frame: up to the sequence delimiter, or the end of a file cut
+                        // before it
                         (None, None) => self.walk(t, ids, start, usize::MAX, false)?.1,
                     };
                     ranges.push((start, end));
@@ -688,7 +692,8 @@ impl DcmFile {
 
     /// Walks the items of the pixel data from `from` until a header that is not an item's (the
     /// sequence delimiter): the fragments found (when `keep`; at most `max`) and where the walk
-    /// ended. Each header is read as a scan ([`Tables::scan_bytes`]): when its bytes are not at
+    /// ended, which is the end of the last item when the file is cut there and nothing is kept.
+    /// Each header is read as a scan ([`Tables::scan_bytes`]): when its bytes are not at
     /// hand, what this call walked is kept (a [`WalkPart`] table) and the next bytes are asked
     /// for as one piece; the next round resumes from the parts kept.
     fn walk(
@@ -719,7 +724,12 @@ impl DcmFile {
         loop {
             // the item's header, then the first two bytes of its value
             let Some(hdr_end) = pos.checked_add(8).filter(|&e| e <= self.len) else {
-                return Err(truncated(pos));
+                if keep {
+                    return Err(truncated(pos));
+                }
+                // only the end of the last frame is wanted: a file cut there costs no other
+                // frame, and the last one fails when it is read if the cut is inside it
+                return Ok((frags, pos));
             };
             let head = match self.walk_bytes(t, &mut win, pos..hdr_end) {
                 Ok(b) => b,
@@ -907,7 +917,12 @@ impl DcmFile {
         &self,
         t: &Tables<'_>,
     ) -> std::result::Result<HashMap<u64, u32>, PlanError> {
-        let Some(&Val::Far(pos, len)) = self.elems.get(&tags::PER_FRAME_GROUPS) else {
+        let Some(&Val::FarSeq {
+            at: pos,
+            len,
+            implicit,
+        }) = self.elems.get(&tags::PER_FRAME_GROUPS)
+        else {
             return Ok(HashMap::new());
         };
         // the sequence is loaded whole, one table of the slide
@@ -937,7 +952,8 @@ impl DcmFile {
                 },
                 ..h
             },
-            self.implicit,
+            end,
+            implicit,
             0,
         );
         // the bytes are in memory: the parse never waits

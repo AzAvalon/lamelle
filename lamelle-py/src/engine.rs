@@ -8,12 +8,13 @@ use lamelle::{
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
-    types::{PyDict, PyString},
+    types::{PyDict, PyMapping, PyString},
 };
 
 use crate::{
     args::Int,
     error::OrRaise,
+    native::Native,
     slide::Slide,
     wait::{Born, wait},
 };
@@ -22,8 +23,8 @@ use crate::{
 /// engines share nothing: each has its own threads and budgets.
 #[pyclass(frozen, module = "lamelle")]
 pub(crate) struct Engine {
-    pub(crate) inner: lamelle::Engine,
-    pub(crate) born: Born,
+    inner: Native<lamelle::Engine>,
+    born: Born,
     /// The settings it was built with, for `config()`.
     settings: Settings,
 }
@@ -110,6 +111,10 @@ impl PyLocal {
         let local = LocalOptions::default();
         Self(mmap.map_or(local, |on| local.mmap(on)))
     }
+
+    fn __repr__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        PyString::new(py, "LocalOptions(mmap={!r})").call_method1("format", (self.0.mmap,))
+    }
 }
 
 /// Persistent cache of bytes fetched from remote stores.
@@ -134,6 +139,22 @@ impl PyDisk {
         }
         Ok(Self(cache))
     }
+
+    fn __repr__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        disk_cache_repr(py, &self.0)
+    }
+}
+
+/// `cache` as the call that makes it, each value as Python shows it.
+fn disk_cache_repr<'py>(py: Python<'py>, cache: &DiskCache) -> PyResult<Bound<'py, PyAny>> {
+    PyString::new(py, "DiskCache(directory={!r}, max_size={!r}, keep={!r})").call_method1(
+        "format",
+        (
+            cache.dir.as_os_str(),
+            cache.max_bytes.as_bytes(),
+            cache.keep,
+        ),
+    )
 }
 
 /// Remote storage settings. Timeouts are seconds; sizes are bytes or strings like "1GiB".
@@ -214,6 +235,37 @@ impl PyStore {
         }
         Ok(Self(store))
     }
+
+    fn __repr__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let s = &self.0;
+        let disk_cache = match &s.disk_cache {
+            Some(cache) => disk_cache_repr(py, cache)?,
+            None => PyString::new(py, "None").into_any(),
+        };
+        PyString::new(
+            py,
+            "StoreOptions(io_threads={!r}, max_requests={!r}, max_requests_per_backend={!r}, \
+             request_timeout={!r}, retries={!r}, retry_timeout={!r}, block_cache={!r}, \
+             max_block={!r}, hedge={!r}, readahead={!r}, disk_cache={}, open_traces_dir={!r})",
+        )
+        .call_method1(
+            "format",
+            (
+                s.io_threads,
+                s.max_requests,
+                s.max_requests_per_backend,
+                s.request_timeout.as_secs_f64(),
+                s.max_retries,
+                s.retry_timeout.as_secs_f64(),
+                s.block_cache_bytes.as_bytes(),
+                s.max_block_bytes.as_bytes(),
+                s.hedge,
+                s.readahead,
+                disk_cache,
+                s.open_traces.as_ref().map(|dir| dir.as_os_str()),
+            ),
+        )
+    }
 }
 
 #[pymethods]
@@ -239,7 +291,7 @@ impl Engine {
         threads: Option<Int>,
         local: Option<&PyLocal>,
         store: Option<&PyStore>,
-        limits: Option<Bound<'_, PyDict>>,
+        limits: Option<Bound<'_, PyMapping>>,
     ) -> PyResult<Engine> {
         crate::logs::refresh(py);
         let mut b = lamelle::Engine::builder();
@@ -266,7 +318,7 @@ impl Engine {
         b = b.limits(limits);
         let inner = py.detach(|| b.build()).or_raise(py)?;
         Ok(Engine {
-            inner,
+            inner: Native::new(inner),
             born: Born::here(),
             settings: Settings { local, store },
         })
@@ -288,17 +340,17 @@ impl Engine {
         let opts = mmap.map_or_else(OpenOptions::default, |on| {
             OpenOptions::default().with_mmap(on)
         });
-        let engine = self.inner.clone();
+        let engine = lamelle::Engine::clone(&self.inner);
         let inner =
             wait(py, async move { engine.open_with_async(loc, opts).await })?.or_raise(py)?;
-        Ok(Slide::new(inner, shown, local, self.born))
+        Ok(Slide::new(inner, shown, local, mmap, self.born))
     }
 
     /// Detached snapshot of reads, caches, decode jobs and storage across all opens.
     /// Durations are in seconds, sizes in bytes. Concurrent updates may span fields.
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         self.born.check(py)?;
-        let s = self.inner.stats();
+        let s = py.detach(|| self.inner.stats());
         let out = PyDict::new(py);
         out.set_item("pixel_bytes", s.pixel_bytes)?;
         out.set_item("peak_pixel_bytes", s.peak_pixel_bytes)?;
@@ -384,7 +436,7 @@ impl Engine {
     /// are given to `Engine()` grouped in `LocalOptions`, `StoreOptions` and `DiskCache`.
     fn config<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         self.born.check(py)?;
-        let s = self.inner.stats();
+        let s = py.detach(|| self.inner.stats());
         let (st, l) = (&self.settings.store, &self.inner.limits());
         let d = PyDict::new(py);
         d.set_item("tile_cache", s.tiles.budget)?;
@@ -432,12 +484,12 @@ impl Engine {
     /// Empties every cache of this engine; its threads and open slides stay.
     fn clear(&self, py: Python<'_>) -> PyResult<()> {
         self.born.check(py)?;
-        self.inner.clear();
+        py.detach(|| self.inner.clear());
         Ok(())
     }
 
-    fn __repr__(&self) -> String {
-        let s = self.inner.stats();
+    fn __repr__(&self, py: Python<'_>) -> String {
+        let s = py.detach(|| self.inner.stats());
         format!(
             "Engine(tile_cache={}, threads={})",
             s.tiles.budget, s.pool.threads
@@ -505,10 +557,10 @@ fn histogram<'py>(py: Python<'py>, h: &Histogram, unit: Unit) -> PyResult<Bound<
 
 /// The engine's limits: the defaults, each key of `d` (a field of the library's `Limits`, such
 /// as `read_bytes`) set to its value.
-fn limits_of(d: &Bound<'_, PyDict>) -> PyResult<Limits> {
+fn limits_of(d: &Bound<'_, PyMapping>) -> PyResult<Limits> {
     let mut l = Limits::DEFAULT;
-    for (k, v) in d.iter() {
-        let key: String = k.extract()?;
+    for item in d.items()? {
+        let (key, v): (String, Bound<'_, PyAny>) = item.extract()?;
         let value = bytes(&v, &key)?;
         match key.as_str() {
             "read_bytes" => l.read_bytes = ByteSize::bytes(value),

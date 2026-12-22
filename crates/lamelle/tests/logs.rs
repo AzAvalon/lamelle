@@ -135,8 +135,8 @@ fn opens_engines_and_skips_are_logged() {
     );
 }
 
-/// A server of `bytes` at every path starting with `/slide.tif` (HEAD and ranged GETs, one
-/// request a connection), 404 elsewhere. Its address.
+/// A server of `bytes` at `/slide.tif` (HEAD and ranged GETs, one request a connection), 403 at
+/// `/refused.tif`, 500 at `/broken.tif`, 404 elsewhere. Its address.
 #[cfg(feature = "http")]
 fn serve(bytes: Vec<u8>) -> std::net::SocketAddr {
     use std::io::{BufRead, BufReader, Write};
@@ -167,10 +167,14 @@ fn serve(bytes: Vec<u8>) -> std::net::SocketAddr {
             }
             let head = "ETag: \"1\"\r\nLast-Modified: Thu, 01 Jan 1970 00:00:00 GMT\r\n\
                         Accept-Ranges: bytes\r\nConnection: close\r\n";
-            let reply = if !path.starts_with("/slide.tif") {
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .as_bytes()
-                    .to_vec()
+            let reply = if path != "/slide.tif" {
+                let status = match path {
+                    "/refused.tif" => "403 Forbidden",
+                    "/broken.tif" => "500 Internal Server Error",
+                    _ => "404 Not Found",
+                };
+                format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .into_bytes()
             } else {
                 let (status, body, extra) = match range {
                     Some((a, b)) => (
@@ -196,25 +200,33 @@ fn serve(bytes: Vec<u8>) -> std::net::SocketAddr {
     addr
 }
 
-/// The query of a presigned URL (its signature) reaches no event: not the request events
-/// sent before a request is sent, not the events of an open that fails.
+/// The secrets of a URL reach no event: a presigned URL (its signature in the query) is refused,
+/// and of a URL with a password neither the requests sent nor the open that fails show it, even
+/// when the server refuses the request or fails.
 #[cfg(feature = "http")]
 #[test]
 #[cfg_attr(
     target_pointer_width = "32",
     ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
 )]
-fn presigned_urls_never_reach_the_logger() {
+fn the_secrets_of_a_url_never_reach_the_logger() {
     init();
     let s = lamelle_testkit::corpus::synthetic()
         .into_iter()
         .find(|s| s.name == "tiff-aperio")
         .unwrap();
     let addr = serve(s.files[0].1.clone());
-    let engine = lamelle::Engine::builder().threads(2).build().unwrap();
-    let secret = "X-Amz-Signature=deadbeefsecret";
-    let ok = format!("http://{addr}/slide.tif?{secret}");
-    let slide = engine.open_blocking(ok.as_str()).unwrap();
+    let store =
+        lamelle::config::StoreOptions::default().retries(0, std::time::Duration::from_secs(5));
+    let engine = lamelle::Engine::builder()
+        .threads(2)
+        .store(store)
+        .build()
+        .unwrap();
+    let base = format!("http://user:hunter2secret@{addr}");
+    let slide = engine
+        .open_blocking(format!("{base}/slide.tif").as_str())
+        .unwrap();
     slide
         .read(
             lamelle::ReadRequest::builder()
@@ -224,15 +236,33 @@ fn presigned_urls_never_reach_the_logger() {
                 .build(),
         )
         .unwrap();
-    let missing = format!("http://{addr}/none.tif?{secret}");
-    assert!(engine.open_blocking(missing.as_str()).is_err());
+    for name in [
+        "none.tif",
+        "refused.tif",
+        "broken.tif",
+        "slide.tif?X-Amz-Signature=deadbeefsecret",
+        "slide.tif#deadbeefsecret",
+    ] {
+        let url = format!("{base}/{name}");
+        assert!(engine.open_blocking(url.as_str()).is_err(), "{name}");
+    }
     let records = RECORDS.lock().unwrap();
     assert!(
         records.iter().any(|r| r.starts_with("TRACE get ")),
         "no request record: {records:#?}"
     );
-    assert!(records.iter().any(|r| r.contains("none.tif")));
+    for (name, why) in [("refused.tif", "403"), ("broken.tif", "500")] {
+        assert!(
+            records
+                .iter()
+                .any(|r| r.contains(name) && r.contains("not opened") && r.contains(why)),
+            "{name}: {records:#?}"
+        );
+    }
     for r in records.iter() {
-        assert!(!r.contains("deadbeefsecret"), "{r}");
+        assert!(
+            !r.contains("hunter2secret") && !r.contains("deadbeefsecret"),
+            "{r}"
+        );
     }
 }

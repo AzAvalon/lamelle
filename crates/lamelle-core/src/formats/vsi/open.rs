@@ -19,7 +19,8 @@ use crate::{
         },
     },
     formats::{
-        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, fails_the_open, mpp,
+        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, fails_the_open,
+        main_file_fails_the_open, mpp,
         properties::{Properties, fmt_f64},
         tiff::{Tiff, TiffImage},
     },
@@ -154,10 +155,10 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
         Ok::<_, Error>((id, parse_ets(cx, id).await))
     }))
     .await;
-    // the stack the slide is read from when every stack opens (the rule of `pick` below, on the
-    // listing): its open error is the slide's, other stacks (overviews) are skipped like
-    // damaged ones. The storage failing and the limits fail the open, whatever the stack
-    // ([`fails_the_open`]): skipped, they would swap the slide's stack for an overview.
+    // the stack the slide is read from: the largest ETS file of a stack numbered 10000 or more,
+    // else the largest. One that does not read fails the open with its error: skipped, an
+    // overview would open as the slide. The other stacks are skipped when they do not read, but
+    // for the storage failing and the limits, which fail the open ([`fails_the_open`]).
     let largest = |numbered: bool| {
         (0..stacks.len())
             .filter(|&i| !numbered || stack_number(&stacks[i].0).is_some_and(|n| n >= 10000))
@@ -167,7 +168,17 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
     // every stack in order, claiming its .vsi image (the order decides the matches)
     let mut parsed: Vec<(usize, BlobId, Ets, Option<VsiImage>)> = Vec::new();
     for (i, o) in parsed_all.into_iter().enumerate() {
-        let (id, e) = match o {
+        let read = o.and_then(|(id, e)| {
+            let e = e?;
+            if !matches!(e.codec, 0 | 2 | 3) {
+                return Err(unsupported(
+                    Container::Vsi,
+                    Feature::Compression(format!("ETS codec {}", e.codec).into()),
+                ));
+            }
+            Ok((id, e))
+        });
+        let (id, e) = match read {
             Ok(v) => v,
             Err(err) if Some(i) != main_stack && !fails_the_open(&err) => {
                 log::debug!("VSI: stack {} skipped: {err}", stacks[i].1);
@@ -175,15 +186,6 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
             }
             Err(err) => return Err(err),
         };
-        let e = match e {
-            Ok(e) => e,
-            Err(err) if fails_the_open(&err) => return Err(err),
-            // damaged: skipped, the slide's stack too
-            Err(_) => continue,
-        };
-        if !matches!(e.codec, 0 | 2 | 3) {
-            continue;
-        }
         let m = images.iter().enumerate().position(|(k, im)| {
             !claimed[k]
                 && im.width > 0
@@ -196,28 +198,10 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
         }
         parsed.push((i, id, e, m.map(|k| images[k].clone())));
     }
-    // the slide: the largest ETS file of a stack numbered 10000 or more, else the largest
-    let size = |i: usize| stacks[i].2;
-    let pick = |numbered: bool| {
-        parsed
-            .iter()
-            .enumerate()
-            .filter(|(_, (i, ..))| {
-                !numbered || stack_number(&stacks[*i].0).is_some_and(|n| n >= 10000)
-            })
-            .fold(
-                None,
-                |best: Option<(usize, u64)>, (k, (i, ..))| match best {
-                    Some((_, s)) if s >= size(*i) => best,
-                    _ => Some((k, size(*i))),
-                },
-            )
-            .map(|(k, _)| k)
-    };
-    let k = pick(true)
-        .or_else(|| pick(false))
+    let (_, ets_id, e, meta) = parsed
+        .into_iter()
+        .find(|(i, ..)| Some(*i) == main_stack)
         .ok_or_else(|| corrupt(CorruptKind::Other, "VSI: no readable stack"))?;
-    let (_, ets_id, e, meta) = parsed.swap_remove(k);
     if e.pixel_type != 2 || e.channels != 3 {
         return Err(unsupported(
             Container::Vsi,
@@ -314,11 +298,18 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
     );
     // macro (directory 1) and label (directory 2) of the .vsi TIFF
     let mut associated = Vec::new();
-    if let Ok(Some(t)) = Tiff::open(tiff_src.as_ref(), cx.limits()).await {
-        for (ifd, name) in [(1usize, "macro"), (2, "label")] {
-            if ifd < t.ifds.len()
-                && let Ok(img) = TiffImage::new(&t, tiff_src.as_ref(), ifd).await
-            {
+    // left out when damaged; a failure of the storage, a limit or a cancel fails the open
+    let tiff = match Tiff::open(tiff_src.as_ref(), cx.limits()).await {
+        Ok(t) => t,
+        Err(e) if main_file_fails_the_open(&e) => return Err(e),
+        Err(_) => None,
+    };
+    for (ifd, name) in [(1usize, "macro"), (2, "label")] {
+        let Some(t) = tiff.as_ref().filter(|t| ifd < t.ifds.len()) else {
+            continue;
+        };
+        match TiffImage::new(t, tiff_src.as_ref(), ifd).await {
+            Ok(img) => {
                 let k = u16::try_from(associated.len()).unwrap_or(u16::MAX);
                 associated.push(AssociatedDesc {
                     name: name.to_string(),
@@ -326,6 +317,8 @@ async fn open(cx: &OpenCtx<'_>, path: &str) -> Result<SlideParts> {
                     source: img.level(main, u16::MAX, k, 1.0),
                 });
             }
+            Err(e) if main_file_fails_the_open(&e) => return Err(e),
+            Err(_) => {}
         }
     }
     let bg = background(&props);

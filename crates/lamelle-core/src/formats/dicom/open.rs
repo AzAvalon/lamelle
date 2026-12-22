@@ -9,6 +9,7 @@ use smallvec::SmallVec;
 
 use crate::{
     core::{
+        cursor::wide,
         error::{CorruptKind, Error, Result, bail, corrupt},
         geom::{Extent, Grid, Point, Size},
         io::{Access, BoxFut, ProfileId, path::parent},
@@ -102,20 +103,12 @@ impl Driver for Dicom {
 type Found = (DcmFile, Option<Loose>);
 
 /// The files of a series that may be the slide's, chosen as they come in the order listed, so
-/// that the open holds no other: a level's parts by size, the first associated image of each
-/// name.
+/// that the open holds no other: a level's parts by size (one whole instance, or the parts of
+/// one concatenation), the first associated image of each name.
 #[derive(Default)]
 struct Chosen {
-    by_size: BTreeMap<(u64, u64), Parts>,
+    by_size: BTreeMap<(u64, u64), Vec<Found>>,
     associated: Vec<(String, Found)>,
-}
-
-/// The parts of a level: one concatenation, or the first instance of the size.
-#[derive(Default)]
-struct Parts {
-    parts: Vec<Found>,
-    /// An instance that is not part of a concatenation was found: the level is one instance.
-    single: bool,
 }
 
 /// The order of a level's parts: by place in the concatenation, then frame offset.
@@ -124,31 +117,35 @@ fn part_order(p: &DcmFile) -> (u64, u64) {
 }
 
 impl Chosen {
-    /// Adds a file of the series; one that cannot be the slide's (a repeated instance, a
-    /// second label, an instance of a size the level of which is one instance already, which
-    /// comes later or sorts after it, another flavour) is dropped, so closed, at once.
+    /// Adds a file of the series; one that is not the slide's is dropped, so closed, at once: a
+    /// repeated instance, a second label, another flavour, a file of a size whose level is
+    /// chosen. A level is the first whole instance of its size, else the parts of the first
+    /// concatenation (the file the caller opened is added first); parts of two concatenations
+    /// are of two images.
     fn add(&mut self, (f, file): Found) {
         let name = match f.flavor.as_str() {
             "VOLUME" => {
                 let level = self.by_size.entry((f.width, f.height)).or_default();
-                if level.parts.iter().any(|(p, _)| p.sop == f.sop) {
+                if level.iter().any(|(p, _)| p.sop == f.sop) {
                     return;
                 }
-                level.single |= f.concat.is_none();
-                level.parts.push((f, file));
-                if level.single && level.parts.len() > 1 {
-                    // same size, not one concatenation: the first instance in the order of the
-                    // parts, the earliest found of those first
-                    let mut best = 0;
-                    for (i, (p, _)) in level.parts.iter().enumerate() {
-                        if part_order(p) < part_order(&level.parts[best].0) {
-                            best = i;
+                if let Some((chosen, _)) = level.first() {
+                    match (&chosen.concat, &f.concat) {
+                        (Some((chosen, _)), Some((uid, _))) if chosen == uid => {}
+                        // a whole instance rather than parts
+                        (Some(_), None) => level.clear(),
+                        _ => {
+                            log::debug!(
+                                "DICOM: file {} skipped, not of the {}x{} level chosen",
+                                f.path,
+                                f.width,
+                                f.height
+                            );
+                            return;
                         }
                     }
-                    let kept = level.parts.swap_remove(best);
-                    level.parts.clear();
-                    level.parts.push(kept);
                 }
+                level.push((f, file));
                 return;
             }
             "LABEL" => "label",
@@ -284,7 +281,7 @@ async fn open(cx: &OpenCtx<'_>, path: &str, file: bool) -> Result<SlideParts> {
         bail!(Other, "{}: no DICOM pyramid level", path);
     }
     let mut levels: Vec<DcmLevel> = Vec::new();
-    for ((w, h), Parts { mut parts, .. }) in by_size {
+    for ((w, h), mut parts) in by_size {
         parts.sort_by_key(|(p, _)| part_order(p));
         let grid = Grid {
             extent: Extent { w, h },
@@ -295,6 +292,46 @@ async fn open(cx: &OpenCtx<'_>, path: &str, file: bool) -> Result<SlideParts> {
             origin: Point::default(),
             clipped_edge: false,
         };
+        if parts[0].0.concat.is_some() {
+            // every part must be there: the tiles of one that is not would read as background
+            let incomplete = |what: String| {
+                corrupt(
+                    CorruptKind::Inconsistent,
+                    format!("DICOM: the {w}x{h} level is an incomplete concatenation: {what}"),
+                )
+            };
+            let mut numbers: Vec<u64> = parts.iter().map(|(p, _)| part_order(p).0).collect();
+            numbers.dedup();
+            if let Some((missing, _)) = (1..).zip(numbers).find(|(want, got)| got > want) {
+                return Err(incomplete(format!("part {missing} is missing")));
+            }
+            if let Some(total) = parts.iter().filter_map(|(p, _)| p.concat_total).max()
+                && wide(parts.len()) < total
+            {
+                return Err(incomplete(format!("{} of its {total} parts", parts.len())));
+            }
+            // a full tiling holds every frame; a sparse one may lack tiles
+            if parts.iter().all(|(p, _)| !p.sparse) {
+                let frames = grid.cols().saturating_mul(grid.rows());
+                let mut ranges: Vec<(u64, u64)> = parts
+                    .iter()
+                    .map(|(p, _)| (p.frame_offset, p.frames))
+                    .collect();
+                ranges.sort_unstable();
+                let mut held = 0;
+                for (offset, n) in ranges {
+                    if offset > held {
+                        break;
+                    }
+                    held = held.max(offset.saturating_add(n));
+                }
+                if held < frames {
+                    return Err(incomplete(format!(
+                        "no part holds frame {held} of {frames}"
+                    )));
+                }
+            }
+        }
         levels.push(DcmLevel {
             grid,
             parts: parts.into_iter().map(|p| Arc::new(held(p))).collect(),

@@ -123,12 +123,14 @@ h_i  = floor(h_0 / ds_i)
    downsample is `((w_0 / w_i) + (h_0 / h_i)) / 2`.
 
 The tile grid of each level is the TIFF grid (`TileWidth x TileLength`); tiles beyond the true
-size hold padding and are clipped.
+size hold padding and are clipped. The rows of the tile table keep the TIFF's columns: a level
+of ImageWidth 2048 in tiles of 512 whose true width is 1408 shows three columns, and its second
+row starts at entry 4.
 
 ## Pixel data
 
 Tiles go through the TIFF layer ([tiff.md](tiff.md#pixel-data)): JPEG with `JPEGTables`;
-Photometric 2 means untransformed RGB components, other photometrics follow the JPEG stream.
+Photometric 2 means untransformed RGB components and 6 YCbCr, whatever the JPEG stream says.
 
 ## Missing data and background
 
@@ -191,7 +193,8 @@ Tag 34675 of the level-0 directory, when present.
 - Levels read as generic TIFF levels: missing tiles are background, and each level reports
   the groups of tiles present as its data regions.
 - `crates/lamelle-core/src/formats/philips_tiff/reader.rs`: the label and macro held in the XML; each
-  read re-reads and re-parses the description, then decodes the base64 JPEG.
+  read re-reads and re-parses the description, then decodes the base64 JPEG. Each of these reads is
+  bounded by `Limits::tag_bytes`, and is not counted in the tag bytes of the open.
 
 ## Compatibility
 

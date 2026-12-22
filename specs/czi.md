@@ -74,11 +74,13 @@ downsamples 2, 4, 8, 16 (no `M`). The directory is at the end of the file (646 M
 
 As OpenSlide:
 
-- **Downsample** of a subblock: `round(X size / X stored size)` (`(size + stored / 2) / stored`).
+- **Downsample** of a subblock: `round(size / stored size)` (`(size + stored / 2) / stored`) of its
+  longer stored side, X when they are equal. OpenSlide takes X. The two agree but on a subblock a
+  few pixels wide, at the edge of a scene, whose X rounds to a downsample no other subblock has.
 - **Origin**: the smallest X and Y start of all subblocks (every downsample) is (0, 0).
 - **Levels**: one per downsample, up to the largest downsample *every* scene has (Cropped: one
   scene stops at 8, the other at 32, so 32 and 16 are dropped; coarser levels would miss a
-  scene). Level size: the metadata's `Information/Image/SizeX`, `SizeY` divided by the downsample,
+  scene), and at most 64. Level size: the metadata's `Information/Image/SizeX`, `SizeY` divided by the downsample,
   truncated.
 - **Scenes**: `SizeS` in the metadata (1 when absent, as in the extracted slide previews); a
   subblock of another scene is an error, a scene without subblocks too.
@@ -123,7 +125,7 @@ starting at the attachment's data, which must hold one subblock (Uncompressed: l
 BGR24, macro 1260 x 615 BGR24, thumbnail 256 x 58 JPEG). OpenSlide fails to open a slide whose
 known attachment it cannot read; lamelle leaves that image out (an embedded CZI of another pixel
 type or compression, of more than one subblock, or damaged). A damaged JPEG attachment is listed
-and its reads fail.
+and its reads fail. Of several attachments of one name, lamelle reads the first only.
 
 ## Properties
 
@@ -134,7 +136,8 @@ As OpenSlide: `zeiss.*` from four parts of `/ImageDocument/Metadata` (`Attachmen
   and attribute values (spaces, tabs, line breaks only) are skipped;
 - a member of a list (`Channels/Channel`, any `Xs/X`, and `Items/Distance`) is named by its `Id`
   attribute, else its `Name`; a member with neither is skipped with its subtree;
-- elements whose name is shared with a sibling are skipped (they would overwrite each other).
+- elements whose name is shared with a sibling are skipped (they would overwrite each other);
+- lamelle leaves out a property whose name is over 1024 bytes.
 
 Then: `openslide.mpp-x` / `-y` from `zeiss.Scaling.Items.X.Value` / `Y` (metres, times 10^6);
 `openslide.objective-power` from the `NominalMagnification` of the objective

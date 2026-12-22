@@ -91,7 +91,7 @@ exceeded limit while reading it fails the open.
 | Property | From |
 |---|---|
 | `trestle.<key>` | every description pair |
-| `openslide.objective-power` | `trestle.Objective Power` when an integer |
+| `openslide.objective-power` | `trestle.Objective Power` when an integer; `Metadata::objective_power` only when it is positive |
 | `openslide.background-color` | `trestle.Background Color`, hex, low 24 bits |
 | `openslide.mpp-x`, `-y` | `tiff.XResolution`, `tiff.YResolution` as they are: MedScan stores micrometres per pixel there (CMU-1: 0.5747), not pixels per unit |
 | `tiff.*` | `ImageDescription`, `Make`, `Model`, `Software`, `DateTime`, `Artist`, `HostComputer`, `Copyright`, `DocumentName`, `XResolution`, `YResolution`, `XPosition`, `YPosition`, `ResolutionUnit` of directory 0 |

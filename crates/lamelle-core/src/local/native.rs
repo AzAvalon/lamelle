@@ -167,7 +167,7 @@ mod files {
         fn read(&self, range: &Range<u64>, read: &mut Option<u64>) -> Result<Bytes> {
             if range.start > range.end || range.end > self.len {
                 return Err(Error::Storage(
-                    StorageError::new(StorageClass::Other, &self.name, false).with_source(format!(
+                    StorageError::of(StorageClass::Other, &self.name).with_source(format!(
                         "range {}..{} outside a file of {} bytes",
                         range.start, range.end, self.len
                     )),
@@ -243,6 +243,9 @@ mod files {
         /// The slide's own path, opened through a symbolic link (as a file system open does); every
         /// other file is a companion and is not.
         own: Option<String>,
+        /// Run on each file a listing is about to look at, for the tests.
+        #[cfg(test)]
+        before_stat: Option<fn(&Path)>,
     }
 
     impl LocalDir {
@@ -252,6 +255,8 @@ mod files {
                 base: base.into(),
                 opts,
                 own: None,
+                #[cfg(test)]
+                before_stat: None,
             }
         }
 
@@ -278,6 +283,8 @@ mod files {
                 base,
                 opts,
                 own: Some(name.clone()),
+                #[cfg(test)]
+                before_stat: None,
             };
             Ok((dir, name))
         }
@@ -306,7 +313,8 @@ mod files {
 
         /// Regular files and directories directly in `path`, sorted. Links are not listed (they
         /// could lead out of the directory), nor FIFOs or devices. A directory that does not
-        /// exist lists nothing, as a store answers for a prefix without objects.
+        /// exist lists nothing, as a store answers for a prefix without objects; a file removed
+        /// while it is listed is left out.
         fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, Result<Vec<Entry>>> {
             Box::pin(async move {
                 let full = self.path(path)?;
@@ -318,7 +326,11 @@ mod files {
                 let mut out = Vec::new();
                 for e in entries {
                     let e = e?;
-                    let kind = e.file_type()?;
+                    let kind = match e.file_type() {
+                        Ok(kind) => kind,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(Error::Io(e)),
+                    };
                     if kind.is_symlink() || !(kind.is_file() || kind.is_dir()) {
                         continue;
                     }
@@ -328,8 +340,16 @@ mod files {
                             format!("{path:?}: more than {max} entries"),
                         ));
                     }
+                    #[cfg(test)]
+                    if let Some(hook) = self.before_stat {
+                        hook(&e.path());
+                    }
                     let len = if kind.is_file() {
-                        e.metadata()?.len()
+                        match e.metadata() {
+                            Ok(meta) => meta.len(),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(e) => return Err(Error::Io(e)),
+                        }
                     } else {
                         0
                     };
@@ -1218,6 +1238,28 @@ mod files {
             let other = LocalDir::new(&dir, LocalOptions::default());
             assert!(!block_on(other.is_dir("link")).unwrap());
             assert!(block_on(other.is_dir("series")).unwrap());
+        }
+
+        /// A file removed between the reading of its directory and the look at its size is left
+        /// out: the files beside it are still listed.
+        #[test]
+        fn a_file_removed_while_listed_is_left_out() {
+            let dir = scratch("vanishing");
+            for name in ["a.dcm", "gone.tmp", "z.dcm"] {
+                write(&dir.join(name), b"123");
+            }
+            let mut local = LocalDir::new(&dir, LocalOptions::default());
+            local.before_stat = Some(|path| {
+                if path.ends_with("gone.tmp") {
+                    std::fs::remove_file(path).unwrap();
+                }
+            });
+            let names: Vec<String> = block_on(local.list("", 10))
+                .unwrap()
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            assert_eq!(names, ["a.dcm", "z.dcm"]);
         }
 
         /// A window advised within [`ADVICE_MEMORY`] is not advised again, however many

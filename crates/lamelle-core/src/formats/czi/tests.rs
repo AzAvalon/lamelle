@@ -337,6 +337,41 @@ fn associated_images() {
     ));
 }
 
+/// The first attachment of a name is the one read, the others are not looked at: a directory
+/// may list one thousands of times.
+#[test]
+fn repeated_attachments_are_read_once() {
+    let image = |color, w| {
+        czi_bytes(
+            &[block(0, 0, (w, 2), 1, 0, None, color)],
+            &czi_xml(w, 2, None),
+            &[],
+        )
+    };
+    let bytes = |repeats: usize| {
+        let mut atts = vec![("Label", "CZI", image(GREEN, 3))];
+        atts.extend((0..repeats).map(|_| ("Label", "CZI", image(RED, 5))));
+        czi_bytes(
+            &[block(0, 0, (8, 8), 1, 0, None, RED)],
+            &czi_xml(8, 8, Some(1)),
+            &atts,
+        )
+    };
+    let s = open_bytes(bytes(1), Limits::DEFAULT).unwrap();
+    let names: Vec<&str> = s.associated().iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["label"]);
+    assert_eq!(
+        s.read_associated("label").unwrap().as_bytes(),
+        GREEN.repeat(6)
+    );
+    // each repeat read would take three reads of the open
+    let limits = Limits {
+        open_requests: 32,
+        ..Limits::DEFAULT
+    };
+    open_bytes(bytes(100), limits).unwrap();
+}
+
 /// Opening refuses what lamelle does not read (unsupported) and what cannot be right (corrupt).
 #[rstest]
 // 8-bit grey
@@ -1050,7 +1085,7 @@ impl Blob for Faulty {
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         if n == self.from || (self.sticky && n > self.from) {
-            let e = StorageError::new(StorageClass::Server, "faulty.czi", false);
+            let e = StorageError::of(StorageClass::Server, "faulty.czi");
             return Box::pin(ready(Err(Error::Storage(e))));
         }
         self.inner.get(ranges, why)
@@ -1164,6 +1199,31 @@ fn the_spatial_indices_are_charged(#[case] bytes: Vec<u8>, #[case] levels: usize
     let (charge, placed) = placed_charge(&s);
     assert_eq!(placed, levels);
     assert_eq!(least, charge);
+}
+
+/// A slide has at most 64 levels: subblocks of more downsamples are refused before the levels
+/// are built, each by a pass over every subblock.
+#[rstest]
+#[case::the_most(64, true)]
+#[case::one_more(65, false)]
+fn more_than_64_downsamples_are_refused(#[case] downsamples: u32, #[case] opens: bool) {
+    let blocks: Vec<CziBlock> = (1..=downsamples)
+        .map(|ds| CziBlock {
+            scene: None,
+            ..block(0, 0, (1, 1), ds, 0, None, RED)
+        })
+        .collect();
+    let slide = open_bytes(
+        czi_bytes(&blocks, &czi_xml(100, 100, None), &[]),
+        Limits::DEFAULT,
+    );
+    match slide {
+        Ok(s) => assert!(opens, "opened with {} levels", s.levels().len()),
+        Err(e) => {
+            assert!(!opens, "{e}");
+            assert!(e.to_string().contains("more than 64 levels"), "{e}");
+        }
+    }
 }
 
 /// A read planning few tiles may meet many more index entries: 300 subblocks piled at the origin

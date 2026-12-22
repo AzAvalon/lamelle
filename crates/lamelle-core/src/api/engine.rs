@@ -37,7 +37,7 @@ use super::{
 
 /// What an engine's caches, decode pool and store hold and have done.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     /// Outcomes of region reads and Deep Zoom tiles across all opens, including closed ones.
     pub reads: crate::ReadStats,

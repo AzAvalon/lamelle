@@ -30,7 +30,8 @@ pub(crate) struct OmeImage {
     pub size_c: u64,
     pub size_z: u64,
     pub size_t: u64,
-    /// Samples per pixel of the first channel (3 for RGB, 1 for one fluorescence channel).
+    /// Samples per pixel of the first channel (3 for RGB, 1 for one fluorescence channel); those
+    /// of the TIFF directory when the XML does not say.
     pub samples_per_pixel: u64,
     /// Main directory of the first plane.
     pub ifd: u64,
@@ -94,8 +95,10 @@ fn physical_size(pixels: roxmltree::Node, name: &str) -> Option<f64> {
     (um > 0.0 && um.is_finite()).then_some(um)
 }
 
-/// The OME-XML of a first ImageDescription, `None` when it is not one.
-pub(crate) fn parse(desc: &str) -> Option<Ome> {
+/// The OME-XML of a first ImageDescription, `None` when it is not one. `directory_samples`: the
+/// samples per pixel of a directory of the file, for the images whose channels do not say
+/// (`SamplesPerPixel` is optional).
+pub(crate) fn parse(desc: &str, directory_samples: impl Fn(u64) -> u64) -> Option<Ome> {
     if !desc.contains("<OME") {
         return None;
     }
@@ -131,7 +134,21 @@ pub(crate) fn parse(desc: &str) -> Option<Ome> {
             .children()
             .filter(|c| c.has_tag_name("Channel"))
             .collect();
-        let mut image = OmeImage {
+        let (mut ifd, mut external) = (next_ifd, false);
+        if let Some(td) = child(pixels, "TiffData") {
+            ifd = int(td, "IFD", 0);
+            let uuid_el = child(td, "UUID");
+            let file_uuid = uuid_el.and_then(|u| u.text()).map(str::trim);
+            external = match (file_uuid, uuid.as_deref()) {
+                (Some(f), Some(own)) if !f.is_empty() => f != own,
+                _ => false,
+            };
+        }
+        let samples_per_pixel = match channels.first() {
+            Some(c) if c.has_attribute("SamplesPerPixel") => int(*c, "SamplesPerPixel", 1),
+            _ => directory_samples(ifd),
+        };
+        let image = OmeImage {
             name: img.attribute("Name").unwrap_or("").to_string(),
             pixel_type: pixels.attribute("Type").unwrap_or("").to_string(),
             size_x: int(pixels, "SizeX", 0),
@@ -139,11 +156,9 @@ pub(crate) fn parse(desc: &str) -> Option<Ome> {
             size_c: int(pixels, "SizeC", 1),
             size_z: int(pixels, "SizeZ", 1),
             size_t: int(pixels, "SizeT", 1),
-            samples_per_pixel: channels
-                .first()
-                .map_or(1, |c| int(*c, "SamplesPerPixel", 1)),
-            ifd: next_ifd,
-            external: false,
+            samples_per_pixel,
+            ifd,
+            external,
             mpp_x: physical_size(pixels, "PhysicalSizeX"),
             mpp_y: physical_size(pixels, "PhysicalSizeY"),
             objective: child(img, "ObjectiveSettings")
@@ -157,15 +172,6 @@ pub(crate) fn parse(desc: &str) -> Option<Ome> {
                 .map(|c| attributes(*c))
                 .collect(),
         };
-        if let Some(td) = child(pixels, "TiffData") {
-            image.ifd = int(td, "IFD", 0);
-            let uuid_el = child(td, "UUID");
-            let file_uuid = uuid_el.and_then(|u| u.text()).map(str::trim);
-            image.external = match (file_uuid, uuid.as_deref()) {
-                (Some(f), Some(own)) if !f.is_empty() => f != own,
-                _ => false,
-            };
-        }
         next_ifd = image.ifd.saturating_add(image.planes());
         images.push(image);
     }
@@ -272,7 +278,7 @@ mod tests {
 
     #[test]
     fn images_planes_sizes_and_objectives() {
-        let ome = parse(XML).expect("OME-XML");
+        let ome = parse(XML, |_| 1).expect("OME-XML");
         assert_eq!(ome.creator.as_deref(), Some("test"));
         let [macro_, main, stack, last] = &ome.images[..] else {
             panic!("4 images");
@@ -309,10 +315,10 @@ mod tests {
 
     #[test]
     fn not_ome() {
-        assert!(parse("Aperio Image Library").is_none());
-        assert!(parse("<OME broken").is_none());
-        assert!(parse("<Other><OME/></Other>").is_none());
-        let empty = parse("<OME/>").expect("an empty OME document");
+        assert!(parse("Aperio Image Library", |_| 1).is_none());
+        assert!(parse("<OME broken", |_| 1).is_none());
+        assert!(parse("<Other><OME/></Other>", |_| 1).is_none());
+        let empty = parse("<OME/>", |_| 1).expect("an empty OME document");
         assert!(empty.images.is_empty());
     }
 
@@ -340,7 +346,7 @@ mod tests {
             "<OME><Image ID=\"Image:0\"><Pixels {pixels}><Channel SamplesPerPixel=\"3\"/></Pixels>\
              </Image></OME>"
         );
-        parse(&xml).unwrap().images.remove(0)
+        parse(&xml, |_| 1).unwrap().images.remove(0)
     }
 
     /// Physical sizes in micrometres, positive and finite, units trimmed.
@@ -398,9 +404,31 @@ mod tests {
              <Channel SamplesPerPixel=\"{spp}\"/></Pixels></Image>\
              <Image><Pixels/></Image></OME>"
         );
-        let ome = parse(&xml).unwrap();
+        let ome = parse(&xml, |_| 1).unwrap();
         assert_eq!(ome.images[0].planes(), planes);
         assert_eq!(ome.images[1].ifd, planes);
+    }
+
+    /// An image whose channels do not give `SamplesPerPixel`, or without channels, has the samples
+    /// of its directory; the next image without TiffData starts after the planes they make.
+    #[rstest]
+    #[case::no_attribute("<Channel/>", 3, 1)]
+    #[case::a_channel_a_sample("<Channel/><Channel/><Channel/>", 3, 1)]
+    #[case::no_channel("", 3, 1)]
+    #[case::said("<Channel SamplesPerPixel=\"1\"/>", 1, 3)]
+    fn samples_the_xml_does_not_give_are_the_directorys(
+        #[case] channels: &str,
+        #[case] samples: u64,
+        #[case] planes: u64,
+    ) {
+        let xml = format!(
+            "<OME><Image><Pixels SizeC=\"3\">{channels}<TiffData IFD=\"5\"/></Pixels></Image>\
+             <Image><Pixels/></Image></OME>"
+        );
+        let ome = parse(&xml, |ifd| if ifd == 5 { 3 } else { 1 }).unwrap();
+        assert_eq!(ome.images[0].samples_per_pixel, samples);
+        assert_eq!((ome.images[0].ifd, ome.images[1].ifd), (5, 5 + planes));
+        assert_eq!(ome.images[1].samples_per_pixel, 1);
     }
 
     /// At most 1024 images are read; images without Pixels are not counted.
@@ -410,7 +438,7 @@ mod tests {
             "<OME><Image/>{}</OME>",
             "<Image><Pixels SizeX=\"1\"/></Image>".repeat(1100)
         );
-        let ome = parse(&xml).unwrap();
+        let ome = parse(&xml, |_| 1).unwrap();
         assert_eq!(ome.images.len(), 1024);
         assert_eq!(ome.images[1023].ifd, 1023);
     }
@@ -444,7 +472,7 @@ mod tests {
     fn objectives(#[case] objs: &str, #[case] settings: &str, #[case] want: Option<f64>) {
         let xml =
             format!("<OME><Instrument>{objs}</Instrument><Image>{settings}<Pixels/></Image></OME>");
-        let ome = parse(&xml).unwrap();
+        let ome = parse(&xml, |_| 1).unwrap();
         assert_eq!(ome.objective_power(&ome.images[0]), want);
         let mut props = Properties::new();
         add_openslide_properties(&ome, &ome.images[0], &mut props);
@@ -466,7 +494,7 @@ mod tests {
         let xml = format!(
             "<OME{root}><Image><Pixels><TiffData IFD=\"3\">{uuid}</TiffData></Pixels></Image></OME>"
         );
-        let ome = parse(&xml).unwrap();
+        let ome = parse(&xml, |_| 1).unwrap();
         assert_eq!((ome.images[0].ifd, ome.images[0].external), (3, external));
     }
 
@@ -478,7 +506,7 @@ mod tests {
             "<OME>{}</OME>",
             format!("<Image Name=\"i\"><Pixels>{channels}</Pixels></Image>").repeat(70)
         );
-        let ome = parse(&xml).unwrap();
+        let ome = parse(&xml, |_| 1).unwrap();
         assert_eq!(ome.images.len(), 70);
         let mut props = Properties::new();
         ome.add_properties(&mut props);
@@ -499,6 +527,6 @@ mod tests {
     #[case::declaration("<?xml version=\"1.0\"?><OME/>", true)]
     #[case::lowercase("<ome/>", false)]
     fn roots(#[case] desc: &str, #[case] ome: bool) {
-        assert_eq!(parse(desc).is_some(), ome);
+        assert_eq!(parse(desc, |_| 1).is_some(), ome);
     }
 }

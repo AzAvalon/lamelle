@@ -2,10 +2,10 @@
 //! `AbortError`; and URLs without their credentials nor query in every message (a presigned URL
 //! carries its signature there).
 
-use lamelle::{Error, InvalidRequest};
+use lamelle::{Error, ErrorKind, InvalidRequest, redact_urls};
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::{convert::set, redact::redact_urls};
+use super::convert::set;
 
 pub(crate) fn no_slide() -> JsValue {
     error(
@@ -34,6 +34,7 @@ pub(crate) fn kind(e: &Error) -> &'static str {
         Error::Unsupported { .. } | Error::FeatureDisabled(_) => "Unsupported",
         Error::Corrupt(_) => "Corrupt",
         Error::Decode { .. } => "Decode",
+        Error::Io(_) | Error::Storage(_) if e.kind() == ErrorKind::Changed => "Changed",
         Error::Io(_) | Error::Storage(_) => "Storage",
         Error::LimitExceeded { .. } => "TooLarge",
         Error::InvalidRequest(
@@ -75,6 +76,8 @@ pub(crate) fn js_message(e: JsValue) -> String {
 
 #[cfg(test)]
 mod tests {
+    use lamelle::{StorageClass, StorageError};
+
     use super::*;
 
     #[test]
@@ -83,10 +86,14 @@ mod tests {
         assert_eq!(kind(&Error::FeatureDisabled("s3")), "Unsupported");
         let shared = Error::Shared(std::sync::Arc::new(Error::not_found("x")));
         assert_eq!(kind(&shared), "NotFound");
-        let level = Error::InvalidRequest(InvalidRequest::Level {
-            level: 9,
-            levels: 3,
-        });
-        assert_eq!(kind(&level), "OutOfRange");
+        let settings = Error::InvalidRequest(InvalidRequest::Settings("x".into()));
+        assert_eq!(kind(&settings), "InvalidArgument");
+        for (class, want) in [
+            (StorageClass::Changed, "Changed"),
+            (StorageClass::Timeout, "Storage"),
+        ] {
+            let storage = Error::Storage(StorageError::of(class, "http://h/s.svs"));
+            assert_eq!(kind(&storage), want);
+        }
     }
 }

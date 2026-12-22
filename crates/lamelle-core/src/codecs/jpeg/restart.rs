@@ -6,7 +6,7 @@ use bytes::Bytes;
 use crate::core::{
     error::{CodecName, CorruptKind, Result, corrupt, decode_err},
     geom::Rect,
-    source::RestartJpeg,
+    source::{JpegColor, RestartJpeg},
 };
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
 /// ... in block order and the last one EOI. A block of one segment is decoded as it is, unless
 /// `ends_marked` (VMS), which wants every segment to end with a marker. With a `region` (in
 /// the pixels at `denom`) only that part is decoded: the tile is the part, and the frame's size
-/// comes with it.
+/// comes with it. The components are what the header's markers say.
 pub(crate) fn decode_block(
     env: Env<'_>,
     rj: &RestartJpeg,
@@ -77,9 +77,9 @@ pub(crate) fn decode_block(
     }
     // the frame size is the one written into the header above
     match region {
-        Some(r) => decode_scaled_region(env, &buf, denom, r),
+        Some(r) => decode_scaled_region(env, &buf, denom, JpegColor::Auto, r),
         None => {
-            let t = decode_scaled(env, &buf, denom, None)?;
+            let t = decode_scaled(env, &buf, denom, JpegColor::Auto, None)?;
             let full = (t.width, t.height);
             Ok((t, full))
         }

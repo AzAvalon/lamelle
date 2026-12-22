@@ -161,7 +161,7 @@ compression the TIFF layer accepts). Edge tiles are clipped to the directory's i
 | `leica.device-version` | first main image: `device@version` |
 | `leica.illumination-source` | first main image: `illuminationSource` |
 | `leica.objective` | first main image: `objective` |
-| `openslide.objective-power` | `leica.objective` when it parses as an integer |
+| `openslide.objective-power` | `leica.objective` when it parses as an integer; `Metadata::objective_power` only when it is positive |
 | `tiff.Make`, `tiff.Model`, `tiff.Software`, `tiff.DateTime` | level-0 directory of the first main image |
 | `openslide.mpp-x`, `openslide.mpp-y` | TIFF resolution of that directory ([tiff.md](tiff.md#properties) rule: inch or centimetre unit) |
 | `openslide.region[n].x`, `.y` | position of main image `n` on level 0 |

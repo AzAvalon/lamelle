@@ -1,0 +1,356 @@
+//! Slides on a real HTTP server of this machine: names a URL must encode, the files a slide has
+//! beside it, and failures that keep the credentials of their URL to themselves.
+#![cfg_attr(
+    target_pointer_width = "32",
+    allow(dead_code, unused_imports, reason = "every test is ignored there")
+)]
+
+use std::{
+    error::Error as StdError,
+    fmt::Write as _,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures_util::future::join;
+use object_store::{ClientOptions, RetryConfig, http::HttpBuilder};
+use rstest::rstest;
+
+use super::server::{decoded, encoded, reply, serve, several_files_read_exactly};
+use crate::{
+    api::Engine,
+    core::{
+        error::{Error, StorageClass},
+        io::{Access, Dir},
+        task::block_on,
+    },
+    store::StoreOptions,
+};
+
+/// A WebDAV server of `files`, by their paths from its root: ranged GETs, HEADs and listings.
+fn webdav(files: Vec<(String, Vec<u8>)>) -> SocketAddr {
+    serve(move |r| {
+        let path = decoded(&r.target);
+        let path = path.trim_start_matches('/');
+        if r.method == "PROPFIND" {
+            let mut xml = String::from("<D:multistatus xmlns:D=\"DAV:\">");
+            for (p, b) in files
+                .iter()
+                .filter(|(p, _)| p.starts_with(&format!("{path}/")))
+            {
+                write!(
+                    xml,
+                    "<D:response><D:href>/{}</D:href><D:propstat><D:prop>\
+                     <D:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</D:getlastmodified>\
+                     <D:getcontentlength>{}</D:getcontentlength><D:resourcetype/></D:prop>\
+                     <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+                    encoded(p),
+                    b.len()
+                )
+                .unwrap();
+            }
+            xml.push_str("</D:multistatus>");
+            return reply("207 Multi-Status", "", xml.as_bytes());
+        }
+        let Some((_, bytes)) = files.iter().find(|(p, _)| p == path) else {
+            return reply("404 Not Found", "", b"");
+        };
+        let tag = "ETag: \"1\"\r\nAccept-Ranges: bytes\r\n";
+        if r.method == "HEAD" {
+            // the length of the object, without its body
+            let mut head = reply("200 OK", tag, bytes);
+            head.truncate(head.len() - bytes.len());
+            return head;
+        }
+        r.part_of(bytes, tag)
+    })
+}
+
+/// Slides of several files in a directory whose name a URL encodes read as from memory: the
+/// path of the URL is decoded once.
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn slides_under_names_a_url_encodes_read_exactly() {
+    several_files_read_exactly("my slides/lame [1]~ 100%20?#é", |_, files, key| {
+        format!("http://{}/{}", webdav(files), encoded(key))
+    });
+}
+
+/// The keys a listing of a WebDAV server gives open the objects they name.
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn listed_names_open_their_objects() {
+    let names = ["a [1].dcm", "b%20c.dcm", "d~.dcm", "slide.dcm"];
+    let addr = webdav(
+        names
+            .iter()
+            .map(|n| (format!("my dir/{n}"), n.as_bytes().to_vec()))
+            .collect(),
+    );
+    let engine = Engine::builder().threads(1).build().unwrap();
+    let url = format!("http://{addr}/my%20dir/slide.dcm");
+    let (dir, name, _) = engine.remotes().dir_of(&url).unwrap();
+    assert_eq!(name, "slide.dcm");
+    let listed = block_on(dir.list("", 10)).unwrap();
+    let paths: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, names);
+    for e in &listed {
+        assert_eq!(block_on(dir.open(&e.path)).unwrap().len(), e.len);
+    }
+}
+
+/// Everything an application can print of an error holds neither the password nor the signature.
+fn assert_no_secret(e: &Error) {
+    let mut shown = format!("{e} {e:?}");
+    let mut cause = StdError::source(e);
+    while let Some(c) = cause {
+        write!(shown, " {c} {c:?}").unwrap();
+        cause = c.source();
+    }
+    assert!(!shown.contains("hunter2"), "{shown}");
+    assert!(!shown.contains("deadbeef"), "{shown}");
+}
+
+/// A request refused or failed by its server says why, and shows nothing of the credentials and
+/// the query its URL holds: opens and listings, of a URL and of a caller's client.
+#[rstest]
+#[case::refused("403 Forbidden", "403", StorageClass::Denied)]
+#[case::failed("500 Internal Server Error", "500", StorageClass::Server)]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn failed_requests_keep_their_secrets(
+    #[case] status: &'static str,
+    #[case] code: &str,
+    #[case] class: StorageClass,
+) {
+    let addr = serve(move |_| reply(status, "", b""));
+    let once = StoreOptions::default().retries(0, Duration::from_secs(5));
+    let engine = Engine::builder().threads(1).store(once).build().unwrap();
+    let base = format!("http://user:hunter2@{addr}");
+    let client = HttpBuilder::new()
+        .with_url(format!("{base}/?X-Amz-Signature=deadbeef"))
+        .with_client_options(ClientOptions::new().with_allow_http(true))
+        .with_retry(RetryConfig {
+            max_retries: 0,
+            ..RetryConfig::default()
+        })
+        .build()
+        .unwrap();
+    let remotes = engine.remotes();
+    let (by_url, _, _) = remotes.dir_of(&format!("{base}/d/x.svs")).unwrap();
+    // the key itself holds a signature too, by mistake
+    let key = "d/x.svs?X-Amz-Signature=deadbeef";
+    let (by_client, name) = remotes.store_dir(Arc::new(client), key).unwrap();
+    let dirs: [(Arc<dyn Dir>, &str); 2] = [(by_url, "x.svs"), (by_client, &name)];
+    for (dir, name) in dirs {
+        let failures = [
+            block_on(dir.open(name)).map(|_| ()),
+            block_on(dir.list("", 10)).map(|_| ()),
+        ];
+        for r in failures {
+            let e = r.unwrap_err();
+            assert_no_secret(&e);
+            assert!(e.to_string().contains(code), "the cause is told: {e}");
+            match &e {
+                Error::Storage(s) => assert_eq!(s.class, class, "{e}"),
+                _ => panic!("{e:?}"),
+            }
+        }
+    }
+    let e = engine
+        .open(format!("{base}/d/x.svs").as_str())
+        .err()
+        .unwrap();
+    assert_no_secret(&e);
+}
+
+/// The directory of `/d/x.svs` on the server at `addr`, of an engine that sends no hedge, reads
+/// nothing ahead and retries a request `retries` times.
+fn dir_on(addr: SocketAddr, retries: usize, timeout: Duration) -> (Engine, Arc<dyn Dir>) {
+    let opts = StoreOptions::default()
+        .retries(retries, Duration::from_secs(20))
+        .request_timeout(timeout)
+        .readahead(false)
+        .hedge(false);
+    let engine = Engine::builder().threads(1).store(opts).build().unwrap();
+    let url = format!("http://{addr}/d/x.svs");
+    let (dir, _, _) = engine.remotes().dir_of(&url).unwrap();
+    (engine, dir)
+}
+
+/// The storage error of an open.
+fn failed_open(dir: &Arc<dyn Dir>) -> (StorageClass, bool, String) {
+    match block_on(dir.open("x.svs")).map(|b| b.len()) {
+        Err(Error::Storage(e)) => (e.class, e.retryable, format!("{e} {e:?}")),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A failed request tells the class of its failure by its status, and whether it may succeed
+/// later: exactly the failures of the server are worth another try.
+#[rstest]
+#[case::bad_request("400 Bad Request", "", StorageClass::Client, false)]
+#[case::expired(
+    "400 Bad Request",
+    "<Error><Code>ExpiredToken</Code><Message>The provided token has expired.</Message></Error>",
+    StorageClass::Denied,
+    false
+)]
+#[case::unauthorized("401 Unauthorized", "", StorageClass::Denied, false)]
+#[case::forbidden("403 Forbidden", "", StorageClass::Denied, false)]
+#[case::changed("412 Precondition Failed", "", StorageClass::Changed, false)]
+#[case::gone("410 Gone", "", StorageClass::Client, false)]
+#[case::request_timeout("408 Request Timeout", "", StorageClass::Server, true)]
+#[case::too_many("429 Too Many Requests", "", StorageClass::Server, true)]
+#[case::internal("500 Internal Server Error", "", StorageClass::Server, true)]
+#[case::unavailable("503 Service Unavailable", "", StorageClass::Server, true)]
+// a body that is not text does not hide the status
+#[case::binary_body("503 Service Unavailable", "\u{0}bin", StorageClass::Server, true)]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn failures_are_classed_by_their_status(
+    #[case] status: &'static str,
+    #[case] body: &'static str,
+    #[case] class: StorageClass,
+    #[case] retryable: bool,
+) {
+    let addr = serve(move |_| {
+        let mut body = body.as_bytes().to_vec();
+        if body.starts_with(b"\0") {
+            body[0] = 0xff;
+        }
+        reply(status, "", &body)
+    });
+    let (_engine, dir) = dir_on(addr, 0, Duration::from_secs(5));
+    let (got, again, text) = failed_open(&dir);
+    assert_eq!((got, again), (class, retryable), "{text}");
+    assert!(text.contains(&status[..3]), "the status is told: {text}");
+}
+
+/// A server that does not answer in time, and one that is not there.
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn requests_without_an_answer_are_worth_another_try() {
+    let slow = serve(|_| {
+        std::thread::sleep(Duration::from_millis(600));
+        reply("200 OK", "", b"")
+    });
+    let (_engine, dir) = dir_on(slow, 0, Duration::from_millis(100));
+    let (class, retryable, text) = failed_open(&dir);
+    assert_eq!((class, retryable), (StorageClass::Timeout, true), "{text}");
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = closed.local_addr().unwrap();
+    drop(closed);
+    let (_engine, dir) = dir_on(addr, 0, Duration::from_secs(5));
+    let (class, retryable, text) = failed_open(&dir);
+    assert_eq!((class, retryable), (StorageClass::Server, true), "{text}");
+}
+
+/// S3 answers a wrong signature with the request it received, session token included: the error
+/// shows the code and the message of the reply, and nothing else of it.
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn the_body_of_a_refusal_is_not_shown() {
+    let long = "m".repeat(5_000);
+    let body = format!(
+        "<Error><Code>SignatureDoesNotMatch</Code><Message>The signature differs. {long}\
+         </Message><CanonicalRequest>GET\n/x\nx-amz-security-token:hunter2\n</CanonicalRequest>\
+         <StringToSign>deadbeef</StringToSign></Error>"
+    );
+    let addr = serve(move |_| reply("403 Forbidden", "", body.as_bytes()));
+    let (_engine, dir) = dir_on(addr, 0, Duration::from_secs(5));
+    let e = block_on(dir.open("x.svs")).map(|b| b.len()).unwrap_err();
+    assert_no_secret(&e);
+    let text = e.to_string();
+    for told in ["403", "SignatureDoesNotMatch", "The signature differs."] {
+        assert!(text.contains(told), "{told}: {text}");
+    }
+    assert!(text.len() < 1_000, "{} characters", text.len());
+}
+
+/// One read sends a request at most `max_retries + 1` times, the reads that wait for the same
+/// bytes included: all get its error. An open that fails does not ask again with a HEAD.
+#[rstest]
+#[case::tiles(Access::Tiles)]
+#[case::metadata(Access::Metadata)]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn a_failing_request_is_sent_as_often_as_the_settings_say(#[case] why: Access) {
+    const RETRIES: usize = 2;
+    let (failing, seen) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::<AtomicUsize>::default(),
+    );
+    let addr = {
+        let (failing, seen) = (Arc::clone(&failing), Arc::clone(&seen));
+        let bytes = vec![7u8; 4 << 20];
+        serve(move |r| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if failing.load(Ordering::SeqCst) {
+                return reply("503 Service Unavailable", "", b"");
+            }
+            r.part_of(&bytes, "ETag: \"1\"\r\nAccept-Ranges: bytes\r\n")
+        })
+    };
+    let (_engine, dir) = dir_on(addr, RETRIES, Duration::from_secs(5));
+    let blob = block_on(dir.open("x.svs")).unwrap();
+    failing.store(true, Ordering::SeqCst);
+    seen.store(0, Ordering::SeqCst);
+    let ranges = [3 << 20..(3 << 20) + 1000];
+    let (one, two) = block_on(join(blob.get(&ranges, why), blob.get(&ranges, why)));
+    for got in [one, two] {
+        match got {
+            Err(Error::Storage(e)) => {
+                assert_eq!((e.class, e.retryable), (StorageClass::Server, true));
+                assert!(e.to_string().contains("503"), "{e}");
+            }
+            other => panic!("{:?}", other.map(|v| v.len())),
+        }
+    }
+    assert_eq!(seen.swap(0, Ordering::SeqCst), RETRIES + 1, "a read");
+    // an object not opened yet
+    let (class, retryable, text) = failed_open(&dir_on(addr, RETRIES, Duration::from_secs(5)).1);
+    assert_eq!((class, retryable), (StorageClass::Server, true), "{text}");
+    assert_eq!(seen.load(Ordering::SeqCst), RETRIES + 1, "an open");
+}
+
+/// A listing that never ends is given up at a bound: it is not held in memory whole.
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn a_listing_reply_has_a_most_length() {
+    let addr = serve(|_| {
+        let mut xml = b"<D:multistatus xmlns:D=\"DAV:\">".to_vec();
+        xml.resize(65 << 20, b' ');
+        xml.extend_from_slice(b"</D:multistatus>");
+        reply("207 Multi-Status", "", &xml)
+    });
+    let (_engine, dir) = dir_on(addr, 0, Duration::from_secs(30));
+    let e = block_on(dir.list("", 10)).unwrap_err();
+    assert!(e.to_string().contains("longer than"), "{e}");
+}

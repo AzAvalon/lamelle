@@ -54,10 +54,15 @@ pub use crate::{
     store::{DiskCache, StoreOptions, StoreStats},
 };
 /// What a binding plugs in: the requests of a store over its own client (a browser's `fetch`),
-/// where the futures nobody awaits run (its event loop), and parsed tables shared with other
-/// engines (a browser page's workers). Not for applications.
+/// where the futures nobody awaits run (its event loop), parsed tables shared with other engines
+/// (a browser page's workers), and locations and messages without the secrets of their URLs. Not
+/// for applications.
 pub use crate::{
-    core::{plan::SharedTables, task::Spawn},
+    core::{
+        io::{redact, redact_urls},
+        plan::SharedTables,
+        task::Spawn,
+    },
     store::{Backend, ObjectMeta, Opened},
 };
 /// Switches and numbers the benchmarks change between runs: where reads decode, fan-out, band
@@ -65,5 +70,6 @@ pub use crate::{
 pub mod tuning {
     pub use crate::core::tuning::{DecodeOn, RegionDecode, Tuning};
 }
-/// The bytes every blob hands out: the one dependency type of the public API.
+/// The bytes every blob hands out. With the feature `object-store`, the public API also takes
+/// the `ObjectStore` clients of the `object_store` crate; it has no other type of a dependency.
 pub use bytes::Bytes;

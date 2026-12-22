@@ -7,6 +7,7 @@ import http.server
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -67,13 +68,17 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
             retry_timeout=2,
             disk_cache=lamelle.DiskCache(directory=tmp_path, max_size="1GiB", keep=True),
             max_block="64KiB",
+            open_traces_dir=str(tmp_path),
         ),
     ).config()
     assert (cfg["tile_cache"], cfg["deepzoom_cache"], cfg["threads"]) == (8 << 20, 2 << 20, 2)
     assert cfg["mmap"] is False
     assert (cfg["max_requests"], cfg["max_requests_per_backend"]) == (8, 2)
     assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (5.0, 1, 2.0)
-    assert cfg["disk_cache_dir"] == tmp_path
+    # annotated: the types of the stub are those of the values
+    disk_cache_dir: Path | None = cfg["disk_cache_dir"]
+    open_traces_dir: Path | None = cfg["open_traces_dir"]
+    assert disk_cache_dir == open_traces_dir == tmp_path
     assert (cfg["disk_cache_max"], cfg["disk_cache_keep"]) == (1 << 30, True)
     assert cfg["max_block"] == 64 << 10
 
@@ -181,6 +186,11 @@ class _Ranges(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.headers.get("If-Match") not in (None, f'"{len(data)}"'):
+            self.send_response(412)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         rng = self.headers.get("Range")
         if rng is None:
             start, end = 0, len(data) - 1
@@ -233,3 +243,49 @@ def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) 
     assert st["sizes"]["sum"] == st["bytes_requested"]
     assert st["bytes_asked"] > 0 and st["in_flight"] == st["waiting"] == 0
     assert st["retries"] == st["throttled"] == st["server_errors"] == st["transport_errors"] == 0
+
+
+def test_a_replaced_file_raises_slide_changed_error(server: tuple[str, list[str]], grid: Path) -> None:
+    url, _ = server
+    replaced = grid.with_name("replaced.tif")
+    replaced.write_bytes(grid.read_bytes())
+    engine = lamelle.Engine(store=lamelle.StoreOptions(hedge=False))
+    # blocks of 4 KiB: the open does not fetch the pixels
+    s = lamelle.Engine(store=lamelle.StoreOptions(hedge=False, max_block="4KiB", readahead=False)).open(
+        url.replace(grid.name, replaced.name)
+    )
+    replaced.write_bytes(grid.read_bytes() + b"more")
+    with pytest.raises(lamelle.SlideChangedError) as raised:
+        for x in range(0, 1000, 128):
+            s.read(level=0, location=(x, 512), size=128)
+    assert isinstance(raised.value, lamelle.StorageError)
+    assert raised.value.filename is not None and replaced.name in raised.value.filename
+    np.testing.assert_array_equal(
+        engine.open(url.replace(grid.name, replaced.name)).read(level=0, location=(1, 2), size=8), expected(1, 2, 8, 8)
+    )
+
+
+def test_a_url_with_a_query_and_a_key_with_an_empty_part_are_refused() -> None:
+    for url in ("http://127.0.0.1:9/a.svs?X-Amz-Signature=1", "http://127.0.0.1:9/a.svs#1", "s3://b/a//b.svs"):
+        with pytest.raises(lamelle.InvalidLocationError):
+            lamelle.open(url)
+
+
+def test_limits_take_any_mapping() -> None:
+    limits: dict[str, int] = {"planned_tiles": 1 << 21}
+    assert lamelle.Engine(limits=MappingProxyType(limits)).config()["limits"]["planned_tiles"] == 1 << 21
+    assert lamelle.Engine(limits=limits).config()["limits"]["planned_tiles"] == 1 << 21
+    with pytest.raises(TypeError):
+        lamelle.Engine(limits=[("planned_tiles", 1)])  # type: ignore[arg-type]
+
+
+def test_settings_show_their_values(tmp_path: Path) -> None:
+    assert repr(lamelle.LocalOptions(mmap=False)) == "LocalOptions(mmap=False)"
+    cache = lamelle.DiskCache(directory=tmp_path, max_size="1GiB", keep=True)
+    shown = f"DiskCache(directory={str(tmp_path)!r}, max_size={1 << 30}, keep=True)"
+    assert repr(cache) == shown
+    store = lamelle.StoreOptions(io_threads=2, retries=1, retry_timeout=5, hedge=False, disk_cache=cache)
+    assert repr(store).startswith("StoreOptions(io_threads=2, max_requests=64, ")
+    assert "retries=1, retry_timeout=5.0, " in repr(store)
+    assert repr(store).endswith(f"hedge=False, readahead=True, disk_cache={shown}, open_traces_dir=None)")
+    assert "disk_cache=None" in repr(lamelle.StoreOptions())

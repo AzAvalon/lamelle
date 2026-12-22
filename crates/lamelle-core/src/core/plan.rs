@@ -196,7 +196,7 @@ struct MetaInner {
     map: HashMap<MetaKey, MetaEntry>,
     /// Parsed table bytes attributed to each slide. Raw table bytes are not counted here: a
     /// read pins them and counts them once there; their copy in this cache is the
-    /// same bytes, bounded by the cache's own budget.
+    /// same bytes, bounded by the cache's own budget. A slide without such bytes has no entry.
     slides: HashMap<SlideId, u64>,
     /// Parsed tables evicted so far (and clears): a read that holds tables the cache kept
     /// counts them again only when this moved ([`Tables::used`]).
@@ -441,6 +441,9 @@ impl MetaCache {
                     inner.evictions = inner.evictions.wrapping_add(1);
                     if let Some(n) = inner.slides.get_mut(&entry.slide) {
                         *n = n.saturating_sub(entry.weight);
+                        if *n == 0 {
+                            inner.slides.remove(&entry.slide);
+                        }
                     }
                 }
             }
@@ -618,7 +621,7 @@ pub struct Tables<'a> {
     pinned: AtomicU64,
     rounds: AtomicU64,
     /// The times this read was told to call again, not charged, because the read building the
-    /// table it waited for gave its claim up to wait in turn ([`Tables::wait`]).
+    /// table it waited for gave its claim up or was dropped ([`Tables::wait`]).
     yields: AtomicU64,
     /// The pieces of scans ([`Tables::scan_bytes`]).
     scan: Mutex<ScanPieces>,
@@ -977,9 +980,10 @@ impl<'a> Tables<'a> {
     /// Waits for the table another read builds (`w`, from [`Tables::parsed`]), after giving up
     /// every table claim this read holds: a read never waits while it holds one, so two reads
     /// cannot wait for each other. The table is then this read's, whether or not the metadata
-    /// cache kept it. A build abandoned is claimed again by the next call, as a charged round
-    /// ([`Tables::charge_round`]). A build given up because its read waits in turn (this
-    /// call, in another read) is called again as after a `Wait`, not charged. A read that
+    /// cache kept it. A build abandoned (its read was dropped, or failed for a reason of its
+    /// own), or given up because its read waits in turn (this call, in another read), is
+    /// claimed again by the next call, not charged: how the other read ended says nothing of
+    /// this one's tables. A read that
     /// waits for a claim it gives up itself (a table whose build needs itself) is charged, so
     /// it ends at [`Limits::plan_rounds`].
     ///
@@ -994,8 +998,8 @@ impl<'a> Tables<'a> {
     ///
     /// # Errors
     ///
-    /// The build failed ([`Error::Shared`]), or an abandoned build, a wait for a claim of its
-    /// own, or the uncharged calls past their backstop passed [`Limits::plan_rounds`].
+    /// The build failed ([`Error::Shared`]), or a wait for a claim of its own, or the uncharged
+    /// calls past their backstop, passed [`Limits::plan_rounds`].
     pub(crate) async fn wait(&self, w: TableWait) -> Result<()> {
         let TableWait { key, waiter } = w;
         let claims = std::mem::take(&mut *lock(&self.claims));
@@ -1010,7 +1014,7 @@ impl<'a> Tables<'a> {
                 return Ok(());
             }
             TableOutcome::Failed(e) => return Err(Error::Shared(e)),
-            TableOutcome::Yielded if !own => {
+            TableOutcome::Yielded | TableOutcome::Abandoned if !own => {
                 let yields = self
                     .yields
                     .fetch_add(1, Ordering::Relaxed)
@@ -1028,6 +1032,25 @@ impl<'a> Tables<'a> {
                 corrupt(CorruptKind::PlanLoop, "a charged round asked for tables")
             }
         })
+    }
+
+    /// Ends the claims of the tables this read was building with `e`, the storage's failure to
+    /// read their bytes (an outage, or a file replaced since the open), and gives back the error
+    /// of this read (`e`, shared when another read got it too). The reads waiting for those
+    /// tables fail with it at once: claiming the build again in turn, each would ask the failing
+    /// storage, with all its retries, one read after the other. An error of the file (a range
+    /// past its end) is not shared here: the claims stay for their need loop to give up, and each
+    /// read finds what its own tables ask.
+    pub(crate) fn fail_claims(&self, e: Error) -> Error {
+        if !e.storage_failed() {
+            return e;
+        }
+        let claims = std::mem::take(&mut *lock(&self.claims));
+        let e = Arc::new(e);
+        for mut claim in claims {
+            claim.resolve(|_| TableOutcome::Failed(Arc::clone(&e)));
+        }
+        Arc::try_unwrap(e).unwrap_or_else(Error::Shared)
     }
 
     /// A guard for one need loop: when it drops, on every way out of the loop (a result, an
@@ -1920,7 +1943,7 @@ mod tests {
 
     use super::*;
     use crate::core::{
-        error::Error,
+        error::{Error, ErrorKind, StorageClass, StorageError},
         geom::Extent,
         io::{Access, Blob, BoxFut},
         pixel::SampleLayout,
@@ -2627,6 +2650,26 @@ mod tests {
         ));
     }
 
+    /// A slide whose parsed tables were all evicted leaves nothing behind: a long-lived cache
+    /// does not grow with the slides it has seen.
+    #[test]
+    fn a_slide_without_tables_has_no_count() {
+        let cache = MetaCache::new(10);
+        for n in 0..100 {
+            let slide = SlideId(n);
+            let key = MetaKey::Parsed {
+                slide,
+                image: 0,
+                level: 0,
+                tag: 1,
+                ty: TypeId::of::<u32>(),
+            };
+            cache.insert(key, slide, 10, MetaVal::Parsed(Arc::new(n)));
+        }
+        assert_eq!(cache.slide_bytes(SlideId(99)), 10);
+        assert_eq!(lock(&cache.inner).slides.len(), 1);
+    }
+
     /// Evicting raw table bytes leaves the slide's count of parsed tables as it was: only a
     /// parsed table is counted there.
     #[test]
@@ -3195,9 +3238,65 @@ mod tests {
         assert_eq!(meta.building(), 0);
     }
 
+    /// The storage failing to read a table's bytes fails the reads waiting for that table with
+    /// the same error, at once; an error of the file leaves the claims to their need loop.
+    #[test]
+    fn a_storage_failure_ends_the_waits_for_its_tables() {
+        let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Far(1 << 20))];
+        let meta = MetaCache::new(1 << 20);
+        let limits = Limits::default();
+        let outage = || Error::Io(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        let build =
+            |t: &Tables<'_>| t.parsed::<u64>(TABLE, |t| t.bytes(BlobId(0), 0..10).map(|_| (1, 8)));
+        let builder = Tables::new(&blobs, &meta, SlideId(1), &limits);
+        assert!(matches!(build(&builder), Err(PlanError::Need(_))));
+        let other = Tables::new(&blobs, &meta, SlideId(1), &limits);
+        let w = waits(other.parsed::<u64>(TABLE, |_| panic!("being built")));
+
+        let damaged = builder.fail_claims(corrupt(CorruptKind::OutOfRange, "past the end"));
+        assert!(matches!(damaged, Error::Corrupt(_)), "{damaged:?}");
+        assert_eq!(meta.building(), 1, "the need loop gives the claim up");
+
+        let mine = builder.fail_claims(outage());
+        let theirs = crate::core::task::block_on(other.wait(w)).unwrap_err();
+        for e in [&mine, &theirs] {
+            assert!(matches!(e, Error::Shared(_)), "{e:?}");
+            assert_eq!(e.kind(), ErrorKind::Retryable);
+        }
+        assert_eq!(other.rounds(), 0);
+        assert_eq!(meta.building(), 0);
+        // nobody waits: the error as it is
+        assert!(matches!(build(&builder), Err(PlanError::Need(_))));
+        assert!(matches!(builder.fail_claims(outage()), Error::Io(_)));
+        assert_eq!(meta.building(), 0);
+    }
+
+    /// A file replaced since the open fails the reads waiting for a table as an outage does: none
+    /// of them would find the bytes it needs.
+    #[test]
+    fn a_replaced_file_fails_the_reads_waiting_for_a_table() {
+        let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Far(1 << 20))];
+        let meta = MetaCache::new(1 << 20);
+        let limits = Limits::default();
+        let builder = Tables::new(&blobs, &meta, SlideId(1), &limits);
+        let asked = builder.parsed::<u64>(TABLE, |t| t.bytes(BlobId(0), 0..10).map(|_| (1, 8)));
+        assert!(matches!(asked, Err(PlanError::Need(_))));
+        let other = Tables::new(&blobs, &meta, SlideId(1), &limits);
+        let w = waits(other.parsed::<u64>(TABLE, |_| panic!("being built")));
+
+        let changed = StorageError::of(StorageClass::Changed, "s3://b/k");
+        let mine = builder.fail_claims(changed.into());
+        assert_eq!(meta.building(), 0, "the claim ended with the error");
+        let theirs = crate::core::task::block_on(other.wait(w)).unwrap_err();
+        for e in [&mine, &theirs] {
+            assert_eq!(e.kind(), ErrorKind::Changed, "{e:?}");
+        }
+    }
+
     /// Every way a claim can be left resolves its waiters, who then claim the table again and
     /// build it: a build that panics, a read dropped between two rounds with its claim kept, a
-    /// need loop whose future is dropped (each a charged round), and a read that waits itself.
+    /// need loop whose future is dropped, and a read that waits itself. None is charged to the
+    /// waiter.
     #[test]
     fn a_claim_left_any_way_lets_its_waiters_build() {
         use std::sync::atomic::AtomicBool;
@@ -3212,7 +3311,11 @@ mod tests {
                 leave();
                 h.join().unwrap().unwrap();
             });
-            assert_eq!(t.rounds(), 1, "an abandoned build is a charged round");
+            assert_eq!(
+                t.rounds(),
+                0,
+                "an abandoned build is not a round of its waiters"
+            );
             let v = t.parsed::<u64>(TABLE, |_| Ok((5, 8))).ok().unwrap();
             assert_eq!(*v, 5);
         };

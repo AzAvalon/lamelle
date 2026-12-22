@@ -998,7 +998,7 @@ fn a_large_jpeg_without_opt_reads_cold_anywhere() {
     };
     let opts = crate::OpenOptions::default().with_limits(limits);
     let pread = engine();
-    let s = pread.open_with(&p, opts.with_mmap(false)).unwrap();
+    let s = pread.open_with(&p, opts.clone().with_mmap(false)).unwrap();
     let opened = vec![("pread", pread, s)];
     #[cfg(feature = "object-store")]
     let opened = {
@@ -1051,7 +1051,7 @@ fn cold_sources(
 ) -> Vec<(&'static str, Engine, crate::api::Slide)> {
     let opts = crate::OpenOptions::default().with_limits(limits);
     let pread = engine();
-    let s = pread.open_with(p, opts.with_mmap(false)).unwrap();
+    let s = pread.open_with(p, opts.clone().with_mmap(false)).unwrap();
     let opened = vec![("pread", pread, s)];
     #[cfg(feature = "object-store")]
     let opened = {

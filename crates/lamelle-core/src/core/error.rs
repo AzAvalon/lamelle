@@ -12,12 +12,18 @@ use super::{io::redact, pixel::PixelFormat, source::Container};
 /// An error from anywhere, for the source of another one.
 pub type BoxError = Box<dyn StdError + Send + Sync>;
 
-/// Every error the library returns. [`Error::kind`] tells what a caller can do about it; match
-/// on the variant for the details. `source()` gives the underlying error where there is one.
+/// Every error the library returns. [`Error::kind`] tells what a caller can do about it.
+/// `source()` gives the underlying error where there is one.
+///
+/// For the details, match on the variant of [`Error::root`], not on the error itself: a read
+/// that waited for a chunk another read was loading gets that read's error in
+/// [`Error::Shared`], so the same failure has one variant or the other depending on what else
+/// is running.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum Error {
     /// The slide, or one of the files it is made of, does not exist.
+    #[non_exhaustive]
     NotFound {
         /// The path or URL looked for, without credentials or query.
         path: String,
@@ -27,11 +33,13 @@ pub enum Error {
     /// An object-store request failed.
     Storage(StorageError),
     /// No driver recognises the file.
+    #[non_exhaustive]
     UnknownFormat {
         /// The path or URL of the file, without credentials or query.
         location: String,
     },
     /// The format is recognised, but the file uses something this library does not read.
+    #[non_exhaustive]
     Unsupported {
         /// The file family recognised.
         container: Container,
@@ -41,6 +49,7 @@ pub enum Error {
     /// The file is damaged or inconsistent.
     Corrupt(Corrupt),
     /// Compressed image data could not be decoded.
+    #[non_exhaustive]
     Decode {
         /// The codec that refused the data.
         codec: CodecName,
@@ -51,8 +60,10 @@ pub enum Error {
     },
     /// The request does not fit the slide or the call.
     InvalidRequest(InvalidRequest),
-    /// A size, offset or count is over one of the [`Limits`](super::limits::Limits), or does
+    /// A size, offset or count is over one of the [`Limits`](super::limits::Limits), a
+    /// thumbnail has too many pixels, or a size does
     /// not fit the address space of this platform.
+    #[non_exhaustive]
     LimitExceeded {
         /// The limit.
         limit: Limit,
@@ -67,7 +78,8 @@ pub enum Error {
     NoAssociatedImage(String),
     /// The read was cancelled.
     Cancelled,
-    /// The error of a chunk another read was producing. `kind()` and `Display` forward to it.
+    /// An error several reads got, because they needed the same chunk or table. `kind()`,
+    /// `source()` and `Display` forward to it, and [`Error::root`] gives it.
     Shared(Arc<Error>),
 }
 
@@ -83,7 +95,11 @@ pub enum ErrorKind {
     BadInput,
     /// The storage failed: the same call may succeed later.
     Retryable,
-    /// The call is wrong: another request, buffer or setting is needed.
+    /// A file of the slide was replaced since the slide was opened ([`StorageClass::Changed`]).
+    /// Every read of this slide that needs the file fails: open the slide again.
+    Changed,
+    /// The call needs a change: another request, buffer or setting, or other credentials. A
+    /// cancelled read ([`Error::Cancelled`]) is of this kind too, as the caller ended it.
     Caller,
     /// A bug of the library, reached by this input.
     Internal,
@@ -95,7 +111,7 @@ impl Error {
         match self {
             Error::NotFound { .. } => ErrorKind::NotFound,
             Error::Io(e) => io_kind(e),
-            Error::Storage(s) => s.kind(),
+            Error::Storage(s) => s.class.kind(),
             Error::UnknownFormat { .. } | Error::Unsupported { .. } | Error::FeatureDisabled(_) => {
                 ErrorKind::Unsupported
             }
@@ -103,7 +119,9 @@ impl Error {
             Error::Corrupt(_) | Error::Decode { .. } => ErrorKind::BadInput,
             Error::LimitExceeded { limit, .. } => match limit {
                 // what the caller asked for: a smaller read passes
-                Limit::ReadBytes | Limit::PlannedTiles => ErrorKind::Caller,
+                Limit::ReadBytes | Limit::PlannedTiles | Limit::ThumbnailPixels => {
+                    ErrorKind::Caller
+                }
                 _ => ErrorKind::BadInput,
             },
             Error::InvalidRequest(_) | Error::NoAssociatedImage(_) | Error::Cancelled => {
@@ -111,6 +129,29 @@ impl Error {
             }
             Error::Shared(e) => e.kind(),
         }
+    }
+
+    /// The error itself, out of any [`Error::Shared`] around it: the one to match on.
+    ///
+    /// ```
+    /// # use lamelle_core::{Error, StorageClass};
+    /// fn is_denied(e: &Error) -> bool {
+    ///     matches!(e.root(), Error::Storage(s) if s.class == StorageClass::Denied)
+    /// }
+    /// ```
+    #[must_use]
+    pub fn root(&self) -> &Error {
+        let mut e = self;
+        while let Error::Shared(inner) = e {
+            e = inner;
+        }
+        e
+    }
+
+    /// The storage failed to give the bytes: nothing is known about the file itself. A replaced
+    /// file counts, as its bytes are no longer those of the open slide.
+    pub(crate) fn storage_failed(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Retryable | ErrorKind::Changed)
     }
 
     /// [`Error::NotFound`] for `path`, redacted.
@@ -222,11 +263,14 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct StorageError {
     /// What kind of failure it was.
     pub class: StorageClass,
-    /// The same request may succeed when sent again (a timeout, a server error).
+    /// The same request may succeed when sent again. It follows from the class
+    /// ([`StorageClass::is_retryable`]), and is true exactly when [`Error::kind`] is
+    /// [`ErrorKind::Retryable`].
     pub retryable: bool,
     /// The object or prefix, without credentials or query.
     pub location: String,
-    /// The underlying error of the store client, when there is one.
+    /// What the store client said, when it said something: its message, without credentials or
+    /// query, not its own error type.
     pub source: Option<BoxError>,
 }
 
@@ -238,7 +282,9 @@ pub enum StorageClass {
     NotFound,
     /// Credentials or permissions refused.
     Denied,
-    /// The object changed since it was opened (HTTP 412 on `If-Match`).
+    /// The object changed since it was opened (HTTP 412 on `If-Match`). The open slide stays on
+    /// the version it was opened with, so its reads go on failing: open the slide again to read
+    /// the new object.
     Changed,
     /// An answer shorter than the range asked.
     ShortRead,
@@ -252,12 +298,34 @@ pub enum StorageClass {
     Other,
 }
 
+impl StorageClass {
+    /// Whether the same request may succeed when sent again: true for a short read, a timeout,
+    /// a server error and a failure of no known class.
+    #[must_use]
+    pub fn is_retryable(self) -> bool {
+        self.kind() == ErrorKind::Retryable
+    }
+
+    fn kind(self) -> ErrorKind {
+        match self {
+            StorageClass::NotFound => ErrorKind::NotFound,
+            StorageClass::Denied | StorageClass::Client => ErrorKind::Caller,
+            StorageClass::Changed => ErrorKind::Changed,
+            StorageClass::ShortRead
+            | StorageClass::Timeout
+            | StorageClass::Server
+            | StorageClass::Other => ErrorKind::Retryable,
+        }
+    }
+}
+
 impl StorageError {
-    /// A failure of class `class` at `location`, which is redacted here.
-    pub fn new(class: StorageClass, location: &str, retryable: bool) -> StorageError {
+    /// A failure of class `class` at `location`, which is redacted here. The class says whether
+    /// it is worth trying again.
+    pub fn of(class: StorageClass, location: &str) -> StorageError {
         StorageError {
             class,
-            retryable,
+            retryable: class.is_retryable(),
             location: redact(location).into_owned(),
             source: None,
         }
@@ -267,14 +335,6 @@ impl StorageError {
     pub fn with_source(mut self, source: impl Into<BoxError>) -> StorageError {
         self.source = Some(source.into());
         self
-    }
-
-    fn kind(&self) -> ErrorKind {
-        match self.class {
-            StorageClass::NotFound => ErrorKind::NotFound,
-            StorageClass::Denied | StorageClass::Client => ErrorKind::Caller,
-            _ => ErrorKind::Retryable,
-        }
     }
 }
 
@@ -493,6 +553,7 @@ impl fmt::Display for Feature {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InvalidRequest {
     /// `level` is not one of the image's levels.
+    #[non_exhaustive]
     Level {
         /// The level asked for.
         level: usize,
@@ -500,6 +561,7 @@ pub enum InvalidRequest {
         levels: usize,
     },
     /// `image` is not one of the slide's images.
+    #[non_exhaustive]
     Image {
         /// The image asked for.
         image: usize,
@@ -507,23 +569,43 @@ pub enum InvalidRequest {
         images: usize,
     },
     /// The image's pixels do not convert to that output format.
+    #[non_exhaustive]
     Format {
         /// The format asked for.
         format: PixelFormat,
     },
     /// The level cannot be decoded at 1/2^`shift` of its resolution.
+    #[non_exhaustive]
     Reduce {
         /// The reduction asked for.
         shift: u8,
     },
     /// The caller's buffer does not have the size of the region.
+    #[non_exhaustive]
     BufferSize {
         /// Bytes the region needs.
         expected: usize,
         /// Bytes the buffer has.
         actual: usize,
     },
+    /// The caller's buffer holds pixels of another format than the request asks for.
+    #[non_exhaustive]
+    BufferFormat {
+        /// The format of the request.
+        expected: PixelFormat,
+        /// The format of the buffer.
+        actual: PixelFormat,
+    },
+    /// The caller's buffer does not have the width and the height of the request.
+    #[non_exhaustive]
+    BufferShape {
+        /// The width and the height of the request, in pixels.
+        expected: (u32, u32),
+        /// The width and the height of the buffer, in pixels.
+        actual: (u32, u32),
+    },
     /// `level` is not one of the Deep Zoom pyramid's levels.
+    #[non_exhaustive]
     DeepZoomLevel {
         /// The Deep Zoom level asked for.
         level: usize,
@@ -531,6 +613,7 @@ pub enum InvalidRequest {
         levels: usize,
     },
     /// The Deep Zoom level has no tile (`col`, `row`): it has `cols` x `rows`.
+    #[non_exhaustive]
     DeepZoomTile {
         /// The Deep Zoom level asked for.
         level: usize,
@@ -546,6 +629,7 @@ pub enum InvalidRequest {
     /// Invalid settings: limits, Deep Zoom options.
     Settings(Cow<'static, str>),
     /// The location is not a path or URL the library understands.
+    #[non_exhaustive]
     Location {
         /// The location given, without credentials or query.
         location: String,
@@ -558,11 +642,10 @@ pub enum InvalidRequest {
 /// or the window holds a chunk the level rebuilds), here or in a read this one waited for: the
 /// caller reads the window whole instead.
 pub(crate) fn refuses_reduce(e: &Error) -> bool {
-    match e {
-        Error::InvalidRequest(InvalidRequest::Reduce { .. }) => true,
-        Error::Shared(inner) => refuses_reduce(inner),
-        _ => false,
-    }
+    matches!(
+        e.root(),
+        Error::InvalidRequest(InvalidRequest::Reduce { .. })
+    )
 }
 
 impl InvalidRequest {
@@ -596,6 +679,15 @@ impl fmt::Display for InvalidRequest {
             InvalidRequest::BufferSize { expected, actual } => {
                 write!(f, "buffer of {actual} bytes, the region needs {expected}")
             }
+            InvalidRequest::BufferFormat { expected, actual } => write!(
+                f,
+                "buffer of {actual:?} pixels, the request asks for {expected:?}"
+            ),
+            InvalidRequest::BufferShape { expected, actual } => write!(
+                f,
+                "buffer of {}x{} pixels, the request asks for {}x{}",
+                actual.0, actual.1, expected.0, expected.1
+            ),
             InvalidRequest::DeepZoomLevel { level, levels } => write!(
                 f,
                 "Deep Zoom level {level} out of range: the pyramid has {levels} levels"
@@ -618,8 +710,8 @@ impl fmt::Display for InvalidRequest {
     }
 }
 
-/// A bound a value went past: a field of [`Limits`](super::limits::Limits), or the address
-/// space of the platform.
+/// A bound a value went past: a field of [`Limits`](super::limits::Limits), the size of a
+/// thumbnail, or the address space of the platform.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Limit {
@@ -649,12 +741,16 @@ pub enum Limit {
     DeriveDepth,
     /// `Limits::open_requests`.
     OpenRequests,
+    /// The most pixels of a Deep Zoom or slide thumbnail, 2^24 (4096 x 4096). It is not a field
+    /// of `Limits`: ask for a smaller thumbnail.
+    ThumbnailPixels,
     /// `usize` of this platform: a size past 4 GiB on a 32-bit target.
     AddressSpace,
 }
 
 impl Limit {
-    /// The name of the field of `Limits`, or "address space".
+    /// The name of the field of `Limits`, or "thumbnail pixels" or "address space", which are
+    /// not fields of it.
     pub fn name(self) -> &'static str {
         match self {
             Limit::ReadBytes => "read_bytes",
@@ -670,6 +766,7 @@ impl Limit {
             Limit::PlanRounds => "plan_rounds",
             Limit::DeriveDepth => "derive_depth",
             Limit::OpenRequests => "open_requests",
+            Limit::ThumbnailPixels => "thumbnail pixels",
             Limit::AddressSpace => "address space",
         }
     }
@@ -678,7 +775,7 @@ impl Limit {
 impl fmt::Display for Limit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Limit::AddressSpace => f.write_str("address space"),
+            Limit::ThumbnailPixels | Limit::AddressSpace => f.write_str(self.name()),
             _ => write!(f, "limits.{}", self.name()),
         }
     }
@@ -806,6 +903,12 @@ mod tests {
     #[case::image(Error::InvalidRequest(InvalidRequest::Image { image: 2, images: 1 }), "image 2 out of range: the slide has 1 images")]
     #[case::format(Error::InvalidRequest(InvalidRequest::Format { format: PixelFormat::Gray16 }), "the image does not read as Gray16")]
     #[case::reduce(Error::InvalidRequest(InvalidRequest::Reduce { shift: 2 }), "the level does not decode at 1/2^2 of its resolution")]
+    #[case::buffer_format(Error::InvalidRequest(InvalidRequest::BufferFormat { expected: PixelFormat::Rgb8, actual: PixelFormat::Rgba8 }), "buffer of Rgba8 pixels, the request asks for Rgb8")]
+    #[case::buffer_shape(Error::InvalidRequest(InvalidRequest::BufferShape { expected: (128, 256), actual: (256, 128) }), "buffer of 256x128 pixels, the request asks for 128x256")]
+    #[case::thumbnail(
+        exceeded(Limit::ThumbnailPixels, 300, 256),
+        "thumbnail pixels of 300 is over its limit of 256"
+    )]
     #[case::buffer(Error::InvalidRequest(InvalidRequest::BufferSize { expected: 12, actual: 3 }), "buffer of 3 bytes, the region needs 12")]
     #[case::dz_level(Error::InvalidRequest(InvalidRequest::DeepZoomLevel { level: 20, levels: 18 }), "Deep Zoom level 20 out of range: the pyramid has 18 levels")]
     #[case::dz_tile(Error::InvalidRequest(InvalidRequest::DeepZoomTile { level: 2, col: 4, row: 5, cols: 4, rows: 9 }), "Deep Zoom tile (4, 5) out of range: level 2 has 4x9 tiles")]
@@ -840,12 +943,14 @@ mod tests {
     #[case::io_eof(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into(), ErrorKind::BadInput)]
     #[case::io_other(std::io::Error::other("disk on fire").into(), ErrorKind::Retryable)]
     #[case::io_interrupted(std::io::Error::from(std::io::ErrorKind::Interrupted).into(), ErrorKind::Retryable)]
-    #[case::storage_not_found(StorageError::new(StorageClass::NotFound, "s3://b/k", false).into(), ErrorKind::NotFound)]
-    #[case::storage_denied(StorageError::new(StorageClass::Denied, "s3://b/k", false).into(), ErrorKind::Caller)]
-    #[case::storage_client(StorageError::new(StorageClass::Client, "s3://b/k", false).into(), ErrorKind::Caller)]
-    #[case::storage_changed(StorageError::new(StorageClass::Changed, "s3://b/k", false).into(), ErrorKind::Retryable)]
-    #[case::storage_timeout(StorageError::new(StorageClass::Timeout, "s3://b/k", true).into(), ErrorKind::Retryable)]
-    #[case::storage_short(StorageError::new(StorageClass::ShortRead, "s3://b/k", true).into(), ErrorKind::Retryable)]
+    #[case::storage_not_found(StorageError::of(StorageClass::NotFound, "s3://b/k").into(), ErrorKind::NotFound)]
+    #[case::storage_denied(StorageError::of(StorageClass::Denied, "s3://b/k").into(), ErrorKind::Caller)]
+    #[case::storage_client(StorageError::of(StorageClass::Client, "s3://b/k").into(), ErrorKind::Caller)]
+    #[case::storage_changed(StorageError::of(StorageClass::Changed, "s3://b/k").into(), ErrorKind::Changed)]
+    #[case::storage_server(StorageError::of(StorageClass::Server, "s3://b/k").into(), ErrorKind::Retryable)]
+    #[case::storage_other(StorageError::of(StorageClass::Other, "s3://b/k").into(), ErrorKind::Retryable)]
+    #[case::storage_timeout(StorageError::of(StorageClass::Timeout, "s3://b/k").into(), ErrorKind::Retryable)]
+    #[case::storage_short(StorageError::of(StorageClass::ShortRead, "s3://b/k").into(), ErrorKind::Retryable)]
     #[case::unknown_format(Error::unknown_format("x"), ErrorKind::Unsupported)]
     #[case::unsupported(unsupported(Container::Dicom, Feature::Other("x".into())), ErrorKind::Unsupported)]
     #[case::feature(Error::FeatureDisabled("s3"), ErrorKind::Unsupported)]
@@ -854,6 +959,7 @@ mod tests {
     #[case::decode(decode_err(CodecName::Png, "x"), ErrorKind::BadInput)]
     #[case::read_bytes(exceeded(Limit::ReadBytes, 2, 1), ErrorKind::Caller)]
     #[case::planned_tiles(exceeded(Limit::PlannedTiles, 2, 1), ErrorKind::Caller)]
+    #[case::thumbnail(exceeded(Limit::ThumbnailPixels, 2, 1), ErrorKind::Caller)]
     #[case::tile_bytes(exceeded(Limit::TileBytes, 2, 1), ErrorKind::BadInput)]
     #[case::address_space(exceeded(Limit::AddressSpace, 2, 1), ErrorKind::BadInput)]
     #[case::request(InvalidRequest::Reduce { shift: 1 }.into(), ErrorKind::Caller)]
@@ -879,10 +985,32 @@ mod tests {
         assert_eq!(twice.kind(), ErrorKind::Retryable);
     }
 
+    /// The root is the error out of every layer that shares it, and any other error itself.
+    #[test]
+    fn root_is_the_error_out_of_its_shared_layers() {
+        let denied: Error = StorageError::of(StorageClass::Denied, "s3://b/k").into();
+        let twice = Error::Shared(Arc::new(Error::Shared(Arc::new(denied))));
+        assert!(matches!(twice.root(), Error::Storage(s) if s.class == StorageClass::Denied));
+        assert!(matches!(Error::Cancelled.root(), Error::Cancelled));
+    }
+
+    /// The bytes of a replaced file are as unreadable as those of a storage that fails; an error
+    /// of the file or of the caller is another matter.
+    #[test]
+    fn a_replaced_file_counts_as_a_failure_of_the_storage() {
+        let of = |class| Error::from(StorageError::of(class, "s3://b/k"));
+        assert!(of(StorageClass::Changed).storage_failed());
+        assert!(Error::Shared(Arc::new(of(StorageClass::Changed))).storage_failed());
+        assert!(of(StorageClass::Timeout).storage_failed());
+        assert!(!of(StorageClass::NotFound).storage_failed());
+        assert!(!of(StorageClass::Denied).storage_failed());
+        assert!(!corrupt(CorruptKind::Truncated, "x").storage_failed());
+    }
+
     /// The variants wrapping another error give it as their source.
     #[test]
     fn storage_and_io_errors_carry_their_source() {
-        let storage: Error = StorageError::new(StorageClass::Timeout, "s3://b/k", true)
+        let storage: Error = StorageError::of(StorageClass::Timeout, "s3://b/k")
             .with_source("no answer in 30 s")
             .into();
         assert_eq!(
@@ -905,7 +1033,7 @@ mod tests {
         for e in [
             Error::not_found(url),
             Error::unknown_format(url),
-            StorageError::new(StorageClass::Denied, url, false).into(),
+            StorageError::of(StorageClass::Denied, url).into(),
             InvalidRequest::location(url, "unknown scheme").into(),
         ] {
             let msg = e.to_string();
@@ -917,20 +1045,23 @@ mod tests {
         }
     }
 
-    /// Every storage class has its own wording.
+    /// Every storage class has its own wording, and the field and the kind agree on whether to
+    /// try again.
     #[rstest::rstest]
-    #[case::not_found(StorageClass::NotFound, "not found")]
-    #[case::denied(StorageClass::Denied, "access denied")]
-    #[case::changed(StorageClass::Changed, "the object changed since it was opened")]
-    #[case::short(StorageClass::ShortRead, "short read")]
-    #[case::timeout(StorageClass::Timeout, "timed out")]
-    #[case::server(StorageClass::Server, "server error")]
-    #[case::client(StorageClass::Client, "request refused")]
-    #[case::other(StorageClass::Other, "request failed")]
-    fn storage_classes(#[case] class: StorageClass, #[case] what: &str) {
-        let e = StorageError::new(class, "s3://b/k", false);
+    #[case::not_found(StorageClass::NotFound, "not found", false)]
+    #[case::denied(StorageClass::Denied, "access denied", false)]
+    #[case::changed(StorageClass::Changed, "the object changed since it was opened", false)]
+    #[case::short(StorageClass::ShortRead, "short read", true)]
+    #[case::timeout(StorageClass::Timeout, "timed out", true)]
+    #[case::server(StorageClass::Server, "server error", true)]
+    #[case::client(StorageClass::Client, "request refused", false)]
+    #[case::other(StorageClass::Other, "request failed", true)]
+    fn storage_classes(#[case] class: StorageClass, #[case] what: &str, #[case] retryable: bool) {
+        let e = StorageError::of(class, "s3://b/k");
         assert_eq!(e.to_string(), format!("object store: s3://b/k: {what}"));
-        let e = StorageError::new(class, "", false).with_source("x");
+        assert_eq!(e.retryable, retryable);
+        assert_eq!(Error::from(e).kind() == ErrorKind::Retryable, retryable);
+        let e = StorageError::of(class, "").with_source("x");
         assert_eq!(e.to_string(), format!("object store: {what}: x"));
     }
 

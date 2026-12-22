@@ -3,8 +3,12 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use lamelle::{ByteSize, Error, OpenOptions, ReadRequest, blocking::Slide, config::Limits};
-use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
+use lamelle::{
+    ByteSize, Error, OpenOptions, ReadRequest,
+    blocking::Slide,
+    config::Limits,
+    object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath},
+};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -22,7 +26,7 @@ fn store_of(prefix: &str, files: &[(String, Vec<u8>)]) -> Arc<dyn ObjectStore> {
         .build()
         .unwrap();
     for (rel, bytes) in files {
-        let p = ObjPath::from(format!("{prefix}/{rel}"));
+        let p = ObjPath::parse(format!("{prefix}/{rel}")).unwrap();
         rt.block_on(mem.put(&p, bytes.clone().into())).unwrap();
     }
     mem
@@ -77,7 +81,7 @@ fn store_opens_take_options_of_one_slide() -> lamelle::Result<()> {
             .size(side, side)
             .build()
     };
-    let slide = engine.open_store_with_blocking(store.clone(), "b/slide.tif", options)?;
+    let slide = engine.open_store_with_blocking(store.clone(), "b/slide.tif", options.clone())?;
     let small = slide.read(window(16))?;
     assert!(matches!(
         slide.read(window(17)),

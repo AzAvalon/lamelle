@@ -16,8 +16,8 @@ use crate::core::{
     chunk::Chunk,
     error::{Error, InvalidRequest, Limit, Result},
     exec::{
-        Mode, ReadJob, Sink, SlideState, data_regions, read, read_owned_cached, read_owned_until,
-        whole,
+        Mode, ReadJob, Sink, SlideState, StopOnDrop, data_regions, read, read_owned_cached,
+        read_owned_until, whole,
     },
     geom::{Grid, Rect, Region},
     io::{Access, MaybeSend, read as read_blob},
@@ -153,9 +153,9 @@ impl Slide {
     ///
     /// # Errors
     ///
-    /// As [`Engine::open_async`].
+    /// As [`Engine::open_async`], or the default engine cannot start.
     pub async fn open_async(loc: impl Into<Location>) -> Result<Slide> {
-        Engine::global().open_async(loc).await
+        Engine::start_global()?.open_async(loc).await
     }
 
     /// Typed metadata.
@@ -333,9 +333,10 @@ impl Slide {
     }
 
     /// A whole [`Mode::Lane`] read of a local slide as one task on a local-I/O lane. When the
-    /// returned future is dropped, the flag given to `work` is set and the task goes on until
-    /// `work` returns: it keeps producing the chunks other reads wait on and drops the others,
-    /// so no waiter sees its claim abandoned by a drop.
+    /// returned future is dropped, the flag given to `work` is set. A task that has not started
+    /// then does nothing. One that has goes on until `work` returns: it keeps producing the
+    /// chunks other reads wait on and drops the others, so no waiter sees its claim abandoned by
+    /// a drop.
     async fn lane_read<T: MaybeSend + 'static, F>(
         &self,
         work: impl FnOnce(Arc<AtomicBool>) -> F,
@@ -344,11 +345,17 @@ impl Slide {
         F: Future<Output = Result<T>> + MaybeSend + 'static,
     {
         let cancel = Arc::new(AtomicBool::new(false));
+        // set here, not by the task: `work` may decode for long without giving its thread back,
+        // and the task cannot look for its receiver meanwhile
+        let _stop = StopOnDrop(Arc::clone(&cancel));
         let fut = work(Arc::clone(&cancel));
         let (tx, rx) = oneshot();
         self.engine.core().spawn_on(
             true,
             Box::pin(async move {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
                 let mut fut = pin!(fut);
                 let got = {
                     let gone = pin!(tx.receiver_gone());
@@ -360,6 +367,7 @@ impl Slide {
                 match got {
                     Some(got) => tx.send(got),
                     None => {
+                        // the receiver may be dropped just before the flag is set
                         cancel.store(true, Ordering::Release);
                         let _ = fut.await;
                     }
@@ -432,9 +440,10 @@ impl Slide {
     }
 
     /// The window of `r` in the pixels it is read in (the level's, halved `reduce` times): a
-    /// level-0 origin divided by the level's downsample times `2^reduce`, truncated toward zero
-    /// to a whole pixel (OpenSlide resamples at the fractional position instead, but for its
-    /// Leica reader).
+    /// level-0 origin divided by the level's downsample times `2^reduce`, rounded down to a whole
+    /// pixel, negative origins too, so that every pixel covers as many level-0 origins as the
+    /// next one. OpenSlide keeps the fraction and resamples there instead, but for its Leica
+    /// reader.
     fn rect_of(&self, r: &ReadRequest) -> Result<Rect> {
         if !r.level0 {
             return Ok(Rect::new(r.x, r.y, r.w, r.h));
@@ -444,10 +453,10 @@ impl Slide {
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_precision_loss,
-            reason = "a double divided, truncated to a whole level pixel"
+            reason = "a double divided, rounded down to a whole level pixel"
         )]
         let ds = ds * 2f64.powi(i32::from(r.reduce));
-        let to_level = |v: i64| (v as f64 / ds) as i64;
+        let to_level = |v: i64| (v as f64 / ds).floor() as i64;
         Ok(Rect::new(to_level(r.x), to_level(r.y), r.w, r.h))
     }
 
@@ -477,7 +486,11 @@ impl Slide {
         let job = self.job_of(&r)?;
         let layout = out.layout();
         if layout.format != r.format {
-            return Err(InvalidRequest::Format { format: r.format }.into());
+            return Err(InvalidRequest::BufferFormat {
+                expected: r.format,
+                actual: layout.format,
+            }
+            .into());
         }
         if r.w == 0 || r.h == 0 {
             return Ok(());
@@ -788,7 +801,8 @@ impl Slide {
     ///
     /// As [`Slide::data_regions_async`], and an image the slide does not have.
     pub async fn has_data_of_async(&self, r: impl Into<ReadRequest>) -> Result<bool> {
-        self.has_data_in(r.into()).await
+        let (s, r) = (self.clone(), r.into());
+        self.on_lane(async move { s.has_data_in(r).await }).await
     }
 
     /// Whether a window intersects any data at this level.

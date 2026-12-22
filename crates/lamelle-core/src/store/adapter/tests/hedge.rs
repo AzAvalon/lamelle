@@ -101,8 +101,8 @@ fn a_failed_hedge_does_not_fail_the_read() {
         .map(|img| img.as_bytes().to_vec());
     store.fail_repeats(false);
     assert!(hedges(&engine) > hedged, "the slow request was hedged");
-    // the hedge's error may win its race (the first answer wins): the read then fetches its
-    // exact ranges again
+    // the hedge's error does not win: the slow request answers the read
+    assert_eq!(engine.stats().store.unwrap().failed, 0);
     let repeated = store
         .ranges()
         .iter()

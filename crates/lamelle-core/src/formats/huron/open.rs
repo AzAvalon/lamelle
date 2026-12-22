@@ -11,7 +11,8 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mean_downsample, mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    main_file_fails_the_open, mean_downsample, mpp,
     properties::{Properties, tiff_resolution_mpp},
     tiff::{BytesAt, Tiff, TiffImage, tag},
 };
@@ -80,6 +81,7 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
         }
         if tiff.has(ifd, tag::TILE_WIDTH) {
             levels.push(TiffImage::new(tiff, blob, i).await?);
+            check_level_count(levels.len())?;
             continue;
         }
         // as Aperio: second directory = thumbnail, then NewSubfileType 1 = label, 9 = macro
@@ -89,8 +91,12 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
             (_, Some(9)) => "macro",
             _ => continue,
         };
-        if let Ok(img) = TiffImage::new(tiff, blob, i).await {
-            associated.push((name.to_string(), img));
+        // a damaged associated image is left out; a failure of the storage, a limit or a
+        // cancel fails the open
+        match TiffImage::new(tiff, blob, i).await {
+            Ok(img) => associated.push((name.to_string(), img)),
+            Err(e) if main_file_fails_the_open(&e) => return Err(e),
+            Err(_) => {}
         }
     }
     if levels.is_empty() {

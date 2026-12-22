@@ -609,21 +609,19 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
     // valid data envelopes: the header's polygons (v2), else the groups of level-0 tiles present
     let envelopes = match find_attr(wsi, "UFS_IMAGE_VALID_DATA_ENVELOPES") {
         Some(a) if objects(a).next().is_some() => {
+            // as many as the header's nodes at most
             let polygons = objects(a)
-                .take(envelopes::MAX_ENVELOPES)
-                .filter_map(|e| {
-                    let vertices: Polygon = attr(e, "UFS_IMAGE_OPP_EXTREME_VERTICES")
+                .map(|e| -> Polygon {
+                    attr(e, "UFS_IMAGE_OPP_EXTREME_VERTICES")
                         .map(|v| {
                             objects(v)
                                 .filter_map(|o| attr(o, "UFS_IMAGE_OPP_EXTREME_VERTEX"))
                                 .map(|a| ints(text(a)))
                                 .filter(|p| p.len() >= 2)
                                 .map(|p| (p[0], p[1]))
-                                .take(envelopes::MAX_VERTICES + 1)
                                 .collect()
                         })
-                        .unwrap_or_default();
-                    (vertices.len() <= envelopes::MAX_VERTICES).then_some(vertices)
+                        .unwrap_or_default()
                 })
                 .collect();
             envelopes::from_header(polygons, pad)

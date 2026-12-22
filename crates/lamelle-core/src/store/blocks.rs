@@ -16,7 +16,7 @@ use quick_cache::{Weighter, sync::Cache};
 
 use super::{
     blob::RemoteBlob,
-    flights::{Flight, FlightKey, InAir, Part, flight},
+    flights::{Flight, FlightKey, InAir, Missed, Part, flight},
     policy::Policy,
     request::{SPREAD_PIECE_BYTES, SPREAD_REQUESTS},
     stats::Meter,
@@ -523,9 +523,9 @@ impl RemoteBlob {
             // keep the store alive; it holds the store only while its request is in the air
             let (inner, t, landed) = (Arc::downgrade(store), self.target.clone(), keys.clone());
             let whole = flight(async move {
-                let inner = inner.upgrade()?;
-                let got = inner.fetch(&t, r).await.ok();
-                if let Some(b) = &got {
+                let inner = inner.upgrade().ok_or(Missed::Absent)?;
+                let got = inner.fetch(&t, r).await;
+                if let Ok(b) = &got {
                     for k in first..=last {
                         if let Some(at) = cut(b, k, first, block) {
                             inner.blocks.insert_cut_as(id, k, b, at, spec.ahead(k));
@@ -533,13 +533,15 @@ impl RemoteBlob {
                     }
                 }
                 inner.flights.landed(serial, landed.into_iter());
-                got
+                got.map_err(|e| Missed::Failed(Arc::new(e)))
             });
             for (k, key) in (first..=last).zip(keys) {
                 let whole = whole.clone();
                 let part = flight(async move {
                     let b = whole.await?;
-                    cut(&b, k, first, block).map(|at| b.slice(at))
+                    cut(&b, k, first, block)
+                        .map(|at| b.slice(at))
+                        .ok_or(Missed::Absent)
                 });
                 air.insert(key, serial, &part);
                 started.push(part);

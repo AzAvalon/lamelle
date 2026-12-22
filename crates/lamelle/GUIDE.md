@@ -28,9 +28,10 @@ fn main() -> lamelle::Result<()> {
     assert_eq!((rgb.width(), rgb.height()), (512, 512));
 
     // the same window with its origin in level-0 pixels, as OpenSlide's read_region takes it
+    // (rounded up: a downsample is seldom whole, and the read rounds the origin down)
     let ds = slide.levels()[1].downsample;
-    let x0 = (1024.0 * ds) as i64;
-    let y0 = (2048.0 * ds) as i64;
+    let x0 = (1024.0 * ds).ceil() as i64;
+    let y0 = (2048.0 * ds).ceil() as i64;
     let _same = slide.read(ReadRequest::builder()
         .location_level0(x0, y0)
         .level(1)
@@ -51,8 +52,16 @@ fn main() -> lamelle::Result<()> {
 
 A read never resamples: it returns the stored pixels of one level. Pixels outside the level
 are the slide's background colour in RGB, and transparent in RGBA. `best_level(downsample)`
-picks a level as OpenSlide does. `reduce(n)` on the builder reads the level at 1/2^n of its
-resolution, for less decoding, where the codec can.
+picks a level as OpenSlide does.
+
+A `location_level0` origin is divided by the level's downsample and rounded down to a whole pixel
+of the level, negative origins too. OpenSlide keeps the fraction and resamples there, so its
+pixels differ when the origin is not a multiple of the downsample.
+
+`reduce(n)` on the builder reads the level at 1/2^n of its resolution, for less decoding. It works
+on levels whose tiles are JPEG or JPEG 2000, for n up to 3, when the sides of the tiles are
+multiples of 2^n. On any other level the read fails with `InvalidRequest::Reduce`: read it without
+`reduce`, and resize the image.
 
 Every format gives one image of 8-bit RGB today, which converts to RGBA and BGRA. The grey and
 16-bit values of `PixelFormat`, and the `image` of a request, are there for formats to come.
@@ -130,7 +139,8 @@ Two engines share nothing: each has its own cache and its own threads. A process
 engines may use more threads than it has cores, unless it sets `threads` on each.
 
 To give `Slide::open` your settings, install your engine as the global one before the first
-open: `Engine::set_global(engine)`. It fails once the global engine exists.
+open: `Engine::set_global(engine)`. It fails once the global engine exists. When the global engine
+cannot start its threads, `Slide::open` returns the error, and `Engine::global` panics.
 
 ## Your own buffer
 
@@ -179,8 +189,19 @@ images and errors. In the browser, use the
 this crate builds for `wasm32` but cannot start an engine there, since a browser engine needs
 the spawner its binding provides.
 
-The async API never blocks the caller's executor: a local slide is read on the engine's own
-threads.
+Async reads do not wait for a disk or a server on the caller's executor, and tiles are decoded on
+the engine's threads. A local slide is opened and read on those threads too, but for small windows
+whose tiles are uncompressed or already in the cache, which are copied at once. Two kinds of read copy their decoded tiles into
+the image on the executor's thread: `read_into`, and the reads of a slide in a store. That is short
+for a tile, but takes time in proportion to a large window. If it matters, run those reads on a
+thread that may block, with the `blocking` handles.
+
+The first URL an engine opens also starts its storage on the calling thread. That starts the
+request threads and, with a disk cache or open traces, prepares their directory: old files are
+removed, or read back with `DiskCache::keep`, which can take a while when there are many. The first
+URL of each bucket or host also builds its client
+there, which may read a credentials file. If that matters, open one slide at start-up, or make
+the first open on a thread that may block.
 
 ```rust no_run
 use lamelle::{ReadRequest, Slide};
@@ -220,10 +241,31 @@ fn main() -> lamelle::Result<()> {
 
 Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
 `AWS_REGION`, `AWS_ENDPOINT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_STORAGE_*` and so on).
+Keys given by variables are read once, when the engine first uses the bucket. For credentials that
+expire, use a role or a web identity, which are renewed, or make a new engine.
 A build without the feature returns `Error::FeatureDisabled` for such a URL.
 
+What follows the bucket of an `s3`, `gs` or `az` URL is the object's key as it is, not
+percent-encoded: `s3://bucket/slide [1].svs`. The path given to `open_store` is a key too, and
+any `/` at its start is left out. An
+`http` or `https` URL is percent-encoded, as in a browser. It cannot have a query or a fragment,
+so a presigned URL is refused: use the store's own scheme with credentials, or `open_store`.
+
+A slide keeps to the version of each object it opened. If an object is replaced while the slide
+is open, its reads fail with `ErrorKind::Changed`: open the slide again. This
+relies on a strong `ETag`, which S3, Google Cloud Storage and Azure give. Some HTTP servers do
+not: replacing a file in place there can make an open slide mix the bytes of both versions.
+
+With `DiskCache::keep(true)`, a later process starts with the bytes already on disk. What is on
+disk is recorded at most every 2 seconds, soon after a slide is closed, and when the engine and
+its slides are dropped. A process that ends without dropping them, as with the global engine, may
+fetch the bytes of its last 2 seconds again.
+
 `Slide::open_store(store, path)` (feature `object-store`) opens a slide in an `object_store`
-client you built yourself, with its own credentials, endpoint or middleware. It uses the global
+client you built yourself, with its own credentials, endpoint or middleware. Build it with
+`lamelle::object_store`, the version of that crate lamelle uses. Its client modules need the
+feature of their store: `lamelle::object_store::aws` needs `s3`, `gcp` needs `gcs`, `azure` needs
+`azure` and `http` needs `http`. `Slide::open_store` uses the global
 engine. To use your own engine, call `engine.open_store(store, path).await` or
 `engine.open_store_blocking(store, path)`. `open_store_with` and `open_store_with_blocking` also
 take `OpenOptions`, for example lower limits for a file a user uploaded.
@@ -282,6 +324,12 @@ A tile is read from the coarsest native level that is not coarser than its Deep 
 the resize filter, RGB or RGBA, and two opt-ins that change pixels: `reduced_decode` and
 `composed_levels`. `tile` and `thumbnail` resize on the engine's decode threads.
 
+Turn `composed_levels` on for slides without small levels. Without it, the overview tiles and the
+thumbnail of such a slide read a large part of its full resolution at once, or all of it, and fail
+with `Error::LimitExceeded` past `Limits::read_bytes` (1 GiB by default), however small the image
+asked for. `slide.thumbnail` never uses composed levels: for such a slide, call `thumbnail` on a
+`DeepZoom` made with them. A thumbnail has at most `MAX_THUMBNAIL_PIXELS` pixels (4096 x 4096).
+
 ## Errors
 
 Every call returns `lamelle::Result`. `Error::kind` says what a caller can do about it:
@@ -296,6 +344,7 @@ fn main() {
         Err(e) => match e.kind() {
             ErrorKind::NotFound => eprintln!("no such slide: {e}"),
             ErrorKind::Retryable => eprintln!("storage failed, try again: {e}"),
+            ErrorKind::Changed => eprintln!("the slide was replaced, open it again: {e}"),
             ErrorKind::BadInput => eprintln!("damaged or hostile file: {e}"),
             ErrorKind::Unsupported => eprintln!("not a slide this build reads: {e}"),
             ErrorKind::Caller => eprintln!("a wrong request: {e}"),
@@ -303,6 +352,19 @@ fn main() {
         },
     }
 }
+```
+
+For the details, match on `Error::root`, not on the error itself. When several reads need the same
+tile and it fails, they all get the same error inside `Error::Shared`, and `root` takes it out:
+
+```rust
+use lamelle::{Error, error::StorageClass};
+
+/// Whether the store refused the credentials.
+fn is_denied(e: &Error) -> bool {
+    matches!(e.root(), Error::Storage(s) if s.class == StorageClass::Denied)
+}
+# assert!(!is_denied(&Error::Cancelled));
 ```
 
 ## Slides you do not trust
@@ -384,7 +446,8 @@ fn main() -> lamelle::Result<()> {
 
 Rust durations are nanoseconds and sizes are bytes. Subtract cumulative counters from
 the same instance, not gauges, peaks or percentiles. Use `Histogram::since` for bucket
-deltas; `max()` remains the lifetime maximum. Quantiles interpolate within 122 buckets:
+deltas; `max()` remains the lifetime maximum. Quantiles interpolate within 122 buckets
+(a later version may have another number):
 below 1,024, four per doubling up to 2^40, then a tail reported as 2^40. Counts and
 sums wrap at 2^64. Python converts durations to seconds and JavaScript to milliseconds.
 

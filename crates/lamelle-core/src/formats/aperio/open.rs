@@ -13,8 +13,8 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, fails_the_open, mean_downsample,
-    mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    main_file_fails_the_open, mean_downsample, mpp,
     properties::Properties,
     tiff::{BytesAt, Tiff, TiffImage, tag},
 };
@@ -87,6 +87,7 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff, desc: String) -> Result<SlideParts>
     for (i, ifd) in tiff.ifds.iter().enumerate() {
         if tiff.has(ifd, tag::TILE_WIDTH) {
             levels.push(TiffImage::new(tiff, blob, i).await?);
+            check_level_count(levels.len())?;
             continue;
         }
         // OpenSlide: second directory = thumbnail, then NewSubfileType 1 = label, 9 = macro
@@ -100,7 +101,7 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff, desc: String) -> Result<SlideParts>
         // cancel fails the open
         match TiffImage::new(tiff, blob, i).await {
             Ok(img) => associated.push((name.to_string(), img)),
-            Err(e) if fails_the_open(&e) => return Err(e),
+            Err(e) if main_file_fails_the_open(&e) => return Err(e),
             Err(_) => {}
         }
     }

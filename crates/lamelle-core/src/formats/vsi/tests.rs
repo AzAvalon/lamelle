@@ -453,20 +453,49 @@ fn the_stack_read(#[case] names: &[&str], #[case] small: usize, #[case] want: (u
     assert_eq!(Slide::open(&p).unwrap().dimensions(), want);
 }
 
-/// A damaged ETS file in one stack: the slide is read from the other, whichever is preferred.
+/// ETS bytes whose ETS header has another signature.
+fn damaged_ets() -> Vec<u8> {
+    let mut b = Ets::default().bytes();
+    b[64..68].copy_from_slice(b"XXXX");
+    b
+}
+
+/// ETS bytes that declare codec 1, which the reader does not have.
+fn ets_of_codec_1() -> Vec<u8> {
+    Ets {
+        codec: 1,
+        ..Ets::default()
+    }
+    .bytes()
+}
+
+/// An overview stack that is damaged, or of a codec the reader does not have, is skipped: the
+/// slide is read from its own stack.
 #[rstest]
-#[case::bad_in_overview("stack1", "stack10001")]
-#[case::bad_in_numbered("stack10001", "stack1")]
-fn a_damaged_stack_is_skipped(#[case] bad: &str, #[case] good: &str) {
-    let mut damaged = Ets::default().bytes();
-    damaged[64..68].copy_from_slice(b"XXXX");
+#[case::damaged(damaged_ets())]
+#[case::unknown_codec(ets_of_codec_1())]
+fn an_overview_stack_that_does_not_read_is_skipped(#[case] overview: Vec<u8>) {
     let (p, _d) = write(
         "damaged",
         b"II*\0",
-        &[(bad, damaged), (good, Ets::default().bytes())],
+        &[("stack1", overview), ("stack10001", Ets::default().bytes())],
     );
     let s = Slide::open(&p).unwrap();
     check(&s.read_region(0, 0, 0, 12, 8).unwrap(), 0, 0, lv(0, 12, 8));
+}
+
+/// The slide's own stack that is damaged, or of a codec the reader does not have, fails the
+/// open: the overview beside it does not open as the slide.
+#[rstest]
+#[case::damaged(damaged_ets(), "corrupt file: ETS: no ETS header")]
+#[case::unknown_codec(ets_of_codec_1(), "VSI: unsupported ETS codec 1")]
+fn a_slide_stack_that_does_not_read_fails_the_open(#[case] main: Vec<u8>, #[case] what: &str) {
+    let (p, _d) = write(
+        "damaged-main",
+        b"II*\0",
+        &[("stack1", Ets::default().bytes()), ("stack10001", main)],
+    );
+    assert_eq!(open_err(&p).to_string(), what);
 }
 
 /// An ETS file that cannot be opened (no read permission) in a stack the slide is not read
@@ -654,7 +683,6 @@ fn a_failed_listing_does_not_change_the_data_directory() {
 #[case::no_sis(|f: &mut Vec<u8>, _, _| f[0] = b'X')]
 #[case::three_dimensions(|f: &mut Vec<u8>, _, _| f[12..16].copy_from_slice(&3u32.to_le_bytes()))]
 #[case::ets_header_past_the_end(|f: &mut Vec<u8>, _, _| f[16..24].copy_from_slice(&u64::MAX.to_le_bytes()))]
-#[case::unknown_codec(|f: &mut Vec<u8>, _, _| f[64 + 20..64 + 24].copy_from_slice(&1u32.to_le_bytes()))]
 fn bad_tile_tables_are_refused(#[case] patch: fn(&mut Vec<u8>, usize, usize)) {
     let e = Ets {
         patch: Some(patch),
@@ -663,7 +691,7 @@ fn bad_tile_tables_are_refused(#[case] patch: fn(&mut Vec<u8>, usize, usize)) {
     let (p, _d) = write("badtable", b"II*\0", &[("stack10001", e.bytes())]);
     let e = open_err(&p);
     assert!(matches!(e, Error::Corrupt { .. }), "{e}");
-    assert!(e.to_string().contains("no readable stack"), "{e}");
+    assert!(e.to_string().starts_with("corrupt file: ETS: "), "{e}");
 }
 
 /// A grid recorded as one tile and its far corner: refused before its cells are allocated.
@@ -816,21 +844,11 @@ fn golden_cases() -> Vec<(&'static str, Vec<u8>, Stacks)> {
         Dir::rgb(16, 16, 16, 2),
         Dir::rgb(8, 8, 8, 4),
     ]);
-    let mut damaged = Ets::default().bytes();
-    damaged[64..68].copy_from_slice(b"XXXX");
     vec![
         (
             "raw",
             b"II*\0".to_vec(),
             vec![("stack10001", Ets::default().bytes())],
-        ),
-        (
-            "tree",
-            vsi_tree(10, 7),
-            vec![
-                ("stack1", Ets::default().bytes()),
-                ("stack10001", damaged.clone()),
-            ],
         ),
         ("jpeg", assoc, vec![("stack10001", coded(2, &jpeg).bytes())]),
         (

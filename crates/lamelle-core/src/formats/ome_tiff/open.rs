@@ -12,7 +12,8 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mean_downsample, mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    main_file_fails_the_open, mean_downsample, mpp,
     properties::Properties,
     tiff::{BytesAt, Tiff, TiffImage, tag},
 };
@@ -52,7 +53,14 @@ impl Driver for OmeTiff {
                 .await?
                 .unwrap_or_else(|| Arc::from(""));
             // a description that is not OME-XML (or does not parse) is a generic TIFF
-            let Some(ome) = parse(&desc) else {
+            let samples = |ifd: u64| {
+                usize::try_from(ifd)
+                    .ok()
+                    .and_then(|i| tiff.ifds.get(i))
+                    .and_then(|d| tiff.u64(d, tag::SAMPLES_PER_PIXEL))
+                    .unwrap_or(1)
+            };
+            let Some(ome) = parse(&desc, samples) else {
                 return Ok(None);
             };
             Ok(Some(Hit {
@@ -183,12 +191,21 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
     let subs = tiff.load_sub_ifds(blob, ifd0).await?;
     let mut levels = vec![TiffImage::with_planes(&tiff, blob, ifd0).await?];
     for i in subs {
-        let Ok(img) = TiffImage::with_planes(&tiff, blob, i).await else {
+        // turned or mirrored against the full resolution: no level of it
+        if tiff.u64(&tiff.ifds[i], tag::ORIENTATION).unwrap_or(1) != 1 {
             continue;
+        }
+        // a damaged SubIFD or associated image is left out; a failure of the storage, a limit
+        // or a cancel fails the open
+        let img = match TiffImage::with_planes(&tiff, blob, i).await {
+            Ok(img) => img,
+            Err(e) if main_file_fails_the_open(&e) => return Err(e),
+            Err(_) => continue,
         };
         let last = &levels[levels.len() - 1];
         if img.width < last.width && img.height < last.height {
             levels.push(img);
+            check_level_count(levels.len())?;
         }
     }
 
@@ -200,8 +217,16 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
         if associated.iter().any(|(n, _)| n == name) || not_rgb8(&tiff, main_ifds, img).is_some() {
             continue;
         }
-        if let Ok(t) = TiffImage::with_planes(&tiff, blob, saturating_usize(img.ifd)).await {
-            associated.push((name.to_string(), t));
+        // a directory of the file: `not_rgb8` checked it
+        let i = saturating_usize(img.ifd);
+        // its pixels would show turned or mirrored
+        if tiff.u64(&tiff.ifds[i], tag::ORIENTATION).unwrap_or(1) != 1 {
+            continue;
+        }
+        match TiffImage::with_planes(&tiff, blob, i).await {
+            Ok(t) => associated.push((name.to_string(), t)),
+            Err(e) if main_file_fails_the_open(&e) => return Err(e),
+            Err(_) => {}
         }
     }
 
@@ -353,7 +378,7 @@ mod tests {
             "<OME><Image><Pixels {pixels}><Channel SamplesPerPixel=\"{spp}\"/>\
              <TiffData IFD=\"{ifd}\"/></Pixels></Image></OME>"
         );
-        let ome = parse(&xml).unwrap();
+        let ome = parse(&xml, |_| 1).unwrap();
         let (_, tiff) = testutil::open(
             &[vec![
                 (tag::IMAGE_WIDTH, V::Long(vec![4])),
@@ -370,7 +395,7 @@ mod tests {
         let xml = "<OME UUID=\"a\"><Image><Pixels Type=\"uint8\" SizeX=\"4\" SizeY=\"4\" \
                    SizeC=\"3\"><Channel SamplesPerPixel=\"3\"/><TiffData IFD=\"0\">\
                    <UUID>b</UUID></TiffData></Pixels></Image></OME>";
-        let ome = parse(xml).unwrap();
+        let ome = parse(xml, |_| 1).unwrap();
         let (_, tiff) = testutil::open(
             &[vec![
                 (tag::IMAGE_WIDTH, V::Long(vec![4])),
@@ -382,7 +407,7 @@ mod tests {
             not_rgb8(&tiff, 1, &ome.images[0]).as_deref(),
             Some("planes in another file")
         );
-        let ome = parse(&xml.replace("<UUID>b</UUID>", "")).unwrap();
+        let ome = parse(&xml.replace("<UUID>b</UUID>", ""), |_| 1).unwrap();
         // the directory has one sample a pixel (no SamplesPerPixel tag)
         assert_eq!(
             not_rgb8(&tiff, 1, &ome.images[0]).as_deref(),

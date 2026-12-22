@@ -24,6 +24,7 @@ use futures_util::future::{Either, select};
 use super::{
     backend::Backend,
     disk::DiskObject,
+    flights::error_of_one,
     request::{exact, joins},
     stats::{Meter, Seen},
     sync::{Permit, Semaphore, Sender, oneshot},
@@ -31,7 +32,7 @@ use super::{
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
-    error::Result,
+    error::{Error, Result},
     io::Version,
     sync::lock,
     telemetry::Stamp,
@@ -57,12 +58,15 @@ pub(super) struct Target {
 /// same version merge: they share its `If-Match`).
 type Key = (usize, Arc<str>, Option<Version>);
 
+/// What a queued request is given: its bytes, or the error of the request that took it along.
+type Answer = Result<Bytes, Arc<Error>>;
+
 /// A request waiting for a slot.
 struct Waiting {
     id: u64,
     range: Range<u64>,
-    /// Its bytes, when another request took it along (`None`: that request failed).
-    tx: Sender<Option<Bytes>>,
+    /// Its bytes, or the error of the request that took it along.
+    tx: Sender<Answer>,
 }
 
 /// The slots of one back-end, and what keeps its address its own.
@@ -279,12 +283,12 @@ impl Limiter {
             match select(wait, rx.as_mut()).await {
                 Either::Left((p, _)) => Some(p),
                 // another request took this one along: it waited for that one's GET
-                Either::Right((Some(Some(b)), _)) => {
+                Either::Right((Some(got), _)) => {
                     self.meter.waited(since.elapsed_ns());
-                    return Ok(b);
+                    return got.map_err(error_of_one);
                 }
-                // it failed, or was dropped: alone, below
-                Either::Right(_) => None,
+                // its caller gave it up: alone, below
+                Either::Right((None, _)) => None,
             }
         };
         if let Some(slot) = slot {
@@ -293,8 +297,8 @@ impl Limiter {
                 // taken along between the slot and the lock: its bytes are on their way
                 None => {
                     drop(slot);
-                    if let Some(Some(b)) = rx.await {
-                        return Ok(b);
+                    if let Some(got) = rx.await {
+                        return got.map_err(error_of_one);
                     }
                 }
             }
@@ -374,7 +378,7 @@ impl Limiter {
     }
 
     /// Sends one GET for `r` and the requests taken along, on the slot `r` got; hands each
-    /// its slice.
+    /// its slice, or the error of the GET.
     async fn lead(
         &self,
         t: &Target,
@@ -390,23 +394,22 @@ impl Limiter {
         });
         // positions in the merged response; checked against its length before slicing
         let at = |p: u64| saturating_usize(p - m.start);
-        let slice = |b: &Bytes, x: &Range<u64>| {
-            let (a, z) = (at(x.start), at(x.end));
-            (z <= b.len()).then(|| b.slice(a..z))
-        };
         match self.send(t, m.clone()).await {
             Ok(b) => {
                 for w in along {
-                    let _ = w.tx.send(slice(&b, &w.range));
+                    // `send` checked that the reply is all of `m`, which holds every range
+                    let (a, z) = (at(w.range.start), at(w.range.end));
+                    let _ = w.tx.send(Ok(b.slice(a.min(b.len())..z.min(b.len()))));
                 }
                 let (a, z) = (at(r.start), at(r.end));
                 Ok(b.slice(a.min(b.len())..z.min(b.len())))
             }
             Err(e) => {
+                let e = Arc::new(e);
                 for w in along {
-                    let _ = w.tx.send(None);
+                    let _ = w.tx.send(Err(Arc::clone(&e)));
                 }
-                Err(e)
+                Err(error_of_one(e))
             }
         }
     }
@@ -421,7 +424,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        core::{error::Error, task::block_on},
+        core::{error::StorageClass, task::block_on},
         store::{mem::MemBackend, policy::MERGE_GAP, sync::Receiver},
     };
 
@@ -528,7 +531,7 @@ mod tests {
     }
 
     /// A queue of its own: the key of an object nobody reads.
-    fn queue_of(l: &Limiter, ranges: &[(u64, u64)]) -> (Key, Vec<Receiver<Option<Bytes>>>) {
+    fn queue_of(l: &Limiter, ranges: &[(u64, u64)]) -> (Key, Vec<Receiver<Answer>>) {
         let mem: Arc<dyn Backend> = Arc::new(MemBackend::default());
         let key: Key = (address(&mem), Arc::from("take-along"), None);
         let mut rxs = Vec::new();
@@ -632,10 +635,9 @@ mod tests {
         assert!(l.try_slot(Some(&one)).is_some());
     }
 
-    /// A request that fails hands no bytes to those it took along: each then asks alone, and
-    /// gets its own answer.
+    /// A request that fails fails those it took along with its error: none is sent again.
     #[test]
-    fn a_failed_request_leaves_the_others_to_ask_alone() {
+    fn a_failed_request_fails_those_it_took_along() {
         let data = data(100_000);
         let mem = Arc::new(MemBackend::default());
         mem.put("q", data.clone());
@@ -654,13 +656,44 @@ mod tests {
         mem.fail_next(1);
         drop(held);
         let got = block_on(join_all(tasks));
-        // the first in the queue led and failed; the two others asked again, each alone
-        assert!(matches!(&got[0], Err(Error::Storage(_))), "{:?}", got[0]);
-        for (r, b) in ranges.iter().zip(&got).skip(1) {
-            assert_eq!(&b.as_ref().unwrap()[..], &cut(&data, r)[..], "{r:?}");
+        for b in &got {
+            assert!(
+                matches!(b, Err(Error::Storage(e)) if e.class == StorageClass::Server),
+                "{b:?}"
+            );
         }
-        assert_eq!(mem.gets(), 3);
-        assert_eq!(mem.most_flying(), 1, "one slot: one request at a time");
+        assert_eq!(mem.gets(), 1);
+        // the store answers again: so do the requests
+        assert_eq!(
+            &block_on(l.get(&t, ranges[1].clone())).unwrap()[..],
+            &cut(&data, &ranges[1])[..]
+        );
+    }
+
+    /// The caller of a request that took others along gives it up: they ask alone.
+    #[test]
+    fn a_request_given_up_leaves_those_it_took_along_to_ask_alone() {
+        let data = data(100_000);
+        let mem = Arc::new(MemBackend::default());
+        mem.put("q", data.clone());
+        let l = Limiter::new(1, 0, MERGE_GAP);
+        let t = target(&mem, "q");
+        let held = l.try_slot(None).unwrap();
+        let mut leads = Box::pin(l.get(&t, 0..10));
+        let mut taken = Box::pin(l.get(&t, 1000..1010));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(leads.as_mut().poll(&mut cx).is_pending());
+        assert!(taken.as_mut().poll(&mut cx).is_pending());
+        mem.hold();
+        drop(held);
+        assert!(leads.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(queue_len(&l, &key_of(&t)), 0, "taken along");
+        drop(leads);
+        mem.release();
+        assert_eq!(
+            &block_on(taken).unwrap()[..],
+            &cut(&data, &(1000..1010))[..]
+        );
     }
 
     /// A caller that gives up while queued leaves the queue, and holds no slot.
@@ -695,7 +728,7 @@ mod tests {
         let t = target(&mem, "q");
         match block_on(l.get(&t, 10..20)) {
             Err(Error::Storage(e)) => {
-                assert_eq!(e.class, crate::core::error::StorageClass::ShortRead)
+                assert_eq!(e.class, StorageClass::ShortRead)
             }
             other => panic!("{other:?}"),
         }

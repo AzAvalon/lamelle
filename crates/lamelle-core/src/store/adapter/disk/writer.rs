@@ -4,7 +4,7 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::Ordering,
         mpsc::{SyncSender, sync_channel},
     },
@@ -13,13 +13,9 @@ use std::{
 
 use bytes::Bytes;
 
+use super::mirror::{Mirror, write_lock};
 #[cfg(test)]
 use super::tier::Ending;
-use super::{
-    mirror::{Mirror, write_lock},
-    pread::write_all_at,
-    tier::warn,
-};
 use crate::core::sync::lock;
 
 /// Most bytes waiting for the disk: past it, the bytes fetched are not kept.
@@ -32,9 +28,13 @@ const QUEUE: usize = 4096;
 pub(super) type Write = (Arc<Mirror>, u64, u64, Bytes);
 
 /// Starts the disk writer. It ends once its sender is dropped and the writes queued are done;
-/// `None` when the thread cannot start (every write is then made by its fetch). A test gives the
-/// thread an [`Ending`] to hold.
-pub(super) fn spawn(#[cfg(test)] ending: Ending) -> Option<(SyncSender<Write>, JoinHandle<()>)> {
+/// `None` when the thread cannot start (every write is then made by its fetch). The thread holds
+/// `writing` from a write until it dropped the mirror written, which may be the last reference to
+/// the tier. A test gives the thread an [`Ending`] to hold.
+pub(super) fn spawn(
+    writing: Arc<Mutex<()>>,
+    #[cfg(test)] ending: Ending,
+) -> Option<(SyncSender<Write>, JoinHandle<()>)> {
     let (tx, rx) = sync_channel::<Write>(QUEUE);
     let handle = std::thread::Builder::new()
         .name("lamelle-disk-write".into())
@@ -42,12 +42,14 @@ pub(super) fn spawn(#[cfg(test)] ending: Ending) -> Option<(SyncSender<Write>, J
             #[cfg(test)]
             let _ending = ending;
             for (m, offset, seq, data) in rx {
+                let _writing = lock(&writing);
                 #[cfg(test)]
                 if m.disk.faults.writer_dead.load(Ordering::Relaxed) {
                     // killed: the bytes never reach the disk, and nothing else happens
                     continue;
                 }
                 m.write_out(offset, seq, &data);
+                drop(m);
             }
         })
         .ok()?;
@@ -65,9 +67,8 @@ impl Mirror {
         if let Some(hook) = lock(&self.disk.faults.during_pwrite).take() {
             hook();
         }
-        let wrote = write_all_at(&self.file, data, offset);
-        if let Err(e) = wrote {
-            warn(format_args!("disk cache: write failed: {e}"));
+        let wrote = self.write_file(data, offset);
+        if wrote.is_err() {
             // unlisted: the bytes are fetched again
             let mut have = write_lock(&self.have);
             // `write` cut the bytes to end inside the object: no overflow
@@ -92,5 +93,8 @@ impl Mirror {
         self.disk
             .unwritten
             .fetch_sub(data.len() as u64, Ordering::Relaxed);
+        if let Err(e) = wrote {
+            self.disk.write_failed(&e);
+        }
     }
 }

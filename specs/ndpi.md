@@ -318,8 +318,8 @@ None.
 ## Quirks
 
 - **64-bit fields in a classic TIFF**: the header high word, 8-byte next pointers and the `ext`
-  block apply only in NDPI mode. A file whose first-directory trial parse fails is read as a
-  classic TIFF with 32-bit offsets.
+  block apply only in NDPI mode. A file whose first directory is damaged in the trial parse is read
+  as a classic TIFF with 32-bit offsets; a failure of the storage in the trial fails the open.
 - **Short ASCII values are out of line** in NDPI mode (entry rule 1).
 - **SOF dimensions** are 0 or wrong on levels above 65535 pixels a side.
 - **McuStarts may be absent, short, or wrong**; the format has no checksum. Scanning is always

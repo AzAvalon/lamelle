@@ -51,9 +51,15 @@ impl ReadRequest {
         /// Index in [`Slide::images`](crate::Slide::images) (default 0, the main image).
         #[builder(default)]
         image: usize,
-        /// Read the level at 1/2^`reduce` of its resolution, decoded smaller where the codec
-        /// can (default 0). The origin and the size are then in those reduced pixels: a
-        /// `location_level0` origin is divided by the downsample times `2^reduce`.
+        /// Read the level at 1/2^`reduce` of its resolution (default 0), by decoding its tiles
+        /// smaller: faster, but not the pixels of a coarser level. The origin and the size are
+        /// then in those reduced pixels: a `location_level0` origin is divided by the downsample
+        /// times `2^reduce`.
+        ///
+        /// Only some levels can: their tiles are JPEG or JPEG 2000, `reduce` is at most 3, and
+        /// the sides of a tile are multiples of `2^reduce`. Any other read fails with
+        /// [`InvalidRequest::Reduce`](crate::error::InvalidRequest::Reduce): read the level
+        /// without `reduce` then, and resize the image.
         #[builder(default)]
         reduce: u8,
     ) -> Self {
@@ -132,8 +138,9 @@ where
     }
 
     /// Top-left pixel in level-0 (full-resolution) pixels. It is divided by the level's
-    /// downsample times `2^reduce` and truncated toward zero to a whole pixel, unlike OpenSlide,
-    /// which resamples at the fractional position.
+    /// downsample times `2^reduce` and rounded down to a whole pixel, negative origins too.
+    /// OpenSlide keeps the fraction and resamples at that position instead: rounding down gives
+    /// the whole pixel that holds it.
     pub fn location_level0(
         self,
         x: i64,

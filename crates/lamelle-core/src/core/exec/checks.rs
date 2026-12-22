@@ -15,10 +15,10 @@ use bytes::Bytes;
 use smallvec::smallvec;
 
 use super::read::Mode;
-use super::{OutLayout, ReadJob, Sink, SlideState, chunk, read};
+use super::{OutLayout, ReadJob, Sink, SlideState, chunk, read, whole};
 use crate::core::{
     chunk::{Chunk, SlideId},
-    error::{CodecName, Result},
+    error::{CodecName, Error, InvalidRequest, Result},
     geom::{Extent, Grid, Point, Rect, Size},
     io::{Access, Blob, BoxFut, Version},
     limits::Limits,
@@ -490,6 +490,27 @@ impl Decoders for Gray16 {
     fn name(&self, _: &Codec) -> CodecName {
         CodecName::Raw
     }
+}
+
+/// An associated image of several chunks whose samples it cannot hold is refused, not returned
+/// with those chunks left white.
+#[test]
+fn a_whole_image_of_16_bit_chunks_is_refused() {
+    let (desc, _) = grid_slide(2, 1, 8);
+    let spawn = CountSpawn::new();
+    let core = core_of(Arc::new(Gray16), Arc::clone(&spawn));
+    let slide = state(desc);
+    let src = &slide.desc.images[0].levels[0];
+    for mode in [Mode::Caller, Mode::Pool] {
+        assert!(
+            matches!(
+                block_on(whole(&core, &slide, src, mode)),
+                Err(Error::InvalidRequest(InvalidRequest::Format { .. }))
+            ),
+            "{mode:?}: the image is returned"
+        );
+    }
+    spawn.join();
 }
 
 /// Fix 1: `read_owned_cached` caps the window's bytes, but a 16-bit chunk is

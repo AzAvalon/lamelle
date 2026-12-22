@@ -37,7 +37,7 @@ OME UUID Creator
 └── Image  ID Name
     ├── ObjectiveSettings  ID (an Objective)
     └── Pixels  Type SizeX SizeY SizeC SizeZ SizeT  PhysicalSizeX[Unit] PhysicalSizeY[Unit]
-        ├── Channel  SamplesPerPixel (3: RGB in one plane)
+        ├── Channel  SamplesPerPixel (3: RGB in one plane; optional: the directory's tag 277)
         └── TiffData  IFD PlaneCount  [UUID FileName: the file holding the planes]
 ```
 
@@ -58,6 +58,8 @@ OME UUID Creator
   the previous level in both dimensions. A SubIFD the TIFF layer does not read is skipped; a
   level-0 directory it does not read fails the open. Downsamples are the mean of the width and
   height ratios (Leica-1: 1, 4, 16, 63.9989, 255.9956).
+- A SubIFD with an `Orientation` other than 1 is left out: its pixels are turned or mirrored
+  against the full resolution.
 - Levels may be tiled or stripped (Bio-Formats writes the small levels as one-row strips).
 
 ## Pixel data
@@ -72,7 +74,8 @@ three ranges.
 
 Images named `label`, `macro`, `thumbnail` (case-insensitive, an ` image` suffix dropped;
 `overview` is the macro), when they are 8-bit RGB as above: their full-resolution directory,
-decoded whole. The first image of each name wins.
+decoded whole. The first image of each name wins. An image whose directory has an `Orientation`
+other than 1 is left out: its pixels would show turned or mirrored.
 
 ## Properties
 

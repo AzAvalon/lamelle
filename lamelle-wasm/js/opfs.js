@@ -84,13 +84,16 @@ export async function diskWrite(name, key, bytes, budget) {
     made = true;
     try {
       h.truncate(0);
-      h.write(bytes, { at: 0 });
-      h.write(keyBytes, { at: bytes.length });
       const t = new DataView(new ArrayBuffer(TRAILER));
       t.setUint32(0, keyBytes.length, true);
       t.setUint32(4, bytes.length, true);
       t.setUint32(8, MAGIC, true);
-      h.write(new Uint8Array(t.buffer), { at: bytes.length + keyBytes.length });
+      const written =
+        h.write(bytes, { at: 0 }) +
+        h.write(keyBytes, { at: bytes.length }) +
+        h.write(new Uint8Array(t.buffer), { at: bytes.length + keyBytes.length });
+      // a browser may write less than asked without throwing: the file is cut short
+      if (written !== size) throw new Error(`${written} bytes written of ${size}`);
       h.flush();
     } finally {
       h.close();

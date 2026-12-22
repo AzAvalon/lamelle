@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::{
     core::error::{Result, bail},
     formats::{
-        properties::{Properties, fmt_f64},
+        properties::{MAX_NAME_BYTES, Properties, fmt_f64},
         xml::parse_xml,
     },
 };
@@ -148,19 +148,22 @@ fn blank(s: &str) -> bool {
 
 /// OpenSlide's walk: `path.Attribute` for each attribute, `path` for the element's text, then
 /// the child elements, except those whose name is shared by a sibling (they would overwrite
-/// each other) and list members without an identifier.
+/// each other) and list members without an identifier. A property named past
+/// [`MAX_NAME_BYTES`] is left out, and an element whose path is, with all it holds.
 fn add(n: roxmltree::Node, path: &mut Vec<String>, props: &mut Properties) {
     // the document passed the nesting check: this is at most MAX_NESTING deep
     let Some(own) = name(path.last().map_or("", String::as_str), n) else {
         return;
     };
+    let above = path.iter().map(|p| p.len() + 1).sum::<usize>();
+    if above + own.len() > MAX_NAME_BYTES {
+        return;
+    }
     path.push(own);
+    let joined = path.join(".");
     for a in n.attributes() {
-        if !blank(a.value()) {
-            props.insert(
-                format!("{}.{}", path.join("."), a.name()),
-                a.value().to_string(),
-            );
+        if !blank(a.value()) && joined.len() + 1 + a.name().len() <= MAX_NAME_BYTES {
+            props.insert(format!("{joined}.{}", a.name()), a.value().to_string());
         }
     }
     let parent = path.last().cloned().unwrap_or_default();
@@ -178,7 +181,7 @@ fn add(n: roxmltree::Node, path: &mut Vec<String>, props: &mut Properties) {
         if c.is_text() {
             let t = c.text().unwrap_or("");
             if !blank(t) {
-                props.insert(path.join("."), t.to_string());
+                props.insert(joined.clone(), t.to_string());
             }
         } else if let Some(cn) = cn
             && count[cn.as_str()] == 1
@@ -211,6 +214,24 @@ mod tests {
       </Barcodes></Label></AttachmentInfo></AttachmentInfos>
       <Experiment><Ignored>1</Ignored></Experiment>
     </Metadata></ImageDocument>"#;
+
+    /// The names above a property are repeated in it: past [`MAX_NAME_BYTES`], from a tag or
+    /// from the identifier of a list member, none is made.
+    #[test]
+    fn properties_of_long_names_are_left_out() {
+        let long = "n".repeat(100_000);
+        let xml = DOC.replace(
+            "</Information>",
+            &format!(
+                "<{long}><A>1</A><B b=\"2\"/></{long}><Users><User Id=\"{long}\"><C>3</C></User></Users>\
+                 <Kept {long}=\"4\">5</Kept></Information>"
+            ),
+        );
+        let (short, m) = (parse(DOC).unwrap().props, parse(&xml).unwrap().props);
+        assert_eq!(m.len(), short.len() + 1);
+        assert_eq!(m["zeiss.Information.Kept"], "5");
+        assert!(m.keys().all(|k| k.len() <= MAX_NAME_BYTES));
+    }
 
     #[test]
     fn properties_as_openslide() {

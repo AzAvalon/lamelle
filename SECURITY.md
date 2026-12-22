@@ -28,3 +28,11 @@ Out of scope: the caller passing untrusted URLs or locations to `Slide::open` (i
 it is given), and limits the caller sets (`Limits`, cache budgets; see "Slides you do not trust"
 in [GUIDE.md](crates/lamelle/GUIDE.md)). The fuzz targets (`crates/lamelle-core/fuzz/`) are the
 place to start reproducing a parser issue.
+
+Symbolic links on local disk: a file that a slide names, or that lies beside it, is never opened
+through a link, and a listing leaves links out. A link to a directory is followed: the path to
+the slide may go through one, and so may the data directory of a slide of several files
+(`slide.mrxs` with `slide/` linked to another disk), which is a normal way to store slides. So
+whoever can put a link to a directory beside a slide can make the library read files under that
+directory. Before opening slides from an archive or a directory that other people write to,
+remove the links in it.

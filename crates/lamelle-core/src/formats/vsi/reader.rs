@@ -11,7 +11,7 @@ use crate::{
         plan::{PlanError, Tables},
         source::{BlobId, ChunkIndex, DataRegions, Loc},
     },
-    formats::regions::grid_regions,
+    formats::regions::sparse_grid_regions,
 };
 
 /// A level of the ETS pyramid: its tile grid and where each tile is (length 0: missing).
@@ -84,11 +84,17 @@ impl DataRegions for VsiRegions {
     fn regions(&self, _: &Tables<'_>) -> Result<Vec<Region>, PlanError> {
         let ix = &self.0;
         let grid = &ix.grid;
-        let present: Vec<bool> = (0..grid.rows())
-            .flat_map(|row| (0..grid.cols()).map(move |col| (col, row)))
-            .map(|(col, row)| ix.location(col, row).is_some())
+        // the cells of the table, not of the grid: a header may declare a size far past the
+        // tiles kept
+        let (cols, rows) = (grid.cols(), grid.rows());
+        let held: Vec<u64> = (0..rows.min(u64::from(ix.level.rows)))
+            .flat_map(|row| {
+                (0..cols.min(u64::from(ix.level.cols)))
+                    .filter(move |&col| ix.location(col, row).is_some())
+                    .map(move |col| row.saturating_mul(cols).saturating_add(col))
+            })
             .collect();
-        if present.iter().all(|&p| p) {
+        if grid.chunks() == u64::try_from(held.len()).ok() {
             return Ok(vec![Region {
                 x: 0,
                 y: 0,
@@ -96,17 +102,77 @@ impl DataRegions for VsiRegions {
                 height: grid.extent.h,
             }]);
         }
-        Ok(grid_regions(&present, grid))
+        Ok(sparse_grid_regions(&held, grid))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::core::{
+        chunk::SlideId,
         geom::{Extent, Point},
         limits::Limits,
+        plan::MetaCache,
     };
+
+    /// The regions of `held` tiles, (column, row), of a table of `table` cells in a grid of
+    /// `grid` cells of 512 pixels.
+    fn regions(grid: (u64, u64), table: (u32, u32), held: &[(u32, u32)]) -> Vec<Region> {
+        let mut tiles = vec![(0, 0); (table.0 * table.1) as usize];
+        for &(col, row) in held {
+            tiles[(row * table.0 + col) as usize] = (100, 10);
+        }
+        let ix = VsiIndex {
+            blob: BlobId(1),
+            level: Arc::new(EtsLevel {
+                cols: table.0,
+                rows: table.1,
+                tiles,
+            }),
+            grid: Grid {
+                extent: Extent {
+                    w: 512 * grid.0 - 12,
+                    h: 512 * grid.1,
+                },
+                tile: Size { w: 512, h: 512 },
+                origin: Point::default(),
+                clipped_edge: false,
+            },
+            tile_bytes: 1 << 20,
+        };
+        let cache = MetaCache::new(1 << 20);
+        let tables = Tables::new(&[], &cache, SlideId(1), &Limits::DEFAULT);
+        VsiRegions(Arc::new(ix)).regions(&tables).unwrap()
+    }
+
+    /// One box a group of tiles, the whole level when it holds every one; tiles of the table
+    /// past the grid are not in it, and a grid far larger than the table takes no time nor memory.
+    #[test]
+    fn regions_follow_the_tiles_of_the_table() {
+        let r = |x, y, width, height| Region {
+            x,
+            y,
+            width,
+            height,
+        };
+        let two = [(0, 0), (1, 0), (2, 1)];
+        assert_eq!(
+            regions((3, 2), (3, 2), &two),
+            [r(0, 0, 1024, 512), r(1024, 512, 500, 512)]
+        );
+        let all = [(0, 0), (1, 0), (0, 1), (1, 1)];
+        assert_eq!(regions((2, 2), (2, 2), &all), [r(0, 0, 1012, 1024)]);
+        // a table wider than the grid: its last column is not the grid's next row
+        assert_eq!(regions((2, 2), (3, 2), &two), [r(0, 0, 1012, 512)]);
+        assert_eq!(regions((2, 2), (3, 2), &[]), []);
+        // 2^30 cells: a pass over the grid takes far longer than one over the table's six
+        let t = Instant::now();
+        assert_eq!(regions((1 << 15, 1 << 15), (3, 2), &two).len(), 2);
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
 
     #[test]
     fn tiles_longer_than_any_tile_read_as_missing() {

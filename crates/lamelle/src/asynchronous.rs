@@ -6,9 +6,10 @@ impl Slide {
     /// # Errors
     ///
     /// The slide does not exist, its format is not one lamelle reads, it is damaged or past a
-    /// limit, or its storage failed: see [`Error::kind`](crate::Error::kind).
+    /// limit, or its storage failed: see [`Error::kind`](crate::Error::kind). Or the default
+    /// engine cannot start its threads.
     pub async fn open(location: impl crate::Source) -> Result<Self> {
-        Engine::global().open(location).await
+        Engine::start_global()?.open(location).await
     }
 
     /// The pixels of the associated image `name` ([`Slide::associated`]), in RGB. They are not
@@ -56,8 +57,8 @@ impl Slide {
     /// # Errors
     ///
     /// The request does not fit the slide (a level or an image it does not have, a pixel format
-    /// its samples do not convert to, a window past [`Limits::read_bytes`]), or its data cannot
-    /// be read or decoded.
+    /// its samples do not convert to, a window past [`Limits::read_bytes`], a `reduce` the level
+    /// does not decode at), or its data cannot be read or decoded.
     ///
     /// [`Limits::read_bytes`]: crate::config::Limits::read_bytes
     pub async fn read(&self, request: ReadRequest) -> Result<Image> {
@@ -69,8 +70,8 @@ impl Slide {
     ///
     /// # Errors
     ///
-    /// As [`Slide::read`], or the layout of `out` does not match the request. `out` may then
-    /// hold some of the pixels.
+    /// As [`Slide::read`], or the width, the height or the pixel format of `out` is not the
+    /// request's. After a read that fails, `out` may hold some of the pixels.
     pub async fn read_into(&self, request: ReadRequest, out: &mut (dyn Sink + Send)) -> Result<()> {
         self.0.read_into_async(request.0, out).await
     }
@@ -88,9 +89,20 @@ impl Slide {
 
     /// The whole slide in RGB, as large as fits in `width` x `height`, its aspect ratio kept.
     ///
+    /// It is resized from the smallest level that is large enough, which is read whole. A slide
+    /// without small levels has only its full resolution to read: for a large one, this passes
+    /// [`Limits::read_bytes`] and fails, however small the thumbnail. A [`DeepZoom`] made with
+    /// [`composed_levels(true)`](crate::DeepZoomOptions::composed_levels) reads such a slide in
+    /// blocks, in little memory, and its [`DeepZoom::thumbnail`] succeeds; its pixels differ
+    /// slightly.
+    ///
     /// # Errors
     ///
-    /// A side of 0 or too large, or a level that cannot be read or decoded.
+    /// A side of 0, a thumbnail of more than
+    /// [`MAX_THUMBNAIL_PIXELS`](crate::deepzoom::MAX_THUMBNAIL_PIXELS) pixels, a level to read
+    /// past [`Limits::read_bytes`], or a level that cannot be read or decoded.
+    ///
+    /// [`Limits::read_bytes`]: crate::config::Limits::read_bytes
     #[cfg(feature = "deepzoom")]
     pub async fn thumbnail(&self, width: u32, height: u32) -> Result<Image> {
         self.0.thumbnail_async(width, height).await
@@ -103,7 +115,10 @@ impl DeepZoom {
     ///
     /// # Errors
     ///
-    /// The pyramid has no such tile, or its region cannot be read or decoded.
+    /// The pyramid has no such tile, or its region cannot be read or decoded. Without
+    /// [`composed_levels`](crate::DeepZoomOptions::composed_levels), a tile of a small level of a
+    /// slide without small levels reads a large region of the slide, and fails past
+    /// [`Limits::read_bytes`](crate::config::Limits::read_bytes).
     pub async fn tile(&self, level: usize, col: u64, row: u64) -> Result<Image> {
         self.0.tile_async(level, col, row).await
     }
@@ -113,7 +128,11 @@ impl DeepZoom {
     ///
     /// # Errors
     ///
-    /// A side of 0 or too large, or a level that cannot be read or decoded.
+    /// A side of 0, a thumbnail of more than
+    /// [`MAX_THUMBNAIL_PIXELS`](crate::deepzoom::MAX_THUMBNAIL_PIXELS) pixels, or a level that
+    /// cannot be read or decoded. Without
+    /// [`composed_levels`](crate::DeepZoomOptions::composed_levels), also a level to read past
+    /// [`Limits::read_bytes`](crate::config::Limits::read_bytes), as for [`Slide::thumbnail`].
     pub async fn thumbnail(&self, width: u32, height: u32) -> Result<Image> {
         self.0.thumbnail_async(width, height).await
     }

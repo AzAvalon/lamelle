@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use crate::core::{
     error::{CorruptKind, Feature, Result, corrupt, unsupported},
+    geom::Extent,
     io::{BoxFut, ProfileId},
     pixel::SampleLayout,
     source::{AssociatedDesc, Container, IccSource, ImageDesc, Metadata, Plane, Vendor},
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, fails_the_open, mean_downsample,
-    mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    main_file_fails_the_open, mean_downsample, mpp,
     properties::Properties,
     tiff::{BytesAt, Tiff, TiffImage, tag},
     xml::{MAX_XML_NESTING, parse_xml},
@@ -139,6 +140,7 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
     for (i, ifd) in tiff.ifds.iter().enumerate() {
         if tiff.has(ifd, tag::TILE_WIDTH) {
             levels.push(TiffImage::new(&tiff, blob, i).await?);
+            check_level_count(levels.len())?;
         } else {
             let d = cx
                 .tiff_string(&tiff, i, tag::IMAGE_DESCRIPTION)
@@ -155,7 +157,7 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
             // cancel fails the open
             match TiffImage::new(&tiff, blob, i).await {
                 Ok(img) => associated.push((name.to_string(), img)),
-                Err(e) if fails_the_open(&e) => return Err(e),
+                Err(e) if main_file_fails_the_open(&e) => return Err(e),
                 Err(_) => {}
             }
         }
@@ -186,7 +188,8 @@ async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
             // are no downsample, the level keeps its TIFF size; the tile grid stays the TIFF's,
             // its edge tiles clipped to the true size
             if r >= 1.0 && (1..=l.width).contains(&w) && (1..=l.height).contains(&h) {
-                (ds, l.width, l.height) = (r, w, h);
+                ds = r;
+                l.level = Extent { w, h };
             }
         }
         downsamples.push(ds);

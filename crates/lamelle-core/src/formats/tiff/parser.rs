@@ -4,16 +4,24 @@
 //! tables, ICC profiles, XML) stay on disk until a reader asks for them, so a slide that stores a
 //! 13 MB ICC profile on every directory costs nothing until the profile is requested.
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::HashSet,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use bytes::Bytes;
 
 use crate::core::{
     cursor::saturating_usize,
-    error::{CorruptKind, Error, Result, corrupt},
+    error::{CorruptKind, Error, Limit, Result, corrupt, exceeded},
     io::{Access, Advice, Blob, read},
     limits::Limits,
 };
+use crate::formats::main_file_fails_the_open;
 
 /// A damaged TIFF structure, described by `detail`.
 #[cold]
@@ -47,6 +55,14 @@ async fn read_exact(blob: &dyn Blob, at: u64, n: usize) -> Result<Bytes> {
             format!("{n} bytes at {at} past the end of a file of {}", blob.len()),
         )),
     }
+}
+
+/// The text of an ASCII value: without its final NULs, bytes that are not UTF-8 replaced.
+fn text_of(mut b: Vec<u8>) -> String {
+    while b.last() == Some(&0) {
+        b.pop();
+    }
+    String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Asks `blob` to fetch `ranges` (offset, length) ahead, clamped to the blob. A local file
@@ -276,6 +292,10 @@ const SMALL_VALUE: u64 = 64 << 10;
 const MAX_SUB_IFDS: u64 = 64;
 /// Directories followed through the next pointers: a slide has a few dozen.
 const MAX_IFDS: usize = 4096;
+/// Whole tag values one open reads, in times the largest single one ([`Limits::tag_bytes`], its
+/// default at least): thousands of directories may name the same megabytes of the file, and each
+/// reads a copy of them. BIF, the most, reads its XML three times.
+const TAG_TOTAL: u64 = 4;
 
 /// Clonable: a driver that adds directories (OME-TIFF's SubIFDs) does it to its own copy, not
 /// to the one the probes share.
@@ -292,6 +312,8 @@ pub(crate) struct Tiff {
     ///
     /// [`Limits::tiff_entries`]: crate::Limits::tiff_entries
     entries: u64,
+    /// Bytes of tag values read so far, against [`TAG_TOTAL`]; one total for the copies.
+    tag_bytes: Arc<AtomicU64>,
 }
 
 impl Tiff {
@@ -312,6 +334,7 @@ impl Tiff {
             dialect: Dialect::Classic,
             ifds: Vec::new(),
             entries: 0,
+            tag_bytes: Arc::new(AtomicU64::new(0)),
         };
         {
             // on an object store each directory costs a round trip, and each directory's
@@ -338,10 +361,18 @@ impl Tiff {
                 if head.len() >= 12 && endian.little {
                     let first64 = endian.u64(&head[4..]);
                     tiff.dialect = Dialect::Ndpi;
-                    let ndpi = first64 < blob.len()
-                        && tiff.read_ifd(blob, first64).await.is_ok_and(|(ifd, _)| {
-                            ifd.entries.iter().any(|e| e.tag == 65420 && e.count > 0)
-                        });
+                    let ndpi = if first64 < blob.len() {
+                        match tiff.read_ifd(blob, first64).await {
+                            Ok((ifd, _)) => {
+                                ifd.entries.iter().any(|e| e.tag == 65420 && e.count > 0)
+                            }
+                            // the storage failed: nothing is known of the dialect
+                            Err(e) if main_file_fails_the_open(&e) => return Err(e),
+                            Err(_) => false,
+                        }
+                    } else {
+                        false
+                    };
                     if ndpi {
                         first64
                     } else {
@@ -442,6 +473,24 @@ impl Tiff {
 
     pub fn is_ndpi(&self) -> bool {
         self.dialect == Dialect::Ndpi
+    }
+
+    /// Counts `n` bytes a directory names and the open reads or keeps, before they are.
+    ///
+    /// # Errors
+    ///
+    /// The open passes [`TAG_TOTAL`].
+    pub fn charge_tag_bytes(&self, n: u64) -> Result<()> {
+        let largest = self.limits.tag_bytes.max(Limits::DEFAULT.tag_bytes);
+        let max = largest.as_bytes().saturating_mul(TAG_TOTAL);
+        let total = self
+            .tag_bytes
+            .fetch_add(n, Ordering::Relaxed)
+            .saturating_add(n);
+        if total > max {
+            return Err(exceeded(Limit::TagBytes, total, max));
+        }
+        Ok(())
     }
 
     async fn read_ifd(&self, blob: &dyn Blob, offset: u64) -> Result<(Ifd, u64)> {
@@ -572,7 +621,9 @@ impl Tiff {
             };
             return Ok(match read_exact(blob, at, n).await {
                 Ok(b) if text(&b) => b.to_vec(),
-                _ => e.raw[..n].to_vec(),
+                // the storage failed: the text may well be at the offset
+                Err(e) if main_file_fails_the_open(&e) => return Err(e),
+                Ok(_) | Err(_) => e.raw[..n].to_vec(),
             });
         }
         Ok(read_exact(blob, at, n).await?.to_vec())
@@ -688,10 +739,8 @@ impl Tiff {
     pub async fn u64s(&self, blob: &dyn Blob, ifd: &Ifd, tag: u16) -> Result<Option<Vec<u64>>> {
         match self.entry(ifd, tag) {
             Some(e) if Self::is_int(e.typ) => {
-                let len = type_size(e.typ).map_or(0, |s| s.saturating_mul(e.count));
-                if len > self.limits.tag_bytes.as_bytes() {
-                    bail!("tag {tag}: {len} bytes");
-                }
+                let len = self.value_len(&e)?;
+                self.charge_tag_bytes(len)?;
                 let b = self.entry_bytes(blob, &e).await?;
                 Ok(Some(self.ints(e.typ, &b)))
             }
@@ -706,14 +755,21 @@ impl Tiff {
             // a type no reader knows: the tag is ignored, as libtiff does
             Some(e) if type_size(e.typ).is_none() => Ok(None),
             Some(e) => {
-                let len = type_size(e.typ).map_or(0, |s| s.saturating_mul(e.count));
-                if len > self.limits.tag_bytes.as_bytes() {
-                    bail!("tag {tag}: {len} bytes");
-                }
+                let len = self.value_len(&e)?;
+                self.charge_tag_bytes(len)?;
                 self.entry_bytes(blob, &e).await.map(Some)
             }
             None => Ok(None),
         }
+    }
+
+    /// The bytes the value of `e` takes, at most `Limits::tag_bytes`.
+    fn value_len(&self, e: &Entry) -> Result<u64> {
+        let len = type_size(e.typ).map_or(0, |s| s.saturating_mul(e.count));
+        if len > self.limits.tag_bytes.as_bytes() {
+            bail!("tag {}: {len} bytes", e.tag);
+        }
+        Ok(len)
     }
 
     /// Where the bytes of a tag are, unread: in the entry, or a range of the file. `None` when
@@ -734,13 +790,26 @@ impl Tiff {
     }
 
     pub async fn string(&self, blob: &dyn Blob, ifd: &Ifd, tag: u16) -> Result<Option<String>> {
-        Ok(self.bytes(blob, ifd, tag).await?.map(|mut b| {
-            while b.last() == Some(&0) {
-                b.pop();
+        Ok(self.bytes(blob, ifd, tag).await?.map(text_of))
+    }
+
+    /// [`Tiff::string`] for a reader of the open slide, which reads the tag again each time it
+    /// is asked: the value is at most `Limits::tag_bytes`, and it is not counted in the total of
+    /// the open ([`Tiff::charge_tag_bytes`]), which a slide kept open would pass one day.
+    pub async fn string_after_open(
+        &self,
+        blob: &dyn Blob,
+        ifd: &Ifd,
+        tag: u16,
+    ) -> Result<Option<String>> {
+        match self.entry(ifd, tag) {
+            Some(e) if type_size(e.typ).is_none() => Ok(None),
+            Some(e) => {
+                self.value_len(&e)?;
+                Ok(Some(text_of(self.entry_bytes(blob, &e).await?)))
             }
-            String::from_utf8(b)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-        }))
+            None => Ok(None),
+        }
     }
 
     /// First value of a RATIONAL, FLOAT, DOUBLE or integer tag.
@@ -832,7 +901,7 @@ impl Tiff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{error::Error, io::MemBlob, limits::Limits, task::block_on};
+    use crate::core::{error::Error, io::MemBlob, limits::Limits, size::ByteSize, task::block_on};
 
     /// The error a damaged structure gives, for comparing messages.
     fn corrupt_msg(detail: impl Into<String>) -> Error {
@@ -1840,6 +1909,66 @@ mod tests {
         );
         assert_eq!(t.bytes_at(d, tag::MAKE), None, "unknown type");
         assert_eq!(t.bytes_at(d, 315), None, "absent");
+    }
+
+    /// Directories that name one large value read a copy each: the open's total is bounded,
+    /// for the copies of its directories too.
+    #[test]
+    fn the_tag_bytes_of_an_open_are_bounded() {
+        let (f, t) = testutil::open(
+            &[vec![
+                (
+                    tag::IMAGE_DESCRIPTION,
+                    testutil::V::Raw(2, 1 << 16, vec![b'a'; 1 << 16]),
+                ),
+                (tag::STRIP_OFFSETS, testutil::V::Long(vec![1; 1 << 14])),
+            ]],
+            &[],
+        );
+        let max = 4 * Limits::DEFAULT.tag_bytes.as_bytes();
+        t.charge_tag_bytes(max - 3 * (1 << 16)).unwrap();
+        let read = |t: &Tiff| block_on(t.bytes(&f, &t.ifds[0], tag::IMAGE_DESCRIPTION));
+        assert_eq!(read(&t).unwrap().unwrap().len(), 1 << 16);
+        assert_eq!(
+            block_on(t.u64s(&f, &t.ifds[0], tag::STRIP_OFFSETS))
+                .unwrap()
+                .unwrap()
+                .len(),
+            1 << 14
+        );
+        assert_eq!(read(&t.clone()).unwrap().unwrap().len(), 1 << 16);
+        let e = read(&t).unwrap_err();
+        assert!(
+            matches!(e, Error::LimitExceeded { limit: Limit::TagBytes, max: m, .. } if m == max),
+            "{e:?}"
+        );
+    }
+
+    /// A tag read again after the open is not counted in the total of the open, passed or not;
+    /// the size of one value stays bounded.
+    #[test]
+    fn a_tag_read_after_the_open_is_not_counted() {
+        let (f, mut t) = testutil::open(
+            &[vec![(
+                tag::IMAGE_DESCRIPTION,
+                testutil::V::Raw(2, 1 << 16, vec![b'a'; 1 << 16]),
+            )]],
+            &[],
+        );
+        let max = 4 * Limits::DEFAULT.tag_bytes.as_bytes();
+        t.charge_tag_bytes(max).unwrap();
+        let again =
+            |t: &Tiff| block_on(t.string_after_open(&f, &t.ifds[0], tag::IMAGE_DESCRIPTION));
+        for _ in 0..2 {
+            assert_eq!(again(&t).unwrap().unwrap().len(), 1 << 16);
+        }
+        assert!(
+            block_on(t.string(&f, &t.ifds[0], tag::IMAGE_DESCRIPTION)).is_err(),
+            "the total is passed"
+        );
+        t.limits.tag_bytes = ByteSize::bytes((1 << 16) - 1);
+        let e = again(&t).unwrap_err();
+        assert!(e.to_string().contains("tag 270: 65536 bytes"), "{e}");
     }
 
     /// `bytes_at` leaves the checks to the reader: a size past `tag_bytes` or an end past the

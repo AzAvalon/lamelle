@@ -272,6 +272,7 @@ for k in 0..levels:
       yy = y + yi * div ; if yy >= images_y: break
       for xi in 0..tiles_per_image(k):
         xx = x + xi * div ; if xx >= images_x: break
+        skip if xx / div >= positions_x or yy / div >= positions_y      // no whole photo there
         skip unless active (above); (pos0_x, pos0_y) = position of level-0 image (xx, yy)
         col = x / tile_count_divisor(k) + xi ; row = y / tile_count_divisor(k) + yi
         piece = { image, src = (tile_w * xi, tile_h * yi), size = (tile_w, tile_h),
@@ -396,7 +397,8 @@ None.
 ## How lamelle reads it
 
 - `crates/lamelle-core/src/formats/mrxs/ini.rs`: INI parser (BOM stripped, lines trimmed, `#` and `;` comments,
-  empty keys ignored, last duplicate wins). `crates/lamelle-core/src/formats/mrxs/open.rs`: parameters, positions,
+  empty keys ignored, last duplicate wins, a key left out when its name and its section's are over
+  1024 bytes). `crates/lamelle-core/src/formats/mrxs/open.rs`: parameters, positions,
   pieces of every level, properties. `crates/lamelle-core/src/formats/mrxs/reader.rs`: the index of the
   stored images, paint order, data regions.
   `crates/lamelle-core/src/codecs/png.rs`, `bmp.rs`: PNG and BMP.

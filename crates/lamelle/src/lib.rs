@@ -80,6 +80,9 @@ pub mod builders {
     pub use crate::request::{ReadRequestBuilder, read_request_builder};
 }
 
+#[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
+pub mod object_store;
+
 /// Geometry and rendering choices for Deep Zoom pyramids.
 #[cfg(feature = "deepzoom")]
 pub mod deepzoom {

@@ -7,19 +7,21 @@ use std::{
     collections::{BTreeMap, HashMap},
     fmt,
     fs::File,
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         mpsc::SyncSender,
     },
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::{
     files::{
-        DirLock, file_name, open_cache_file, options, own_files, private_dir, taken, try_lock,
+        DirLock, file_name, is_lock_file, lock_changed, open_cache_file, options, own_files,
+        private_dir, taken, try_lock,
     },
     mirror::Mirror,
     record::{FLUSH, Kept, Record, load_kept, object_key},
@@ -36,6 +38,9 @@ use std::sync::atomic::AtomicUsize;
 /// tried again in the background (the tier off meanwhile).
 const LOCK_WAIT: Duration = Duration::from_secs(3);
 const LOCK_RETRY: Duration = Duration::from_secs(30);
+
+/// How long the end of a tier goes on recording the spans of its objects.
+const LAST_RECORDS: Duration = Duration::from_secs(1);
 
 /// A warning event (feature `tracing`).
 pub(super) fn warn(args: fmt::Arguments<'_>) {
@@ -56,13 +61,17 @@ pub(crate) struct DiskOptions {
     /// gets it, tried in the background every 100 ms for 3 seconds (then with a warning)
     /// and every 30 seconds after. On a filesystem
     /// without locks, the tier is on unlocked, with a warning. The cache's own files in it are
-    /// removed when the tier starts, unless `keep`; other files are left alone.
+    /// removed when the tier starts, unless `keep`; other files are left alone. A tier whose
+    /// lock file was removed or replaced is off for good, with a warning, and touches no file of
+    /// the directory any more: another tier may have it.
     pub(crate) dir: PathBuf,
-    /// Byte budget: past it, the least recently used objects are dropped whole.
+    /// Byte budget: past it, the least recently used objects are dropped whole. On a disk that
+    /// gets full before that, the budget becomes what the tier holds then.
     pub(crate) max_bytes: u64,
     /// Keep the cache across processes: next to each object's file, the spans it holds are
-    /// recorded (at most every 2 seconds, once their bytes are on disk), and a later tier on the
-    /// directory starts with them. An object replaced in the store (another size or ETag) is
+    /// recorded (at most every 2 seconds while it is open, once their bytes are on disk; then
+    /// after it is closed and when the tier is dropped), and a later tier on the directory
+    /// starts with them. An object replaced in the store (another size or ETag) is
     /// fetched again.
     pub(crate) keep: bool,
 }
@@ -97,13 +106,21 @@ impl DiskOptions {
 /// (`preadv2` with `RWF_NOWAIT` on Linux: bytes in the page cache), and bytes only on disk are
 /// read on a thread that may block ([`Mirror::read_nowait`]).
 pub(crate) struct Disk {
-    pub(super) max_bytes: u64,
+    /// [`DiskOptions::max_bytes`], or less once the disk was full ([`Disk::write_failed`]).
+    pub(super) budget: AtomicU64,
+    /// A write to the disk failed: warned of once.
+    write_warned: AtomicBool,
     keep: bool,
     /// The cache directory, set once this tier holds its lock and has started; unset while the
     /// tier is off.
     dir: OnceLock<PathBuf>,
     /// The lock on the cache directory, held while the tier lives.
     dir_lock: OnceLock<File>,
+    /// The lock file is no longer the one locked: the tier is off ([`Disk::owns_dir`]).
+    lost: AtomicBool,
+    /// When the lock file had last changed ([`lock_changed`]) at the last check that found it in
+    /// its place.
+    lock_seen: AtomicI64,
     /// The disk writer, once the tier is on (unset if its thread could not start).
     pub(super) writer: OnceLock<SyncSender<Write>>,
     /// Last uses of objects count up on it.
@@ -131,6 +148,11 @@ pub(crate) struct Disk {
     /// The threads of the tier, and their stop.
     threads: Mutex<Vec<JoinHandle<()>>>,
     stop: Arc<Stop>,
+    /// Held by the disk writer while it writes, and until it dropped the object written, which
+    /// may hold the last reference to the tier.
+    writing: Arc<Mutex<()>>,
+    /// Until when the end of the tier records objects, set where the end begins.
+    last_records: OnceLock<Instant>,
     #[cfg(test)]
     pub(super) faults: Faults,
 }
@@ -149,6 +171,12 @@ pub(super) struct Faults {
     /// The disk writer drops what it is handed, as a process killed before the bytes reached
     /// the disk.
     pub(super) writer_dead: AtomicBool,
+    /// Every write fails as on a full disk.
+    pub(super) disk_full: AtomicBool,
+    /// The next sync of a file fails.
+    pub(super) sync_fails: AtomicBool,
+    /// The system refuses the reads that do not wait.
+    pub(super) nowait_refused: AtomicBool,
     /// Runs once in a flush, right after the snapshot of the spans.
     pub(super) after_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Runs once in a flush, after the record is written to its temporary file and before
@@ -157,7 +185,11 @@ pub(super) struct Faults {
     /// Runs once in a flush, under `file_io`, after the last generation check and before the
     /// rename.
     pub(super) before_rename: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// No flush thread: records are written only when a test asks.
+    /// Runs once while a closed object is recorded, after its record is written to its temporary
+    /// file and before the objects kept are looked at again.
+    pub(super) before_closed_lock: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// No flush thread, and nothing recorded when the tier is dropped (as a process killed):
+    /// records are written only when a test asks.
     pub(super) no_flusher: AtomicBool,
     /// Each thread of the tier waits this long as it ends: a thread still running when the
     /// tier's drop returns is seen.
@@ -205,6 +237,8 @@ impl Drop for Ending {
 struct Stop {
     stopped: Mutex<bool>,
     wake: Condvar,
+    /// Held by the flush thread while it records: it may hold the last reference to the tier.
+    recording: Mutex<()>,
 }
 
 impl Stop {
@@ -221,6 +255,10 @@ impl Stop {
     fn give(&self) {
         *lock(&self.stopped) = true;
         self.wake.notify_all();
+    }
+
+    fn is_given(&self) -> bool {
+        *lock(&self.stopped)
     }
 }
 
@@ -262,10 +300,13 @@ impl Disk {
 
     fn off(opts: &DiskOptions) -> Disk {
         Disk {
-            max_bytes: opts.max_bytes,
+            budget: AtomicU64::new(opts.max_bytes),
+            write_warned: AtomicBool::new(false),
             keep: opts.keep,
             dir: OnceLock::new(),
             dir_lock: OnceLock::new(),
+            lost: AtomicBool::new(false),
+            lock_seen: AtomicI64::new(i64::MIN),
             writer: OnceLock::new(),
             clock: AtomicU64::new(0),
             total: AtomicU64::new(0),
@@ -278,6 +319,8 @@ impl Disk {
             kept: Mutex::new(HashMap::new()),
             threads: Mutex::new(Vec::new()),
             stop: Arc::new(Stop::default()),
+            writing: Arc::default(),
+            last_records: OnceLock::new(),
             #[cfg(test)]
             faults: Faults::default(),
         }
@@ -295,6 +338,78 @@ impl Disk {
     /// The next use on the clock.
     pub(super) fn tick(&self) -> u64 {
         self.clock.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The tier was found to have lost its directory ([`Disk::owns_dir`]).
+    pub(super) fn is_off(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Whether the directory is still this tier's: its lock file is the one it locked. Once it is
+    /// not, the tier is off: another one may read and write the same files, so this one creates,
+    /// empties, removes and records none, and trusts no byte it reads from them. A directory
+    /// without locks is taken to be this tier's.
+    pub(super) fn owns_dir(&self) -> bool {
+        if self.is_off() {
+            return false;
+        }
+        let (Some(dir), Some(held)) = (self.dir.get(), self.dir_lock.get()) else {
+            return true;
+        };
+        // before the look at its path: a change after it is seen by the next read
+        let changed = lock_changed(held);
+        if is_lock_file(held, dir) {
+            if let Some(at) = changed {
+                self.lock_seen.store(at, Ordering::Relaxed);
+            }
+            return true;
+        }
+        if !self.lost.swap(true, Ordering::Relaxed) {
+            warn(format_args!(
+                "disk cache off: the lock file of {} was removed",
+                dir.display()
+            ));
+        }
+        false
+    }
+
+    /// [`Disk::owns_dir`] for reads, which check it after each batch: the path of the lock
+    /// file is looked up only when the file changed since it was last found in its place.
+    /// Another tier empties a file only once it locked a new lock file, and the one held was
+    /// removed, renamed or replaced before that, which changes it.
+    ///
+    /// Not seen here: a lock file moved away, not removed, within the same tick of the clock (a
+    /// few milliseconds) as its last change, or on a file system that does not note a rename.
+    /// The next object opened, eviction or record finds it by its path.
+    pub(super) fn owns_dir_still(&self) -> bool {
+        if self.is_off() {
+            return false;
+        }
+        let Some(held) = self.dir_lock.get() else {
+            return true;
+        };
+        lock_changed(held) == Some(self.lock_seen.load(Ordering::Relaxed)) || self.owns_dir()
+    }
+
+    /// A write to the disk failed. On a full disk, the budget becomes what the tier holds, and
+    /// the least recently used objects make room for the next bytes. The caller holds no lock of
+    /// an object.
+    pub(super) fn write_failed(&self, e: &io::Error) {
+        if self.write_warned.swap(true, Ordering::Relaxed) {
+            debug(format_args!("disk cache: write failed: {e}"));
+        } else {
+            warn(format_args!(
+                "disk cache: write failed: {e} (told once): the bytes are not kept"
+            ));
+        }
+        if matches!(
+            e.kind(),
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+        ) {
+            let held = self.total.load(Ordering::Relaxed);
+            self.budget.fetch_min(held, Ordering::Relaxed);
+            self.evict();
+        }
     }
 
     /// Requests served from the tier so far, and its bytes on disk.
@@ -400,9 +515,9 @@ impl Disk {
             }
         }
         #[cfg(test)]
-        let writer = writer::spawn(self.ending());
+        let writer = writer::spawn(Arc::clone(&self.writing), self.ending());
         #[cfg(not(test))]
-        let writer = writer::spawn();
+        let writer = writer::spawn(Arc::clone(&self.writing));
         if let Some((tx, h)) = writer {
             let _ = self.writer.set(tx);
             lock(&self.threads).push(h);
@@ -416,7 +531,7 @@ impl Disk {
             ));
             self.total.fetch_add(bytes, Ordering::Relaxed);
             *lock(&self.kept) = kept;
-            if bytes > self.max_bytes {
+            if bytes > self.budget.load(Ordering::Relaxed) {
                 self.evict();
             }
             #[cfg(test)]
@@ -430,7 +545,8 @@ impl Disk {
         let _ = self.dir.set(dir);
     }
 
-    /// Records the spans of the objects written to last, even when no write follows.
+    /// Records the spans of the objects written to last, even when no write follows and once
+    /// they are closed.
     fn spawn_flusher(self: &Arc<Self>) {
         let (me, stop) = (Arc::downgrade(self), Arc::clone(&self.stop));
         #[cfg(test)]
@@ -441,23 +557,80 @@ impl Disk {
                 #[cfg(test)]
                 let _ending = ending;
                 while !stop.sleep(FLUSH / 2) {
+                    // released once the references below are dropped
+                    let _recording = lock(&stop.recording);
+                    if stop.is_given() {
+                        return;
+                    }
                     let Some(disk) = me.upgrade() else {
                         return;
                     };
-                    let all: Vec<Arc<Mirror>> = lock(&disk.mirrors)
-                        .values()
-                        .filter_map(|l| l.mirror.upgrade())
-                        .collect();
+                    let all = disk.open_objects();
                     for m in &all {
-                        m.flush();
+                        // what is left is recorded when the tier ends
+                        if stop.is_given() {
+                            break;
+                        }
+                        m.flush(FLUSH);
                     }
                     // the mirrors first: the last one may hold the last reference to the tier
                     drop(all);
+                    disk.record_closed(None);
                 }
             });
         if let Ok(h) = flusher {
             lock(&self.threads).push(h);
         }
+    }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stop.is_given()
+    }
+
+    /// The objects open.
+    fn open_objects(&self) -> Vec<Arc<Mirror>> {
+        lock(&self.mirrors)
+            .values()
+            .filter_map(|l| l.mirror.upgrade())
+            .collect()
+    }
+
+    /// Until when the end of the tier records objects: [`LAST_RECORDS`] from the first call.
+    fn last_records(&self) -> Instant {
+        *self
+            .last_records
+            .get_or_init(|| Instant::now() + LAST_RECORDS)
+    }
+
+    /// Records what the tier holds (`keep`), for its owner's end: the bytes on their way to the
+    /// disk are waited for, and no object is begun past [`LAST_RECORDS`]. The threads of the
+    /// tier, and a read on its way, may hold the last reference to it: the drop of the tier then
+    /// runs on them, and a process that ends first would lose what it records.
+    pub(super) fn finish(&self) {
+        self.stop.give();
+        drop(lock(&self.stop.recording));
+        #[cfg(test)]
+        if self.faults.no_flusher.load(Ordering::Relaxed) {
+            return;
+        }
+        if !self.keep {
+            return;
+        }
+        let deadline = self.last_records();
+        while self.unwritten.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if self.unwritten.load(Ordering::Relaxed) == 0 {
+            // nothing is queued: the writer is done with the object it wrote last
+            drop(lock(&self.writing));
+        }
+        for m in self.open_objects() {
+            if Instant::now() >= deadline {
+                break;
+            }
+            m.flush(Duration::ZERO);
+        }
+        self.record_closed(Some(deadline));
     }
 
     /// The mirror of an object, created empty on first use. `None` while the tier is off.
@@ -469,21 +642,28 @@ impl Disk {
         etag: &str,
     ) -> Option<Arc<Mirror>> {
         let dir = self.dir.get()?;
+        if !self.owns_dir() {
+            return None;
+        }
+        if let Some(held) = self.dir_lock.get() {
+            // a cleaner of old files goes by their dates
+            let _ = held.set_modified(SystemTime::now());
+        }
         let key = object_key(store, path, len, etag);
         let mut all = lock(&self.mirrors);
         if let Some(m) = all.get(&key).and_then(|l| l.mirror.upgrade()) {
             return Some(m);
         }
-        // an object of an earlier process: its file and spans as they were
+        // an object of an earlier process, or closed since: its file and spans as they were
         let kept = lock(&self.kept).remove(&key);
         let reopened = kept.and_then(|k| {
             let f = open_cache_file(&options(), &k.file).ok();
             if f.is_none() {
                 self.total.fetch_sub(k.spans.bytes(), Ordering::Relaxed);
             }
-            Some((f?, k.file, k.spans))
+            Some((f?, k.file, k.spans, k.unrecorded))
         });
-        let (file, file_path, spans) = match reopened {
+        let (file, file_path, spans, unrecorded) = match reopened {
             Some(r) => r,
             None => {
                 let file_path = dir.join(file_name(&key));
@@ -504,10 +684,22 @@ impl Disk {
                     }
                     !other
                 });
+                // a record left beside the file lists bytes the new, empty file does not hold:
+                // it goes first, whenever this process may die
+                match std::fs::remove_file(file_path.with_extension("spans")) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        warn(format_args!(
+                            "disk cache: cannot remove the record of {}: {e}",
+                            file_path.display()
+                        ));
+                        return None;
+                    }
+                    _ => {}
+                }
                 let file = open_cache_file(options().create(true).truncate(true), &file_path)
                     .and_then(|f| f.set_len(len).map(|()| f));
                 match file {
-                    Ok(f) => (f, file_path, Spans::default()),
+                    Ok(f) => (f, file_path, Spans::default(), false),
                     Err(e) => {
                         warn(format_args!(
                             "disk cache: cannot create {}: {e}",
@@ -521,7 +713,7 @@ impl Disk {
         let record = self.keep.then(|| Record {
             path: file_path.with_extension("spans"),
             key: key.clone(),
-            dirty: AtomicBool::new(false),
+            dirty: AtomicBool::new(unrecorded),
             written: Mutex::new(Instant::now()),
         });
         let m = Arc::new(Mirror {
@@ -556,7 +748,10 @@ impl Disk {
         let Some(_flight) = SingleFlight::take(&self.evicting) else {
             return;
         };
-        let target = self.max_bytes / 10 * 9;
+        if !self.owns_dir() {
+            return;
+        }
+        let target = self.budget.load(Ordering::Relaxed) / 10 * 9;
         {
             let mut kept = lock(&self.kept);
             let mut by_age: Vec<(u64, String)> =
@@ -573,10 +768,7 @@ impl Disk {
                 }
             }
         }
-        let mut by_age: Vec<Arc<Mirror>> = lock(&self.mirrors)
-            .values()
-            .filter_map(|l| l.mirror.upgrade())
-            .collect();
+        let mut by_age = self.open_objects();
         by_age.sort_by_key(|m| m.used.load(Ordering::Relaxed));
         for m in by_age {
             if self.total.load(Ordering::Relaxed) <= target {
@@ -588,8 +780,9 @@ impl Disk {
 }
 
 /// The tier gone (every mirror of it too): its threads stop and are joined, so none outlives it
-/// by more than the step it was in; the directory's lock is released. The files stay: the next
-/// tier on the directory removes them, or with `keep` takes them back.
+/// by more than the step it was in; the spans not recorded yet are (`keep`); the directory's
+/// lock is released. The files stay: the next tier on the directory removes them, or with
+/// `keep` takes them back.
 impl Drop for Disk {
     fn drop(&mut self) {
         // the writer ends once its sender is gone: nothing is queued (a queued write holds a
@@ -604,6 +797,12 @@ impl Drop for Disk {
                 let _ = h.join();
             }
         }
+        #[cfg(test)]
+        if self.faults.no_flusher.load(Ordering::Relaxed) {
+            return;
+        }
+        // the drop may run on an application's async task: no object is begun past the deadline
+        self.record_closed(Some(self.last_records()));
     }
 }
 
@@ -613,6 +812,7 @@ mod tests {
 
     use bytes::Bytes;
     use futures_util::FutureExt;
+    use rstest::rstest;
 
     use super::*;
 
@@ -681,8 +881,8 @@ mod tests {
         }
         assert!(lock(&m.unwritten).is_empty());
         assert_eq!(m.read(&(100..200)).unwrap(), vec![7; 100]);
-        if let Ok(b) = m.read_nowait(&(100..200)) {
-            assert_eq!(b.unwrap(), vec![7; 100]);
+        for b in m.read_nowait(&[100..150, 150..200]).into_iter().flatten() {
+            assert_eq!(b.unwrap(), vec![7; 50]);
         }
         drop(m);
         drop(disk);
@@ -743,6 +943,126 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A disk that gets full before the budget: the least recently used objects make room, and
+    /// the cache keeps to what the disk holds from then on.
+    #[test]
+    fn a_full_disk_lowers_the_budget() {
+        let base = scratch("full");
+        let disk = Disk::new(DiskOptions::new(&base));
+        let objects: Vec<Arc<Mirror>> = (0..3)
+            .map(|i| disk.object("s3://b", &format!("{i}"), 1_000, "E").unwrap())
+            .collect();
+        let written = || {
+            while disk.unwritten.load(Ordering::Relaxed) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // the writer is done with the failure too
+            drop(lock(&disk.writing));
+        };
+        objects[0].write(0, &bytes(400, 1));
+        objects[1].write(0, &bytes(400, 2));
+        written();
+        disk.faults.disk_full.store(true, Ordering::Relaxed);
+        objects[2].write(0, &bytes(400, 3));
+        written();
+        assert!(!objects[2].has(&(0..1)), "not kept");
+        assert!(
+            !objects[0].has(&(0..1)),
+            "the least recently used made room"
+        );
+        assert!(objects[1].has(&(0..400)));
+        disk.faults.disk_full.store(false, Ordering::Relaxed);
+        objects[2].write(0, &bytes(400, 3));
+        assert_eq!(disk.stats().bytes_on_disk, 800);
+        objects[0].write(0, &bytes(100, 1));
+        assert!(disk.stats().bytes_on_disk <= 800, "past what the disk held");
+        written();
+        drop(objects);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A tier whose lock file is removed while it lives does nothing more to the directory: the
+    /// tier that takes it reads the bytes of its objects, never the holes of a file the first
+    /// one emptied.
+    #[cfg(unix)]
+    #[test]
+    fn a_tier_that_lost_its_directory_leaves_it_alone() {
+        let base = scratch("lost");
+        let opts = || DiskOptions {
+            keep: true,
+            max_bytes: 100,
+            ..DiskOptions::new(&base)
+        };
+        let first = Disk::with_faults(opts(), |f| f.no_flusher.store(true, Ordering::Relaxed));
+        let m = first.object("s3://b", "a", 1_000, "E").unwrap();
+        m.write(0, &bytes(100, 5));
+        while first.unwritten.load(Ordering::Relaxed) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        m.flush(Duration::ZERO);
+        std::fs::remove_file(private_dir(&base).unwrap().join(".lock")).unwrap();
+        let second = Disk::new(opts());
+        let theirs = second.object("s3://b", "a", 1_000, "E").unwrap();
+        assert_eq!(theirs.read(&(0..100)).unwrap(), vec![5; 100]);
+        // over 90 % of its budget: the first would empty the file both have open
+        first.evict();
+        assert_eq!(theirs.read(&(0..100)).unwrap(), vec![5; 100], "holes");
+        assert!(first.object("s3://b", "b", 1_000, "E").is_none(), "off");
+        m.write(100, &bytes(100, 6));
+        assert!(!m.has(&(100..200)), "kept nothing more");
+        // and the first trusts nothing the second may have emptied
+        theirs.clear();
+        assert_eq!(m.read(&(0..100)), None, "holes");
+        let got = m.read_nowait(&[0..50, 50..100]);
+        assert!(got.iter().all(|g| matches!(g, Ok(None))), "holes");
+        drop((m, theirs));
+        drop(first);
+        drop(second);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A lock file removed, moved away or replaced ends the reads of the tier that held it, one
+    /// on its way too: its bytes, read before the check, are not given.
+    #[cfg(unix)]
+    #[rstest]
+    #[case::removed("removed", |lock: &Path| std::fs::remove_file(lock).unwrap())]
+    #[case::moved("moved", |lock: &Path| std::fs::rename(lock, lock.with_file_name("x")).unwrap())]
+    #[case::replaced("replaced", |lock: &Path| {
+        let new = lock.with_file_name("new");
+        File::create(&new).unwrap();
+        std::fs::rename(new, lock).unwrap();
+    })]
+    fn reads_end_with_the_lock_file(
+        #[case] name: &str,
+        #[case] take: fn(&Path),
+        #[values(false, true)] nowait: bool,
+    ) {
+        let base = scratch(&format!("lock-{name}-{nowait}"));
+        let disk = Disk::new(DiskOptions::new(&base));
+        let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+        m.write(0, &bytes(100, 5));
+        while disk.unwritten.load(Ordering::Relaxed) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(m.read(&(0..100)).unwrap(), vec![5; 100]);
+        // past the clock tick of the last change of the lock file
+        std::thread::sleep(Duration::from_millis(50));
+        let lock_file = private_dir(&base).unwrap().join(".lock");
+        *lock(&disk.faults.before_file_read) = Some(Box::new(move |_| take(&lock_file)));
+        if nowait {
+            let got = m.read_nowait(&[0..50, 50..100]);
+            assert!(!got.iter().any(|g| matches!(g, Ok(Some(_)))), "given");
+        } else {
+            assert_eq!(m.read(&(0..100)), None, "given");
+        }
+        assert_eq!(m.read(&(0..100)), None, "given later");
+        assert_eq!(disk.stats().hits, 1, "the read before");
+        drop(m);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// Without `keep`, the cache's own files of a directory go when the tier starts; other files
     /// stay. With `keep`, an object's bytes come back after a restart.
     #[test]
@@ -768,7 +1088,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         *lock(&m.record.as_ref().unwrap().written) = Instant::now().checked_sub(FLUSH).unwrap();
-        m.flush();
+        m.flush(FLUSH);
         drop(m);
         drop(disk);
         let disk = Disk::new(opts());

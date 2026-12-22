@@ -640,6 +640,11 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
                         cx.limits().within(Limit::TileTableBytes, table)?;
                     }
                     let (xp, yp) = (xx / div, yy / div);
+                    // images past the last whole photo of a row have no position: the index
+                    // below would give them the first one of the next row
+                    if xp >= positions_x {
+                        continue;
+                    }
                     let cp = usize::try_from(yp * positions_x + xp).unwrap_or(usize::MAX);
                     let Some(&(px, py)) = pos0.get(cp) else {
                         continue;

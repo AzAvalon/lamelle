@@ -262,7 +262,7 @@ mod tests {
     }
 
     fn reset() -> Error {
-        Error::Storage(StorageError::new(StorageClass::Other, "f", true))
+        Error::Storage(StorageError::of(StorageClass::Timeout, "f"))
     }
 
     /// Nothing is opened before the first read; then once, for every read after it; length and

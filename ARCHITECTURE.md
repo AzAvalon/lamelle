@@ -388,12 +388,12 @@ with `Error::LimitExceeded` of `Limit::AddressSpace` instead of being truncated.
 
 `Error` (`core/error.rs`) has one variant per cause: `NotFound`, `Io`, `Storage`,
 `UnknownFormat`, `Unsupported`, `Corrupt`, `Decode`, `InvalidRequest`, `LimitExceeded`,
-`FeatureDisabled`, `NoAssociatedImage`, `Cancelled`, and `Shared` (the error of a chunk another
-read was producing). `Error::kind` tells a caller what to do:
+`FeatureDisabled`, `NoAssociatedImage`, `Cancelled`, and `Shared` (an error several reads got,
+which `Error::root` takes out). `Error::kind` tells a caller what to do:
 
 `NotFound`, `Unsupported`, `BadInput` (damaged or hostile: reading again gives the same error),
-`Retryable` (the storage failed), `Caller` (the call is wrong) and `Internal` (a bug, such as a
-caught panic).
+`Retryable` (the storage failed), `Changed` (a file was replaced since the open: open the slide
+again), `Caller` (the call is wrong) and `Internal` (a bug, such as a caught panic).
 
 Messages are built from the fields in `Display`, never on a path that succeeds. They never
 contain file content, credentials, or a URL query (`core/io/redact.rs`).

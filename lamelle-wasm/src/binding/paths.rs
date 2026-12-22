@@ -1,7 +1,7 @@
 //! Paths of a slide's files: the name of a URL's file, paths as the store keys them, and the
 //! slide among them.
 
-use super::redact::redact;
+use lamelle::redact;
 
 /// The last part of `url`'s path, without its query: the file name a driver reads the
 /// extension of.

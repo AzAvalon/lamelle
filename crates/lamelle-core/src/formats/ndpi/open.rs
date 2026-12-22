@@ -15,7 +15,8 @@ use crate::{
         source::{Container, ImageDesc, Layout, LevelSource, Metadata, Missing, Plane, Vendor},
     },
     formats::{
-        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mean_downsample, mpp,
+        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+        mean_downsample, mpp,
         properties::{Properties, fmt_f64, tiff_resolution_mpp},
         restart::{jpeg_image, restart_codec},
         tiff::{Tiff, tag},
@@ -81,6 +82,7 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
                 continue;
             }
             strips.push(Strip::new(tiff, file, i, cx.limits()).await?);
+            check_level_count(strips.len())?;
         } else if lens == -1.0 {
             macro_ifd = Some(i);
         }

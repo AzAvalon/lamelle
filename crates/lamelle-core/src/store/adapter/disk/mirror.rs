@@ -22,7 +22,7 @@ use super::{
     pread::{read_file, write_all_at},
     record::{Kept, Record},
     spans::Spans,
-    tier::{Disk, warn},
+    tier::Disk,
     writer::MAX_UNWRITTEN,
 };
 use crate::core::{cursor::saturating_usize, sync::lock};
@@ -154,12 +154,17 @@ impl Drop for Mirror {
         }
         all.remove(&self.key);
         let spans = std::mem::take(&mut *write_lock(&self.have));
+        let unrecorded = self
+            .record
+            .as_ref()
+            .is_some_and(|r| r.dirty.load(Ordering::Relaxed));
         lock(&self.disk.kept).insert(
             self.key.clone(),
             Kept {
                 file: self.path.clone(),
                 spans,
                 used: self.used.load(Ordering::Relaxed),
+                unrecorded,
             },
         );
     }
@@ -191,15 +196,31 @@ impl Mirror {
 
     /// The bytes of `r` when all are on disk (or on their way there), waiting for the disk.
     pub(crate) fn read(&self, r: &Range<u64>) -> Option<Bytes> {
-        self.read_with(r, false).ok().flatten()
+        let got = self.read_with(r, false).ok().flatten()?;
+        if !self.disk.owns_dir_still() {
+            return None;
+        }
+        self.hit(got.len() as u64);
+        Some(got)
     }
 
-    /// [`Mirror::read`] without waiting for the disk: `Err(OnDisk)` when the bytes are on disk
-    /// but not all in memory (read them with [`Mirror::read`] on a thread that may block).
-    pub(crate) fn read_nowait(&self, r: &Range<u64>) -> Result<Option<Bytes>, OnDisk> {
-        self.read_with(r, true)
+    /// [`Mirror::read`] of each of `ranges` without waiting for the disk: `Err(OnDisk)` for the
+    /// bytes that are on disk but not all in memory (read them with [`Mirror::read`] on a thread
+    /// that may block). Whether the directory is still this tier's is checked once, after the
+    /// last read and before any byte is given: a tile of many small ranges pays for one check.
+    pub(crate) fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
+        let mut got: Vec<_> = ranges.iter().map(|r| self.read_with(r, true)).collect();
+        if got.iter().any(|g| matches!(g, Ok(Some(_)))) && !self.disk.owns_dir_still() {
+            got.fill_with(|| Ok(None));
+        }
+        for b in got.iter().flatten().flatten() {
+            self.hit(b.len() as u64);
+        }
+        got
     }
 
+    /// The bytes of `r`, for [`Mirror::read`] and [`Mirror::read_nowait`]: they check that the
+    /// directory is still this tier's, which this does not, before they give the bytes.
     fn read_with(&self, r: &Range<u64>, nowait: bool) -> Result<Option<Bytes>, OnDisk> {
         // an inverted range holds no byte to read: a miss
         let Some(want) = r.end.checked_sub(r.start) else {
@@ -228,7 +249,6 @@ impl Mirror {
         if let [(o, b)] = pieces.as_slice() {
             // all of it in one piece: a slice
             if *o <= r.start && o + b.len() as u64 >= r.end {
-                self.hit(want);
                 let (a, z) = (saturating_usize(r.start - o), saturating_usize(r.end - o));
                 return Ok(Some(b.slice(a..z)));
             }
@@ -241,9 +261,18 @@ impl Mirror {
         if let Some(hook) = lock(&self.disk.faults.before_file_read).take() {
             hook(self);
         }
-        let mut buf = match read_file(&self.file, len, r.start, nowait) {
+        let read = read_file(&self.file, len, r.start, nowait);
+        #[cfg(test)]
+        let read = if nowait && self.disk.faults.nowait_refused.load(Ordering::Relaxed) {
+            Err(std::io::ErrorKind::Unsupported.into())
+        } else {
+            read
+        };
+        let mut buf = match read {
             Ok(Some(b)) => b,
             Ok(None) => return Err(OnDisk),
+            // the read that waits tells whether the bytes are there
+            Err(_) if nowait => return Err(OnDisk),
             Err(_) => return Ok(None),
         };
         if self.generation.load(Ordering::Acquire) != generation {
@@ -255,7 +284,6 @@ impl Mirror {
             let at = |from: u64, to: u64| saturating_usize(to - from);
             buf[at(r.start, a)..at(r.start, z)].copy_from_slice(&b[at(o, a)..at(o, z)]);
         }
-        self.hit(want);
         Ok(Some(Bytes::from(buf)))
     }
 
@@ -323,6 +351,9 @@ impl Mirror {
         let data = data.slice(..saturating_usize(end - offset));
         let n = data.len() as u64;
         let disk = &self.disk;
+        if disk.is_off() {
+            return;
+        }
         let writer = disk.writer.get();
         // Admission is its own step: the spans lock stays off the file write below it.
         let queued = if writer.is_some() {
@@ -352,15 +383,24 @@ impl Mirror {
         let added = if queued {
             let _io = lock(&self.file_io);
             let mut have = write_lock(&self.have);
+            if have.covers(&(offset..end)) {
+                // kept already, on disk or on its way there. Listed again, a short run would
+                // take the place of a longer one still in memory at its offset, and the reads
+                // of the rest would find the holes of the file.
+                disk.unwritten.fetch_sub(n, Ordering::Relaxed);
+                return;
+            }
             // listed in `have` and in `unwritten` at once: a read sees both or neither
             lock(&self.unwritten).insert(offset, (seq, data.clone()));
             let added = have.add(offset..end);
             disk.total.fetch_add(added, Ordering::Relaxed);
             added
         } else {
-            let _io = lock(&self.file_io);
-            if let Err(e) = write_all_at(&self.file, &data, offset) {
-                warn(format_args!("disk cache: write failed: {e}"));
+            let io = lock(&self.file_io);
+            if let Err(e) = self.write_file(&data, offset) {
+                // an eviction, which this may start, takes `file_io`
+                drop(io);
+                disk.write_failed(&e);
                 return;
             }
             let mut have = write_lock(&self.have);
@@ -383,9 +423,27 @@ impl Mirror {
             // recorded by the tier's flush thread (it syncs the file: never on an I/O thread)
             r.dirty.store(true, Ordering::Relaxed);
         }
-        if added > 0 && disk.total.load(Ordering::Relaxed) > disk.max_bytes {
+        if added > 0 && disk.total.load(Ordering::Relaxed) > disk.budget.load(Ordering::Relaxed) {
             disk.evict();
         }
+    }
+
+    /// Writes `data` at `offset` of the file.
+    pub(super) fn write_file(&self, data: &[u8], offset: u64) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.disk.faults.disk_full.load(Ordering::Relaxed) {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        write_all_at(&self.file, data, offset)
+    }
+
+    /// Puts the bytes of the file on the disk itself.
+    pub(super) fn sync_file(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.disk.faults.sync_fails.swap(false, Ordering::Relaxed) {
+            return Err(std::io::Error::other("told to fail"));
+        }
+        self.file.sync_data()
     }
 
     /// Drops every byte on disk (the file stays, empty and sparse; its record goes). The spans
@@ -502,6 +560,56 @@ mod tests {
         );
         // the dead writer dropped the second write, which held the mirror
         wait_until(|| Arc::strong_count(&m) == 1);
+        drop(m);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A short run written at the offset of a longer one still in memory (an open's first block
+    /// over a run of readahead) does not take its place: the reads of the rest of the longer run
+    /// would get the holes of the file.
+    #[test]
+    fn a_short_write_does_not_replace_a_longer_one_in_memory() {
+        let base = scratch("short-over-long");
+        // the writer writes nothing: what it is handed stays in memory
+        let disk = Disk::with_faults(DiskOptions::new(&base), |f| {
+            f.writer_dead.store(true, Ordering::Relaxed);
+        });
+        let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+        m.write(0, &Bytes::from(vec![7u8; 300]));
+        m.write(0, &Bytes::from(vec![7u8; 100]));
+        assert_eq!(
+            m.read(&(0..300)).as_deref(),
+            Some(&[7u8; 300][..]),
+            "holes served as bytes"
+        );
+        assert_eq!(disk.unwritten.load(Ordering::Relaxed), 300, "counted once");
+        // a longer run at the offset does take the place of a shorter one
+        m.write(0, &Bytes::from(vec![7u8; 400]));
+        assert_eq!(m.read(&(0..400)).as_deref(), Some(&[7u8; 400][..]));
+        wait_until(|| Arc::strong_count(&m) == 1);
+        drop(m);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A system that refuses the reads without waiting (`preadv2` unknown to the kernel or to a
+    /// sandbox) serves the bytes on disk all the same, by reads that wait.
+    #[test]
+    fn a_refused_read_without_waiting_is_no_miss() {
+        let base = scratch("nowait");
+        let disk = Disk::with_faults(DiskOptions::new(&base), |f| {
+            f.nowait_refused.store(true, Ordering::Relaxed);
+        });
+        let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+        m.write(0, &Bytes::from(vec![7u8; 300]));
+        wait_until(|| disk.unwritten.load(Ordering::Relaxed) == 0 && lock(&m.unwritten).is_empty());
+        let got = m.read_nowait(&[0..300, 300..400]);
+        assert!(
+            matches!(got[..], [Err(OnDisk), Ok(None)]),
+            "on disk; a miss"
+        );
+        assert_eq!(m.read(&(0..300)).as_deref(), Some(&[7u8; 300][..]));
         drop(m);
         drop(disk);
         std::fs::remove_dir_all(&base).unwrap();

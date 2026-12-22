@@ -258,7 +258,7 @@ fn exact(b: Bytes, range: &Range<u64>) -> Result<Bytes> {
 /// A source answering something else than what was asked.
 #[cold]
 fn short(detail: impl Into<BoxError>) -> Error {
-    Error::Storage(StorageError::new(StorageClass::ShortRead, "", false).with_source(detail))
+    Error::Storage(StorageError::of(StorageClass::ShortRead, "").with_source(detail))
 }
 
 #[cfg(test)]

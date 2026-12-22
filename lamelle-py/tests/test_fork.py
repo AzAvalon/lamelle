@@ -5,6 +5,8 @@ import os
 from collections.abc import Callable
 import pickle
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TypeVar
 
@@ -80,6 +82,25 @@ def test_open_in_a_forked_child_works(grid: Path) -> None:
     assert _in_child(_open_in_child, str(grid)) is True
 
 
+@fork_new_engine
+def test_open_in_a_child_forked_while_a_thread_holds_the_module_lock(grid: Path) -> None:
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with lamelle._lock:  # type: ignore[attr-defined]
+            held.set()
+            release.wait()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait()
+    try:
+        assert _in_child(_open_in_child, str(grid)) is True
+    finally:
+        release.set()
+        thread.join()
+
+
 def _read_pickled(blob: bytes) -> bool:
     s = pickle.loads(blob)
     return bool(np.array_equal(s.read(level=0, location=(9, 9), size=4), expected(9, 9, 4, 4)))
@@ -106,3 +127,64 @@ def test_patch_dataset_opens_in_each_process(grid: Path) -> None:
     ds2 = PatchDataset([(grid, 1, 5, 5)], size=(8, 4), transform=lambda a: a.sum())
     assert ds2[0] == expected(5, 5, 8, 4).sum()
     assert pickle.loads(pickle.dumps(ds))._slides == {}
+
+
+def test_patch_dataset_keeps_the_last_slides_open(grid: Path, tmp_path: Path) -> None:
+    paths = [tmp_path / f"{i}.tif" for i in range(4)]
+    for path in paths:
+        path.write_bytes(grid.read_bytes())
+    ds = PatchDataset([(p, 0, 0, 0) for p in paths], size=8, max_open=2)
+    for i in (0, 1, 0, 2):
+        np.testing.assert_array_equal(ds[i], expected(0, 0, 8, 8))
+    # 1 is the least recently read when 2 opens
+    assert list(ds._slides) == [str(paths[0]), str(paths[2])]
+    assert PatchDataset([], size=8).max_open == 32
+    with pytest.raises(ValueError, match="max_open"):
+        PatchDataset([], size=8, max_open=0)
+
+
+def test_patch_dataset_reads_from_threads_past_max_open(grid: Path, tmp_path: Path) -> None:
+    paths = [tmp_path / f"{i}.tif" for i in range(6)]
+    for path in paths:
+        path.write_bytes(grid.read_bytes())
+    ds = PatchDataset([(p, 0, 0, 0) for p in paths], size=8, max_open=1)
+    with ThreadPoolExecutor(6) as threads:
+        for patch in threads.map(ds.__getitem__, [i % 6 for i in range(300)]):
+            np.testing.assert_array_equal(patch, expected(0, 0, 8, 8))
+    assert len(ds._slides) == 1
+
+
+_MADE: list[tuple[int, lamelle.Engine]] = []
+
+
+def _own_engine() -> lamelle.Engine:
+    _MADE.append((os.getpid(), lamelle.Engine(tile_cache="1MiB", threads=1)))
+    return _MADE[-1][1]
+
+
+def _items_on_own_engine(ds: PatchDataset) -> tuple[int, list[int], int]:
+    ds[0], ds[1]
+    return os.getpid(), [pid for pid, _ in _MADE], _MADE[-1][1].stats()["reads"]["reads"]
+
+
+@fork_new_engine
+def test_patch_dataset_makes_its_engine_once_per_process(grid: Path) -> None:
+    _MADE.clear()
+    ds = PatchDataset([(grid, 0, 0, 0), (grid, 0, 224, 0)], size=224, engine=_own_engine)
+    assert _MADE == []
+    parent, made, reads = _items_on_own_engine(ds)
+    assert (made, reads) == ([parent], 2)
+    # pickled into the child: its own engine, made once
+    child, made, reads = _in_child(_items_on_own_engine, ds)
+    assert (made, reads) == ([parent, child], 2)
+    # inherited by the child: the parent's engine and slides are not used there
+    _DATASET[:] = [ds]
+    child, made, reads = _in_child(_items_of_the_parents)
+    assert (made, reads) == ([parent, child], 2)
+
+
+_DATASET: list[PatchDataset] = []
+
+
+def _items_of_the_parents() -> tuple[int, list[int], int]:
+    return _items_on_own_engine(_DATASET[0])

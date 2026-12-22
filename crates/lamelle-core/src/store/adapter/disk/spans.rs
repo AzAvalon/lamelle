@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, ops::Range};
 
 /// The byte spans of an object already on disk: start -> end, disjoint, not touching.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Spans(pub(super) BTreeMap<u64, u64>);
 
 impl Spans {

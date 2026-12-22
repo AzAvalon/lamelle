@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use bytes::Bytes;
@@ -14,15 +14,45 @@ use futures_util::future::{FutureExt, Shared, WeakShared};
 
 use crate::core::{
     cursor::saturating_usize,
+    error::{Error, StorageError},
     io::{BoxFut, MaybeSend},
     sync::lock,
 };
 
-/// Bytes on their way: `None` when their request failed.
-pub(super) type Flight = Shared<BoxFut<'static, Option<Bytes>>>;
+/// Bytes on their way.
+pub(super) type Flight = Shared<BoxFut<'static, Result<Bytes, Missed>>>;
 
 /// A flight as the table holds it: there while somebody waits for it.
-type Waited = WeakShared<BoxFut<'static, Option<Bytes>>>;
+type Waited = WeakShared<BoxFut<'static, Result<Bytes, Missed>>>;
+
+/// Why a flight brought no bytes.
+#[derive(Clone, Debug)]
+pub(super) enum Missed {
+    /// Its request failed. The back-end has retried it already, so nobody who waited for the
+    /// flight sends the request again: each gets this error.
+    Failed(Arc<Error>),
+    /// Its bytes are not there, and no request failed: they left the cache meanwhile. Whoever
+    /// needs them asks for them.
+    Absent,
+}
+
+/// The error of a failed request, for one of the reads that waited for it. A read that was
+/// alone gets the error itself, the others a copy with the same class, location and message.
+pub(super) fn error_of_one(e: Arc<Error>) -> Error {
+    match Arc::try_unwrap(e) {
+        Ok(e) => e,
+        Err(e) => match &*e {
+            Error::Storage(s) => {
+                let copy = StorageError::of(s.class, &s.location);
+                Error::Storage(match &s.source {
+                    Some(source) => copy.with_source(source.to_string()),
+                    None => copy,
+                })
+            }
+            _ => Error::Shared(e),
+        },
+    }
+}
 
 /// One part of a request's bytes: cached, or on its way.
 pub(super) type Part = Result<Bytes, Flight>;
@@ -107,13 +137,20 @@ impl InAir {
 }
 
 /// A new flight running `fut`.
-pub(super) fn flight(fut: impl Future<Output = Option<Bytes>> + MaybeSend + 'static) -> Flight {
-    let boxed: BoxFut<'static, Option<Bytes>> = Box::pin(fut);
+pub(super) fn flight(
+    fut: impl Future<Output = Result<Bytes, Missed>> + MaybeSend + 'static,
+) -> Flight {
+    let boxed: BoxFut<'static, Result<Bytes, Missed>> = Box::pin(fut);
     boxed.shared()
 }
 
-/// The bytes of `r` from its chunks of `chunk` bytes (None when a chunk could not be fetched).
-pub(super) async fn assemble(r: &Range<u64>, chunk: u64, parts: Vec<Part>) -> Option<Bytes> {
+/// The bytes of `r` from its chunks of `chunk` bytes. Chunks that do not hold all of `r` are
+/// [`Missed::Absent`]; a chunk whose request failed gives its error.
+pub(super) async fn assemble(
+    r: &Range<u64>,
+    chunk: u64,
+    parts: Vec<Part>,
+) -> Result<Bytes, Missed> {
     let base = r.start / chunk * chunk;
     if let [part] = parts.as_slice() {
         // one chunk: a slice of it
@@ -125,7 +162,11 @@ pub(super) async fn assemble(r: &Range<u64>, chunk: u64, parts: Vec<Part>) -> Op
             saturating_usize(r.start - base),
             saturating_usize(r.end - base),
         );
-        return (z <= b.len()).then(|| b.slice(a..z));
+        return if z <= b.len() {
+            Ok(b.slice(a..z))
+        } else {
+            Err(Missed::Absent)
+        };
     }
     let mut got = Vec::with_capacity(parts.len());
     for part in parts {
@@ -135,40 +176,42 @@ pub(super) async fn assemble(r: &Range<u64>, chunk: u64, parts: Vec<Part>) -> Op
         });
     }
     // past the address space (32-bit targets): no buffer holds it
-    let mut out = Vec::with_capacity(usize::try_from(r.end - r.start).ok()?);
+    let len = usize::try_from(r.end - r.start).map_err(|_| Missed::Absent)?;
+    let mut out = Vec::with_capacity(len);
     let mut pos = r.start;
     for (k, b) in got.iter().enumerate() {
         let start = base + k as u64 * chunk;
         // a short chunk before this one: bytes missing
-        let a = pos.checked_sub(start)?;
+        let a = pos.checked_sub(start).ok_or(Missed::Absent)?;
         let (a, z) = (
             saturating_usize(a),
             saturating_usize(r.end - start).min(b.len()),
         );
         if a > z {
-            return None;
+            return Err(Missed::Absent);
         }
         out.extend_from_slice(&b[a..z]);
         pos = start + z as u64;
     }
-    (pos == r.end).then(|| Bytes::from(out))
+    if pos == r.end {
+        Ok(Bytes::from(out))
+    } else {
+        Err(Missed::Absent)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
         pin::pin,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
+        sync::atomic::{AtomicUsize, Ordering},
         task::{Context, Waker},
     };
 
     use rstest::rstest;
 
     use super::*;
-    use crate::core::task::block_on;
+    use crate::core::{error::StorageClass, task::block_on};
 
     /// Chunk `k` of 10 bytes, holding bytes `10k..10k + len` (each byte its offset).
     fn part(k: u64, len: u64) -> Part {
@@ -179,7 +222,7 @@ mod tests {
     }
 
     fn pending(b: Option<Bytes>) -> Part {
-        Err(flight(async move { b }))
+        Err(flight(async move { b.ok_or(Missed::Absent) }))
     }
 
     fn expect(r: Range<u64>) -> Option<Vec<u8>> {
@@ -209,7 +252,51 @@ mod tests {
         #[case] want: Option<Vec<u8>>,
     ) {
         let got = block_on(async move { assemble(&r, 10, parts).await });
-        assert_eq!(got.map(|b| b.to_vec()), want);
+        assert_eq!(got.ok().map(|b| b.to_vec()), want);
+    }
+
+    /// The error of a chunk whose request failed is told, not that its bytes are missing.
+    #[rstest]
+    #[case::one(3..7, 1)]
+    #[case::several(3..17, 2)]
+    fn a_failed_chunk_gives_its_error(#[case] r: Range<u64>, #[case] chunks: u64) {
+        let failed = Arc::new(Error::not_found("x"));
+        let mut parts: Vec<Part> = (1..chunks).map(|k| part(k - 1, 10)).collect();
+        let e = Arc::clone(&failed);
+        parts.push(Err(flight(async move { Err(Missed::Failed(e)) })));
+        match block_on(assemble(&r, 10, parts)) {
+            Err(Missed::Failed(e)) => assert!(Arc::ptr_eq(&e, &failed)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The only read of a failed request gets its error itself; each of several a storage error
+    /// of the same class, place and message.
+    #[test]
+    fn every_reader_gets_the_error_of_the_request() {
+        let e = || {
+            Arc::new(Error::Storage(
+                StorageError::of(StorageClass::Server, "s3://b/k").with_source("503"),
+            ))
+        };
+        let alone = error_of_one(e());
+        let shared = e();
+        let copy = error_of_one(Arc::clone(&shared));
+        for e in [&alone, &copy] {
+            match e {
+                Error::Storage(s) => {
+                    assert_eq!((s.class, s.retryable), (StorageClass::Server, true));
+                    assert_eq!(s.location, "s3://b/k");
+                    assert_eq!(s.source.as_ref().unwrap().to_string(), "503");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let missing = Arc::new(Error::not_found("x"));
+        assert!(matches!(
+            error_of_one(Arc::clone(&missing)),
+            Error::Shared(_)
+        ));
     }
 
     /// A flight is found while somebody holds it, by every key it was recorded under; once
@@ -217,7 +304,7 @@ mod tests {
     #[test]
     fn flights_are_shared_until_they_land() {
         let flights = Flights::new();
-        let f = flight(async { Some(Bytes::from_static(b"abc")) });
+        let f = flight(async { Ok(Bytes::from_static(b"abc")) });
         let serial = {
             let mut air = flights.table();
             let serial = air.serial();
@@ -228,8 +315,8 @@ mod tests {
         let joined = flights.table().get(&(1, 0, 3)).unwrap();
         assert!(flights.table().get(&(1, 6, 9)).is_none());
         assert!(flights.table().get(&(2, 0, 3)).is_none());
-        assert_eq!(block_on(joined).as_deref(), Some(&b"abc"[..]));
-        assert_eq!(block_on(f).as_deref(), Some(&b"abc"[..]));
+        assert_eq!(block_on(joined).unwrap().as_ref(), b"abc");
+        assert_eq!(block_on(f).unwrap().as_ref(), b"abc");
         flights.landed(serial, [(1, 0, 3), (1, 3, 6)].into_iter());
         assert_eq!(flights.len(), 0);
     }
@@ -250,7 +337,7 @@ mod tests {
         let f = flight(async move {
             let _held = held;
             std::future::pending::<()>().await;
-            None
+            Err(Missed::Absent)
         });
         let first = {
             let mut air = flights.table();
@@ -266,7 +353,7 @@ mod tests {
         }
         assert_eq!(dropped.load(Ordering::SeqCst), 1, "the request is dropped");
         assert!(flights.table().get(&(1, 0, 3)).is_none());
-        let again = flight(async { Some(Bytes::new()) });
+        let again = flight(async { Ok(Bytes::new()) });
         let second = {
             let mut air = flights.table();
             let serial = air.serial();
@@ -283,14 +370,14 @@ mod tests {
     #[test]
     fn dead_flights_are_swept() {
         let flights = Flights::new();
-        let kept = flight(async { None });
+        let kept = flight(async { Err(Missed::Absent) });
         {
             let mut air = flights.table();
             let serial = air.serial();
             air.insert((0, 0, 1), serial, &kept);
         }
         for k in 1..1000u64 {
-            let gone = flight(async { None });
+            let gone = flight(async { Err(Missed::Absent) });
             let mut air = flights.table();
             let serial = air.serial();
             air.insert((k, 0, 1), serial, &gone);

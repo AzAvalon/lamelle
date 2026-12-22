@@ -289,7 +289,7 @@ hint = TIFF tile size.
 
 - JPEG tiles (`Compression 7`), with `JPEGTables` (tag 347) when present. `quality=90` in the
   level description of the known files. `PhotometricInterpretation 2` (RGB) means the JPEG
-  components are RGB; otherwise the JPEG's own colour handling (YCbCr) applies.
+  components are RGB, 6 that they are YCbCr, whatever the stream's markers say.
 - DP 200 tile sizes, per vendor documentation: 1024 x 1024 or 1280 x 1024. iScan Coreo/HT:
   1024 x 1360.
 - Pixels of a level-k tile beyond `ImageWidth/Length` are padding and must be treated as
@@ -320,7 +320,7 @@ thumbnail, per vendor documentation; it is not exposed.
 |---|---|
 | `openslide.vendor` | `ventana` |
 | `ventana.<attr>` | every non-empty attribute of `<iScan>` (IFD 0), raw value |
-| `openslide.objective-power` | `Magnification`, only if it parses as an integer (`40` yes, `40.0` no) |
+| `openslide.objective-power` | `Magnification`, only if it parses as an integer (`40` yes, `40.0` no); `Metadata::objective_power` only when it is positive |
 | `openslide.mpp-x`, `openslide.mpp-y` | `ScanRes` as a double, both axes, if finite and positive |
 | `openslide.comment`, `tiff.ImageDescription` | level-0 `ImageDescription` (`level=0 mag=40 quality=90`) |
 
@@ -400,13 +400,13 @@ Target: OpenSlide 4.0.1 behaviour.
   in `crates/lamelle-core/src/formats/bif/tests.rs` check the seams.
 - Where OpenSlide draws a tile at a fractional position it resamples bilinearly, lamelle copies
   at the rounded position. Seam pixels can be partially transparent in OpenSlide's output.
-- **Accepted by lamelle, refused by OpenSlide**: `LEFT` joints (OpenSlide fails
-  to open them);
+- **Accepted by lamelle, refused by OpenSlide**: `LEFT` joints (OpenSlide fails to open them);
   tiles with no data (OpenSlide's read fails); and files OpenSlide rejects at open for: XMP root
   not `<iScan>` / `<Metadata><iScan>`, `level` values not 0, 1, 2... in file order, `mag` not
   strictly decreasing, an untiled level or one whose tile size differs from level 0's, an area
   whose `Width/Height` differs from the tile size, a missing `AOIScanned`.
 - **Refused by both**: a `Tile1/Tile2` out of range or not adjacent in the joint's direction.
+- **Overlap that is not a finite number** on a joint with a positive confidence: the open fails.
 - **No weighted joint on an axis**: OpenSlide divides by zero (NaN advance); lamelle uses the
   tile size.
 - **Properties**: `openslide.mpp-*` is the shortest round-trip decimal (`0.2325`); OpenSlide
