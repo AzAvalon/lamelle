@@ -6,7 +6,7 @@
 | File extensions | `.tif`, `.tiff` (generic); the same container carries `.svs`, `.scn`, `.bif`, `.ndpi`, Philips `.tiff` and the `.vsi` index file |
 | Vendor / scanners | any writer of pyramidal tiled TIFF (converters, pyramid generators, some scanners); any TIFF writer for stripped images |
 | lamelle | flavor `generic-tiff` (`Container::Tiff`, no vendor), reader in [`crates/lamelle-core/src/formats/generic_tiff/`](../crates/lamelle-core/src/formats/generic_tiff/); container parser and tiled image shared by every TIFF-based reader in [`crates/lamelle-core/src/formats/tiff/`](../crates/lamelle-core/src/formats/tiff/) |
-| Support | classic TIFF and BigTIFF, both byte orders; tiled and stripped images; compressions 1, 5, 7, 8, 32773, 32946, 33003, 33005, 34712, 50000; 8-bit unsigned samples (16-bit with the sample codecs, reduced to 8), 1, 3 or 4+ samples per pixel, contiguous planes. Refused at open (`Error::Unsupported`): other compressions, bits per sample other than 8 or 16 (sample codecs; 8 for YCbCr), `BitsPerSample` differing between samples, predictor 3, 0 or 2 samples per pixel, `SampleFormat` other than 1, photometric other than 0, 1, 2, 6 (sample codecs and JPEG), generic TIFF `Orientation` other than 1; for YCbCr sample codecs also: samples per pixel other than 3, `YCbCrSubsampling` values other than 1, 2, 4, predictor 2 with subsampling, non-finite `YCbCrCoefficients` (or a green weight that is not positive), non-finite `ReferenceBlackWhite` (or a value beyond ±65535); generic TIFF compressed strips of more than `Limits::decode_pixels` (2²⁷ by default) pixels; `PlanarConfiguration` 2 with more than one sample (OME-TIFF 8-bit RGB reads it) |
+| Support | classic TIFF and BigTIFF, both byte orders; tiled and stripped images; compressions 1, 5, 7, 8, 32773, 32946, 33003, 33005, 34712, 50000; 8-bit unsigned samples (16-bit with the sample codecs, reduced to 8), 1, 3 or 4+ samples per pixel, contiguous planes. Refused at open (`Error::Unsupported`): other compressions, bits per sample other than 8 or 16 (sample codecs; 8 for YCbCr), `BitsPerSample` differing between samples, predictor 3, 0, 2 or more than 64 samples per pixel (sample codecs), `SampleFormat` other than 1, photometric other than 0, 1, 2, 6 (sample codecs and JPEG), generic TIFF `Orientation` other than 1; for YCbCr sample codecs also: samples per pixel other than 3, `YCbCrSubsampling` values other than 1, 2, 4, predictor 2 with subsampling, non-finite `YCbCrCoefficients` (or a green weight that is not positive), non-finite `ReferenceBlackWhite` (or a value beyond ±65535); generic TIFF compressed strips of more than `Limits::decode_pixels` (2²⁷ by default) pixels; `PlanarConfiguration` 2 with more than one sample (OME-TIFF 8-bit RGB reads it) |
 
 This document has two parts: the container, which every TIFF-based format in `specs/` builds on
 ([Aperio](aperio.md), [Huron](huron.md), [Philips TIFF](philips_tiff.md), [Leica SCN](leica_scn.md),
@@ -137,6 +137,9 @@ inline: masking it to 32 bits reads the wrong place in files over 4 GiB).
 - Follow next-IFD offsets from the header until 0. Remember visited offsets: a repeated offset is
   a loop and the file is invalid (not silently truncated). Cap the number of directories (lamelle:
   more than 4096 is treated as a loop).
+- Directories may name the same bytes of the file: bound what an open reads for all of them, not
+  only each value (lamelle: tag values of 256 MiB in all by default, four times
+  `Limits::tag_bytes`; at most 64 levels).
 - A first-IFD offset of 0 means no directories: the file is not a usable TIFF.
 - An IFD whose offset is past the end of the file, or truncated, makes the open fail.
 - SubIFDs (tag 330) are not part of the main chain. None of the formats in `specs/` that follow
@@ -232,7 +235,8 @@ FF D9                 EOI
 Tiles and strips are then abbreviated image streams: `FF D8`, optional DRI/APPn/DQT/DHT, a
 baseline or extended sequential SOF (`FF C0`/`FF C1`; progressive is not allowed in TIFF), SOS,
 entropy-coded data, `FF D9`. A table in the tile overrides the table with the same slot id from
-`JPEGTables`.
+`JPEGTables`. All the tables a stream may define take under 3 KiB; lamelle refuses a directory
+whose `JPEGTables` is over 64 KiB.
 
 ## Levels and geometry
 
@@ -300,13 +304,15 @@ Build one complete stream per tile:
 
 ```
 out  = FF D8
-out += JPEGTables without its leading FF D8 and trailing FF D9 (when present)
+out += JPEGTables without its leading FF D8, up to its FF D9 (when present)
 out += tile without its leading FF D8
 ```
 
 The tables must come before the SOF (DQT must precede the frame that uses it); right after SOI is
 always legal. Tables without a trailing EOI, and tiles without SOI or without EOI, occur in real
-files: trim only what is there. Tiles may carry their own tables; later tables with the same id
+files: trim only what is there. The tables end at their EOI marker, found by walking the segments:
+a byte after it (a writer that pads the tables to an even length) is dropped, as libtiff ignores
+it. Tiles may carry their own tables; later tables with the same id
 replace earlier ones.
 
 Colour: the TIFF `PhotometricInterpretation` says what the three components are; the JPEG
@@ -318,8 +324,10 @@ disagree and must not override it:
 | 2 RGB | YCbCr (JFIF, Adobe transform 1, ids 1,2,3, or nothing) | components are R, G, B: no transform |
 | 2 RGB | RGB (Adobe transform 0, ids R,G,B) | no transform |
 | 6 YCbCr | YCbCr | YCbCr -> RGB (JFIF / BT.601 full range) |
-| 6 YCbCr | RGB | YCbCr -> RGB (OpenSlide); lamelle follows the stream (see Compatibility) |
+| 6 YCbCr | RGB (Adobe transform 0, ids R,G,B) | YCbCr -> RGB |
 | 1 BlackIsZero, 1 sample | greyscale | grey replicated to R, G, B |
+
+A directory without the tag says nothing: the stream's markers decide, as in a JPEG file.
 
 Aperio writes `JPEG/RGB` slides as Photometric 2 with untransformed RGB components and no marker
 saying so: a decoder that trusts the stream default (YCbCr) gets wrong colours.
@@ -369,8 +377,10 @@ default) fails to decode before anything is allocated.
 - PackBits (32773): header byte `n` as signed: `0..=127` copy the next `n + 1` bytes; `-1..=-127`
   repeat the next byte `1 - n` times; `-128` is a no-op.
 - Zstandard (50000): one Zstandard frame.
-- Short data (truncated strip or tile) is padded with zeros, unless a tile or strip of more than
-  1 MiB of samples decodes to less than 1/16 of them: that fails to decode.
+- Short data (a strip or tile that decodes to fewer bytes than its size) is padded with zeros,
+  unless a tile or strip of more than 1 MiB of samples decodes to less than 1/16 of them: that
+  fails to decode. A Deflate stream is short this way only when it is complete: one cut before its
+  end, which has not yet given the whole tile, fails to decode and is not padded.
 - Predictor 2: per row and per sample, `s[i] += s[i - SamplesPerPixel]`, wrapping at the sample
   size (8 or 16 bits; 16-bit samples are put in native order first). Predictor 3 (floating point,
   byte-plane shuffle, TIFF Technote 3) only applies to float samples: refused at open, as libtiff
@@ -494,9 +504,9 @@ when asked.
 - **Plans**: a region's tiles with their byte ranges become a plan
   ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)); absent tiles are left out. A tile of 256K pixels or
   more (64K for JPEG 2000, 16K for LZW and Deflate) is handed to the decode pool.
-- **JPEG**: tables and tile spliced in a thread-local buffer, decoded in one call by lamelle-jpeg. For Photometric 2 an Adobe APP14 segment with transform 0 is
-  inserted after SOI so the decoder does not apply YCbCr -> RGB; other photometrics follow the
-  stream. See [ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)
+- **JPEG**: tables and tile spliced in a thread-local buffer, decoded in one call by lamelle-jpeg. Photometric 2 and 6 give the decoder its colour
+  transform (none, YCbCr -> RGB), over the stream's markers; other photometrics, and a directory
+  without one, follow the stream. See [ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)
   and [Codecs](../ARCHITECTURE.md#codecs).
 - **JPEG 2000**: j2k; JP2 vs J2K by signature; 33003 converted with
   the table form of the formula above.
@@ -521,7 +531,6 @@ Differences in behaviour:
 | JPEG 2000 33003/33005 in generic TIFF | open fails | decoded |
 | Bit depth other than 8 (or 16 with the sample codecs) | open succeeds, reads fail | open fails (`Unsupported`) |
 | Non-monotonic downsamples after sort | open fails | accepted |
-| Photometric 6 with an RGB-marked JPEG stream | forced YCbCr -> RGB | follows the stream (no transform) |
 | JPEG decode warnings (extraneous bytes, premature end) | fatal for the tile | fatal for the tile (lamelle-jpeg in strict mode), except a stream that only lacks its EOI, which decodes |
 | JPEG frame larger than the tile | error | refused before decoding; a bottom strip or edge tile stored at the full tile size is accepted and clipped |
 | Errors | sticky: the handle fails every later call | per call; the handle stays usable |

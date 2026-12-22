@@ -210,7 +210,7 @@ pub(crate) fn merged<T>(s: &Sharded<T>, f: impl Fn(&T) -> &LiveHistogram) -> His
 /// let p99 = std::time::Duration::from_nanos(reads.quantile(0.99));
 /// println!("{} reads, p99 {p99:?}, mean {} ns", reads.count(), reads.mean());
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Histogram {
     counts: [u64; BUCKETS],
     sum: u64,
@@ -228,7 +228,7 @@ impl Default for Histogram {
 }
 
 impl Histogram {
-    /// Buckets of every histogram.
+    /// Buckets of every histogram. A later version may have another number.
     pub const BUCKETS: usize = BUCKETS;
 
     /// Samples recorded.
@@ -296,9 +296,10 @@ impl Histogram {
         0
     }
 
-    /// Samples in each bucket, in order of their values ([`Histogram::bounds`]).
+    /// Samples in each bucket, in order of their values ([`Histogram::bounds`]). A later version
+    /// may have another number of buckets, so read the length of the slice.
     #[must_use]
-    pub fn counts(&self) -> &[u64; BUCKETS] {
+    pub fn counts(&self) -> &[u64] {
         &self.counts
     }
 
@@ -313,7 +314,7 @@ impl Histogram {
     /// Only counters are subtracted; [`Self::max`] remains the lifetime peak.
     #[must_use]
     pub fn since(&self, earlier: &Histogram) -> Histogram {
-        let mut out = *self;
+        let mut out = self.clone();
         for (c, e) in out.counts.iter_mut().zip(&earlier.counts) {
             *c = c.saturating_sub(*e);
         }
@@ -356,7 +357,7 @@ impl fmt::Debug for Histogram {
 /// tiles, from the call to the result. Counters only grow: the reads of an interval are the
 /// difference of two snapshots.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadStats {
     /// Reads that returned their pixels, and how long each took (nanoseconds):
     /// `latency.count()` reads, `latency.sum()` their time.
@@ -371,7 +372,7 @@ pub struct ReadStats {
 
 /// The reads of one slide: [`ReadStats`] without the histogram, for each slide handle's opens.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlideStats {
     /// Reads that returned their pixels.
     pub reads: u64,

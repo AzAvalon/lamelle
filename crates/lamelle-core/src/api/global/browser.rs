@@ -5,7 +5,7 @@
 mod global {
     use std::cell::OnceCell;
 
-    use crate::api::Engine;
+    use crate::{api::Engine, core::error::Result as CoreResult};
 
     thread_local! {
         /// The engine of [`Engine::global`] on this thread, kept for the thread's life.
@@ -19,13 +19,21 @@ mod global {
         ///
         /// The binding has not set one: a browser engine needs the binding's spawner.
         pub fn global() -> &'static Engine {
-            GLOBAL.with(|g| {
-                *g.get_or_init(|| {
-                    Box::leak(Box::new(Engine::builder().build().expect(
-                        "the binding sets the default engine of a browser thread",
-                    )))
-                })
-            })
+            Engine::start_global().expect("the binding sets the default engine of a browser thread")
+        }
+
+        /// [`Engine::global`], with an error instead of a panic when the engine cannot start.
+        ///
+        /// # Errors
+        ///
+        /// The binding has not set one: a browser engine needs the binding's spawner.
+        #[doc(hidden)]
+        pub fn start_global() -> CoreResult<&'static Engine> {
+            if let Some(engine) = Engine::try_global() {
+                return Ok(engine);
+            }
+            let engine = Engine::builder().build()?;
+            Ok(GLOBAL.with(|g| *g.get_or_init(|| Box::leak(Box::new(engine)))))
         }
 
         /// The default engine of this thread, when the binding set it; never makes it.

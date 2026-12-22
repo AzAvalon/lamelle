@@ -463,6 +463,27 @@ mod tests {
         }
     }
 
+    /// A level of 1000 JPEGs of 2^26 blocks each: counted no further than asked.
+    #[test]
+    fn blocks_are_counted_up_to_a_bound() {
+        let jpegs = [Jpeg {
+            across: 1 << 13,
+            down: 1 << 13,
+            block: 1,
+            ..jpeg(0, Vec::new())
+        }];
+        let level = super::super::reader::VmsLevel {
+            grid: vec![0; 1000],
+            cols: 1,
+            across0: 1 << 13,
+            down0: 1 << 13,
+            tiles_across: 1 << 13,
+            tiles_down: 1000 << 13,
+            denom: 1,
+        };
+        assert_eq!(level.block_count(&jpegs, 5000), 5001);
+    }
+
     /// The header, then a terabyte of zeros; the scan gives up after its
     /// first read (64 MiB at most) instead of reading the file's length, with or without a `.opt`
     /// bound at the end of the file. On a store, it asks for a piece, not the file.

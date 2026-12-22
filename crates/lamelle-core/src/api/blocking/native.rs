@@ -56,9 +56,9 @@ mod calls {
         ///
         /// # Errors
         ///
-        /// As [`Engine::open`].
+        /// As [`Engine::open`], or the default engine cannot start.
         pub fn open(loc: impl Into<Location>) -> Result<Slide> {
-            Engine::global().open(loc)
+            Engine::start_global()?.open(loc)
         }
 
         /// Reads on the calling thread, which decodes and fetches; pixels outside the level
@@ -80,8 +80,7 @@ mod calls {
         ///
         /// # Errors
         ///
-        /// As [`Slide::read`], and an output whose size is not the request's or whose format
-        /// the slide cannot give.
+        /// As [`Slide::read`], and an output whose size or format is not the request's.
         pub fn read_into(&self, r: impl Into<ReadRequest>, out: &mut dyn Sink) -> Result<()> {
             let timer = self.timer();
             let r = r.into();
@@ -126,7 +125,7 @@ mod calls {
         ///
         /// # Errors
         ///
-        /// As [`Slide::data_regions`], and a request of another image than the main one.
+        /// As [`Slide::data_regions`], and an image the slide does not have.
         pub fn has_data_of(&self, r: impl Into<ReadRequest>) -> Result<bool> {
             block_on(self.has_data_in(r.into()))
         }

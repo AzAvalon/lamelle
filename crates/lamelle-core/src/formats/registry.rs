@@ -314,16 +314,25 @@ impl Loose {
 
 /// Whether an error reading one of several files of a slide (a sibling of a DICOM series, a
 /// stack of a VSI) fails the open rather than skips that file: the storage failing (no file
-/// descriptor left, a fault of the disk, a failed request: the file may read next time), a
-/// limit passed, or the open cancelled. A file that is gone, refused, of another format or
-/// damaged is skipped. Skipping a file the storage could not read would open the slide without
-/// one of its levels, and say nothing.
+/// descriptor left, a fault of the disk, a failed request, a file replaced since it was opened:
+/// the file may read next time), a limit passed, or the open cancelled. A file that is gone,
+/// refused, of another format or damaged is skipped. Skipping a file the storage could not read
+/// would open the slide without one of its levels, and say nothing.
 pub(crate) fn fails_the_open(e: &Error) -> bool {
     match e {
         Error::Shared(e) => fails_the_open(e),
         Error::LimitExceeded { .. } | Error::Cancelled => true,
-        e => e.kind() == ErrorKind::Retryable,
+        e => e.storage_failed(),
     }
+}
+
+/// Whether an error reading a part of the slide's main file (a directory of a TIFF) fails the open
+/// rather than leaves that part out: every error that does not say the part is damaged or not
+/// supported. The file was there when the open began, so one that is gone or refused in the
+/// middle of the open (credentials that expire) is a failure of the storage too, unlike a
+/// sibling file ([`fails_the_open`]).
+pub(crate) fn main_file_fails_the_open(e: &Error) -> bool {
+    fails_the_open(e) || !matches!(e.kind(), ErrorKind::BadInput | ErrorKind::Unsupported)
 }
 
 /// What a driver's open reaches: the limits, the slide's directory, and the blobs of the slide,
@@ -743,6 +752,22 @@ pub(crate) fn test_cx<'a>(dir: &'a dyn Dir, path: &'a str, limits: &'a Limits) -
     }
 }
 
+/// Most levels of a slide, as the engine checks it once a driver is done: a real pyramid has a
+/// dozen.
+const MAX_LEVELS: usize = 64;
+
+/// Fails past [`MAX_LEVELS`] levels: a TIFF driver asks as it finds them, for a file may list
+/// thousands of directories naming one image, and each level reads its tags and holds its tiles.
+pub(crate) fn check_level_count(n: usize) -> Result<()> {
+    if n > MAX_LEVELS {
+        return Err(corrupt(
+            CorruptKind::Other,
+            format!("more than {MAX_LEVELS} levels"),
+        ));
+    }
+    Ok(())
+}
+
 /// A level's downsample as OpenSlide computes it: the mean of its width and height ratios to
 /// level 0 (`base`).
 pub(crate) fn mean_downsample(base: (u64, u64), level: (u64, u64)) -> f64 {
@@ -778,12 +803,13 @@ pub(crate) fn bounds(props: &BTreeMap<String, String>) -> Option<Region> {
 }
 
 /// `openslide.mpp-x` and `openslide.mpp-y`, both, as positive finite numbers
-/// (`Slide::mpp`).
+/// (`Metadata::mpp`). The decimal separator may be a comma, as some scanners write it (Aperio's
+/// `MPP = 0,4990`), which the property keeps.
 pub(crate) fn mpp(props: &BTreeMap<String, String>) -> Option<(f64, f64)> {
     let get = |k: &str| {
         props
             .get(k)
-            .and_then(|v| v.parse::<f64>().ok())
+            .and_then(|v| v.replace(',', ".").parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0)
     };
     get("openslide.mpp-x").zip(get("openslide.mpp-y"))
@@ -830,11 +856,58 @@ mod tests {
     use super::*;
     use crate::{
         core::{
+            error::{StorageClass, StorageError},
             io::{MemBlob, MemDir},
             task::block_on,
         },
-        formats::tiff::testutil,
+        formats::tiff::{
+            tag,
+            testutil::{self, V},
+        },
     };
+    use rstest::rstest;
+
+    /// A file of 65 pyramid directories is refused by its driver, before the engine counts the
+    /// levels of what it made; one of 64 opens.
+    #[rstest]
+    #[case::generic("generic-tiff", vec![], None)]
+    #[case::aperio("aperio", vec![(tag::IMAGE_DESCRIPTION, "Aperio x")], None)]
+    #[case::huron("huron", vec![(tag::MAKE, "Huron")], None)]
+    #[case::trestle("trestle", vec![(tag::SOFTWARE, "MedScan"), (tag::IMAGE_DESCRIPTION, "a=b")], None)]
+    #[case::argos("argos", vec![(65000, "<Argos.Scan.Metadata><MinZ>0</MinZ><MaxZ>0</MaxZ></Argos.Scan.Metadata>")], None)]
+    #[case::philips("philips", vec![
+        (tag::SOFTWARE, "Philips"),
+        (tag::IMAGE_DESCRIPTION, "<DataObject ObjectType='DPUfsImport'/>"),
+    ], None)]
+    #[case::bif("ventana", vec![(tag::XMP, "<iScan/>")], Some("level=0 mag=20"))]
+    fn drivers_refuse_more_than_64_levels(
+        #[case] flavor: &str,
+        #[case] first: Vec<(u16, &str)>,
+        #[case] each: Option<&str>,
+    ) {
+        let pyramid = |n: u32| {
+            let mut dirs: Vec<testutil::Dir> = (0..n)
+                .map(|i| {
+                    // ever smaller: an ARGOS directory as wide as the one before starts a plane
+                    let mut d = testutil::tiled_rgb(1000 - i, 8, 1000, 8, vec![1]);
+                    d.extend(each.map(|e| (tag::IMAGE_DESCRIPTION, V::Ascii(e.into()))));
+                    d
+                })
+                .collect();
+            dirs[0].extend(first.iter().map(|&(t, v)| (t, V::Ascii(v.into()))));
+            for d in &mut dirs {
+                d.sort_by_key(|e| e.0);
+            }
+            let (f, _) = testutil::build(&dirs, &[7; 64]);
+            let dir = MemDir::new().with("s.tif", f).unwrap();
+            block_on(open(&dir, "s.tif", &Limits::DEFAULT))
+        };
+        let slide = pyramid(64).unwrap_or_else(|e| panic!("{flavor}: {e}"));
+        assert_eq!(slide.meta.flavor, flavor);
+        assert_eq!(slide.images[0].levels.len(), 64);
+        let e = pyramid(65).err().expect("refused");
+        assert!(e.to_string().contains("more than 64 levels"), "{e}");
+    }
 
     /// A driver that tries the companion calls: the probe asks for a TIFF string and whether
     /// companions exist; the open opens companions, lists them and derives a blob. What each
@@ -1103,7 +1176,7 @@ mod tests {
     }
 
     fn companion_dir() -> MemDir {
-        let tiff = testutil::build(&[vec![(270, testutil::V::Ascii("hello".into()))]], &[]).0;
+        let tiff = testutil::build(&[vec![(270, V::Ascii("hello".into()))]], &[]).0;
         let mut dir = MemDir::new();
         for (p, b) in [
             ("s/slide.tif", tiff),
@@ -1204,8 +1277,8 @@ mod tests {
     fn an_open_reads_a_tiff_string_once() {
         let tiff = testutil::build(
             &[vec![
-                (270, testutil::V::Ascii("hello".into())),
-                (305, testutil::V::Ascii("soft".into())),
+                (270, V::Ascii("hello".into())),
+                (305, V::Ascii("soft".into())),
             ]],
             &[],
         )
@@ -1391,7 +1464,8 @@ mod tests {
 
     /// Which errors on one of a slide's files fail the open
     /// rather than skip the file: the storage failing, a limit, the open cancelled, also when
-    /// shared from another read; not a file gone, refused, of another format or damaged.
+    /// shared from another read; not a file gone, refused, of another format or damaged. In the
+    /// main file, gone and refused fail the open too.
     #[test]
     fn the_errors_that_fail_an_open() {
         let limit = || Error::LimitExceeded {
@@ -1401,26 +1475,39 @@ mod tests {
         };
         let io = |e: std::io::Error| Error::Io(e);
         let shared = |e: Error| Error::Shared(Arc::new(e));
-        for (e, fails) in [
-            (Error::Cancelled, true),
-            (shared(Error::Cancelled), true),
-            (limit(), true),
-            (shared(limit()), true),
-            (io(std::io::Error::from_raw_os_error(24)), true),
-            (io(std::io::Error::other("a fault of the disk")), true),
-            (shared(io(std::io::Error::other("a fault"))), true),
+        for (e, sibling, main) in [
+            (Error::Cancelled, true, true),
+            (shared(Error::Cancelled), true, true),
+            (limit(), true, true),
+            (shared(limit()), true, true),
+            (io(std::io::Error::from_raw_os_error(24)), true, true),
+            (io(std::io::Error::other("a fault of the disk")), true, true),
+            (shared(io(std::io::Error::other("a fault"))), true, true),
+            (
+                StorageError::of(StorageClass::Changed, "s3://b/k").into(),
+                true,
+                true,
+            ),
+            (
+                shared(StorageError::of(StorageClass::Changed, "s3://b/k").into()),
+                true,
+                true,
+            ),
             (
                 io(std::io::Error::from(std::io::ErrorKind::NotFound)),
                 false,
+                true,
             ),
             (
                 io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
                 false,
+                true,
             ),
-            (Error::unknown_format("x.bin"), false),
-            (corrupt(CorruptKind::Truncated, "cut"), false),
+            (Error::unknown_format("x.bin"), false, false),
+            (corrupt(CorruptKind::Truncated, "cut"), false, false),
         ] {
-            assert_eq!(fails_the_open(&e), fails, "{e}");
+            assert_eq!(fails_the_open(&e), sibling, "a sibling file: {e}");
+            assert_eq!(main_file_fails_the_open(&e), main, "the main file: {e}");
         }
     }
 }

@@ -53,7 +53,7 @@ async fn jpeg_of(tiff: &Tiff, file: &dyn Blob, typ: &str, name: &str) -> Result<
         .first()
         .ok_or_else(|| corrupt(CorruptKind::Other, "TIFF without images"))?;
     let xml = tiff
-        .string(file, first, tag::IMAGE_DESCRIPTION)
+        .string_after_open(file, first, tag::IMAGE_DESCRIPTION)
         .await?
         .unwrap_or_default();
     let doc = parse_xml(&xml, "Philips XML", MAX_XML_NESTING, Default::default())?;
@@ -247,7 +247,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        core::task::block_on,
+        core::{limits::Limits, task::block_on},
         formats::tiff::testutil::{self, V},
     };
 
@@ -309,5 +309,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("of an image of 3 bytes"), "{e}");
+    }
+
+    /// An image of the XML stays readable however often it is read: its reads are not counted
+    /// in the tag bytes of the open, here all used.
+    #[test]
+    fn images_of_the_xml_stay_readable_once_the_open_used_its_tag_bytes() {
+        let b = xml_jpeg(&label("QUJD"), "LABELIMAGE", 3);
+        b.tiff
+            .charge_tag_bytes(4 * Limits::DEFAULT.tag_bytes.as_bytes())
+            .unwrap();
+        for _ in 0..2 {
+            let whole = 0..3;
+            let got = block_on(b.get(slice::from_ref(&whole), Access::Tiles)).unwrap();
+            assert_eq!(got, [&b"ABC"[..]]);
+        }
     }
 }

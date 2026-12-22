@@ -32,6 +32,7 @@ from .errors import (
     InvalidLocationError,
     LamelleError,
     LimitExceededError,
+    SlideChangedError,
     SlideNotFoundError,
     StorageError,
     UnknownFormatError,
@@ -62,6 +63,7 @@ __all__ = [
     "Rect",
     "Size",
     "Slide",
+    "SlideChangedError",
     "SlideNotFoundError",
     "StorageError",
     "StoreOptions",
@@ -102,10 +104,18 @@ def open(location: "str | os.PathLike[str]", *, mmap: bool | None = None) -> Sli
     return default_engine().open(location, mmap=mmap)
 
 
-# a child made by `fork` tells the native module, which then refuses the parent's engines
-# (Windows has no fork, nor this function)
+def _after_fork_in_child() -> None:
+    """Makes the module usable in a child made by ``fork``: tells the native module, which then
+    refuses the parent's engines, and replaces the lock, which a thread of the parent may have
+    held at the fork: that thread is not in the child and would never release it."""
+    global _lock
+    _native.after_fork()
+    _lock = threading.Lock()
+
+
+# Windows has no fork, nor this function
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_native.after_fork)
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 # A library logs, the application decides what is shown: silent until `logging` is configured.
 logging.getLogger("lamelle").addHandler(logging.NullHandler())

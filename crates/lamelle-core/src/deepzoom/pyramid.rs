@@ -204,18 +204,17 @@ impl Pyramid {
         row: u64,
     ) -> Result<(u64, u64, u64, u64)> {
         self.check(level, col, row)?;
-        let (cols, rows) = self.tiles[level];
         let (width, height) = self.dimensions[level];
         let (t, o) = (self.tile_size, self.overlap);
-        // one axis: the start and length, in Deep Zoom pixels
-        let axis = |i: u64, n: u64, size: u64| {
-            let before = if i != 0 { o } else { 0 };
-            let after = if i != n - 1 { o } else { 0 };
-            let z_size = t.min(size - t * i) + before + after;
-            ((t * i).saturating_sub(before), z_size)
+        // one axis: the start and length, in Deep Zoom pixels. The tile and the overlap on both
+        // its sides, cut at the edges of the level: the last tile may be narrower than the overlap
+        let axis = |i: u64, size: u64| {
+            let start = (t * i).saturating_sub(o);
+            let end = (t * i).saturating_add(t).saturating_add(o).min(size);
+            (start, end - start)
         };
-        let (x, w) = axis(col, cols, width);
-        let (y, h) = axis(row, rows, height);
+        let (x, w) = axis(col, width);
+        let (y, h) = axis(row, height);
         Ok((x, y, w, h))
     }
 
@@ -772,6 +771,8 @@ mod tests {
     #[case::tile_larger_than_the_slide(100, 50, u32::MAX, 3, 0, 0, (0, 0, 100, 50))]
     #[case::exact_fit(508, 254, 254, 0, 1, 0, (254, 0, 254, 254))]
     #[case::overlap_equal_to_the_tile(10, 1, 2, 2, 2, 0, (2, 0, 6, 1))]
+    #[case::overlap_past_a_narrow_last_column(509, 3, 254, 4, 1, 0, (250, 0, 259, 3))]
+    #[case::overlap_past_a_narrow_last_row(3, 509, 254, 4, 0, 1, (0, 250, 3, 259))]
     fn tile_rectangles(
         #[case] w: u64,
         #[case] h: u64,
@@ -789,6 +790,38 @@ mod tests {
         );
         let top = p.dimensions.len() - 1;
         assert_eq!(p.tile_rect(top, col, row).unwrap(), rect);
+    }
+
+    /// Every tile ends inside its level, whatever the overlap. With an overlap of 0 or 1 a tile
+    /// is its own pixels and the whole overlap on each side that has a neighbour, as in
+    /// `deepzoom.py`.
+    #[test]
+    fn tiles_end_inside_their_level() {
+        for (w, tile, overlap) in (1..40).flat_map(|w| {
+            (1..9).flat_map(move |tile| (0..=tile).map(move |overlap| (w, tile, overlap)))
+        }) {
+            let p = pyramid(
+                &levels(&[(1.0, w, 1)]),
+                DeepZoomOptions::default()
+                    .with_tile_size(tile)
+                    .with_overlap(overlap),
+            );
+            let (t, o) = (u64::from(tile), u64::from(overlap));
+            for (z, &(cols, _)) in p.tiles.iter().enumerate() {
+                let size = p.dimensions[z].0;
+                for col in 0..cols {
+                    let (x, _, len, _) = p.tile_rect(z, col, 0).unwrap();
+                    let at = format!("{w} px, tile {tile}, overlap {overlap}, {z}: {col}");
+                    assert!(len > 0 && x + len <= size, "{at}: {x} + {len} past {size}");
+                    if overlap < 2 {
+                        let before = if col == 0 { 0 } else { o };
+                        let after = if col == cols - 1 { 0 } else { o };
+                        let own = t.min(size - t * col);
+                        assert_eq!((x, len), (t * col - before, own + before + after), "{at}");
+                    }
+                }
+            }
+        }
     }
 
     /// Tiles and levels past the end of a 1000 x 600 pyramid (11 levels, 4 x 3 tiles at full

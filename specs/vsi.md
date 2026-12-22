@@ -6,7 +6,7 @@
 | File extensions | `.vsi`, with `_<stem>_/stack*/frame_*.ets` or `<stem>/stack*/frame_*.ets` |
 | Vendor / scanners | Olympus, now Evident: VS110, VS120, VS200 slide scanners, cellSens / VS-ASW software |
 | lamelle | `Container::Vsi`, vendor `Vendor::Olympus`, reader in [`crates/lamelle-core/src/formats/vsi/`](../crates/lamelle-core/src/formats/vsi/) |
-| Support | Brightfield 8-bit RGB stacks (JPEG 2000, JPEG, raw); `macro` and `label` associated images. Refused with `Error::Unsupported`: a primary stack of 16-bit samples or not 3 channels (fluorescence, multi-channel, Z or T stacks). Stacks with another codec are skipped |
+| Support | Brightfield 8-bit RGB stacks (JPEG 2000, JPEG, raw); `macro` and `label` associated images. Refused with `Error::Unsupported`: a primary stack of 16-bit samples, not 3 channels (fluorescence, multi-channel) or of another codec. Of a Z or T stack, only the plane at position 0 of every other axis is read |
 
 All integers are little-endian. "Level coordinates" are pixels of the level being read
 ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)).
@@ -165,8 +165,9 @@ Walking a volume:
    that does not fit in the file ends the walk.
 5. `next_field == 0` ends the volume; otherwise continue at `volume_start + next_field`.
 
-Cap the nesting depth (lamelle: 32) and the number of fields (lamelle: 2^20; offsets may point
-backwards, so an uncapped walk of a crafted file can revisit containers without end). Flattened in pre-order, the sample's tree has 10,416
+Cap the nesting depth (lamelle: 32), the number of fields and the number of volumes visited
+(lamelle: 2^20 each; offsets may point backwards, so an uncapped walk of a crafted file can revisit
+containers without end, and a volume without fields adds none). Flattened in pre-order, the sample's tree has 10,416
 volumes and 3,142 fields *(sample)*.
 
 Text values: UTF-16LE (type 8192) or 8-bit (type 13); NULs are dropped and spaces and tabs
@@ -250,7 +251,7 @@ tiles_offset      tile table: n_tiles records
 | 40 | 17 × u32 | pixel information hints | sample: all 0 |
 | 108 | 10 × u32 (40 B) | background colour: one sample per channel, u8 or u16 by pixel type, from the start of the block | sample: `FF FF FF` (white) |
 | 148 | u32 | component order | sample: 1 |
-| 152 | u32 | use pyramid | sample: 1 |
+| 152 | u32 | use pyramid | not checked: the last slot is always read as the level; sample: 1 |
 | 156.. | | zero up to `ets_nbytes` | |
 
 Compression values: 0 raw, 2 JPEG, 3 JPEG 2000, 5 lossless JPEG, 8 PNG, 9 BMP. Pixel types: 1
@@ -287,7 +288,8 @@ A file is consistent when:
    `00 00 00 0C 'jP  '` (JP2) is JPEG 2000, `FF D8 FF` is JPEG. Raw is never identified this way,
    and a stack declaring raw is not checked.
 
-lamelle skips a stack that is not consistent. It also refuses a table of more than 2^24 records,
+lamelle skips an overview stack that is not consistent; a primary stack that is not fails the
+open. It also refuses a table of more than 2^24 records,
 and one larger than `Limits::tile_table_bytes` (a limit: it fails the open).
 
 Layout on the sample *(sample)*:
@@ -313,9 +315,10 @@ Each consistent ETS is matched with an image of the tag tree, in stack order:
    grid. The image is then taken.
 3. A stack without a match has no true size, no pixel size and no name.
 
-**The slide's image** (the "primary" stack) is the stack, among the stacks kept (consistent, of
-codec 0, 2 or 3) numbered 10000 or more, whose ETS file is largest in bytes. Without such a stack, the largest ETS file overall. Ties keep
-the first in stack order. On the sample: `stack10001`, image `20x`.
+**The slide's image** (the "primary" stack) is the stack, among those numbered 10000 or more,
+whose ETS file is largest in bytes. Without such a stack, the largest ETS file overall. Ties keep
+the first in stack order. When that stack is damaged or of another codec than 0, 2 and 3, the open
+fails: an overview would else pass for the slide. On the sample: `stack10001`, image `20x`.
 
 ## Levels and geometry
 
@@ -367,8 +370,9 @@ Every level is a full grid with `ceil(size / 512)` = grid. The overview stack (b
 
 ## Pixel data
 
-The codec of a tile is recognised from its first bytes; the declared compression only decides
-raw:
+A tile of a stack that declares raw and is exactly `tile_w × tile_h × 3` bytes is raw, whatever
+its first bytes: pixels may look like the start of a stream. The codec of any other tile is
+recognised from its first bytes:
 
 | Tile | Recognised by | Decoding |
 |---|---|---|
@@ -462,12 +466,12 @@ Open ([`open.rs`](../crates/lamelle-core/src/formats/vsi/open.rs)):
    the first 8 KiB (SIS header, ETS header and background must lie in it), then the whole tile
    table in one read, then, when the declared codec is JPEG or JPEG 2000, 16 bytes of the first payload for the
    codec check. Then, for every
-   stack in order: a stack that is damaged, or declares a codec other than 0, 2 or 3, is
-   skipped (not an error); a storage failure or a limit fails the open, and so does a stack of
-   the slide's own that does not open. Every stack kept claims
+   stack in order: an overview stack that is damaged, or declares a codec other than 0, 2 or 3,
+   is skipped with a debug log; the primary stack fails the open with its error (`Unsupported`
+   for its codec), and so does a storage failure or a limit on any stack. Every stack kept claims
    its image (see [From stacks to images](#from-stacks-to-images)). All tables are read at open,
    because the claim order needs every stack's grid.
-4. Pick the primary stack among the stacks kept; refuse it with `Unsupported` unless it is pixel type 2 with 3
+4. Take the primary stack; refuse it with `Unsupported` unless it is pixel type 2 with 3
    channels; build its levels (density check and level sizes as above). The levels of the other
    stacks are never built.
 5. Open the `.vsi` as a TIFF for `macro` (directory 1) and `label` (directory 2); one that does
@@ -482,7 +486,7 @@ Read ([`reader.rs`](../crates/lamelle-core/src/formats/vsi/reader.rs)):
 - 512 × 512 tiles are heavy: they are handed to the decode pool
   ([ARCHITECTURE, The decode pool](../ARCHITECTURE.md#the-decode-pool),
   [Formats are data](../ARCHITECTURE.md#formats-are-data)).
-- A tile's codec is told by its first bytes (`Codec::Sniff`). JPEG tiles decode with lamelle-jpeg,
+- A tile's codec is told by the rule of [Pixel data](#pixel-data) (`Codec::Sniff`). JPEG tiles decode with lamelle-jpeg,
   JPEG 2000 tiles with lamelle-j2k, 8-bit components only.
 - On object stores ETS files use the `vsi` fetch profile (exact ranges, no block reads; default
   512 KiB chunks, 2 MiB ahead;

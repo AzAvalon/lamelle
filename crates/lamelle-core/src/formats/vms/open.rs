@@ -20,7 +20,7 @@ use crate::{
     },
     formats::{
         Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mean_downsample, mpp,
-        placed::Items,
+        placed::{ITEM_BYTES, Items},
         restart::{broken, jpeg_image, restart_codec},
     },
 };
@@ -307,7 +307,8 @@ async fn open_vms(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Opened> {
                 }
             }
             None => {
-                placed.charge(cx.limits(), l.block_count(&jpegs))?;
+                let most = cx.limits().tile_table_bytes.as_bytes() / ITEM_BYTES;
+                placed.charge(cx.limits(), l.block_count(&jpegs, most))?;
                 let (items, spatial) = placed.index(cx.limits(), l.items(&jpegs)?)?;
                 let index = VmsIndex {
                     jpegs: Arc::clone(&jpegs),

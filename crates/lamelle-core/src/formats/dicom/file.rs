@@ -15,13 +15,13 @@ use crate::{
         plan::{PlanError, TableId, Tables},
         source::{self, BlobId, Container, FrameRule, J2kColor, JpegColor, RawLayout},
     },
-    formats::OpenCtx,
+    formats::{OpenCtx, properties::Properties},
 };
 
 use super::{
     part10::{
-        Elems, Hdr, Rd, UNDEFINED, Val, WSI_SOP_CLASS, get_seq, get_str, get_uint, parse_elems,
-        parse_seq, read_hdr, tags,
+        Elems, MAX_ELEMS, Rd, UNDEFINED, Val, WSI_SOP_CLASS, check_end, get_seq, get_str, get_uint,
+        parse_elems, read_hdr, tags,
     },
     shared::{SHARED_INDEX, decode_index, encode_index},
 };
@@ -182,13 +182,19 @@ impl Ids {
 /// ([`OpenCtx::keep`]). A read through it fails: it is no blob of the slide.
 pub(super) const UNHELD: BlobId = BlobId(u32::MAX);
 
+/// A file parsed. It holds what the slide needs of the dataset, not its elements: a file of a few
+/// MiB may hold 2^20 of them, hundreds of MiB, and a series has a file a level.
 pub(super) struct DcmFile {
     /// [`UNHELD`] until the open holds the file.
     pub(super) blob: BlobId,
     pub(super) len: u64,
     pub(super) path: String,
-    pub(super) elems: Elems,
-    pub(super) implicit: bool,
+    /// The slide's properties, when the file is the largest level's first.
+    pub(super) props: Properties,
+    /// The first optical path's ICC profile: inline or left in the file.
+    pub(super) icc: Option<Val>,
+    /// The per-frame sequence, left in the file.
+    pub(super) per_frame: Option<Val>,
     pub(super) codec: Codec,
     /// Samples of uncompressed frames: components (1 grey, 3 RGB), BitsAllocated (8 or 16) and
     /// BitsStored.
@@ -202,7 +208,10 @@ pub(super) struct DcmFile {
     pub(super) tile_h: u32,
     pub(super) frames: u64,
     pub(super) frame_offset: u64,
+    /// The concatenation this file is a part of: its UID and the part's number.
     pub(super) concat: Option<(String, u64)>,
+    /// The number of parts of the concatenation, when the file says it.
+    pub(super) concat_total: Option<u64>,
     pub(super) sparse: bool,
     pub(super) pixel: PixelData,
 }
@@ -254,7 +263,7 @@ pub(super) async fn parse_file(
     }
     let ts = get_str(&meta, tags::TRANSFER_SYNTAX).unwrap_or_default();
     let implicit = ts == "1.2.840.10008.1.2";
-    let (elems, end) = parse_elems(&mut rd, pos, None, implicit, 0, true).await?;
+    let (elems, end) = parse_elems(&mut rd, pos, None, u64::MAX, implicit, 0, true).await?;
     pos = end;
     let mut eot = None;
     let mut eotl = None;
@@ -477,9 +486,45 @@ pub(super) async fn parse_file(
         }
     };
     let dim = get_str(&elems, tags::DIM_ORG).unwrap_or_default();
-    let sparse = dim != "TILED_FULL" && elems.contains_key(&tags::PER_FRAME_GROUPS);
+    let per_frame = elems.get(&tags::PER_FRAME_GROUPS).cloned();
+    let sparse = dim != "TILED_FULL" && per_frame.is_some();
+    // the slide's, when the file is its largest level's first
+    let mut props = Properties::new();
+    if let Some(ps) = get_seq(&elems, tags::SHARED_GROUPS)
+        .and_then(|s| s.first())
+        .and_then(|i| get_seq(i, tags::PIXEL_MEASURES))
+        .and_then(|s| s.first())
+        .and_then(|i| get_str(i, tags::PIXEL_SPACING))
+    {
+        let v: Vec<f64> = ps
+            .split('\\')
+            .filter_map(|x| x.trim().replace(',', ".").parse().ok())
+            .collect();
+        if v.len() == 2 && v.iter().all(|s| s.is_finite() && *s > 0.0) {
+            props.insert("openslide.mpp-x".into(), format!("{}", v[1] * 1000.0));
+            props.insert("openslide.mpp-y".into(), format!("{}", v[0] * 1000.0));
+        }
+    }
+    if let Some(p) = get_seq(&elems, tags::OPTICAL_PATH)
+        .and_then(|s| s.first())
+        .and_then(|i| get_str(i, tags::OBJECTIVE_POWER))
+    {
+        props.insert("openslide.objective-power".into(), p);
+    }
+    for (tag, k) in [
+        (tags::BARCODE, "openslide.barcode"),
+        (tags::MANUFACTURER, "dicom.Manufacturer"),
+        (tags::MODEL, "dicom.ManufacturerModelName"),
+        (tags::DEVICE_SERIAL, "dicom.DeviceSerialNumber"),
+        (tags::SERIES_UID, "dicom.SeriesInstanceUID"),
+    ] {
+        if let Some(v) = get_str(&elems, tag) {
+            props.insert(k.into(), v);
+        }
+    }
     let concat = get_str(&elems, tags::CONCAT_UID)
         .map(|u| (u, get_uint(&elems, tags::IN_CONCAT_NUMBER).unwrap_or(1)));
+    let concat_total = get_uint(&elems, tags::IN_CONCAT_TOTAL);
     Ok(Some(DcmFile {
         frame_offset: get_uint(&elems, tags::CONCAT_FRAME_OFFSET).unwrap_or(0),
         series: get_str(&elems, tags::SERIES_UID).unwrap_or_default(),
@@ -487,8 +532,14 @@ pub(super) async fn parse_file(
         blob: UNHELD,
         len,
         path: path.to_string(),
-        elems,
-        implicit,
+        props,
+        icc: get_seq(&elems, tags::OPTICAL_PATH)
+            .and_then(|s| s.first())
+            .and_then(|i| i.get(&tags::ICC))
+            // no profile is a sequence, whose elements would be kept
+            .filter(|v| !matches!(v, Val::Seq(_)))
+            .cloned(),
+        per_frame,
         codec,
         samples,
         flavor,
@@ -498,6 +549,7 @@ pub(super) async fn parse_file(
         tile_h,
         frames,
         concat,
+        concat_total,
         sparse,
         pixel,
     }))
@@ -635,7 +687,8 @@ impl DcmFile {
                             .and_then(|s| s.checked_add(l[i]))
                             .ok_or_else(past)?,
                         (None, Some(next)) => first.checked_add(*next).ok_or_else(past)?,
-                        // last frame: up to the sequence delimiter
+                        // last frame: up to the sequence delimiter, or the end of a file cut
+                        // before it
                         (None, None) => self.walk(t, ids, start, usize::MAX, false)?.1,
                     };
                     ranges.push((start, end));
@@ -688,7 +741,8 @@ impl DcmFile {
 
     /// Walks the items of the pixel data from `from` until a header that is not an item's (the
     /// sequence delimiter): the fragments found (when `keep`; at most `max`) and where the walk
-    /// ended. Each header is read as a scan ([`Tables::scan_bytes`]): when its bytes are not at
+    /// ended, which is the end of the last item when the file is cut there and nothing is kept.
+    /// Each header is read as a scan ([`Tables::scan_bytes`]): when its bytes are not at
     /// hand, what this call walked is kept (a [`WalkPart`] table) and the next bytes are asked
     /// for as one piece; the next round resumes from the parts kept.
     fn walk(
@@ -719,7 +773,12 @@ impl DcmFile {
         loop {
             // the item's header, then the first two bytes of its value
             let Some(hdr_end) = pos.checked_add(8).filter(|&e| e <= self.len) else {
-                return Err(truncated(pos));
+                if keep {
+                    return Err(truncated(pos));
+                }
+                // only the end of the last frame is wanted: a file cut there costs no other
+                // frame, and the last one fails when it is read if the cut is inside it
+                return Ok((frags, pos));
             };
             let head = match self.walk_bytes(t, &mut win, pos..hdr_end) {
                 Ok(b) => b,
@@ -907,7 +966,12 @@ impl DcmFile {
         &self,
         t: &Tables<'_>,
     ) -> std::result::Result<HashMap<u64, u32>, PlanError> {
-        let Some(&Val::Far(pos, len)) = self.elems.get(&tags::PER_FRAME_GROUPS) else {
+        let Some(Val::FarSeq {
+            at: pos,
+            len,
+            implicit,
+        }) = self.per_frame
+        else {
             return Ok(HashMap::new());
         };
         // the sequence is loaded whole, one table of the slide
@@ -920,28 +984,65 @@ impl DcmFile {
         // one item a frame of a dozen elements and items (frame content, plane position): twice
         // that, so that a sequence far longer than the frames does not fill memory
         rd.left = self.frames.saturating_mul(32).saturating_add(1 << 16);
-        let h = Hdr {
-            tag: tags::PER_FRAME_GROUPS,
-            vr: *b"SQ",
-            len: u32::try_from(len).unwrap_or(UNDEFINED),
-            value: pos,
+        let across = self.tiles_across();
+        let parse = async {
+            let mut map = HashMap::new();
+            let mut at = pos;
+            // at most 2^24 frames a file
+            let mut frame = 0u32;
+            // an item is dropped before the next is parsed: there is one a frame, a KiB or two
+            // each in memory
+            while at < end {
+                let ih = read_hdr(&mut rd, at, true).await?;
+                check_end(ih.tag, ih.value, end)?;
+                if ih.tag == tags::SEQ_END {
+                    break;
+                }
+                if ih.tag != tags::ITEM {
+                    bail!(Unrecognised, "DICOM: tag {:08x} in a sequence", ih.tag);
+                }
+                rd.take()?;
+                let iend =
+                    (ih.len != UNDEFINED).then(|| ih.value.saturating_add(u64::from(ih.len)));
+                check_end(ih.tag, iend.unwrap_or(ih.value), end)?;
+                // no item holds more than a dataset may, whatever is left for the sequence
+                let left = rd.left;
+                rd.left = left.min(MAX_ELEMS);
+                let kept = left - rd.left;
+                let (item, after) =
+                    parse_elems(&mut rd, ih.value, iend, end, implicit, 1, false).await?;
+                rd.left += kept;
+                at = iend.unwrap_or(after);
+                let this = frame;
+                frame = frame.saturating_add(1);
+                let Some(pp) = get_seq(&item, tags::PLANE_POSITION).and_then(|s| s.first()) else {
+                    continue;
+                };
+                let (Some(cx), Some(ry)) = (
+                    get_uint(pp, tags::COLUMN_POSITION),
+                    get_uint(pp, tags::ROW_POSITION),
+                ) else {
+                    continue;
+                };
+                // positions count from 1
+                let (Some(cx), Some(ry)) = (cx.checked_sub(1), ry.checked_sub(1)) else {
+                    continue;
+                };
+                if cx % u64::from(self.tile_w) != 0 || ry % u64::from(self.tile_h) != 0 {
+                    continue;
+                }
+                // outside the total matrix: no tile of this level (a column past the last one
+                // would alias the first tile of the next row)
+                if cx >= self.width || ry >= self.height {
+                    continue;
+                }
+                let idx = (ry / u64::from(self.tile_h)) * across + cx / u64::from(self.tile_w);
+                map.entry(idx).or_insert(this);
+            }
+            Ok(map)
         };
-        // re-read the sequence as defined length over its known extent
-        let parse = parse_seq(
-            &mut rd,
-            Hdr {
-                len: if len >= u64::from(UNDEFINED) {
-                    UNDEFINED
-                } else {
-                    h.len
-                },
-                ..h
-            },
-            self.implicit,
-            0,
-        );
         // the bytes are in memory: the parse never waits
-        let (items, _) = parse
+        parse
             .now_or_never()
             .unwrap_or_else(|| {
                 Err(corrupt(
@@ -949,37 +1050,7 @@ impl DcmFile {
                     "DICOM: a parse of bytes in memory waited",
                 ))
             })
-            .map_err(PlanError::Fail)?;
-        let mut map = HashMap::with_capacity(items.len());
-        let across = self.tiles_across();
-        for (frame, item) in items.iter().enumerate() {
-            let Some(pp) = get_seq(item, tags::PLANE_POSITION).and_then(|s| s.first()) else {
-                continue;
-            };
-            let (Some(cx), Some(ry)) = (
-                get_uint(pp, tags::COLUMN_POSITION),
-                get_uint(pp, tags::ROW_POSITION),
-            ) else {
-                continue;
-            };
-            // positions count from 1
-            let (Some(cx), Some(ry)) = (cx.checked_sub(1), ry.checked_sub(1)) else {
-                continue;
-            };
-            if cx % u64::from(self.tile_w) != 0 || ry % u64::from(self.tile_h) != 0 {
-                continue;
-            }
-            // outside the total matrix: no tile of this level (a column past the last one would
-            // alias the first tile of the next row)
-            if cx >= self.width || ry >= self.height {
-                continue;
-            }
-            let idx = (ry / u64::from(self.tile_h)) * across + cx / u64::from(self.tile_w);
-            // at most 2^24 frames a file
-            map.entry(idx)
-                .or_insert(u32::try_from(frame).unwrap_or(u32::MAX));
-        }
-        Ok(map)
+            .map_err(PlanError::Fail)
     }
 
     /// The local frame holding tile `idx` of the level, if this file has it.

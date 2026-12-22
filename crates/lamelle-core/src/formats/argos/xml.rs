@@ -1,6 +1,9 @@
 //! The `Argos.Scan.Metadata` XML of tag 65000: detection and the `argos.*` properties.
 
-use crate::formats::{properties::Properties, xml::parse_xml};
+use crate::formats::{
+    properties::{MAX_NAME_BYTES, Properties},
+    xml::parse_xml,
+};
 
 const ROOT: &str = "Argos.Scan.Metadata";
 
@@ -32,13 +35,18 @@ pub(super) fn properties(xml: &str) -> Option<Properties> {
 }
 
 /// As OpenSlide: `prefix.Name` for every element without attributes whose only child is text,
-/// at any depth (`argos.ScanArea.X1`); elements with attributes (focus points) are skipped.
+/// at any depth (`argos.ScanArea.X1`); elements with attributes (focus points) are skipped, as
+/// are those named past [`MAX_NAME_BYTES`].
 fn add_children(node: roxmltree::Node, prefix: &str, props: &mut Properties, depth: u32) {
     if depth > MAX_NESTING {
         return;
     }
     for child in node.children().filter(|c| c.is_element()) {
-        let key = format!("{prefix}.{}", child.tag_name().name());
+        let name = child.tag_name().name();
+        if prefix.len() + 1 + name.len() > MAX_NAME_BYTES {
+            continue;
+        }
+        let key = format!("{prefix}.{name}");
         add_children(child, &key, props, depth + 1);
         let mut kids = child.children();
         if let (Some(text), None) = (kids.next(), kids.next())
@@ -109,6 +117,23 @@ mod tests {
             got,
             [("argos.A", "1 < 2"), ("argos.B", "2"), ("argos.C", " ")]
         );
+    }
+
+    /// Names are repeated in every property under them: past [`MAX_NAME_BYTES`], none is made.
+    #[test]
+    fn properties_of_long_names_are_left_out() {
+        let read = |n: usize| {
+            let long = "a".repeat(n);
+            properties(&format!(
+                "<Argos.Scan.Metadata><{long}><B>1</B><C>2</C></{long}><D>3</D></Argos.Scan.Metadata>"
+            ))
+            .unwrap()
+        };
+        // "argos." and ".B" around the name
+        assert_eq!(read(MAX_NAME_BYTES - 8).len(), 3);
+        let p = read(MAX_NAME_BYTES - 7);
+        assert_eq!(p.keys().collect::<Vec<_>>(), ["argos.D"]);
+        assert_eq!(read(100_000).len(), 1);
     }
 
     #[test]

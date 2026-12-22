@@ -1239,9 +1239,9 @@ dependencies = [
 
 [[package]]
 name = "lamelle-j2k"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53cc30365c970cb72f77b45b433000acb60c6267940a33a61f99afdcbb9bf8f4"
+checksum = "32ea26a0549c7be69a755383c1e81bb1bc6acbccf9c5274748a32aa70ce7da66"
 dependencies = [
  "bytemuck",
  "libm",

@@ -9,6 +9,12 @@ use super::tiff::{Ifd, Tiff, tag};
 /// Properties of a slide, by name (`openslide.mpp-x`, `aperio.AppMag`...).
 pub(crate) type Properties = BTreeMap<String, String>;
 
+/// Longest name, in bytes, of a property made of names the file nests or groups (elements of an
+/// XML document, sections of an INI file); one longer is left out, with those under it. The
+/// samples' longest have about a hundred bytes. Each property repeats the names above it: without
+/// a bound, one long name over many short ones makes a file of a few megabytes hold gigabytes.
+pub(crate) const MAX_NAME_BYTES: usize = 1024;
+
 /// `openslide.mpp-*` and friends from TIFF resolution tags (centimetre or inch units).
 pub(crate) async fn tiff_resolution_mpp(
     tiff: &Tiff,

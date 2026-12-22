@@ -20,17 +20,24 @@ pub(crate) const MAX_XML_NODES: u32 = 1 << 22;
 /// attributes in one tag of a 1 MB document are 5 x 10^9 comparisons.
 pub(crate) const MAX_XML_ATTRIBUTES: u32 = 1024;
 
+/// Most namespace prefixes an element sees, its ancestors' and its own (the default namespace
+/// counts as one): the real files declare three or four, all on the root. roxmltree copies every
+/// prefix in scope to each element that declares one, and compares each with those copied
+/// before: quadratic in the prefixes in scope, for every such element.
+const MAX_XML_NAMESPACES: usize = 32;
+
 /// What [`shallow`] refuses.
 #[derive(Debug, PartialEq, Eq)]
 enum Refused {
     Nesting,
     Attributes,
+    Namespaces,
 }
 
 /// `xml` parsed with `opts` (at most [`MAX_XML_NODES`] nodes, fewer when `opts` says so) once
 /// [`shallow`] has checked that it nests at most `max_nesting` deep, with at most
-/// [`MAX_XML_ATTRIBUTES`] attributes an element; errors are corrupt-file errors starting
-/// `what: `.
+/// [`MAX_XML_ATTRIBUTES`] attributes an element and [`MAX_XML_NAMESPACES`] namespaces in scope;
+/// errors are corrupt-file errors starting `what: `.
 pub(crate) fn parse_xml<'i>(
     xml: &'i str,
     what: &str,
@@ -51,6 +58,12 @@ pub(crate) fn parse_xml<'i>(
                 format!("{what}: more than {MAX_XML_ATTRIBUTES} attributes in an element"),
             ));
         }
+        Err(Refused::Namespaces) => {
+            return Err(corrupt(
+                CorruptKind::Other,
+                format!("{what}: more than {MAX_XML_NAMESPACES} namespaces in an element"),
+            ));
+        }
     }
     Document::parse_with_options(xml, limited(opts))
         .map_err(|e| corrupt(CorruptKind::Other, format!("{what}: {e}")))
@@ -64,15 +77,33 @@ fn limited(opts: ParsingOptions<'_>) -> ParsingOptions<'_> {
     }
 }
 
-/// Whether elements nest at most `max` deep and have at most [`MAX_XML_ATTRIBUTES`] attributes
-/// (an `=` outside quoted values), from the markup alone: quoted attribute values, comments,
-/// CDATA and processing instructions skipped, so that none can hide a level.
+/// The prefix a namespace declaration binds (`""` for the default namespace), from the bytes
+/// before the `=` of an attribute; `None` for any other attribute.
+fn declared_prefix(before: &[u8]) -> Option<&[u8]> {
+    let before = before.trim_ascii_end();
+    let start = before
+        .iter()
+        .rposition(|&c| c.is_ascii_whitespace() || matches!(c, b'"' | b'\'' | b'='))
+        .map_or(0, |i| i + 1);
+    match before[start..].strip_prefix(b"xmlns")? {
+        [] => Some(b""),
+        [b':', prefix @ ..] => Some(prefix),
+        _ => None,
+    }
+}
+
+/// Whether elements nest at most `max` deep, have at most [`MAX_XML_ATTRIBUTES`] attributes
+/// (an `=` outside quoted values) and see at most [`MAX_XML_NAMESPACES`] namespace prefixes,
+/// from the markup alone: quoted attribute values, comments, CDATA and processing instructions
+/// skipped, so that none can hide a level.
 fn shallow(xml: &str, max: u32) -> Result<(), Refused> {
     let b = xml.as_bytes();
     let skip_to = |from: usize, end: &[u8]| {
         memchr::memmem::find(&b[from..], end).map_or(b.len(), |i| from + i + end.len())
     };
     let (mut i, mut depth) = (0, 0u32);
+    // the prefixes in scope, each once, with the depth of the element that declares it
+    let mut prefixes: Vec<(u32, &[u8])> = Vec::new();
     while let Some(lt) = memchr::memchr(b'<', &b[i..]) {
         i += lt;
         let rest = &b[i..];
@@ -94,6 +125,8 @@ fn shallow(xml: &str, max: u32) -> Result<(), Refused> {
             if depth > max {
                 return Err(Refused::Nesting);
             }
+            // the declarations of the elements closed since: only those of ancestors remain
+            while prefixes.pop_if(|&mut (d, _)| d >= depth).is_some() {}
             let (mut j, mut quote, mut attributes) = (i + 1, None, 0u32);
             while j < b.len() {
                 match (quote, b[j]) {
@@ -105,6 +138,14 @@ fn shallow(xml: &str, max: u32) -> Result<(), Refused> {
                         attributes += 1;
                         if attributes > MAX_XML_ATTRIBUTES {
                             return Err(Refused::Attributes);
+                        }
+                        if let Some(prefix) = declared_prefix(&b[i + 1..j])
+                            && !prefixes.iter().any(|&(_, p)| p == prefix)
+                        {
+                            if prefixes.len() == MAX_XML_NAMESPACES {
+                                return Err(Refused::Namespaces);
+                            }
+                            prefixes.push((depth, prefix));
                         }
                     }
                     _ => {}
@@ -207,6 +248,38 @@ mod tests {
         // `=` in text, values and comments is not an attribute
         let text = format!("<r a='{0}'>{0}<!--{0}--></r>", "=".repeat(5000));
         assert!(ok(&text, 16));
+    }
+
+    /// Prefixes are counted once each, in the scope of one element: the same declaration
+    /// repeated on nested elements, and other ones on siblings, do not add up.
+    #[rstest]
+    #[case::at_the_limit(format!("<r{}/>", declarations(0..32)), true)]
+    #[case::one_over(format!("<r{}/>", declarations(0..33)), false)]
+    #[case::the_default_counts(format!("<r xmlns = 'u'{}/>", declarations(0..32)), false)]
+    #[case::inherited(format!("<r{}><a><b{}/></a></r>", declarations(0..20), declarations(20..33)), false)]
+    #[case::repeated_down(nest(16, &format!("<a{}>", declarations(0..32)), "</a>"), true)]
+    #[case::siblings((0..100).map(|i| format!("<a{}></a><b{}/>", declarations(i..i + 32), declarations(i..i + 32))).collect::<String>(), true)]
+    #[case::closed_before(format!("<r><a{}></a><b{}/></r>", declarations(0..32), declarations(32..64)), true)]
+    #[case::other_attributes(format!("<r{}/>", (0..100).map(|i| format!(" xmlnsx{i}='' a:xmlns{i}='' b{i}=' xmlns:c=1'")).collect::<String>()), true)]
+    fn namespaces_from_markup(#[case] xml: String, #[case] ok_16: bool) {
+        assert_eq!(ok(&xml, 16), ok_16);
+    }
+
+    fn declarations(prefixes: std::ops::Range<u32>) -> String {
+        prefixes.map(|i| format!(" xmlns:n{i}=\"u\"")).collect()
+    }
+
+    /// A thousand namespaces on the root, then an element declaring one more: refused before
+    /// the parser copies them for each such element.
+    #[test]
+    fn many_namespaces_refused_before_parsing() {
+        let xml = format!(
+            "<r{}>{}</r>",
+            declarations(0..1000),
+            "<a xmlns:x='v'/>".repeat(4)
+        );
+        let err = parse_xml(&xml, "test", MAX_XML_NESTING, Default::default()).unwrap_err();
+        assert!(err.to_string().contains("more than 32 namespaces"), "{err}");
     }
 
     #[test]

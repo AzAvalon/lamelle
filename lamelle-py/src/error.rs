@@ -5,11 +5,17 @@
 //! arguments raise Python's own `TypeError`, `IndexError`, `KeyError` or `ValueError` (the
 //! integer arguments are checked in `args`).
 
-use lamelle::{Error, ErrorKind, InvalidRequest};
+use std::fmt::Display;
+
+use lamelle::{Error, ErrorKind, InvalidRequest, StorageClass};
 use pyo3::{
+    call::PyCallArgs,
     exceptions::{PyIndexError, PyKeyError, PyRuntimeError, PyValueError},
     prelude::*,
 };
+
+/// "No such file or directory", the same number on every system.
+const ENOENT: i32 = 2;
 
 /// The class of `lamelle.errors` for `err`, or the Python exception itself.
 fn class_of(err: &Error) -> Result<&'static str, PyErr> {
@@ -20,6 +26,7 @@ fn class_of(err: &Error) -> Result<&'static str, PyErr> {
         Error::Io(_) | Error::Storage(_) if err.kind() == ErrorKind::NotFound => {
             "SlideNotFoundError"
         }
+        Error::Io(_) | Error::Storage(_) if err.kind() == ErrorKind::Changed => "SlideChangedError",
         Error::Io(_) | Error::Storage(_) => "StorageError",
         Error::UnknownFormat { .. } => "UnknownFormatError",
         Error::Unsupported { .. } | Error::FeatureDisabled(_) => "UnsupportedError",
@@ -47,9 +54,25 @@ fn class_of(err: &Error) -> Result<&'static str, PyErr> {
     })
 }
 
+/// The `errno` and the `filename` of `err` as an `OSError`, each when it is known.
+fn errno_and_file(err: &Error) -> (Option<i32>, Option<&str>) {
+    match err.root() {
+        Error::NotFound { path, .. } => (Some(ENOENT), Some(path)),
+        // on Windows the code is the system's own, not an `errno`
+        Error::Io(e) if cfg!(unix) => (e.raw_os_error(), None),
+        Error::Storage(s) if s.class == StorageClass::NotFound => (Some(ENOENT), Some(&s.location)),
+        Error::Storage(s) => (None, Some(&s.location)),
+        _ => (None, None),
+    }
+}
+
 /// The exception of `err`, built with the GIL held.
 pub(crate) fn to_py_err(py: Python<'_>, err: Error) -> PyErr {
     match class_of(&err) {
+        Ok(class @ ("SlideNotFoundError" | "SlideChangedError" | "StorageError")) => {
+            let (errno, file) = errno_and_file(&err);
+            instance(py, class, (errno, err.to_string(), file), &err)
+        }
         Ok(class) => raise(py, class, err.to_string()),
         Err(e) => e,
     }
@@ -57,13 +80,23 @@ pub(crate) fn to_py_err(py: Python<'_>, err: Error) -> PyErr {
 
 /// An instance of `lamelle.errors.<class>`; a `RuntimeError` if the module cannot be read.
 pub(crate) fn raise(py: Python<'_>, class: &str, msg: String) -> PyErr {
+    instance(py, class, (msg.as_str(),), &msg)
+}
+
+/// `lamelle.errors.<class>(*args)`; a `RuntimeError` that says `msg` if the module cannot be read.
+fn instance<'py>(
+    py: Python<'py>,
+    class: &str,
+    args: impl PyCallArgs<'py>,
+    msg: &dyn Display,
+) -> PyErr {
     let made = py
         .import("lamelle.errors")
         .and_then(|m| m.getattr(class))
-        .and_then(|c| c.call1((msg.clone(),)));
+        .and_then(|c| c.call1(args));
     match made {
         Ok(exc) => PyErr::from_value(exc),
-        Err(_) => PyRuntimeError::new_err(msg),
+        Err(_) => PyRuntimeError::new_err(msg.to_string()),
     }
 }
 

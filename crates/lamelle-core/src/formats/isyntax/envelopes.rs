@@ -13,34 +13,53 @@ use crate::{
 /// excluded. Level-0 API pixels.
 pub(super) type Polygon = Vec<(i64, i64)>;
 
-/// Most envelopes and vertices per envelope read from a header: strips cost vertices cubed.
-pub(super) const MAX_ENVELOPES: usize = 1024;
-pub(super) const MAX_VERTICES: usize = 256;
-/// Most vertices of all envelopes kept: the strips of each level then take at most about a
+/// Most envelopes and vertices per envelope kept as a header gives them: strips cost vertices
+/// cubed.
+const MAX_ENVELOPES: usize = 1024;
+const MAX_VERTICES: usize = 256;
+/// Most vertices of all envelopes kept so: the strips of each level then take at most about a
 /// billion edge tests (16 envelopes of 256 vertices), once per slide.
 const MAX_TOTAL_VERTICES: usize = 4096;
 /// Largest vertex coordinate kept: past any level.
 const MAX_COORD: i64 = 1 << 40;
 
 /// Header polygons (padded level-0 grid pixels) moved to API pixels; fewer than 4 vertices, or
-/// any off the image by far, dropped, and those past [`MAX_TOTAL_VERTICES`] in all.
-pub(super) fn from_header(polygons: Vec<Polygon>, pad: i64) -> Vec<Polygon> {
+/// any off the image by far, dropped. A polygon past [`MAX_VERTICES`], or one that would bring
+/// those kept past [`MAX_TOTAL_VERTICES`], becomes the box around it, and the polygons past
+/// [`MAX_ENVELOPES`] one box around them all: the area reported grows, none is reported empty.
+pub(super) fn from_header(mut polygons: Vec<Polygon>, pad: i64) -> Vec<Polygon> {
+    polygons.retain(|p| {
+        p.len() >= 4
+            && p.iter().all(|&(x, y)| {
+                let r = -MAX_COORD..=MAX_COORD;
+                r.contains(&x) && r.contains(&y)
+            })
+    });
+    let past = polygons.split_off(polygons.len().min(MAX_ENVELOPES));
     let mut total = 0;
-    polygons
-        .into_iter()
-        .filter(|p| {
-            p.len() >= 4
-                && p.iter().all(|&(x, y)| {
-                    let r = -MAX_COORD..=MAX_COORD;
-                    r.contains(&x) && r.contains(&y)
-                })
-        })
-        .take_while(|p| {
+    for p in &mut polygons {
+        if p.len() <= MAX_VERTICES && total + p.len() <= MAX_TOTAL_VERTICES {
             total += p.len();
-            total <= MAX_TOTAL_VERTICES
-        })
-        .map(|p| p.into_iter().map(|(x, y)| (x - pad, y - pad)).collect())
-        .collect()
+        } else {
+            *p = around(p);
+        }
+    }
+    if !past.is_empty() {
+        polygons.push(around(&past.concat()));
+    }
+    for (x, y) in polygons.iter_mut().flatten() {
+        (*x, *y) = (*x - pad, *y - pad);
+    }
+    polygons
+}
+
+/// The box around `vertices` (one at least), as a polygon.
+fn around(vertices: &[(i64, i64)]) -> Polygon {
+    let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for &(x, y) in vertices {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    vec![(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
 }
 
 /// The box around each group of edge-connected level-0 tiles present (`present` row major,
@@ -258,16 +277,42 @@ mod tests {
         assert_eq!(regions(&[rect], 1), [r(1, 1, 48, 23)]);
     }
 
-    /// Header polygons: vertices far off any image dropped with their polygon, and no more than
-    /// [`MAX_TOTAL_VERTICES`] kept in all (strips cost vertices cubed).
+    /// Header polygons: vertices far off any image dropped with their polygon; past
+    /// [`MAX_TOTAL_VERTICES`] in all (strips cost vertices cubed), boxes.
     #[test]
     fn header_polygons_are_bounded() {
         let rect = |x: i64| vec![(x, 0), (x + 8, 0), (x, 4), (x + 8, 4)];
         let p = from_header(vec![rect(0), rect(i64::MIN), rect(1 << 41)], 2);
         assert_eq!(p, [vec![(-2, -2), (6, -2), (-2, 2), (6, 2)]]);
         let big: Polygon = (0..MAX_VERTICES as i64).map(|i| (i, i)).collect();
-        let p = from_header(vec![big; MAX_ENVELOPES], 0);
-        assert_eq!(p.len(), MAX_TOTAL_VERTICES / MAX_VERTICES);
+        let p = from_header(vec![big.clone(); MAX_ENVELOPES], 0);
+        assert_eq!(p.len(), MAX_ENVELOPES);
+        let kept = MAX_TOTAL_VERTICES / MAX_VERTICES;
+        assert!(p[..kept].iter().all(|p| *p == big));
+        let last = MAX_VERTICES as i64 - 1;
+        let around = vec![(0, 0), (last, 0), (0, last), (last, last)];
+        assert!(p[kept..].iter().all(|p| *p == around));
+    }
+
+    /// A staircase of more vertices than kept, and the envelopes past the number kept, are
+    /// still reported: as the box around each, and around them all.
+    #[test]
+    fn polygons_past_the_limits_are_boxes() {
+        let n = MAX_VERTICES as i64;
+        let stairs: Polygon = [(0, 0), (0, n)]
+            .into_iter()
+            .chain((0..n).flat_map(|i| [(n - i, i), (n - i, i + 1)]))
+            .collect();
+        assert!(stairs.len() > MAX_VERTICES);
+        let p = from_header(vec![stairs], 0);
+        assert_eq!(regions(&p, 0), [r(0, 0, n as u64, n as u64)]);
+        let rects = (0..MAX_ENVELOPES as i64 + 3)
+            .map(|i| vec![(10 * i, 0), (10 * i + 8, 0), (10 * i, 4), (10 * i + 8, 4)])
+            .collect();
+        let p = from_header(rects, 0);
+        assert_eq!(p.len(), MAX_ENVELOPES + 1);
+        let got = regions(&p, 0);
+        assert_eq!(got.last(), Some(&r(10 * MAX_ENVELOPES as i64, 0, 28, 4)));
     }
 
     #[test]

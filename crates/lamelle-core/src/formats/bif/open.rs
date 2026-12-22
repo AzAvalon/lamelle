@@ -12,7 +12,8 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, fails_the_open, mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    main_file_fails_the_open, mpp,
     placed::{Items, Regions},
     properties::Properties,
     tiff::{BytesAt, MAX_LEVEL_SIDE, Tiff, TiffImage, tag},
@@ -115,6 +116,7 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
             let (l, m) = parse_level_desc(&d)
                 .ok_or_else(|| damaged(format!("BIF: level description {d:?}")))?;
             found.push((l, m, i));
+            check_level_count(found.len())?;
         } else if let Some(name) = match &*d {
             "Label Image" | "Label_Image" => Some("macro"),
             "Thumbnail" => Some("thumbnail"),
@@ -124,7 +126,7 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
             // cancel fails the open
             match TiffImage::new(tiff, blob, i).await {
                 Ok(img) => associated.push((name.to_string(), img)),
-                Err(e) if fails_the_open(&e) => return Err(e),
+                Err(e) if main_file_fails_the_open(&e) => return Err(e),
                 Err(_) => {}
             }
         }
@@ -142,6 +144,15 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
         Some(x) => stitching(&xml_text(&x), tw, th)?,
         None => (Vec::new(), (f64::from(tw), f64::from(th))),
     };
+    // of every area, each walked once for all the levels: its extent, and its tiles counted
+    let extents: Vec<(f64, f64)> = areas.iter().map(|a| a.extent(adv, (tw, th))).collect();
+    let tiles = areas.iter().fold(0u64, |n, a| {
+        n.saturating_add(
+            a.across
+                .unsigned_abs()
+                .saturating_mul(a.down.unsigned_abs()),
+        )
+    });
     let mut levels = Vec::new();
     for (_, mag, ifd) in found {
         let img = TiffImage::new(tiff, blob, ifd).await?;
@@ -159,9 +170,8 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
             let (sw, sh) = (f64::from(tw) / ds, f64::from(th) / ds);
             let mut right = 0f64;
             let mut bottom = 0f64;
-            for a in &areas {
+            for (a, &(w, h)) in areas.iter().zip(&extents) {
                 if a.placed.is_some() {
-                    let (w, h) = a.extent(adv, (tw, th));
                     right = right.max((a.x + w) / ds);
                     bottom = bottom.max((a.y + h) / ds);
                     continue;
@@ -229,8 +239,8 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
     }
     // the scanned areas where level 0 paints them (OpenSlide's `set_region_props` puts them on
     // the tile grid, leaving out the stage positions its own pixels follow)
-    for (n, a) in areas.iter().enumerate() {
-        let r = a.rect(adv, (tw, th), 1.0);
+    for (n, (a, &extent)) in areas.iter().zip(&extents).enumerate() {
+        let r = a.rect(extent, 1.0);
         for (k, v) in [
             ("x", r.x),
             ("y", r.y),
@@ -258,13 +268,6 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
         }
         // every tile of every area at each level, charged before the list is made; its index
         // by `index`
-        let tiles = areas.iter().fold(0u64, |n, a| {
-            n.saturating_add(
-                a.across
-                    .unsigned_abs()
-                    .saturating_mul(a.down.unsigned_abs()),
-            )
-        });
         items_made.charge(cx.limits(), tiles)?;
         let (placed, spatial) = items_made.index(cx.limits(), items(l, &areas, adv, (tw, th)))?;
         let Layout::Grid { index, .. } = src.layout else {
@@ -296,7 +299,11 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
             h: hint(th),
         };
         src.regions = Some(Arc::new(Regions(
-            areas.iter().map(|a| a.rect(adv, (tw, th), l.ds)).collect(),
+            areas
+                .iter()
+                .zip(&extents)
+                .map(|(a, &extent)| a.rect(extent, l.ds))
+                .collect(),
         )));
         sources.push(src);
     }
@@ -324,7 +331,8 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff) -> Result<SlideParts> {
         mpp: mpp(&props),
         objective_power: props
             .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok()),
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0),
         bounds: bounds(&props),
         background: bg,
     };

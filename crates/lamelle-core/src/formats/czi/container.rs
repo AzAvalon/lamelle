@@ -65,7 +65,7 @@ pub(super) struct Subblock {
     /// Stored size in pixels.
     pub(super) w: u32,
     pub(super) h: u32,
-    /// Level-0 size / stored size along X, rounded to the closest integer, as OpenSlide.
+    /// Level-0 size / stored size along the longer stored side, rounded to the closest integer, as OpenSlide.
     pub(super) downsample: u32,
     /// Scene (`S`), 0 without one.
     pub(super) scene: i32,
@@ -287,13 +287,19 @@ fn entry(p: &[u8], base: u64) -> Result<(Subblock, &[u8])> {
                 ) else {
                     bail!(OutOfRange, "{name} of size {size} stored as {stored}");
                 };
+                // DIV_ROUND_CLOSEST, as OpenSlide
+                let ds = (len + stored_len / 2) / stored_len;
+                if !(1..=1 << 16).contains(&ds) {
+                    bail!(OutOfRange, "{name} of size {size} stored as {stored}");
+                }
+                // the longer stored side gives the downsample: a side of a few pixels, at the
+                // edge of a scene, rounds to another one than its level's
+                let other = if name == "X" { sb.h } else { sb.w };
+                if stored_len > other || (stored_len == other && name == "X") {
+                    sb.downsample = ds;
+                }
                 if name == "X" {
-                    // DIV_ROUND_CLOSEST, as OpenSlide
-                    let ds = (len + stored_len / 2) / stored_len;
-                    if !(1..=1 << 16).contains(&ds) {
-                        bail!(OutOfRange, "X of size {size} stored as {stored}");
-                    }
-                    (sb.x, sb.w, sb.downsample) = (start, stored_len, ds);
+                    (sb.x, sb.w) = (start, stored_len);
                 } else {
                     (sb.y, sb.h) = (start, stored_len);
                 }
@@ -616,7 +622,7 @@ pub(super) mod tests {
     #[case::largest((0, 65536, 1), 65536)]
     #[case::size_zero((0, 0, 1), 0)]
     fn downsamples(#[case] x: (i32, i32, i32), #[case] ds: u32) {
-        match entry(&xy(x, (0, 8, 8)), 0) {
+        match entry(&xy(x, x), 0) {
             Ok((sb, rest)) => {
                 assert_eq!((sb.downsample, sb.w, rest.len()), (ds, x.2 as u32, 0));
             }
@@ -625,6 +631,21 @@ pub(super) mod tests {
                 (0, "corrupt file: X of size 0 stored as 1".into())
             ),
         }
+    }
+
+    /// A subblock's downsample comes from its longer stored side: on the last few pixels of a
+    /// scene, a side of one or two stored pixels rounds to another downsample than its level's.
+    #[rstest]
+    #[case::narrow((0, 3, 1), (0, 512, 256), 2)]
+    #[case::narrow_of_one_pixel((0, 1, 1), (0, 1024, 256), 4)]
+    #[case::low((0, 512, 256), (0, 3, 1), 2)]
+    #[case::square((0, 512, 256), (0, 512, 256), 2)]
+    fn downsamples_of_edge_subblocks(
+        #[case] x: (i32, i32, i32),
+        #[case] y: (i32, i32, i32),
+        #[case] ds: u32,
+    ) {
+        assert_eq!(entry(&xy(x, y), 0).unwrap().0.downsample, ds);
     }
 
     /// Other planes than 0 are another image (Unsupported); named dimensions keep their start.

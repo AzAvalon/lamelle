@@ -117,13 +117,13 @@ fn prefetched_blocks_are_used_or_unused() {
     assert!(st.prefetched_bytes > 0, "readahead fetched nothing: {st:?}");
     assert!(st.prefetch_used_bytes > 0, "no prefetched block read");
     assert!(st.prefetch_used_bytes + st.prefetch_unused_bytes <= st.prefetched_bytes);
-    engine.clear();
-    let st = stats(&engine);
-    assert_eq!(
-        st.prefetch_used_bytes + st.prefetch_unused_bytes,
-        st.prefetched_bytes,
-        "{st:?}"
-    );
+    // A GET is over before its blocks are in the cache: those of the last one may arrive after
+    // the cache was emptied, so it is emptied until none is left.
+    wait_for("every prefetched block used or unused", || {
+        engine.clear();
+        let st = stats(&engine);
+        st.prefetch_used_bytes + st.prefetch_unused_bytes == st.prefetched_bytes
+    });
 }
 
 /// With one request slot held by a request that hangs, another open waits for it: counted as

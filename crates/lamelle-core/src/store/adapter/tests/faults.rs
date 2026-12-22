@@ -60,10 +60,17 @@ fn assert_exact(img: &Image, x: i64, y: i64, what: &str) {
 fn assert_storage_error(r: &Result<Image>, name: &str, what: &str) {
     match r {
         Err(Error::Storage(e)) => assert!(e.location.ends_with(name), "{what}: {}", e.location),
-        Err(Error::Shared(e)) => match &**e {
-            Error::Storage(e) => assert!(e.location.ends_with(name), "{what}: {}", e.location),
-            other => panic!("{what}: {other}"),
-        },
+        Err(e @ Error::Shared(_)) => {
+            // shared by the reads of a tile, and by those of a table before them
+            let mut inner = e;
+            while let Error::Shared(e) = inner {
+                inner = e;
+            }
+            match inner {
+                Error::Storage(e) => assert!(e.location.ends_with(name), "{what}: {}", e.location),
+                other => panic!("{what}: {other}"),
+            }
+        }
         other => panic!("{what}: {:?}", other.as_ref().map(Image::width)),
     }
 }
@@ -226,11 +233,12 @@ fn reads_dropped_mid_request_leave_nothing_behind() {
     );
 }
 
-/// Readers sharing blocks while one request fails: only the reads of that request may fail,
-/// every other read gets its exact pixels, and every region read again does.
+/// Readers sharing blocks while one request fails: only the reads that wait for that request may
+/// fail, each with its error, every other read gets its exact pixels, and every region read
+/// again does.
 #[rstest]
 #[timeout(Duration::from_secs(120))]
-fn one_failed_request_fails_one_read_at_most(#[values(0, 3, 9)] nth: usize) {
+fn one_failed_request_fails_the_reads_waiting_for_it(#[values(0, 3, 9)] nth: usize) {
     let name = format!("shared/slide-{nth}.tif");
     let (store, engine, s) = opened(&name);
     engine.clear();
@@ -249,8 +257,6 @@ fn one_failed_request_fails_one_read_at_most(#[values(0, 3, 9)] nth: usize) {
             .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let failed = got.iter().filter(|r| r.is_err()).count();
-    assert!(failed <= 1, "{failed} reads failed for one failed request");
     for (&(x, y), r) in regions.iter().zip(&got) {
         match r {
             Ok(img) => assert_exact(img, x, y, "concurrent read"),

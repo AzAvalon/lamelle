@@ -11,8 +11,11 @@
 
 use std::{error::Error, path::Path, sync::Arc};
 
-use lamelle::{ReadRequest, blocking::Slide};
-use object_store::{ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
+use lamelle::{
+    ReadRequest,
+    blocking::Slide,
+    object_store::{ObjectStoreExt, memory::InMemory, path::Path as ObjPath},
+};
 
 /// Puts every file under `dir` into `store`, at its path relative to `root`.
 fn fill(
@@ -31,7 +34,7 @@ fn fill(
                 .to_string_lossy()
                 .replace('\\', "/");
             let bytes = std::fs::read(&path)?;
-            rt.block_on(store.put(&ObjPath::from(key), bytes.into()))?;
+            rt.block_on(store.put(&ObjPath::parse(key)?, bytes.into()))?;
         }
     }
     Ok(())

@@ -32,6 +32,7 @@ pub(super) mod tags {
     pub const SERIES_UID: u32 = t(0x0020, 0x000e);
     pub const CONCAT_UID: u32 = t(0x0020, 0x9161);
     pub const IN_CONCAT_NUMBER: u32 = t(0x0020, 0x9162);
+    pub const IN_CONCAT_TOTAL: u32 = t(0x0020, 0x9163);
     pub const CONCAT_FRAME_OFFSET: u32 = t(0x0020, 0x9228);
     pub const DIM_ORG: u32 = t(0x0020, 0x9311);
     pub const SAMPLES: u32 = t(0x0028, 0x0002);
@@ -91,7 +92,7 @@ pub(super) fn implicit_vr(tag: u32) -> [u8; 2] {
     match tag {
         OPTICAL_PATH | PIXEL_MEASURES | PLANE_POSITION | SHARED_GROUPS | PER_FRAME_GROUPS => *b"SQ",
         SAMPLES | ROWS | COLUMNS | BITS_ALLOCATED | BITS_STORED | PIXEL_REPRESENTATION
-        | IN_CONCAT_NUMBER => *b"US",
+        | IN_CONCAT_NUMBER | IN_CONCAT_TOTAL => *b"US",
         TOTAL_COLUMNS | TOTAL_ROWS | CONCAT_FRAME_OFFSET | FOCAL_PLANES => *b"UL",
         COLUMN_POSITION | ROW_POSITION => *b"SL",
         FRAMES => *b"IS",
@@ -104,6 +105,13 @@ pub(super) fn implicit_vr(tag: u32) -> [u8; 2] {
 /// 45 000 with a long Referenced Image Navigation Sequence; each costs a map entry, an item a
 /// map of its own (~0.5 KB): unbounded, 8-byte empty items made a file hold ~27 times its size.
 pub(super) const MAX_ELEMS: u64 = 1 << 20;
+
+/// Elements and items the skip of the per-frame sequences of one dataset walks, over all their
+/// frames: each has 8 bytes at least, so that the default [`Limits::open_requests`] windows of
+/// 64 KiB hold no more.
+///
+/// [`Limits::open_requests`]: crate::Limits::open_requests
+const MAX_SKIPPED: u64 = 1 << 25;
 
 /// Where a parse reads from.
 pub(super) enum Src<'a> {
@@ -126,6 +134,8 @@ pub(super) struct Rd<'a> {
     pub(super) window: usize,
     /// Elements and items the parse may still keep ([`MAX_ELEMS`] unless set).
     pub(super) left: u64,
+    /// Elements and items [`skip_seq`] may still walk.
+    skip_left: u64,
 }
 
 impl<'a> Rd<'a> {
@@ -146,11 +156,12 @@ impl<'a> Rd<'a> {
             buf: Bytes::new(),
             window: 64 << 10,
             left: MAX_ELEMS,
+            skip_left: MAX_SKIPPED,
         }
     }
 
     /// Counts one element or item kept, an error past the budget.
-    fn take(&mut self) -> Result<()> {
+    pub(super) fn take(&mut self) -> Result<()> {
         match self.left.checked_sub(1) {
             Some(l) => self.left = l,
             None => bail!(OutOfRange, "DICOM: too many elements"),
@@ -247,6 +258,13 @@ pub(super) enum Val {
     Seq(Vec<Elems>),
     /// Value left on disk: offset and length.
     Far(u64, u64),
+    /// The per-frame sequence left on disk: where its value is, and whether its items are in
+    /// implicit VR.
+    FarSeq {
+        at: u64,
+        len: u64,
+        implicit: bool,
+    },
 }
 
 pub(super) type Elems = BTreeMap<u32, Val>;
@@ -290,12 +308,26 @@ pub(super) fn get_seq(e: &Elems, tag: u32) -> Option<&[Elems]> {
 /// Values above this size stay on disk.
 pub(super) const MAX_INLINE: u32 = 64 << 10;
 
+/// Fails when what `tag` starts ends at `end`, past `within`, the end of what holds it: the
+/// parse goes on at the end of the holder, and would read the bytes between again.
+pub(super) fn check_end(tag: u32, end: u64, within: u64) -> Result<()> {
+    if end > within {
+        bail!(
+            OutOfRange,
+            "DICOM: tag {tag:08x} ends at {end}, past the {within} of what holds it"
+        );
+    }
+    Ok(())
+}
+
 /// Parses elements from `pos` until `end` (defined length), an item delimiter (undefined), or a
-/// top-level stop tag. Returns the elements and the position after them.
+/// top-level stop tag. Returns the elements and the position after them. `within` is the end of
+/// what holds them (`u64::MAX` at the top): neither `end` nor any element is past it.
 pub(super) async fn parse_elems(
     rd: &mut Rd<'_>,
     mut pos: u64,
     end: Option<u64>,
+    within: u64,
     implicit: bool,
     depth: u32,
     top: bool,
@@ -303,12 +335,14 @@ pub(super) async fn parse_elems(
     if depth > 16 {
         bail!(OutOfRange, "DICOM: sequences nested too deep");
     }
+    let within = end.unwrap_or(within);
     let mut out = Elems::new();
     loop {
         if end.is_some_and(|e| pos >= e) {
             break;
         }
         let h = read_hdr(rd, pos, implicit).await?;
+        check_end(h.tag, h.value, within)?;
         if h.tag == tags::ITEM_END {
             pos = h.value;
             break;
@@ -317,17 +351,29 @@ pub(super) async fn parse_elems(
             break;
         }
         rd.take()?;
-        let is_seq = &h.vr == b"SQ" || (h.len == UNDEFINED && (&h.vr == b"UN" || implicit));
+        // a sequence written as UN (by a writer that does not know its tag) is in implicit VR,
+        // whatever its length: of undefined length, any tag; else the tags known as sequences
+        let is_seq = &h.vr == b"SQ"
+            || (h.len == UNDEFINED && (&h.vr == b"UN" || implicit))
+            || (&h.vr == b"UN" && implicit_vr(h.tag) == *b"SQ");
         if is_seq {
             let sq_implicit = implicit || &h.vr == b"UN";
-            if h.tag == tags::PER_FRAME_GROUPS {
+            if h.tag == tags::PER_FRAME_GROUPS && depth == 0 {
                 // one item per frame: skip now, parsed on demand for sparse levels
-                let after = skip_seq(rd, h, sq_implicit, depth).await?;
-                out.insert(h.tag, Val::Far(h.value, after - h.value));
+                let after = skip_seq(rd, h, sq_implicit).await?;
+                check_end(h.tag, after, within)?;
+                out.insert(
+                    h.tag,
+                    Val::FarSeq {
+                        at: h.value,
+                        len: after - h.value,
+                        implicit: sq_implicit,
+                    },
+                );
                 pos = after;
                 continue;
             }
-            let (items, after) = parse_seq(rd, h, sq_implicit, depth).await?;
+            let (items, after) = parse_seq(rd, h, within, sq_implicit, depth).await?;
             out.insert(h.tag, Val::Seq(items));
             pos = after;
             continue;
@@ -335,31 +381,44 @@ pub(super) async fn parse_elems(
         if h.len == UNDEFINED {
             bail!(Unrecognised, "DICOM: undefined length on tag {:08x}", h.tag);
         }
+        let after = h.value.saturating_add(u64::from(h.len));
+        check_end(h.tag, after, within)?;
         if h.len <= MAX_INLINE {
             let v = rd.get(h.value, h.len as usize).await?.to_vec();
             out.insert(h.tag, Val::Bytes(h.vr, v));
         } else {
             out.insert(h.tag, Val::Far(h.value, u64::from(h.len)));
         }
-        pos = h.value + u64::from(h.len);
+        pos = after;
     }
     Ok((out, pos))
 }
 
-pub(super) async fn parse_seq(
+/// The items of the sequence of header `h`, and the position after it; `within` is the end of
+/// what holds the sequence, as for [`parse_elems`].
+async fn parse_seq(
     rd: &mut Rd<'_>,
     h: Hdr,
+    within: u64,
     implicit: bool,
     depth: u32,
 ) -> Result<(Vec<Elems>, u64)> {
     let mut items = Vec::new();
-    let end = (h.len != UNDEFINED).then(|| h.value + u64::from(h.len));
+    let end = (h.len != UNDEFINED).then(|| h.value.saturating_add(u64::from(h.len)));
+    let within = match end {
+        Some(end) => {
+            check_end(h.tag, end, within)?;
+            end
+        }
+        None => within,
+    };
     let mut pos = h.value;
     loop {
         if end.is_some_and(|e| pos >= e) {
             break;
         }
         let ih = read_hdr(rd, pos, true).await?;
+        check_end(ih.tag, ih.value, within)?;
         match ih.tag {
             tags::SEQ_END => {
                 pos = ih.value;
@@ -367,10 +426,20 @@ pub(super) async fn parse_seq(
             }
             tags::ITEM => {
                 rd.take()?;
-                let iend = (ih.len != UNDEFINED).then(|| ih.value + u64::from(ih.len));
+                let iend =
+                    (ih.len != UNDEFINED).then(|| ih.value.saturating_add(u64::from(ih.len)));
+                check_end(ih.tag, iend.unwrap_or(ih.value), within)?;
                 // recursion through a box: a future cannot hold itself
-                let (e, after) =
-                    Box::pin(parse_elems(rd, ih.value, iend, implicit, depth + 1, false)).await?;
+                let (e, after) = Box::pin(parse_elems(
+                    rd,
+                    ih.value,
+                    iend,
+                    within,
+                    implicit,
+                    depth + 1,
+                    false,
+                ))
+                .await?;
                 items.push(e);
                 pos = iend.unwrap_or(after);
             }
@@ -380,23 +449,37 @@ pub(super) async fn parse_seq(
     Ok((items, end.unwrap_or(pos)))
 }
 
-/// Skips a sequence, returning the position after it.
-pub(super) async fn skip_seq(rd: &mut Rd<'_>, h: Hdr, implicit: bool, depth: u32) -> Result<u64> {
+/// Skips a sequence of the top level, returning the position after it.
+async fn skip_seq(rd: &mut Rd<'_>, h: Hdr, implicit: bool) -> Result<u64> {
     if h.len != UNDEFINED {
-        return Ok(h.value + u64::from(h.len));
+        return Ok(h.value.saturating_add(u64::from(h.len)));
     }
     let mut pos = h.value;
     loop {
         let ih = read_hdr(rd, pos, true).await?;
         match ih.tag {
             tags::SEQ_END => return Ok(ih.value),
-            tags::ITEM if ih.len != UNDEFINED => pos = ih.value + u64::from(ih.len),
+            tags::ITEM if ih.len != UNDEFINED => {
+                pos = ih.value.saturating_add(u64::from(ih.len));
+            }
             tags::ITEM => {
-                // parsed to find its end, then dropped: a budget of its own, not the dataset's
-                // (one item a frame, hundreds of thousands in a sparse file)
-                let left = mem::replace(&mut rd.left, MAX_ELEMS);
-                let r = Box::pin(parse_elems(rd, ih.value, None, implicit, depth + 1, false)).await;
-                rd.left = left;
+                // parsed to find its end, then dropped: not on the dataset's budget (one item a
+                // frame, hundreds of thousands in a sparse file) but on the skips' own, no item
+                // holding more than a dataset may
+                let budget = rd.skip_left.min(MAX_ELEMS);
+                let left = mem::replace(&mut rd.left, budget);
+                let r = Box::pin(parse_elems(
+                    rd,
+                    ih.value,
+                    None,
+                    u64::MAX,
+                    implicit,
+                    1,
+                    false,
+                ))
+                .await;
+                let walked = budget - mem::replace(&mut rd.left, left);
+                rd.skip_left -= walked;
                 pos = r?.1;
             }
             t => bail!(Unrecognised, "DICOM: tag {t:08x} in a sequence"),
@@ -457,7 +540,15 @@ mod tests {
         let f = mem::file(sequence(1000));
         let mut rd = reader(&f);
         rd.left = left;
-        let r = block_on(parse_elems(&mut rd, 0, Some(f.len()), false, 0, false));
+        let r = block_on(parse_elems(
+            &mut rd,
+            0,
+            Some(f.len()),
+            f.len(),
+            false,
+            0,
+            false,
+        ));
         match want {
             Ok(n) => {
                 let (e, end) = r.unwrap();
@@ -686,7 +777,7 @@ mod tests {
         let f = mem::file(b);
         let mut rd = reader(&f);
         let end = if top { None } else { Some(f.len()) };
-        block_on(parse_elems(&mut rd, 0, end, implicit, 0, top))
+        block_on(parse_elems(&mut rd, 0, end, u64::MAX, implicit, 0, top))
     }
 
     /// The nesting limit, checked on entry: 16 levels deep parse, 17 do not.
@@ -698,7 +789,15 @@ mod tests {
     fn nesting_depth_limit(#[case] depth: u32, #[case] ok: bool) {
         let f = mem::file(elem(tags::ROWS, b"US", &[1, 0]));
         let mut rd = reader(&f);
-        let r = block_on(parse_elems(&mut rd, 0, Some(f.len()), false, depth, false));
+        let r = block_on(parse_elems(
+            &mut rd,
+            0,
+            Some(f.len()),
+            f.len(),
+            false,
+            depth,
+            false,
+        ));
         match ok {
             true => assert_eq!(get_uint(&r.unwrap().0, tags::ROWS), Some(1)),
             false => assert_eq!(
@@ -736,7 +835,7 @@ mod tests {
         match e.get(&tags::ICC).unwrap() {
             Val::Far(at, len) => assert_eq!((far, *at, *len), (true, 12, u64::from(n))),
             Val::Bytes(_, v) => assert_eq!((far, v.len()), (false, n as usize)),
-            Val::Seq(_) => panic!("a sequence"),
+            Val::Seq(_) | Val::FarSeq { .. } => panic!("a sequence"),
         }
         assert_eq!(get_uint(&e, tags::ROWS), Some(2));
     }
@@ -756,7 +855,7 @@ mod tests {
     fn refused_elements(#[case] b: Vec<u8>, #[case] want: &str) {
         let f = mem::file(b);
         let mut rd = reader(&f);
-        let e = block_on(parse_elems(&mut rd, 0, None, false, 0, false)).unwrap_err();
+        let e = block_on(parse_elems(&mut rd, 0, None, u64::MAX, false, 0, false)).unwrap_err();
         assert_eq!(e.to_string(), format!("corrupt file: {want}"));
     }
 
@@ -824,15 +923,98 @@ mod tests {
         let f = mem::file(b.clone());
         let mut rd = reader(&f);
         rd.left = 2;
-        let (e, end) = block_on(parse_elems(&mut rd, 0, Some(f.len()), false, 0, false)).unwrap();
+        let (e, end) = block_on(parse_elems(
+            &mut rd,
+            0,
+            Some(f.len()),
+            f.len(),
+            false,
+            0,
+            false,
+        ))
+        .unwrap();
         assert_eq!((end, rd.left), (b.len() as u64, 0));
+        // the two elements of the item without a length, walked to find its end
+        let walked = if undefined { 2 } else { 0 };
+        assert_eq!(rd.skip_left, MAX_SKIPPED - walked);
         let seq_len = (b.len() - 12 - 10) as u64;
         assert!(
-            matches!(e.get(&tags::PER_FRAME_GROUPS), Some(&Val::Far(12, l)) if l == seq_len),
+            matches!(
+                e.get(&tags::PER_FRAME_GROUPS),
+                Some(&Val::FarSeq { at: 12, len, implicit: false }) if len == seq_len
+            ),
             "{:?}",
             e.get(&tags::PER_FRAME_GROUPS)
         );
         assert_eq!(get_uint(&e, tags::SAMPLES), Some(3));
+    }
+
+    /// One budget for the skip of every frame, not one each.
+    #[test]
+    fn the_frames_of_a_skip_share_a_budget() {
+        let mut b = long(tags::PER_FRAME_GROUPS, b"SQ", UNDEFINED);
+        for _ in 0..10 {
+            b.extend_from_slice(&raw(tags::ITEM, UNDEFINED));
+            b.extend_from_slice(&elem(tags::ROWS, b"US", &[5, 0]));
+            b.extend_from_slice(&raw(tags::ITEM_END, 0));
+        }
+        b.extend_from_slice(&raw(tags::SEQ_END, 0));
+        let f = mem::file(b);
+        let walk = |skip_left| {
+            let mut rd = reader(&f);
+            rd.skip_left = skip_left;
+            block_on(parse_elems(
+                &mut rd,
+                0,
+                Some(f.len()),
+                f.len(),
+                false,
+                0,
+                false,
+            ))
+            .map(|_| rd.skip_left)
+        };
+        assert_eq!(walk(10).unwrap(), 0);
+        let e = walk(9).unwrap_err();
+        assert_eq!(e.to_string(), "corrupt file: DICOM: too many elements");
+    }
+
+    /// Whatever ends past what holds it is refused: an element past its item, an item past its
+    /// sequence, a sequence past the item around it, and what has no length and no end before
+    /// that of its holder.
+    #[rstest]
+    #[case::element([
+        long(tags::OPTICAL_PATH, b"SQ", 18),
+        raw(tags::ITEM, 10),
+        elem(tags::BARCODE, b"LO", &[b'a'; 4]),
+    ].concat(), "22000005 ends at 32, past the 30")]
+    #[case::item([long(tags::OPTICAL_PATH, b"SQ", 18), raw(tags::ITEM, 11)].concat(), "fffee000 ends at 31, past the 30")]
+    #[case::sequence([
+        long(tags::OPTICAL_PATH, b"SQ", 20),
+        raw(tags::ITEM, 12),
+        long(tags::PIXEL_MEASURES, b"SQ", 8),
+    ].concat(), "00289110 ends at 40, past the 32")]
+    #[case::per_frame_groups([
+        long(tags::OPTICAL_PATH, b"SQ", 20),
+        raw(tags::ITEM, 12),
+        long(tags::PER_FRAME_GROUPS, b"SQ", 8),
+    ].concat(), "52009230 ends at 40, past the 32")]
+    #[case::header([long(tags::OPTICAL_PATH, b"SQ", 12), raw(tags::ITEM, 4)].concat(), "00280010 ends at 28, past the 24")]
+    #[case::item_without_length([
+        long(tags::OPTICAL_PATH, b"SQ", 8),
+        raw(tags::ITEM, UNDEFINED),
+    ].concat(), "00280010 ends at 28, past the 20")]
+    #[case::sequence_without_length([
+        long(tags::OPTICAL_PATH, b"SQ", 20),
+        raw(tags::ITEM, 12),
+        long(tags::PIXEL_MEASURES, b"SQ", UNDEFINED),
+    ].concat(), "00280010 ends at 40, past the 32")]
+    fn elements_past_what_holds_them_are_refused(#[case] mut b: Vec<u8>, #[case] want: &str) {
+        for _ in 0..4 {
+            b.extend_from_slice(&elem(tags::ROWS, b"US", &[]));
+        }
+        let e = parse(b, false, false).unwrap_err();
+        assert!(e.to_string().contains(&format!("DICOM: tag {want}")), "{e}");
     }
 
     /// A defined-length sequence is skipped without reading it, even past the end of the file.
@@ -847,7 +1029,7 @@ mod tests {
             value: 1 << 40,
         };
         assert_eq!(
-            block_on(skip_seq(&mut rd, h, false, 0)).unwrap(),
+            block_on(skip_seq(&mut rd, h, false)).unwrap(),
             (1 << 40) + u64::from(u32::MAX) - 1
         );
         assert!(rd.buf.is_empty());

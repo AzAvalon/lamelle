@@ -75,14 +75,16 @@ pub(crate) const PART_KEYS: usize = 4096;
 const RECENT_WINDOWS: usize = 16;
 pub(crate) const RECENT_LEVELS: usize = 64;
 
-/// Numbers of the option sets that change derived pixels ([`Core::variant_of`]).
+/// Numbers of the option sets that change derived pixels ([`Core::variant_of`]), from the set
+/// asked for the longest ago to the last one asked for.
 struct Variants {
     known: Vec<(Box<[u8]>, u32)>,
     next: u32,
 }
 
-/// Option sets a core remembers: past them, a set gets a number of its own each time (its
-/// pieces are not shared, still correct).
+/// Option sets a core remembers: past them, the set asked for the longest ago is forgotten, and
+/// gets another number when it is asked for again (its earlier pieces are not shared, still
+/// correct).
 const VARIANT_SETS: usize = 64;
 
 /// The pieces [`Core::new`] builds from.
@@ -102,7 +104,7 @@ pub struct CoreParts {
 }
 
 /// What [`Core::stats`] reports: the three caches and the decode pool.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CoreStats {
     pub chunks: CacheStats,
     pub derived: CacheStats,
@@ -170,7 +172,10 @@ impl Core {
     /// Every number below `max` was handed out: the core made that many sets.
     pub(crate) fn variant_of(&self, key: &[u8], max: u32) -> Result<u32> {
         let mut v = super::sync::lock(&self.inner.variants);
-        if let Some(&(_, id)) = v.known.iter().find(|(k, _)| **k == *key) {
+        if let Some(at) = v.known.iter().position(|(k, _)| **k == *key) {
+            let set = v.known.remove(at);
+            let id = set.1;
+            v.known.push(set);
             return Ok(id);
         }
         let id = v.next;
@@ -181,9 +186,10 @@ impl Core {
             .into());
         }
         v.next = id.saturating_add(1);
-        if v.known.len() < VARIANT_SETS {
-            v.known.push((key.into(), id));
+        if v.known.len() == VARIANT_SETS {
+            v.known.remove(0);
         }
+        v.known.push((key.into(), id));
         Ok(id)
     }
 
@@ -215,7 +221,9 @@ impl Core {
         self.inner.decoders.as_ref()
     }
 
-    /// Empties the chunk caches and the metadata cache. Claims in flight go on.
+    /// Empties the chunk caches and the metadata cache. The free pixel buffers stay, within their
+    /// limit, for the reads that follow: freed here, they would be allocated again beside the memory
+    /// the allocator has not given back yet. Claims in flight go on.
     pub(crate) fn clear(&self) {
         self.inner.chunks.clear();
         self.inner.derived.clear();

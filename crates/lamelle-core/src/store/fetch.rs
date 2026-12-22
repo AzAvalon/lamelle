@@ -3,10 +3,7 @@
 //! their bytes. Every read looks in memory first, then joins a flight already in the air, then
 //! sends a request.
 
-use std::{
-    ops::Range,
-    sync::{Arc, Mutex},
-};
+use std::{ops::Range, sync::Arc};
 
 use bytes::Bytes;
 use futures_util::future::{join_all, try_join, try_join_all};
@@ -15,14 +12,13 @@ use super::{
     blob::RemoteBlob,
     blocks::{Blocks, MAX_RUN_BYTES, Spec, block_span, runs_of, uncached_blocks},
     disk::OnDisk,
-    flights::{Flight, FlightKey, Part, assemble, flight},
+    flights::{Flight, FlightKey, Missed, Part, assemble, error_of_one, flight},
     request::{Batch, reply_of, short, spread, within},
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
     error::{Error, Limit, Result},
     io::{Access, METADATA_BLOCK_BYTES},
-    sync::lock,
 };
 
 /// In the key of a flight, what marks exact bytes: no block size has this many bits.
@@ -58,7 +54,7 @@ async fn apart(
     for p in parts {
         got.push(match p {
             Ok(b) => b.clone(),
-            Err(f) => f.clone().await?,
+            Err(f) => f.clone().await.ok()?,
         });
     }
     let first = m.start / chunk;
@@ -72,7 +68,7 @@ async fn apart(
         let k0 = usize::try_from(r.start / chunk - first).ok()?;
         let k1 = usize::try_from((r.end - 1) / chunk - first).ok()?;
         let own: Vec<Part> = got.get(k0..=k1)?.iter().cloned().map(Ok).collect();
-        out.push(assemble(r, chunk, own).await?);
+        out.push(assemble(r, chunk, own).await.ok()?);
     }
     Some(out)
 }
@@ -194,6 +190,17 @@ impl RemoteBlob {
         // exactly; bytes only on disk are read exactly too, or as the blocks holding them for
         // the files whose tiles are many small ranges the next tiles read again
         // (`Policy::disk_blocks`: NDPI), kept in the block cache
+        let asked: Vec<Range<u64>> = batch
+            .merged
+            .iter()
+            .zip(&chunked)
+            .filter(|(_, c)| c.is_none())
+            .map(|(q, _)| q.range.clone())
+            .collect();
+        let mut from_disk = disk
+            .map(|d| d.read_nowait(&asked))
+            .unwrap_or_default()
+            .into_iter();
         let mut ready: Vec<Option<Bytes>> = vec![None; batch.merged.len()];
         // which requests read blocks: all of them in that mode, else those whose blocks a
         // prefetch or an earlier read brought in
@@ -207,15 +214,13 @@ impl RemoteBlob {
                     return false;
                 }
                 let mut b = blocks;
-                if let Some(d) = disk {
-                    match d.read_nowait(&q.range) {
-                        Ok(Some(got)) => {
-                            *ready = Some(got);
-                            return false;
-                        }
-                        Ok(None) => {}
-                        Err(OnDisk) => b = policy.disk_blocks,
+                match from_disk.next() {
+                    Some(Ok(Some(got))) => {
+                        *ready = Some(got);
+                        return false;
                     }
+                    Some(Err(OnDisk)) => b = policy.disk_blocks,
+                    Some(Ok(None)) | None => {}
                 }
                 b || self.cached(at, &q.range)
             })
@@ -290,7 +295,8 @@ impl RemoteBlob {
     }
 
     /// The bytes of one request of a batch: from its blocks or chunks (cut as given) when it
-    /// has them, else exactly.
+    /// has them, else exactly. A failed request for its blocks is not sent again: its error is
+    /// the read's.
     async fn request(&self, m: Range<u64>, parts: Option<(Blocks, Vec<Part>)>) -> Result<Bytes> {
         // nothing to ask for: stores refuse empty GETs
         if m.is_empty() {
@@ -300,12 +306,16 @@ impl RemoteBlob {
             // the flights of a request are awaited together: each sends its request when it
             // is first polled, and a request must not wait for the reply of another
             join_all(parts.iter().filter_map(|p| p.as_ref().err().cloned())).await;
-            if let Some(b) = assemble(&m, chunks.block, parts).await {
-                self.taken(chunks, &m);
-                return Ok(b);
+            match assemble(&m, chunks.block, parts).await {
+                Ok(b) => {
+                    self.taken(chunks, &m);
+                    return Ok(b);
+                }
+                Err(Missed::Failed(e)) => return Err(error_of_one(e)),
+                // some of its blocks left the cache
+                Err(Missed::Absent) => {}
             }
         }
-        // not in blocks, or their request failed
         self.exact(m).await
     }
 
@@ -322,10 +332,9 @@ impl RemoteBlob {
 
     /// Exactly the bytes of `m`: from the flight that is bringing them when there is one,
     /// else from a request of its own, which the reads that ask for the same bytes meanwhile
-    /// join. A read whose own request fails gets its error; one that joined asks alone.
+    /// join. When that request fails, every one of them gets its error.
     async fn exact(&self, m: Range<u64>) -> Result<Bytes> {
         let key: FlightKey = (self.id << 6 | EXACT, m.start, m.end);
-        let failed: Arc<Mutex<Option<Error>>> = Arc::default();
         let bytes: Flight = {
             let mut air = self.store.flights.table();
             match air.get(&key) {
@@ -333,31 +342,22 @@ impl RemoteBlob {
                 None => {
                     let serial = air.serial();
                     let (inner, t) = (Arc::downgrade(&self.store), self.target.clone());
-                    let (r, failed) = (m.clone(), failed.clone());
+                    let r = m.clone();
                     let f = flight(async move {
-                        let inner = inner.upgrade()?;
+                        let inner = inner.upgrade().ok_or(Missed::Absent)?;
                         let got = inner.fetch(&t, r).await;
                         inner.flights.landed(serial, [key].into_iter());
-                        match got {
-                            Ok(b) => Some(b),
-                            Err(e) => {
-                                *lock(&failed) = Some(e);
-                                None
-                            }
-                        }
+                        got.map_err(|e| Missed::Failed(Arc::new(e)))
                     });
                     air.insert(key, serial, &f);
                     f
                 }
             }
         };
-        if let Some(b) = bytes.await {
-            return Ok(b);
-        }
-        let mine = lock(&failed).take();
-        match mine {
-            Some(e) => Err(e),
-            None => self.store.fetch(&self.target, m).await,
+        match bytes.await {
+            Ok(b) => Ok(b),
+            Err(Missed::Failed(e)) => Err(error_of_one(e)),
+            Err(Missed::Absent) => self.store.fetch(&self.target, m).await,
         }
     }
 
@@ -384,7 +384,7 @@ impl RemoteBlob {
             .map(|q| {
                 let r = &q.range;
                 if let Some(d) = disk
-                    && let Ok(Some(b)) = d.read_nowait(r)
+                    && let Some(Ok(Some(b))) = d.read_nowait(std::slice::from_ref(r)).pop()
                 {
                     return Run::Ready(b);
                 }
@@ -595,6 +595,7 @@ mod tests {
     use std::{
         collections::HashMap,
         pin::pin,
+        sync::Mutex,
         task::{Context, Waker},
     };
 
@@ -608,6 +609,7 @@ mod tests {
             io::{Advice, Blob, ProfileId, read, read_many},
             limits::Limits,
             size::ByteSize,
+            sync::lock,
             task::block_on,
         },
         store::{
@@ -1375,8 +1377,7 @@ mod tests {
     }
 
     /// The last block of an object as long as the server may claim (`u64::MAX`). A prefetch and
-    /// a read ask for that block, up to the object's end, and the read then asks for its own
-    /// bytes. The end used to overflow, so the request wrapped or the read panicked.
+    /// a read ask for that block, up to the object's end; its short answer is the read's error. The end used to overflow, so the request wrapped or the read panicked.
     #[test]
     fn the_last_block_of_a_huge_object_is_asked_whole() {
         let len = u64::MAX;
@@ -1402,7 +1403,7 @@ mod tests {
             other => panic!("{:?}", other.map(|v| v.len())),
         }
         let asked: Vec<Range<u64>> = rig.mem.asked().into_iter().map(|(_, r)| r).collect();
-        assert_eq!(asked, [start..len, tail]);
+        assert_eq!(asked, [start..len]);
     }
 
     /// A profile advised while a read is under way: the read's blocks are filed under the
@@ -1796,8 +1797,42 @@ mod tests {
         assert_eq!(rig.store.inner().flights.len(), 0);
     }
 
-    /// Reads of the same exact bytes at once share one request; when it fails, the read that
-    /// sent it gets its error and the other asks alone.
+    /// A failed request for the blocks of a read is the read's error: it is not sent again, for
+    /// the read that sent it nor for those that waited for it.
+    #[test]
+    fn a_failed_request_for_blocks_is_sent_once() {
+        let data = pattern(saturating_usize(4 * BLOCK));
+        for why in [Access::Tiles, Access::Metadata] {
+            let rig = Rig::new();
+            rig.mem.put("f", data.clone());
+            let f = rig.open("f");
+            f.advise(Advice::Profile(ProfileId::VMS));
+            let (a, b) = (
+                [2 * BLOCK + 5..2 * BLOCK + 50],
+                [2 * BLOCK + 500..2 * BLOCK + 900],
+            );
+            rig.mem.hold();
+            let (mut one, mut two) = (pin!(f.get(&a, why)), pin!(f.get(&b, why)));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(one.as_mut().poll(&mut cx).is_pending());
+            assert!(two.as_mut().poll(&mut cx).is_pending());
+            rig.mem.fail_next(1);
+            rig.mem.release();
+            for got in [block_on(one), block_on(two)] {
+                match got {
+                    Err(Error::Storage(e)) => assert_eq!(e.class, StorageClass::Server),
+                    other => panic!("{:?}", other.map(|v| v.len())),
+                }
+            }
+            assert_eq!(rig.mem.gets(), 1);
+            assert_eq!(rig.store.inner().flights.len(), 0);
+            // a later read sends its own request
+            assert_eq!(&fetch(&f, &a)[0][..], &cut(&data, &a[0])[..]);
+            assert_eq!(rig.mem.gets(), 2);
+        }
+    }
+
+    /// Reads of the same exact bytes at once share one request, and its error when it fails.
     #[test]
     fn reads_of_the_same_bytes_share_one_request() {
         let data = pattern(saturating_usize(4 * BLOCK));
@@ -1832,12 +1867,13 @@ mod tests {
         assert!(two.as_mut().poll(&mut cx).is_pending());
         rig.mem.fail_next(1);
         rig.mem.release();
-        match block_on(one) {
-            Err(Error::Storage(e)) => assert_eq!(e.class, StorageClass::Server),
-            other => panic!("{:?}", other.map(|v| v.len())),
+        for got in [block_on(one), block_on(two)] {
+            match got {
+                Err(Error::Storage(e)) => assert_eq!(e.class, StorageClass::Server),
+                other => panic!("{:?}", other.map(|v| v.len())),
+            }
         }
-        assert_eq!(&block_on(two).unwrap()[0][..], &cut(&data, &r[0])[..]);
-        assert_eq!(rig.mem.gets(), 3);
+        assert_eq!(rig.mem.gets(), 2);
         assert_eq!(rig.store.inner().flights.len(), 0);
     }
 

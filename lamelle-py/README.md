@@ -21,7 +21,8 @@ Wheels exist for Linux (x86-64 and aarch64), macOS (Apple silicon) and Windows (
 CPython 3.11 and later. The only dependency is NumPy. The x86-64 wheels need an x86-64-v3 CPU
 (AVX2: Intel Haswell from 2013, AMD Zen, every x86 cloud instance); on an older one,
 `import lamelle` raises `ImportError`, and `pip install --no-binary lamelle lamelle` builds
-lamelle for it from source.
+lamelle for it from source. There is no wheel for the free-threaded builds of CPython (`3.13t`,
+`3.14t`): use the standard build.
 
 ## Quick start
 
@@ -46,9 +47,9 @@ tuple, a list or a NumPy array of two integers.
 
 - `location=(x, y)` uses pixels of the level read. Use `location_level0=(x, y)` instead for level-0
   pixels, as in OpenSlide's `read_region`; the size stays in the level's pixels. The origin
-  is divided by the level's downsample and truncated to a whole level pixel. OpenSlide
-  resamples at the fractional position instead, so when it is not a multiple of the
-  downsample the window is shifted by a fraction of a pixel and the pixels differ.
+  is divided by the level's downsample and rounded down to a whole level pixel (a negative one
+  too). OpenSlide resamples at the fractional position instead, so when it is not a multiple of
+  the downsample the window is shifted by a fraction of a pixel and the pixels differ.
 - `pixel_format` is `"rgb"` (default), `"rgba"` or `"bgra"`. Areas the slide does not have are the
   background colour in RGB, and transparent in RGBA and BGRA. The array is `uint8`: every format
   is read as 8-bit RGB today, so `"gray"`, `"gray16"` and `"rgb16"` raise `ValueError`.
@@ -64,8 +65,8 @@ The slide also has:
   background, to skip empty patches.
 - `s.tiles(level)`: the stored tile grid, or `None` when the level is not stored in tiles.
 - `s.data_regions(level)`: the areas that hold data.
-- `s.levels`, `s.properties` (OpenSlide's property names), `s.associated`,
-  `s.read_associated("label")` and `s.icc_profile()`.
+- `s.levels`, `s.properties` (OpenSlide's property names), `s.associated` (the names),
+  `s.associated_sizes`, `s.read_associated("label")` and `s.icc_profile()`.
 - `s.images`: the image planes (scene, z, channel, time). Every format gives one today; `read`,
   `has_data`, `tiles` and `data_regions` take its index as `image=`.
 
@@ -81,6 +82,9 @@ dz = lamelle.DeepZoom(s, tile_size=254)               # required; overlap defaul
 tile = dz.tile(dz.level_count - 1, 0, 0)             # (h, w, 3) uint8
 thumb = s.thumbnail(512, 512)
 ```
+
+The pyramid reads the slide it is given: keep the slide open while you use it. Once the slide is
+closed, its files are closed and every call of the pyramid raises `ValueError`.
 
 `composed_levels=True` makes the overview levels from the next finer level, in bounded memory
 whatever the slide. `lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over it.
@@ -156,17 +160,32 @@ slide.stats()       # this slide's reads, read_seconds, pixels, failed, cancelle
   the engine's limits).
 - After a `fork`, an engine or a slide of the parent raises `lamelle.ForkError` in the child:
   its threads do not exist there. Open slides in the worker process. A slide pickles as its
-  location and is opened again where it is unpickled, on that process's default engine (the
-  settings of an engine of yours are not pickled). On macOS, use the `spawn` start method
+  location and the `mmap` it was opened with, and is opened again where it is unpickled, on that
+  process's default engine (the settings of an engine of yours are not pickled). A closed slide
+  raises `ValueError` instead. On macOS, use the `spawn` start method
   (Python's default there): a forked child that opens a slide can hang, as with any library
   that runs threads.
 - Before Python 3.14, a program that ends while a daemon thread still waits on a read may abort
   (`FATAL: exception not rethrown`): CPython ends such threads in a way native code cannot
   survive. Join your threads, or wait for their reads, before the program ends.
 - `lamelle.torch.PatchDataset` is a dataset of patches for PyTorch's `DataLoader`. It holds
-  locations and opens the slides in each worker.
+  locations and opens the slides in each worker. Each worker keeps the last `max_open` slides it
+  read open (32 by default). `engine=` takes a function that makes the engine of each worker.
 
 ## Object storage
+
+```python
+lamelle.open("s3://bucket/slide [1].svs")                       # the object's key, as it is
+lamelle.open("https://example.org/slides/slide%20%5B1%5D.svs")    # percent-encoded, as in a browser
+```
+
+- The key in an `s3://`, `gs://` or `az://` URL is the object's name as it is: do not
+  percent-encode it. A key with an empty part (`a//b.svs`) is refused.
+- The path of an `http://` or `https://` URL is percent-encoded. A URL with a query or a fragment is
+  refused, so a presigned URL cannot be read: open the object by its `s3://` URL, with
+  credentials.
+
+A location that is refused raises `InvalidLocationError`.
 
 Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
 `AWS_REGION`, `AWS_ENDPOINT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_STORAGE_*` and so on).
@@ -195,14 +214,17 @@ examples, for Rust, Python and JavaScript.
 
 Errors about a slide raise subclasses of `lamelle.LamelleError`: `SlideNotFoundError` (also a
 `FileNotFoundError`), `InvalidLocationError` (also a `ValueError`: an unknown URL scheme, a bad
-store configuration), `StorageError` (also an `OSError`), `UnknownFormatError`,
+store configuration), `StorageError` (also an `OSError`), `SlideChangedError` (a `StorageError`:
+the file was replaced since the open; open the slide again), `UnknownFormatError`,
 `UnsupportedError`, `CorruptSlideError`, `DecodeError`, `LimitExceededError`, `ForkError`.
+`SlideNotFoundError` and `StorageError` have the `errno` and `filename` of an `OSError`, each `None`
+when it is not known.
 Bad arguments raise Python's own exceptions: `TypeError` for the wrong type or shape (a `size`
 that is neither an int nor a pair of ints, a float where an int is expected),
 `IndexError` for an index negative or out of range (`level`, `image`, a Deep Zoom `col` or
 `row`), `KeyError` for an associated image the slide does not have, `ValueError` for a value of
-the right type that is not allowed (a negative size, count or number of bytes, a read larger
-than the limits, invalid settings, a closed slide).
+the right type that is not allowed (a negative size, count or number of bytes, a coordinate past
+64 bits, a read larger than the limits, invalid settings, a closed slide).
 
 ## Logging
 

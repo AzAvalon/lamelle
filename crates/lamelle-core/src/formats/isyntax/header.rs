@@ -549,7 +549,7 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
             if le_u16(&raw, p) != Some(0xfffe) || le_u16(&raw, p + 2) != Some(0xe000) {
                 break;
             }
-            let clen = u32_at(&raw, p + 4)? as usize;
+            let next = (p + 8).saturating_add(u32_at(&raw, p + 4)? as usize);
             let mut q = p + 8;
             let mut vals: Vec<&[u8]> = Vec::with_capacity(6);
             for _ in 0..6 {
@@ -561,6 +561,13 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
                     corrupt(CorruptKind::Other, "iSyntax: truncated cluster table")
                 })?);
                 q += 8 + n;
+            }
+            // the walk goes on at `next`: items past it would be read again by the next clusters
+            if q > next {
+                bail!(
+                    Other,
+                    "iSyntax: cluster items past the end of their cluster"
+                );
             }
             if vals[0].len() < 8 || vals[1].len() < 4 || vals[2].len() < 8 {
                 bail!(Other, "iSyntax: bad cluster");
@@ -599,7 +606,7 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
                     );
                 }
             }
-            p = (p + 8).saturating_add(clen);
+            p = next;
         }
     }
     if tiles.is_empty() {
@@ -609,21 +616,19 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
     // valid data envelopes: the header's polygons (v2), else the groups of level-0 tiles present
     let envelopes = match find_attr(wsi, "UFS_IMAGE_VALID_DATA_ENVELOPES") {
         Some(a) if objects(a).next().is_some() => {
+            // as many as the header's nodes at most
             let polygons = objects(a)
-                .take(envelopes::MAX_ENVELOPES)
-                .filter_map(|e| {
-                    let vertices: Polygon = attr(e, "UFS_IMAGE_OPP_EXTREME_VERTICES")
+                .map(|e| -> Polygon {
+                    attr(e, "UFS_IMAGE_OPP_EXTREME_VERTICES")
                         .map(|v| {
                             objects(v)
                                 .filter_map(|o| attr(o, "UFS_IMAGE_OPP_EXTREME_VERTEX"))
                                 .map(|a| ints(text(a)))
                                 .filter(|p| p.len() >= 2)
                                 .map(|p| (p[0], p[1]))
-                                .take(envelopes::MAX_VERTICES + 1)
                                 .collect()
                         })
-                        .unwrap_or_default();
-                    (vertices.len() <= envelopes::MAX_VERTICES).then_some(vertices)
+                        .unwrap_or_default()
                 })
                 .collect();
             envelopes::from_header(polygons, pad)
@@ -1253,6 +1258,20 @@ mod tests {
         c
     }
 
+    /// `n` clusters of 8 bytes each. Their first items all run to one tail holding the other five,
+    /// the block offsets and sizes 1 MB in all: every cluster would read them again.
+    fn overlapping_clusters(n: u32) -> Vec<u8> {
+        let mut c = Vec::new();
+        for i in 1..=n {
+            c.extend_from_slice(&[0xfe, 0xff, 0x00, 0xe0, 8, 0, 0, 0, 0, 0, 0, 0]);
+            // the 16 bytes of each cluster after this one, and the 8 of the position
+            c.extend_from_slice(&((n - i) * 16 + 8).to_le_bytes());
+        }
+        // from the value of the first item on
+        c.extend_from_slice(&cluster(0, 0, 0, 0, &[0; 1 << 17], &[1; 1 << 17])[16..]);
+        c
+    }
+
     fn v2(templates: &[String], clusters: &[Vec<u8>]) -> X {
         let mut table = vec![0u8; 4];
         clusters.iter().for_each(|c| table.extend_from_slice(c));
@@ -1303,6 +1322,11 @@ mod tests {
     #[case::truncated_value({ let mut c = cluster(0, 0, 0, 0, &[0], &[1]); c.pop(); c }, "iSyntax: truncated cluster table")]
     #[case::value_length_max({ let mut c = cluster(0, 0, 0, 0, &[0], &[1]); c[12..16].copy_from_slice(&u32::MAX.to_le_bytes()); c }, "iSyntax: truncated cluster table")]
     #[case::short_position({ let mut c = cluster(0, 0, 0, 0, &[0], &[1]); c[12..16].copy_from_slice(&4u32.to_le_bytes()); c.drain(20..24); c }, "iSyntax: bad cluster")]
+    #[case::items_past_the_cluster({ let mut c = cluster(0, 0, 0, 0, &[0], &[1]); let n = c.len() as u32 - 9; c[4..8].copy_from_slice(&n.to_le_bytes()); c }, "iSyntax: cluster items past the end of their cluster")]
+    #[case::overlapping_clusters(
+        overlapping_clusters(4000),
+        "iSyntax: cluster items past the end of their cluster"
+    )]
     #[case::not_a_cluster(vec![0; 64], "iSyntax: no codeblocks")]
     #[case::empty(Vec::new(), "iSyntax: no codeblocks")]
     fn v2_cluster_tables_refused(#[case] c: Vec<u8>, #[case] what: &str) {

@@ -6,9 +6,11 @@ use std::{
 };
 
 use bytes::Bytes;
+use lamelle_testkit::tiff::{Ent, Val, W};
+use rstest::rstest;
 
 use crate::{
-    ByteSize,
+    ByteSize, Engine, Location, ReadRequest, Slide,
     core::{
         chunk::SlideId,
         error::{Error, Limit, Result},
@@ -21,6 +23,7 @@ use crate::{
     },
     formats::{
         open,
+        restart_damage::faults_leave_nothing_out,
         tiff::{
             tag,
             testutil::{self, V},
@@ -550,4 +553,98 @@ fn bounds_follow_the_properties() {
     assert_eq!(bounds(&p), None);
     p.insert("openslide.bounds-height".into(), "-1".into());
     assert_eq!(bounds(&p), None);
+}
+
+/// The storage failing on a later level's directory fails the open: it is not a damaged level,
+/// skipped.
+#[rstest]
+#[case::tiled([(16, 8), (8, 8)].map(|(w, h)| testutil::tiled_rgb(w, h, 8, 8, vec![192; w as usize / 8])))]
+#[case::stripped([stripped(64, 32, 32), reduced(stripped(32, 16, 16))])]
+fn a_storage_fault_on_a_level_fails_the_open(#[case] dirs: [testutil::Dir; 2]) {
+    let (f, _) = testutil::build(&dirs, &[7; 8192]);
+    faults_leave_nothing_out("slide.tif", f);
+}
+
+/// A 64 x 64 image of one JPEG tile, of `photometric` (`None`: no such tag), its `JPEGTables`
+/// when given.
+fn jpeg_slide(photometric: Option<u16>, tables: Option<&[u8]>, stream: &[u8]) -> Slide {
+    let mut w = W::classic();
+    let at = w.blob(stream);
+    let mut e = vec![
+        w.long(256, 64),
+        w.long(257, 64),
+        w.shorts(258, &[8, 8, 8]),
+        w.short(259, 7),
+        w.short(277, 3),
+        w.long(322, 64),
+        w.long(323, 64),
+        w.offsets(324, &[at]),
+        w.offsets(325, &[stream.len() as u64]),
+    ];
+    e.extend(photometric.map(|p| w.short(262, p)));
+    e.extend(tables.map(|t| Ent {
+        tag: 347,
+        typ: 7,
+        count: t.len() as u64,
+        val: Val::Bytes(t.to_vec()),
+    }));
+    let d = w.ifd(&e);
+    w.set_first(d);
+    let engine = Engine::builder().threads(1).build().unwrap();
+    engine
+        .open(Location::Dir(
+            Arc::new(dir_of(w.finish())),
+            "slide.tif".into(),
+        ))
+        .unwrap()
+}
+
+const JFIF: &[u8] = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00";
+const ADOBE_RGB: &[u8] = b"\xff\xee\x00\x0eAdobe\x00\x64\x00\x00\x00\x00\x00";
+const ADOBE_YCBCR: &[u8] = b"\xff\xee\x00\x0eAdobe\x00\x64\x00\x00\x00\x00\x01";
+
+/// The photometric says what the components of a JPEG tile are, whatever its stream's JFIF and
+/// Adobe segments say, in the tile or in the shared tables; without the tag the stream says.
+#[rstest]
+#[case::rgb_jfif(Some(2), JFIF, 0)]
+#[case::rgb_adobe_ycbcr(Some(2), ADOBE_YCBCR, 0)]
+#[case::rgb_adobe_rgb(Some(2), ADOBE_RGB, 0)]
+#[case::rgb_no_marker(Some(2), &[], 0)]
+#[case::ycbcr_adobe_rgb(Some(6), ADOBE_RGB, 1)]
+#[case::ycbcr_jfif(Some(6), JFIF, 1)]
+#[case::no_photometric_jfif(None, JFIF, 1)]
+#[case::no_photometric_adobe_rgb(None, ADOBE_RGB, 0)]
+fn the_photometric_decides_the_jpeg_colours(
+    #[case] photometric: Option<u16>,
+    #[case] marker: &[u8],
+    #[case] converted: usize,
+) {
+    let kit = include_bytes!("../../../../lamelle-testkit/data/codec/jpeg444.bin");
+    let len = u32::from_le_bytes(kit[..4].try_into().unwrap()) as usize;
+    let jfif = &kit[4..4 + len];
+    assert_eq!(jfif[2..4], [0xff, 0xe0]);
+    // the stream without its JFIF segment
+    let bare = &jfif[4 + usize::from(u16::from_be_bytes([jfif[4], jfif[5]]))..];
+    let stream = |marker: &[u8]| [&[0xff, 0xd8], marker, bare].concat();
+    let read = |s: &Slide, (x, y, w, h): (i64, i64, u32, u32)| {
+        let r = s.read(ReadRequest::at_level(0, x, y, w, h)).unwrap();
+        r.as_bytes().to_vec()
+    };
+    // photometric and marker agreeing: the components as they are, then converted
+    let agreeing = [
+        jpeg_slide(Some(2), None, &stream(ADOBE_RGB)),
+        jpeg_slide(Some(6), None, &stream(JFIF)),
+    ];
+    let tables = [&[0xff, 0xd8], marker, &[0xff, 0xd9]].concat();
+    let slides = [
+        jpeg_slide(photometric, None, &stream(marker)),
+        jpeg_slide(photometric, Some(&tables), &stream(&[])),
+    ];
+    for area in [(0, 0, 64, 64), (5, 9, 20, 13)] {
+        let want = agreeing.each_ref().map(|s| read(s, area));
+        assert!(want[0] != want[1], "the two differ");
+        for (k, s) in slides.iter().enumerate() {
+            assert!(read(s, area) == want[converted], "slide {k}, {area:?}");
+        }
+    }
 }

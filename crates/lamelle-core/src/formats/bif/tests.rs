@@ -155,11 +155,12 @@ fn associated_images(#[case] desc: &str, #[case] name: &str) {
 /// thumbnail.
 #[test]
 fn a_storage_fault_on_an_associated_image_fails_the_open() {
-    use crate::formats::restart_damage::open_each_step_failing;
+    use crate::formats::restart_damage::{faults_leave_nothing_out, open_each_step_failing};
     let bytes = two_levels(
         vec![ascii(270, "level=0 mag=20 quality=90"), ascii(700, BIF_XMP)],
         |w| vec![with(stripped(w, 16, 12), w.ascii(270, "Thumbnail"))],
     );
+    faults_leave_nothing_out("assoc.bif", bytes.clone());
     let opens = open_each_step_failing(&[("assoc.bif", bytes)], "assoc.bif");
     assert!(opens.len() > 3, "{} steps", opens.len());
     for (k, r) in opens.iter().enumerate() {
@@ -171,6 +172,21 @@ fn a_storage_fault_on_an_associated_image_fails_the_open() {
             Err(e) => assert_eq!(e.kind(), ErrorKind::Retryable, "step {k}: {e}"),
         }
     }
+}
+
+/// A magnification of 0 or below is no objective power; the properties keep it.
+#[rstest]
+#[case::zero("0")]
+#[case::negative("-1")]
+fn a_magnification_that_is_not_positive_is_no_objective_power(#[case] mag: &str) {
+    let xmp = BIF_XMP.replace("Magnification=\"20\"", &format!("Magnification=\"{mag}\""));
+    let bytes = two_levels(
+        vec![ascii(270, "level=0 mag=20 quality=90"), ascii(700, &xmp)],
+        |_| vec![],
+    );
+    let (s, _dir) = open_ok("mag.bif", &bytes);
+    assert_eq!(s.properties()["openslide.objective-power"], mag);
+    assert_eq!(s.info().objective_power, None);
 }
 
 /// `tests/tiff_vendors.rs`: level descriptions whose magnification gives no usable downsample,

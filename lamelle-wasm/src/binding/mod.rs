@@ -32,9 +32,6 @@ mod page_bytes;
 #[cfg_attr(test, allow(dead_code, reason = "only part is tested natively"))]
 mod paths;
 #[cfg(any(target_arch = "wasm32", test))]
-#[cfg_attr(test, allow(dead_code, reason = "only part is tested natively"))]
-mod redact;
-#[cfg(any(target_arch = "wasm32", test))]
 mod rules;
 #[cfg(target_arch = "wasm32")]
 mod seed;

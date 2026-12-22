@@ -14,8 +14,8 @@ use super::errors::js_message;
 /// Why a request got no answer, when the browser does not say.
 pub(crate) const NO_ANSWER: &str = "no answer: the server is unreachable or too slow, or (on \
      another origin) its CORS headers do not allow this page: Access-Control-Allow-Origin, \
-     Range in Access-Control-Allow-Headers, Content-Range and ETag in \
-     Access-Control-Expose-Headers";
+     Range, If-Match and If-None-Match in Access-Control-Allow-Headers, Content-Range and ETag \
+     in Access-Control-Expose-Headers";
 
 /// `bytes a-b/total` as `a..b + 1` and the total (`None` for `*`); `None` when malformed.
 pub(crate) fn content_range(header: &str) -> Option<(Range<u64>, Option<u64>)> {

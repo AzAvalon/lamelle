@@ -18,7 +18,8 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mean_downsample, mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    mean_downsample, mpp,
     placed::{Items, Regions},
     properties::{Properties, tiff_resolution_mpp},
     tiff::{BytesAt, MAX_LEVEL_SIDE, Tiff, TiffImage, tag},
@@ -279,6 +280,8 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff, desc: &str) -> Result<SlideParts> {
         }
     }
 
+    check_level_count(first.dimensions.len())?;
+
     // nm per pixel of each level: the densest of the main images
     let mut nm_per_px: Vec<f64> = first.dimensions.iter().map(|d| d.1).collect();
     for m in &mains[1..] {
@@ -465,7 +468,8 @@ async fn open(cx: &OpenCtx<'_>, tiff: &Tiff, desc: &str) -> Result<SlideParts> {
         mpp: mpp(&props),
         objective_power: props
             .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok()),
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0),
         bounds: bounds(&props),
         background: bg,
     };

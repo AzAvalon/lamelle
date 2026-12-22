@@ -12,8 +12,8 @@ use std::{
 };
 
 use lamelle_core::{
-    Backend, BoxFut, ByteSize, Bytes, Engine, Entry, Error, Image, Limits, Location, ObjectMeta,
-    Opened, Slide, StorageClass, StorageError, StoreOptions, Version,
+    Backend, BoxFut, ByteSize, Bytes, Engine, Entry, Error, ErrorKind, Image, Limit, Limits,
+    Location, ObjectMeta, Opened, Slide, StorageClass, StorageError, StoreOptions, Version,
     core::{error::InvalidRequest, task::block_on},
     deepzoom::{DeepZoom, DeepZoomOptions},
 };
@@ -184,11 +184,10 @@ fn overlaps_larger_than_tiles_are_refused(engine: Engine, #[case] tile: u32, #[c
     }
 }
 
-/// A tile larger than `Limits::read_bytes` read from a region within it (the overlaps of an
-/// inner tile reaching past a 1001 px level: a 1500 x 1500 tile, 6.75 MB, over a region of
-/// 3 MB) is refused before its region is read and its pixels allocated, blocking and async.
+/// A tile whose overlaps reach past a 1001 px level ends at its edges: the whole level, with its
+/// pixels, blocking and async.
 #[rstest]
-fn tiles_past_the_region_limit_are_refused(engine: Engine) {
+fn a_tile_whose_overlaps_pass_its_level_is_the_level(engine: Engine) {
     let (s, _d) = slide(&engine, 1001, 1001);
     let dz = DeepZoom::new(
         &s,
@@ -201,20 +200,18 @@ fn tiles_past_the_region_limit_are_refused(engine: Engine) {
     let r = dz.tile_region(top, 1, 1).unwrap();
     assert_eq!(
         (r.x, r.y, r.width, r.height, r.tile_width, r.tile_height),
-        (0, 0, 1001, 1001, 1500, 1500)
+        (0, 0, 1001, 1001, 1001, 1001)
     );
-    let reads = engine.stats().tiles.misses;
-    refused(&dz.tile(top, 1, 1), 1500, 1500);
-    refused(&block_on(dz.tile_async(top, 1, 1)), 1500, 1500);
-    assert_eq!(engine.stats().tiles.misses, reads, "nothing read");
-    // its neighbour on the first row and column, within the limit, is read
-    let t = dz.tile(top, 0, 0).unwrap();
-    assert_eq!((t.width(), t.height()), (1000, 1000));
+    for t in [dz.tile(top, 1, 1), block_on(dz.tile_async(top, 1, 1))] {
+        let t = t.unwrap();
+        assert_eq!((t.width(), t.height()), (1001, 1001));
+        assert_exact(&t, 0, 0, "the level");
+    }
 }
 
-/// The same with tiles and overlaps of 2^30 pixels on a level of 2^31, the largest a slide has
-/// (its tiles absent): an inner tile of 3 x 2^30 pixels a side is refused, not allocated nor
-/// overflowing the resize.
+/// A tile larger than `Limits::read_bytes` is refused before anything is read or allocated: tiles
+/// and overlaps of 2^30 pixels on a level of 2^31, the largest a slide has (its tiles absent),
+/// whose inner tile is as wide as the level.
 #[rstest]
 fn tiles_of_huge_overlap_are_refused(engine: Engine) {
     let d = TempDir::new("dz-huge");
@@ -235,8 +232,10 @@ fn tiles_of_huge_overlap_are_refused(engine: Engine) {
     )
     .unwrap();
     let top = dz.level_count() - 1;
-    // 3 x (2^30 - 1) px wide, one 16 px row
-    refused(&dz.tile(top, 1, 0), 3 * ((1 << 30) - 1), 16);
+    let reads = engine.stats().tiles.misses;
+    refused(&dz.tile(top, 1, 0), 1 << 31, 16);
+    refused(&block_on(dz.tile_async(top, 1, 0)), 1 << 31, 16);
+    assert_eq!(engine.stats().tiles.misses, reads, "nothing read");
 }
 
 /// A 1 x 1 slide: one level of one tile, its pixel; the tiles and levels past it are errors
@@ -265,7 +264,8 @@ fn a_one_pixel_slide(engine: Engine, #[values(1, 254)] tile: u32, #[values(0, 1)
             col: 1,
             row: 0,
             cols: 1,
-            rows: 1
+            rows: 1,
+            ..
         }))
     ));
     assert!(matches!(
@@ -279,7 +279,8 @@ fn a_one_pixel_slide(engine: Engine, #[values(1, 254)] tile: u32, #[values(0, 1)
         dz.tile(1, 0, 0),
         Err(Error::InvalidRequest(InvalidRequest::DeepZoomLevel {
             level: 1,
-            levels: 1
+            levels: 1,
+            ..
         }))
     ));
     assert!(matches!(
@@ -326,6 +327,33 @@ fn thumbnail_sizes(
         (Ok(t), Some(size)) => assert_eq!((t.width(), t.height()), size),
         (got, want) => panic!("{:?} for {want:?}", got.map(|t| (t.width(), t.height()))),
     }
+}
+
+/// A thumbnail of more pixels than allowed is refused by that limit, which names its pixels,
+/// with and without composed levels; the read limit is not the one passed.
+#[rstest]
+fn a_thumbnail_of_too_many_pixels_names_its_own_limit(#[values(false, true)] composed: bool) {
+    let engine = Engine::builder().build().unwrap();
+    let (s, _d) = slide(&engine, 4097, 4096);
+    let dz = DeepZoom::new(
+        &s,
+        DeepZoomOptions::default().with_composed_levels(composed),
+    )
+    .unwrap();
+    let e = dz.thumbnail(5000, 5000).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::LimitExceeded {
+                limit: Limit::ThumbnailPixels,
+                value: 16_781_312,
+                max: 16_777_216,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.kind(), ErrorKind::Caller);
 }
 
 /// Every tile of every level read by 8 threads at once, composed levels on (blocks made once
@@ -395,11 +423,7 @@ fn version(len: usize) -> Version {
 impl Faulty {
     fn fault(&self, key: &str) -> lamelle_core::Result<()> {
         if self.failing.load(Ordering::SeqCst) {
-            return Err(Error::Storage(StorageError::new(
-                StorageClass::Other,
-                key,
-                false,
-            )));
+            return Err(StorageError::of(StorageClass::Other, key).into());
         }
         Ok(())
     }
@@ -478,11 +502,11 @@ fn tiles_after_a_failing_store_are_exact(engine: Engine, #[values(false, true)] 
     engine.clear();
     store.failing.store(true, Ordering::SeqCst);
     for &(z, c, r) in &tiles {
-        match b.tile(z, c, r) {
-            Err(Error::Storage(e)) => assert!(e.location.contains("slide.tif"), "{}", e.location),
-            Err(Error::Shared(e)) if matches!(&*e, Error::Storage(_)) => {}
-            other => panic!("level {z}: {:?}", other.map(|t| t.width())),
-        }
+        let e = b.tile(z, c, r).map(|t| t.width()).unwrap_err();
+        assert!(
+            matches!(e.root(), Error::Storage(s) if s.location.contains("slide.tif")),
+            "level {z}: {e:?}"
+        );
     }
     store.failing.store(false, Ordering::SeqCst);
     for &(z, c, r) in &tiles {

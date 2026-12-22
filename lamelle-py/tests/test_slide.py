@@ -1,10 +1,13 @@
 """The blocking API: metadata, windows, arrays of the caller, errors, threads, pickling."""
 
+import errno
+import functools
 import os
 import pickle
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -62,6 +65,16 @@ def test_metadata(grid: Path) -> None:
         assert s.associated == []
         assert s.icc_profile() is None
         assert "generic-tiff" in repr(s)
+
+
+def test_repr_shows_python_values(grid: Path) -> None:
+    s = lamelle.open(grid)
+    assert repr(s) == f"Slide({str(grid)!r}, flavor='generic-tiff', dimensions=(1000, 700), levels=3)"
+    assert repr(s.info) == (
+        "Info(container='TIFF', vendor=None, flavor='generic-tiff', mpp=None, objective_power=None)"
+    )
+    s.close()
+    assert repr(s) == f"Slide({str(grid)!r}, closed)"
 
 
 def test_best_level_is_openslide_s(grid: Path) -> None:
@@ -359,3 +372,72 @@ def test_aliases_are_importable() -> None:
     from lamelle import Bytes, Format, Format16, Location, Pixels, Pixels16, Point, Rect, Size
 
     assert all((Bytes, Format, Format16, Location, Pixels, Pixels16, Point, Rect, Size))
+
+
+def test_a_pickled_slide_keeps_its_mmap_and_a_closed_one_does_not_pickle(grid: Path) -> None:
+    for mmap in (True, False):
+        s = lamelle.open(grid, mmap=mmap)
+        reduced: Any = s.__reduce__()
+        reopen, args = reduced
+        assert isinstance(reopen, functools.partial)
+        assert (reopen.func, reopen.keywords, args) == (lamelle.open, {"mmap": mmap}, (str(grid),))
+        again = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(s))))
+        assert again.__reduce__()[0].keywords == {"mmap": mmap}
+    assert lamelle.open(grid).__reduce__()[0] is lamelle.open
+    s.close()
+    with pytest.raises(ValueError, match="closed"):
+        pickle.dumps(s)
+
+
+def test_values_compare_and_hash_by_value(grid: Path) -> None:
+    with lamelle.open(grid) as a, lamelle.open(grid) as b:
+        for one, two in (
+            (a.info, b.info),
+            (a.levels[1], b.levels[1]),
+            (a.images[0], b.images[0]),
+            (a.tiles(0), b.tiles(0)),
+        ):
+            assert one is not two and one == two and hash(one) == hash(two)
+            assert one != object()
+        assert a.levels[0] != a.levels[1] and a.tiles(0) != a.tiles(1)
+        assert a.levels.index(b.levels[2]) == 2
+        assert repr(a.tiles(1)) == "TileGrid(cols=4, rows=3, tile_width=128, tile_height=128)"
+        assert repr(a.images[0]).startswith("ImageInfo(scene=0, z=0, channel=0, time=0, channels=3, bytes_per_sample=1, levels=[Level(width=1000, ")
+
+
+def test_the_system_errors_have_an_errno_and_a_filename(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.svs"
+    with pytest.raises(FileNotFoundError) as raised:
+        lamelle.open(missing)
+    err = raised.value
+    assert isinstance(err, lamelle.SlideNotFoundError)
+    assert (err.errno, err.filename) == (errno.ENOENT, str(missing))
+    assert str(err) == f"not found: {missing}"
+    again = pickle.loads(pickle.dumps(err))
+    assert (type(again), again.errno, again.filename, str(again)) == (type(err), err.errno, err.filename, str(err))
+    assert str(lamelle.StorageError("a message")) == "a message"
+
+
+def test_best_level_of_a_nan(grid: Path) -> None:
+    with lamelle.open(grid) as s, pytest.raises(ValueError, match="downsample"):
+        s.best_level(float("nan"))
+
+
+def test_numpy_integers_are_integers(grid: Path) -> None:
+    with lamelle.open(grid) as s:
+        level = np.int64(1)
+        assert s.tiles(level) == s.tiles(1)
+        assert s.read(level=level, location=(0, 0), size=np.int32(8)).shape == (8, 8, 3)
+        assert lamelle.DeepZoom(s, tile_size=np.int64(254)).composed(np.uint8(0)) is False
+
+
+def test_a_negative_level0_origin_rounds_down(grid: Path) -> None:
+    with lamelle.open(grid) as s:
+        # level 1 is half the size: -1 / 2 is -0.5, the pixel -1 of the level
+        got = s.read(level=1, location_level0=(-1, -3), size=8)
+        np.testing.assert_array_equal(got, s.read(level=1, location=(-1, -2), size=8))
+
+
+def test_associated_sizes(grid: Path) -> None:
+    with lamelle.open(grid) as s:
+        assert s.associated_sizes == {} and s.associated == []

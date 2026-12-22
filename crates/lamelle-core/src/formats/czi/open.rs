@@ -19,8 +19,8 @@ use crate::{
         },
     },
     formats::{
-        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mpp, placed::Items,
-        properties::Properties, restart::jpeg_image,
+        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count, mpp,
+        placed::Items, properties::Properties, restart::jpeg_image,
     },
 };
 
@@ -102,7 +102,7 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
     let f = file.as_ref();
     let hdr = file_header(f, 0).await?;
     let subblocks = directory(f, &hdr).await?;
-    let meta = xml::parse(&metadata_xml(f, &hdr).await?)?;
+    let meta = xml::parse(&metadata_xml(f, &hdr).await?, cx.limits())?;
     let mut props = meta.props;
     props.insert("openslide.vendor".into(), "zeiss".into());
 
@@ -117,9 +117,13 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
         .iter()
         .map(|s| s.downsample)
         .filter(|&d| d <= max_ds)
+        // a level has a pixel at least
+        .filter(|&d| meta.width.min(meta.height) >= u64::from(d))
         .collect();
     downsamples.sort_unstable();
     downsamples.dedup();
+    // before the levels are built, each by a pass over every subblock
+    check_level_count(downsamples.len())?;
 
     let atts = attachments(f, &hdr).await?;
     // the other segments a subblock's bytes stop at
@@ -144,9 +148,6 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
     let mut placed = Items::default();
     for ds in downsamples {
         let (width, height) = (meta.width / u64::from(ds), meta.height / u64::from(ds));
-        if width == 0 || height == 0 {
-            break;
-        }
         let mut tiles = Vec::new();
         for (i, s) in subblocks
             .iter()
@@ -228,6 +229,7 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
     }
 
     let mut associated = Vec::new();
+    let mut named = Vec::new();
     for a in &atts {
         let name = match a.name.as_str() {
             "Label" => "label",
@@ -235,6 +237,11 @@ async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
             "Thumbnail" => "thumbnail",
             _ => continue,
         };
+        // the first attachment of a name only: a directory may list one thousands of times
+        if named.contains(&name) {
+            continue;
+        }
+        named.push(name);
         // an image lamelle cannot read is left out, the slide still opens
         if let Some(img) = associated_image(cx, f, a, name, &starts).await? {
             associated.push(img);

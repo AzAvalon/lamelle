@@ -20,7 +20,7 @@ Coordinates
 -----------
 ``location=(x, y)`` coordinates are in pixels of the level read. ``location_level0=(x, y)`` takes them in level-0
 pixels, as OpenSlide's ``read_region`` does; the size stays in the level's pixels. The origin
-is divided by the level's downsample and truncated to a whole level pixel. OpenSlide resamples
+is divided by the level's downsample and rounded down to a whole level pixel, a negative one too. OpenSlide resamples
 at the fractional position instead, so when ``x`` or ``y`` is not a multiple of the downsample
 its window is shifted by a fraction of a pixel and the pixels differ. A window may
 extend past the level: the rest is the slide's background (``"rgb"``) or transparent
@@ -40,16 +40,24 @@ the module's engine. A :class:`Slide` is shared by every thread: reads release t
 in parallel. Ctrl-C interrupts an open and the reads of a slide in object storage (a local
 read runs to its end). After ``fork``, an engine or slide of the parent raises
 :class:`ForkError` in the child: open slides in the worker. A slide pickles as its location and
-is opened again where it is unpickled, on that process's default engine.
+the ``mmap`` it was opened with, and is opened again where it is unpickled, on that process's
+default engine. A closed slide does not pickle.
 
 Object storage
 --------------
 Credentials and endpoints come from the usual environment variables (``AWS_ACCESS_KEY_ID``,
 ``AWS_REGION``, ``AWS_ENDPOINT``, ``GOOGLE_APPLICATION_CREDENTIALS``, ``AZURE_STORAGE_*``...).
+
+The key in an ``s3://``, ``gs://`` or ``az://`` URL is the object's name as it is, without percent
+encoding: ``"s3://bucket/slide [1].svs"``. A key with an empty part (``a//b.svs``) is refused. The
+path of an ``http(s)://`` URL is percent-encoded, as in a browser, and a URL with a query or a
+fragment is refused: a presigned URL cannot be read. Both raise :class:`InvalidLocationError`.
 """
 
 import os
-from typing import Generic, Literal, Self, TypedDict, TypeVar, final, overload
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Generic, Literal, Self, SupportsIndex, TypedDict, TypeVar, final, overload
 
 from ._types import (
     Bytes as Bytes,
@@ -69,6 +77,7 @@ from .errors import (
     InvalidLocationError as InvalidLocationError,
     LamelleError as LamelleError,
     LimitExceededError as LimitExceededError,
+    SlideChangedError as SlideChangedError,
     SlideNotFoundError as SlideNotFoundError,
     StorageError as StorageError,
     UnknownFormatError as UnknownFormatError,
@@ -99,6 +108,7 @@ __all__ = [
     "Rect",
     "Size",
     "Slide",
+    "SlideChangedError",
     "SlideNotFoundError",
     "StorageError",
     "StoreOptions",
@@ -116,7 +126,7 @@ __version__: str
 
 def open(location: Location, *, mmap: bool | None = None) -> Slide:
     """Opens a slide on the module's engine (:func:`default_engine`). ``mmap`` overrides the
-    engine's choice for a local slide, as :meth:`Engine.open`."""
+    engine's choice for a local slide, as :meth:`Engine.open`, whose locations it takes."""
 
 def default_engine() -> Engine:
     """The module's engine, made on first use in each process."""
@@ -148,11 +158,11 @@ class StoreOptions:
     def __new__(
         cls,
         *,
-        io_threads: int | None = None,
-        max_requests: int | None = None,
-        max_requests_per_backend: int | None = None,
+        io_threads: SupportsIndex | None = None,
+        max_requests: SupportsIndex | None = None,
+        max_requests_per_backend: SupportsIndex | None = None,
         request_timeout: float | None = None,
-        retries: int | None = None,
+        retries: SupportsIndex | None = None,
         retry_timeout: float | None = None,
         block_cache: Bytes | None = None,
         max_block: Bytes | None = None,
@@ -298,10 +308,10 @@ class _Config(TypedDict):
     max_block: int
     hedge: bool
     readahead: bool
-    disk_cache_dir: str | None
+    disk_cache_dir: Path | None
     disk_cache_max: int | None
     disk_cache_keep: bool | None
-    open_traces_dir: str | None
+    open_traces_dir: Path | None
     limits: _Limits
 
 @final
@@ -315,10 +325,10 @@ class Engine:
         tile_cache: Bytes | None = None,
         metadata_cache: Bytes | None = None,
         deepzoom_cache: Bytes | None = None,
-        threads: int | None = None,
+        threads: SupportsIndex | None = None,
         local: LocalOptions | None = None,
         store: StoreOptions | None = None,
-        limits: dict[str, Bytes] | _Limits | None = None,
+        limits: Mapping[str, Bytes] | _Limits | None = None,
     ) -> Self:
         """``limits``: the library's ``Limits`` fields (``read_bytes``, ``tile_bytes``,
         ``image_bytes``, ``decode_pixels``, ``planned_tiles``...); the others keep their
@@ -329,7 +339,8 @@ class Engine:
 
     def open(self, location: Location, *, mmap: bool | None = None) -> Slide:
         """Opens a slide: a path or a URL. ``mmap`` overrides the engine's choice for a local
-        slide."""
+        slide. An ``http(s)://`` URL with a query or a fragment (a presigned URL) raises
+        :class:`InvalidLocationError`."""
     def stats(self) -> _EngineStats:
         """Detached snapshot across all opens, including closed slides. Times are seconds,
         sizes are bytes. ``store`` is None until the engine creates a remote store."""
@@ -462,30 +473,35 @@ class Slide:
     @property
     def associated(self) -> list[str]:
         """Names of the associated images (``label``, ``macro``, ``thumbnail``...)."""
+    @property
+    def associated_sizes(self) -> dict[str, tuple[int, int]]:
+        """``(width, height)`` of each associated image by its name, ``(0, 0)`` when the open did
+        not learn it; a new dict at each access."""
     def best_level(self, downsample: float) -> int:
-        """The level to read for ``downsample``, as OpenSlide picks it."""
+        """The level to read for ``downsample``, as OpenSlide picks it. ``ValueError`` for a
+        NaN."""
     @property
     def images(self) -> list[ImageInfo]:
         """The image planes, the main image first, in the order of ``read(image=...)``. Every
         format gives one plane today."""
-    def tiles(self, level: int, *, image: int = 0) -> TileGrid | None:
+    def tiles(self, level: SupportsIndex, *, image: SupportsIndex = 0) -> TileGrid | None:
         """The stored tile grid of ``level`` of ``image``; ``None`` when that level is not
         stored as a grid. ``IndexError`` for a level or an image the slide does not have."""
     @overload
     def has_data(
-        self, *, level: int, size: Size, location: Point, location_level0: None = None,
-        image: int = 0, reduce: int = 0,
+        self, *, level: SupportsIndex, size: Size, location: Point, location_level0: None = None,
+        image: SupportsIndex = 0, reduce: SupportsIndex = 0,
     ) -> bool:
         """Whether the window :meth:`read` reads with the same arguments meets any data."""
     @overload
     def has_data(
-        self, *, level: int, size: Size, location_level0: Point, location: None = None,
-        image: int = 0, reduce: int = 0,
+        self, *, level: SupportsIndex, size: Size, location_level0: Point, location: None = None,
+        image: SupportsIndex = 0, reduce: SupportsIndex = 0,
     ) -> bool: ...
     @overload
     def read(
-        self, *, level: int, size: Size, location: Point, location_level0: None = None,
-        pixel_format: Format = "rgb", image: int = 0, reduce: int = 0, out: Pixels | None = None,
+        self, *, level: SupportsIndex, size: Size, location: Point, location_level0: None = None,
+        pixel_format: Format = "rgb", image: SupportsIndex = 0, reduce: SupportsIndex = 0, out: Pixels | None = None,
     ) -> Pixels:
         """Reads a window of ``level`` as an array of shape ``(height, width, channels)``.
 
@@ -501,33 +517,34 @@ class Slide:
         format or a reduction it cannot give and for a window past the engine's limits."""
     @overload
     def read(
-        self, *, level: int, size: Size, location_level0: Point, location: None = None,
-        pixel_format: Format = "rgb", image: int = 0, reduce: int = 0, out: Pixels | None = None,
+        self, *, level: SupportsIndex, size: Size, location_level0: Point, location: None = None,
+        pixel_format: Format = "rgb", image: SupportsIndex = 0, reduce: SupportsIndex = 0, out: Pixels | None = None,
     ) -> Pixels: ...
     @overload
     def read(
-        self, *, level: int, size: Size, pixel_format: Format16, location: Point,
-        location_level0: None = None, image: int = 0, reduce: int = 0, out: Pixels16 | None = None,
+        self, *, level: SupportsIndex, size: Size, pixel_format: Format16, location: Point,
+        location_level0: None = None, image: SupportsIndex = 0, reduce: SupportsIndex = 0, out: Pixels16 | None = None,
     ) -> Pixels16: ...
     @overload
     def read(
-        self, *, level: int, size: Size, pixel_format: Format16, location_level0: Point,
-        location: None = None, image: int = 0, reduce: int = 0, out: Pixels16 | None = None,
+        self, *, level: SupportsIndex, size: Size, pixel_format: Format16, location_level0: Point,
+        location: None = None, image: SupportsIndex = 0, reduce: SupportsIndex = 0, out: Pixels16 | None = None,
     ) -> Pixels16: ...
     def read_associated(self, name: str) -> Pixels:
         """An associated image, RGB. ``KeyError`` if the slide has none of that name."""
-    def thumbnail(self, max_width: int, max_height: int) -> Pixels:
+    def thumbnail(self, max_width: SupportsIndex, max_height: SupportsIndex) -> Pixels:
         """The slide fitting in ``max_width`` x ``max_height``, aspect ratio kept, RGB."""
     def icc_profile(self) -> bytes | None:
         """The ICC colour profile, ``None`` when the slide has none. Reads never apply it."""
-    def data_regions(self, level: int, *, image: int = 0) -> list[Rect]:
+    def data_regions(self, level: SupportsIndex, *, image: SupportsIndex = 0) -> list[Rect]:
         """The areas of ``level`` of ``image`` that hold data, in its pixels."""
     def stats(self) -> _SlideStats:
         """This slide's reads (region reads and Deep Zoom tiles): reads (those that returned
         pixels), read_seconds (their time, call to result), pixels, failed, cancelled.
         Counters only grow."""
     def close(self) -> None:
-        """Releases the slide; using it after this raises ``ValueError``."""
+        """Releases the slide and its files. Using it, or a :class:`DeepZoom` over it, after this
+        raises ``ValueError``."""
     def __enter__(self) -> Self: ...
     def __exit__(self, exc_type: object, exc: object, tb: object, /) -> None: ...
 
@@ -562,14 +579,17 @@ class TileRegion:
 class DeepZoom:
     """A Deep Zoom pyramid over a slide, with the geometry of OpenSlide's ``deepzoom.py``:
     level ``level_count - 1`` is the slide's level 0, each level below halves it down to 1 x 1.
-    ``overlap`` defaults to 0 (``deepzoom.py``'s is 1: pass ``overlap=1`` for its tiles)."""
+    ``overlap`` defaults to 0 (``deepzoom.py``'s is 1: pass ``overlap=1`` for its tiles).
+
+    The pyramid reads the slide it is given: once that slide is closed, everything but
+    :attr:`slide` raises ``ValueError``."""
 
     def __new__(
         cls,
         slide: Slide,
         *,
-        tile_size: int,
-        overlap: int = 0,
+        tile_size: SupportsIndex,
+        overlap: SupportsIndex = 0,
         limit_bounds: bool = False,
         level_selection: Literal["finer", "finer_within", "closest"] = "finer_within",
         tolerance: float = 0.01,
@@ -603,11 +623,11 @@ class DeepZoom:
     @property
     def tile_count(self) -> int:
         """How many tiles the levels have together."""
-    def tile(self, level: int, col: int, row: int) -> Pixels:
+    def tile(self, level: SupportsIndex, col: SupportsIndex, row: SupportsIndex) -> Pixels:
         """Tile (``col``, ``row``) of ``level``, resized from the native level it reads."""
-    def tile_region(self, level: int, col: int, row: int) -> TileRegion:
+    def tile_region(self, level: SupportsIndex, col: SupportsIndex, row: SupportsIndex) -> TileRegion:
         """The region of the slide tile (``col``, ``row``) of ``level`` is made of."""
-    def composed(self, level: int) -> bool:
+    def composed(self, level: SupportsIndex) -> bool:
         """Whether ``level`` is made from the next finer level (``composed_levels`` only)."""
-    def thumbnail(self, max_width: int, max_height: int) -> Pixels:
+    def thumbnail(self, max_width: SupportsIndex, max_height: SupportsIndex) -> Pixels:
         """The pyramid fitting in ``max_width`` x ``max_height``, in its pixel format."""

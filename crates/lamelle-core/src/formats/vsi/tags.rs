@@ -26,11 +26,24 @@ struct Field {
 /// file walked without a bound revisits its containers exponentially often.
 const MAX_FIELDS: usize = 1 << 20;
 
-/// Walks a volume of the tag tree at `pos`; returns where it ended.
-fn collect(d: &[u8], pos: usize, depth: u32, out: &mut Vec<Field>) -> usize {
+/// Most volumes one walk of a tag tree visits: an empty one yields no field, and a container
+/// revisited walks its empty volumes again.
+const MAX_VOLUMES: usize = 1 << 20;
+
+/// The longest device name read, in bytes, and the most fields looked at for one.
+const MAX_DEVICE_BYTES: usize = 4096;
+const MAX_DEVICE_FIELDS: usize = 64;
+
+/// Walks a volume of the tag tree at `pos`, its fields into `out`; returns where it ended.
+/// `volumes` counts down the volumes the walk may still visit.
+fn collect(d: &[u8], pos: usize, depth: u32, volumes: &mut usize, out: &mut Vec<Field>) -> usize {
     let n = d.len();
     if depth > 32 || out.len() >= MAX_FIELDS || pos.saturating_add(24) >= n {
         return pos;
+    }
+    match volumes.checked_sub(1) {
+        Some(left) => *volumes = left,
+        None => return pos,
     }
     let vs = pos;
     let (Some(dfo), Some(count)) = (le_i64(d, pos + 8), le_u32(d, pos + 16)) else {
@@ -50,7 +63,7 @@ fn collect(d: &[u8], pos: usize, depth: u32, out: &mut Vec<Field>) -> usize {
         return pos;
     }
     for _ in 0..count {
-        if out.len() >= MAX_FIELDS {
+        if out.len() >= MAX_FIELDS || *volumes == 0 {
             break;
         }
         // a 16-byte header ending the data is inside it
@@ -63,6 +76,8 @@ fn collect(d: &[u8], pos: usize, depth: u32, out: &mut Vec<Field>) -> usize {
             break;
         };
         let next = next as usize;
+        // within the data, or past its end where 32 bits do not hold the sum
+        let size_end = |pos: usize| pos.saturating_add(size as usize);
         pos += 16;
         let kind = tw & 0x00ff_ffff;
         let extended = tw & 0x1000_0000 != 0;
@@ -79,7 +94,7 @@ fn collect(d: &[u8], pos: usize, depth: u32, out: &mut Vec<Field>) -> usize {
         }
         let container = extended && kind <= 2;
         let has_payload = !container && !inline && size > 0;
-        if has_payload && pos + size as usize > n {
+        if has_payload && size_end(pos) > n {
             break;
         }
         out.push(Field {
@@ -88,35 +103,33 @@ fn collect(d: &[u8], pos: usize, depth: u32, out: &mut Vec<Field>) -> usize {
             container,
             inline,
             payload: if has_payload {
-                pos..pos + size as usize
+                pos..size_end(pos)
             } else {
                 pos..pos
             },
         });
         if container {
             if kind == 0 {
-                let end = pos + size as usize;
+                let end = size_end(pos);
                 while pos < end && pos < n {
                     let before = pos;
-                    pos = collect(d, pos, depth + 1, out);
+                    pos = collect(d, pos, depth + 1, volumes, out);
                     if pos <= before {
                         break;
                     }
                 }
             } else {
-                pos = collect(d, pos, depth + 1, out);
+                pos = collect(d, pos, depth + 1, volumes, out);
             }
         } else if has_payload {
-            pos += size as usize;
+            pos = size_end(pos);
         }
         if next == 0 {
             return pos;
         }
-        let nx = vs + next;
-        if nx < n {
-            pos = nx;
-        } else {
-            break;
+        match vs.checked_add(next).filter(|&nx| nx < n) {
+            Some(nx) => pos = nx,
+            None => break,
         }
     }
     pos
@@ -143,12 +156,16 @@ fn text(d: &[u8], f: &Field) -> String {
 pub(super) fn parse_tree(d: &[u8]) -> (Vec<VsiImage>, Option<String>) {
     let mut fields = Vec::new();
     if d.len() >= 32 {
-        collect(d, 8, 0, &mut fields);
+        let mut volumes = MAX_VOLUMES;
+        collect(d, 8, 0, &mut volumes, &mut fields);
     }
     let device = fields
         .iter()
         .filter(|f| f.tag == 34 && !f.container && !f.payload.is_empty())
         .filter(|f| f.kind == 13 || f.kind == 8192)
+        // many fields may share one large payload: a name is short, and among the first
+        .filter(|f| f.payload.len() <= MAX_DEVICE_BYTES)
+        .take(MAX_DEVICE_FIELDS)
         .map(|f| text(d, f))
         .find(|s| !s.is_empty());
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -219,9 +236,55 @@ mod tests {
         d[48 + 16..48 + 20].copy_from_slice(&1000u32.to_le_bytes());
         let t = std::time::Instant::now();
         let mut out = Vec::new();
-        collect(&d, 8, 0, &mut out);
+        collect(&d, 8, 0, &mut { MAX_VOLUMES }, &mut out);
         assert!(out.len() <= MAX_FIELDS);
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// Fields of the device name that all point at one large payload of zeros: the search for a
+    /// name ends without converting it for each of them.
+    #[test]
+    fn device_names_sharing_a_payload_end() {
+        let mut d = vec![0u8; 1 << 20];
+        d[8 + 8..8 + 16].copy_from_slice(&24i64.to_le_bytes());
+        d[8 + 16..8 + 20].copy_from_slice(&100_000u32.to_le_bytes());
+        // one field: a text of tag 34 holding the rest of the data, next pointing at itself
+        let len = u32::try_from(d.len() - 48).unwrap();
+        d[32..36].copy_from_slice(&13u32.to_le_bytes());
+        d[36..40].copy_from_slice(&34u32.to_le_bytes());
+        d[40..44].copy_from_slice(&24u32.to_le_bytes());
+        d[44..48].copy_from_slice(&len.to_le_bytes());
+        let t = std::time::Instant::now();
+        assert_eq!(parse_tree(&d).1, None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        // the same field with a short text is the name
+        d[44..48].copy_from_slice(&8u32.to_le_bytes());
+        d[48..52].copy_from_slice(b"VS20");
+        assert_eq!(parse_tree(&d).1.as_deref(), Some("VS20"));
+    }
+
+    /// A container of empty volumes, which yield no field, walked again by each field that
+    /// points back at it: the walk ends within its volumes.
+    #[test]
+    fn revisited_empty_volumes_end() {
+        let mut d = vec![0u8; 1 << 20];
+        // volume at 8: data fields at 8 + 24, 1000 of them
+        d[8 + 8..8 + 16].copy_from_slice(&24i64.to_le_bytes());
+        d[8 + 16..8 + 20].copy_from_slice(&1000u32.to_le_bytes());
+        // one field: a container of kind 0 holding the rest of the data, next pointing at itself
+        d[32..36].copy_from_slice(&0x1000_0000u32.to_le_bytes());
+        d[36..40].copy_from_slice(&7u32.to_le_bytes());
+        d[40..44].copy_from_slice(&24u32.to_le_bytes());
+        d[44..48].copy_from_slice(&u32::MAX.to_le_bytes());
+        // volumes of 24 bytes and no field, one after the other
+        for v in d[48..].as_chunks_mut::<24>().0 {
+            v[8..16].copy_from_slice(&24i64.to_le_bytes());
+        }
+        let (mut volumes, mut out) = (MAX_VOLUMES, Vec::new());
+        collect(&d, 8, 0, &mut volumes, &mut out);
+        assert_eq!(volumes, 0);
+        // 43 000 volumes a visit: a million in 25 of the 1000
+        assert!(out.len() < 30, "{}", out.len());
     }
 
     /// Data offsets that would overflow (or land before the file, or past its end): the volume
@@ -237,7 +300,11 @@ mod tests {
         d[8 + 8..8 + 16].copy_from_slice(&dfo.to_le_bytes());
         d[8 + 16..8 + 20].copy_from_slice(&1u32.to_le_bytes());
         let mut out = Vec::new();
-        assert_eq!(collect(&d, 8, 0, &mut out), 8 + 24, "{dfo}");
+        assert_eq!(
+            collect(&d, 8, 0, &mut { MAX_VOLUMES }, &mut out),
+            8 + 24,
+            "{dfo}"
+        );
         assert!(out.is_empty());
     }
 
@@ -386,7 +453,7 @@ mod tests {
             0,
         );
         let mut out = Vec::new();
-        collect(&d, 8, 0, &mut out);
+        collect(&d, 8, 0, &mut { MAX_VOLUMES }, &mut out);
         assert_eq!(
             out.iter().map(|f| f.tag).collect::<Vec<_>>(),
             [2002, 2053, 2018]
@@ -402,7 +469,7 @@ mod tests {
             8,
         );
         let mut out = Vec::new();
-        collect(&d, 8, 0, &mut out);
+        collect(&d, 8, 0, &mut { MAX_VOLUMES }, &mut out);
         assert_eq!(out.len(), 2);
         assert!(out[0].inline && out[0].payload.is_empty());
         assert_eq!(&d[out[1].payload.clone()], b"abc");
@@ -410,12 +477,12 @@ mod tests {
         let mut cut = tree(&[(3, 34, b"abcdef".to_vec())], 0);
         cut.truncate(cut.len() - 1);
         let mut out = Vec::new();
-        collect(&cut, 8, 0, &mut out);
+        collect(&cut, 8, 0, &mut { MAX_VOLUMES }, &mut out);
         assert!(out.is_empty());
         // a negative tag: the walk of the volume ends after its header
         let d = tree(&[(3, -1, vec![1, 2]), (3, 34, b"x".to_vec())], 8);
         let mut out = Vec::new();
-        assert_eq!(collect(&d, 8, 0, &mut out), 32 + 16);
+        assert_eq!(collect(&d, 8, 0, &mut { MAX_VOLUMES }, &mut out), 32 + 16);
         assert!(out.is_empty());
     }
 

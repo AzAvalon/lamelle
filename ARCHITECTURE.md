@@ -300,7 +300,9 @@ ahead (`MADV_WILLNEED`) in 128 KiB windows, following readers that go forward, b
 stride through the file. A slide opened from a path is marked `blocking_io`, so its async reads
 run on a local-I/O lane, not on the caller's async runtime. Two cheap cases stay on the caller's
 executor: a small window whose chunks are all cached, and a small window of small uncompressed
-chunks of a mapped file (`Mode::Here`).
+chunks of a mapped file (`Mode::Here`). Async opens and the async calls that read a slide's
+tables (data regions, the ICC profile, associated images) run on that lane for every slide, on a
+store too: they claim tables that other calls wait for, so the engine must drive them.
 
 ### The store
 
@@ -388,12 +390,12 @@ with `Error::LimitExceeded` of `Limit::AddressSpace` instead of being truncated.
 
 `Error` (`core/error.rs`) has one variant per cause: `NotFound`, `Io`, `Storage`,
 `UnknownFormat`, `Unsupported`, `Corrupt`, `Decode`, `InvalidRequest`, `LimitExceeded`,
-`FeatureDisabled`, `NoAssociatedImage`, `Cancelled`, and `Shared` (the error of a chunk another
-read was producing). `Error::kind` tells a caller what to do:
+`FeatureDisabled`, `NoAssociatedImage`, `Cancelled`, and `Shared` (an error several reads got,
+which `Error::root` takes out). `Error::kind` tells a caller what to do:
 
 `NotFound`, `Unsupported`, `BadInput` (damaged or hostile: reading again gives the same error),
-`Retryable` (the storage failed), `Caller` (the call is wrong) and `Internal` (a bug, such as a
-caught panic).
+`Retryable` (the storage failed), `Changed` (a file was replaced since the open: open the slide
+again), `Caller` (the call is wrong) and `Internal` (a bug, such as a caught panic).
 
 Messages are built from the fields in `Display`, never on a path that succeeds. They never
 contain file content, credentials, or a URL query (`core/io/redact.rs`).

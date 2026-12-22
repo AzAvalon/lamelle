@@ -87,7 +87,8 @@ fn full_resolution_tiles_are_the_slide_pixels() {
         dz.tile(11, 0, 0),
         Err(Error::InvalidRequest(InvalidRequest::DeepZoomLevel {
             level: 11,
-            levels: 11
+            levels: 11,
+            ..
         }))
     ));
 }

@@ -69,11 +69,10 @@ impl Area {
         }
     }
 
-    /// Where a level of downsample `ds` paints the area: its first tile at the stage position, its
-    /// last tile's far edges, rounded outward.
-    pub(super) fn rect(&self, adv: (f64, f64), tile: (u32, u32), ds: f64) -> Region {
+    /// Where a level of downsample `ds` paints the area, of extent `(w, h)` ([`Area::extent`]):
+    /// its first tile at the stage position, its last tile's far edges, rounded outward.
+    pub(super) fn rect(&self, (w, h): (f64, f64), ds: f64) -> Region {
         let (x0, y0) = (self.x / ds, self.y / ds);
-        let (w, h) = self.extent(adv, tile);
         let (x1, y1) = (x0 + w / ds, y0 + h / ds);
         let (x0, y0) = (x0.floor() as i64, y0.floor() as i64);
         Region {
@@ -184,6 +183,9 @@ pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64,
             let (overlap, cross) = if horizontal { (ox, oy) } else { (oy, ox) };
             // as `place`: a joint of no or negative confidence is no measure
             if conf > 0.0 {
+                if !(overlap.is_finite() && cross.is_finite()) {
+                    return Err(damaged(format!("BIF: joint overlaps {ox} and {oy}")));
+                }
                 if horizontal {
                     tx += conf * -overlap;
                     wx += conf;
@@ -568,12 +570,28 @@ mod tests {
     #[case::joint_without_direction(encode_info(&[(ONE, "<TileJointInfo Tile1=\"1\" Tile2=\"2\" OverlapX=\"0\" OverlapY=\"0\" Confidence=\"1\"/>")], &[ORIGIN]), "joint direction None")]
     #[case::advance_too_small(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, 900.0, 100.0))], &[ORIGIN]), "BIF: tile advance 100x1000 for 1000x1000 tiles")]
     #[case::advance_too_large(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, -1001.0, 100.0))], &[ORIGIN]), "BIF: tile advance 2001x1000 for 1000x1000 tiles")]
-    #[case::advance_nan(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, f64::NAN, 100.0))], &[ORIGIN]), "BIF: tile advance NaNx1000 for 1000x1000 tiles")]
+    #[case::advance_nan(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, f64::NAN, 100.0))], &[ORIGIN]), "BIF: joint overlaps NaN and 0")]
+    #[case::cross_nan(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, 10.0, 100.0).replace("OverlapY=\"0\"", "OverlapY=\"NaN\""))], &[ORIGIN]), "BIF: joint overlaps 10 and NaN")]
+    #[case::cross_infinite(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 2, 10.0, 100.0).replace("OverlapY=\"0\"", "OverlapY=\"-inf\""))], &[ORIGIN]), "BIF: joint overlaps 10 and -inf")]
     #[case::joint_of_a_tile_outside(encode_info(&[("NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"", &right(1, 3, 10.0, 100.0))], &[ORIGIN]), "BIF: tile 3 of 2x1")]
     #[case::not_xml("<EncodeInfo>".to_string(), "BIF EncodeInfo: ")]
     fn stitching_refused(#[case] xml: String, #[case] msg: &str) {
         let e = stitching(&xml, 1000, 1000).expect_err("refused");
         assert!(e.to_string().contains(msg), "{e}");
+    }
+
+    /// A joint of no confidence is not used, whatever its overlaps.
+    #[test]
+    fn overlaps_of_a_joint_without_confidence_are_ignored() {
+        let xml = encode_info(
+            &[(
+                "NumCols=\"2\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"",
+                &right(1, 2, f64::NAN, 0.0),
+            )],
+            &[ORIGIN],
+        );
+        let (areas, adv) = stitching(&xml, 1000, 1000).unwrap();
+        assert_eq!((areas.len(), adv), (1, (1000.0, 1000.0)));
     }
 
     /// No area: the tile size is the advance; areas not scanned are left out.
@@ -696,7 +714,7 @@ mod tests {
         assert_eq!(a.offset(1, 0, adv), (900.0, 0.0));
         assert_eq!(a.extent(adv, tile), (1900.0, 1000.0));
         assert_eq!(
-            a.rect(adv, tile, 2.0),
+            a.rect(a.extent(adv, tile), 2.0),
             Region {
                 x: 5,
                 y: -2,
@@ -705,7 +723,7 @@ mod tests {
             }
         );
         assert_eq!(
-            a.rect(adv, tile, 1.0),
+            a.rect(a.extent(adv, tile), 1.0),
             Region {
                 x: 10,
                 y: -4,

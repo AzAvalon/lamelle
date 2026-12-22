@@ -3,7 +3,7 @@
 
 use std::{ops::Range, sync::Arc};
 
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     core::{
@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     file::{DcmFile, Ids},
-    part10::{Val, get_seq, tags},
+    part10::Val,
 };
 
 pub(super) struct DcmLevel {
@@ -56,11 +56,45 @@ impl DicomIndex {
         })
     }
 
+    /// The positions of the sparse parts from `first` on that are not at hand, in one need: asked
+    /// one part after the other, each would cost a round, and a cold read of a concatenation of
+    /// many parts would pass `plan_rounds`.
+    fn positions_from(&self, first: usize, t: &Tables<'_>) -> Result<(), PlanError> {
+        let mut wants = SmallVec::new();
+        for (pi, part) in self.parts.iter().enumerate().skip(first) {
+            if !part.sparse {
+                continue;
+            }
+            match part.positions(t, self.ids(pi)?) {
+                Ok(_) => {}
+                Err(PlanError::Need(n)) => wants.extend(n.wants),
+                Err(e) => return Err(e),
+            }
+        }
+        if wants.is_empty() {
+            return Ok(());
+        }
+        Err(PlanError::Need(Need { wants }))
+    }
+
     /// Where tile `idx` is, `None` when no part holds it.
     fn locate(&self, idx: u64, t: &Tables<'_>) -> Result<Option<Loc>, PlanError> {
         for (pi, part) in self.parts.iter().enumerate() {
             let ids = self.ids(pi)?;
-            if let Some(frame) = part.frame_for(idx, t, ids)? {
+            let frame = match part.frame_for(idx, t, ids) {
+                Err(PlanError::Need(mut need)) => {
+                    // the parts after it are asked for with it
+                    if let Err(e) = self.positions_from(pi + 1, t) {
+                        let PlanError::Need(more) = e else {
+                            return Err(e);
+                        };
+                        need.wants.extend(more.wants);
+                    }
+                    return Err(PlanError::Need(need));
+                }
+                got => got?,
+            };
+            if let Some(frame) = frame {
                 let index = part.index(t, ids)?;
                 let (a, n) = part.frame_range(&index, frame, self.max)?;
                 return Ok(Some(Loc {
@@ -126,6 +160,7 @@ impl DataRegions for DicomRegions {
     fn regions(&self, t: &Tables<'_>) -> Result<Vec<Region>, PlanError> {
         let grid = &self.grid;
         let n = grid.cols().saturating_mul(grid.rows());
+        self.index.positions_from(0, t)?;
         let mut cells = Vec::new();
         for (pi, p) in self.index.parts.iter().enumerate() {
             if p.sparse {
@@ -155,12 +190,9 @@ impl DataRegions for DicomRegions {
 /// it is read, as a TIFF tag's (real profiles are a few KiB to a few MiB, 13 MiB in GT450
 /// slides; a crafted element claims up to 4 GiB).
 pub(super) fn icc(f: &DcmFile) -> Option<IccSource> {
-    let v = get_seq(&f.elems, tags::OPTICAL_PATH)
-        .and_then(|s| s.first())
-        .and_then(|i| i.get(&tags::ICC));
-    match v {
+    match &f.icc {
         Some(Val::Bytes(_, b)) => Some(IccSource::Bytes(b.clone().into())),
-        Some(&Val::Far(off, len)) => Some(IccSource::Range {
+        &Some(Val::Far(off, len)) => Some(IccSource::Range {
             blob: f.blob,
             range: off..off.saturating_add(len),
         }),

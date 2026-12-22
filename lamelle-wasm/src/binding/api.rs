@@ -388,8 +388,8 @@ fn request(
 
 /// `v` as an image number: 0 when absent.
 fn image_index(v: Option<f64>) -> Result<usize, JsValue> {
-    let n = index(v.unwrap_or(0.0), "image")?;
-    usize::try_from(n).map_err(|_| invalid(&format!("image {n} is too large")))
+    // one past what memory can count is past the last image too
+    Ok(usize::try_from(index(v.unwrap_or(0.0), "image")?).unwrap_or(usize::MAX))
 }
 
 /// An open slide.

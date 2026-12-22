@@ -37,7 +37,7 @@ pub(crate) fn jpeg(data: &[u8], tables: Option<&[u8]>, coding: JpegColor) {
 }
 
 pub(crate) fn jpeg_scaled(data: &[u8], denom: u32) {
-    run(|e| jpeg::decode_scaled(e, data, denom, None));
+    run(|e| jpeg::decode_scaled(e, data, denom, JpegColor::Auto, None));
 }
 
 pub(crate) fn jpeg_deep(data: &[u8], coding: JpegColor, stored: u32) {

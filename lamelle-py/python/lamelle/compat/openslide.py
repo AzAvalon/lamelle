@@ -26,7 +26,12 @@ try:
 except ImportError as e:  # pragma: no cover - depends on the environment
     raise ImportError("lamelle.compat.openslide needs Pillow: pip install pillow") from e
 
-__all__ = ["DeepZoomGenerator", "OpenSlide"]
+__all__ = ["DeepZoomGenerator", "InvalidTileError", "OpenSlide"]
+
+
+class InvalidTileError(ValueError, IndexError):
+    """A Deep Zoom level or tile the slide does not have. openslide-python raises
+    ``ValueError`` for it, and :class:`lamelle.DeepZoom` ``IndexError``: this is both."""
 
 
 def _image(pixels: npt.NDArray[np.uint8]) -> Image.Image:
@@ -59,7 +64,13 @@ class _Associated(Mapping[str, "Image.Image"]):
 
 
 class OpenSlide:
-    """A slide with the methods of ``openslide.OpenSlide``."""
+    """A slide with the properties and methods of ``openslide.OpenSlide`` that read it.
+
+    Not provided: ``detect_format`` (:func:`lamelle.open` raises
+    :class:`lamelle.UnknownFormatError` for a file it does not read), ``color_profile`` and the
+    ``icc_profile`` entry of an image's ``info`` (:meth:`lamelle.Slide.icc_profile` gives the
+    profile's bytes), and ``set_cache`` (the cache is the :class:`lamelle.Engine`'s). Errors are
+    those of :mod:`lamelle.errors`, not ``OpenSlideError``."""
 
     def __init__(self, filename: str | os.PathLike[str]) -> None:
         self._slide = _open(filename)
@@ -95,8 +106,8 @@ class OpenSlide:
         self, location: tuple[int, int], level: int, size: tuple[int, int]
     ) -> Image.Image:
         """``size`` pixels of ``level``, the top-left at ``location`` in level-0 pixels;
-        transparent where the slide has no data. The origin is truncated to a whole pixel of
-        ``level``: OpenSlide resamples at the fractional position, so the pixels differ when
+        transparent where the slide has no data. The origin is rounded down to a whole pixel
+        of ``level``: OpenSlide resamples at the fractional position, so the pixels differ when
         ``location`` is not a multiple of the level's downsample."""
         x, y = location
         rgba = self._slide.read(level=level, location_level0=(x, y), size=(int(size[0]), int(size[1])), pixel_format="rgba")
@@ -121,7 +132,10 @@ class DeepZoomGenerator:
     """``openslide.deepzoom.DeepZoomGenerator`` over an :class:`OpenSlide`.
 
     Its defaults are OpenSlide's: 254-pixel tiles with an overlap of 1 (256-pixel tiles inside
-    the grid). Native :class:`lamelle.DeepZoom` has no overlap unless asked."""
+    the grid). Native :class:`lamelle.DeepZoom` has no overlap unless asked.
+
+    Not provided: ``get_tile_coordinates`` and ``get_tile_dimensions``
+    (:meth:`lamelle.DeepZoom.tile_region` says what a tile is made of)."""
 
     def __init__(
         self, osr: OpenSlide, tile_size: int = 254, overlap: int = 1, limit_bounds: bool = False
@@ -148,8 +162,14 @@ class DeepZoomGenerator:
         return self._dz.tile_count
 
     def get_tile(self, level: int, address: tuple[int, int]) -> Image.Image:
+        """The tile at ``address`` (column, row) of ``level``, RGB. :class:`InvalidTileError`, a
+        ``ValueError``, for a level or an address the pyramid does not have."""
         col, row = address
-        return _image(self._dz.tile(level, col, row))
+        try:
+            tile = self._dz.tile(level, col, row)
+        except IndexError as e:
+            raise InvalidTileError(str(e)) from e
+        return _image(tile)
 
     def get_dzi(self, format: str) -> str:  # noqa: A002 (OpenSlide's name)
         """The ``.dzi`` XML of the pyramid; ``format`` is the tiles' file type (``"jpeg"``)."""

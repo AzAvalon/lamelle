@@ -127,6 +127,21 @@ fn open_err(bytes: &[u8]) -> Error {
     }
 }
 
+/// An objective of 0 or below is no objective power; the properties keep it.
+#[rstest]
+#[case::zero("0")]
+#[case::negative("-1")]
+fn an_objective_that_is_not_positive_is_no_objective_power(#[case] objective: &'static str) {
+    let bytes = collection(|images| {
+        for i in images {
+            i.objective = objective;
+        }
+    });
+    let (s, _dir) = open_ok("objective.scn", &bytes);
+    assert_eq!(s.properties()["openslide.objective-power"], objective);
+    assert_eq!(s.info().objective_power, None);
+}
+
 fn sizes(s: &Slide) -> Vec<(u64, u64)> {
     s.levels().iter().map(|l| (l.width, l.height)).collect()
 }

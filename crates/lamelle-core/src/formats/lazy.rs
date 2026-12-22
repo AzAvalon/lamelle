@@ -8,7 +8,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::future::{FutureExt, Shared};
+use futures_util::future::{FutureExt, WeakShared};
 
 use crate::core::{
     error::{CorruptKind, Error, Result, corrupt},
@@ -16,15 +16,17 @@ use crate::core::{
     sync::lock,
 };
 
-/// The open of a lazy file, shared by the reads that wait for it.
-type Opening = Shared<BoxFut<'static, std::result::Result<Arc<dyn Blob>, Arc<Error>>>>;
+/// The open of a lazy file.
+type Open = BoxFut<'static, std::result::Result<Arc<dyn Blob>, Arc<Error>>>;
 
 /// Where a lazy file's open is.
 enum State {
     /// Not opened, or the last open failed as the storage may not next time.
     Idle,
-    /// Opening: the reads that come wait for this open instead of starting their own.
-    Opening(Opening),
+    /// Opening: the reads that come wait for this open instead of starting their own. Only the
+    /// reads hold it: once they are all dropped it is gone, with the place of its request at the
+    /// store, and the next read opens the file again.
+    Opening(WeakShared<Open>),
     /// The open failed as it would again (the file is missing or refused): every read fails so.
     Failed(Arc<Error>),
 }
@@ -62,22 +64,31 @@ impl LazyBlob {
         }
         let flight = {
             let mut state = lock(&self.state);
-            match &*state {
+            let running = match &*state {
                 State::Failed(e) => return Err(Error::Shared(Arc::clone(e))),
-                State::Opening(f) => f.clone(),
-                // the file was opened (and the state set back to idle) between the look above
-                // and this lock: it is set under this lock, so this look is the last word
-                State::Idle if let Some(b) = self.open.get() => return Ok(Arc::clone(b)),
-                State::Idle => {
+                State::Opening(f) => f.upgrade(),
+                State::Idle => None,
+            };
+            // the file was opened (and the state set back to idle) between the look above and
+            // this lock: it is set under this lock, so this look is the last word
+            if let Some(b) = self.open.get() {
+                return Ok(Arc::clone(b));
+            }
+            match running {
+                Some(f) => f,
+                None => {
                     let (dir, path, profile) =
                         (Arc::clone(&self.dir), self.path.clone(), self.profile);
-                    let fut: BoxFut<'static, _> = Box::pin(async move {
+                    let fut: Open = Box::pin(async move {
                         let blob = dir.open(&path).await.map_err(Arc::new)?;
                         blob.advise(Advice::Profile(profile));
                         Ok(blob)
                     });
                     let f = fut.shared();
-                    *state = State::Opening(f.clone());
+                    // none only once it was polled to its end
+                    if let Some(weak) = f.downgrade() {
+                        *state = State::Opening(weak);
+                    }
                     f
                 }
             }
@@ -85,7 +96,8 @@ impl LazyBlob {
         let got = flight.clone().await;
         let mut state = lock(&self.state);
         // the first read back from this open settles the state; a later open is not touched
-        let ours = matches!(&*state, State::Opening(f) if f.ptr_eq(&flight));
+        let ours = matches!(&*state, State::Opening(f)
+            if f.upgrade().is_some_and(|f| f.ptr_eq(&flight)));
         match got {
             Ok(blob) => {
                 let blob = Arc::clone(self.open.get_or_init(|| blob));
@@ -262,7 +274,7 @@ mod tests {
     }
 
     fn reset() -> Error {
-        Error::Storage(StorageError::new(StorageClass::Other, "f", true))
+        Error::Storage(StorageError::of(StorageClass::Timeout, "f"))
     }
 
     /// Nothing is opened before the first read; then once, for every read after it; length and
@@ -334,6 +346,29 @@ mod tests {
         assert!(got.iter().all(Result::is_ok));
         assert_eq!(dir.opens.load(Ordering::SeqCst), 1);
         assert_eq!(dir.pending.load(Ordering::SeqCst), waits);
+    }
+
+    /// A first read dropped while the file opens drops the open too, with the request it holds;
+    /// the next read opens the file again.
+    #[test]
+    fn a_dropped_first_read_ends_its_open() {
+        let (dir, blob) = lazy("f", 0, reset);
+        dir.waits.store(1, Ordering::SeqCst);
+        let ranges = [1..2];
+        let mut read = blob.get(&ranges, Access::Tiles);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        // the open holds the directory
+        assert_eq!(Arc::strong_count(&dir), 3);
+        drop(read);
+        assert_eq!(
+            Arc::strong_count(&dir),
+            2,
+            "the open goes on without its read"
+        );
+        let got = block_on(blob.get(&ranges, Access::Tiles)).unwrap();
+        assert_eq!(got, vec![vec![1u8]]);
+        assert_eq!(dir.opens.load(Ordering::SeqCst), 2);
     }
 
     /// A read that finds the file not open yet, then takes the lock of the state after the

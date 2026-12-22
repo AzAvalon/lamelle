@@ -11,7 +11,10 @@ use rstest::rstest;
 use crate::{
     api::{Engine, Slide},
     core::source::Vendor,
-    formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
+    formats::{
+        restart_damage::faults_leave_nothing_out,
+        tiff::testutil::{check_two_tile_slide, two_tile_file},
+    },
 };
 
 const METADATA: u16 = 65000;
@@ -126,6 +129,16 @@ fn bad_planes_refused(#[case] xml: String) {
 fn other_metadata_is_generic_tiff(#[case] xml: Option<String>) {
     let (s, _d) = open_ok("other", &stack(1, xml));
     assert_eq!(s.info().flavor, "generic-tiff");
+}
+
+/// The storage failing on the macro's directory fails the open: it is not a damaged image, left
+/// out.
+#[test]
+fn a_storage_fault_on_an_associated_image_fails_the_open() {
+    let w = W::classic();
+    let xml = "<Argos.Scan.Metadata><MinZ>0</MinZ><MaxZ>0</MaxZ></Argos.Scan.Metadata>";
+    let bytes = two_tile_file([9, 99, 199], vec![w.ascii(METADATA, xml)], vec![]);
+    faults_leave_nothing_out("argos.avs", bytes);
 }
 
 /// The level's tile and the absent one, the data regions, the last directory as the macro, the

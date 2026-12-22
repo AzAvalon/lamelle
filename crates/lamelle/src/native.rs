@@ -34,7 +34,8 @@ use {crate::Slide, object_store::ObjectStore, std::sync::Arc};
 #[cfg(feature = "object-store")]
 impl Engine {
     /// Opens the slide at `path` of a store client of yours, with its own credentials, endpoint
-    /// or middleware.
+    /// or middleware. `path` is the key of the object as it is, not percent-encoded; `/` at
+    /// its start is left out.
     ///
     /// # Errors
     ///
@@ -98,12 +99,13 @@ impl Engine {
 
 #[cfg(feature = "object-store")]
 impl Slide {
-    /// Opens the slide at `path` of a store client of yours, on the default engine.
+    /// Opens the slide at `path` of a store client of yours, on the default engine. `path` is the
+    /// key of the object as it is, not percent-encoded; `/` at its start is left out.
     ///
     /// # Errors
     ///
-    /// As [`Engine::open`], or `path` is not a valid object path.
+    /// As [`Slide::open`], or `path` is not a valid object path.
     pub async fn open_store(store: Arc<dyn ObjectStore>, path: &str) -> Result<Self> {
-        Engine::global().open_store(store, path).await
+        Engine::start_global()?.open_store(store, path).await
     }
 }

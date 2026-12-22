@@ -83,21 +83,29 @@ impl VmsLevel {
     /// Every block of the level, top to bottom in each tile column.
     pub(super) fn blocks(&self, jpegs: &[Jpeg]) -> Vec<Block> {
         // counted first: the list is made once, at its size
-        let mut out = Vec::with_capacity(saturating_usize(self.block_count(jpegs)));
-        self.each_block(jpegs, |b| out.push(b));
+        let mut out = Vec::with_capacity(saturating_usize(self.block_count(jpegs, u64::MAX)));
+        self.each_block(jpegs, |b| {
+            out.push(b);
+            true
+        });
         out
     }
 
     /// How many blocks [`VmsLevel::blocks`] lists, counted without the list: charged before
-    /// the level's items are made.
-    pub(super) fn block_count(&self, jpegs: &[Jpeg]) -> u64 {
+    /// the level's items are made. The count stops past `most`: a key file of a few KiB can
+    /// name one JPEG a thousand times, of 2^26 blocks each.
+    pub(super) fn block_count(&self, jpegs: &[Jpeg], most: u64) -> u64 {
         let mut n = 0u64;
-        self.each_block(jpegs, |_| n += 1);
+        self.each_block(jpegs, |_| {
+            n += 1;
+            n <= most
+        });
         n
     }
 
-    /// Calls `f` with every block of the level, in the order of [`VmsLevel::blocks`].
-    fn each_block(&self, jpegs: &[Jpeg], mut f: impl FnMut(Block)) {
+    /// Calls `f` with every block of the level, in the order of [`VmsLevel::blocks`], until it
+    /// answers `false`.
+    fn each_block(&self, jpegs: &[Jpeg], mut f: impl FnMut(Block) -> bool) {
         let (tw, th) = self.tile(jpegs);
         let (tw, th) = (i64::from(tw), i64::from(th));
         for gc in 0..self.tiles_across {
@@ -113,7 +121,7 @@ impl VmsLevel {
                 let row = lr / j.block * j.block;
                 let rows = j.block.min(j.down - row);
                 let top = jr as u32 * self.down0 + row;
-                f(Block {
+                let more = f(Block {
                     jpeg,
                     col: lc,
                     row,
@@ -121,6 +129,9 @@ impl VmsLevel {
                     x: i64::from(gc) * tw,
                     y: i64::from(top) * th,
                 });
+                if !more {
+                    return;
+                }
                 gr = top + rows;
             }
         }

@@ -151,6 +151,18 @@ fn without_overlaps_a_plain_grid() {
     assert_eq!(&img.as_bytes()[(43 * 40 + 39) * 3..][..3], [39, 43, 8]);
 }
 
+/// An objective power of 0 or below is none; the properties keep it.
+#[rstest]
+#[case::zero("0")]
+#[case::negative("-1")]
+fn an_objective_power_that_is_not_positive_is_none(#[case] power: &str) {
+    let desc = format!("Objective Power={power}");
+    let (p, _d) = write_slide("power", &trestle("MedScan", &desc, 0, 0));
+    let s = engine().open(&p).unwrap();
+    assert_eq!(s.properties()["openslide.objective-power"], power);
+    assert_eq!(s.info().objective_power, None);
+}
+
 #[test]
 fn other_software_is_generic_tiff() {
     let (p, _d) = write_slide("other", &trestle("Other 1.0", "OverlapsXY=4 3", 4, 3));
@@ -259,7 +271,7 @@ impl crate::Dir for FullFails {
 #[rstest]
 #[case::disk_fault(|| std::io::Error::other("disk on fire").into(), Some(ErrorKind::Retryable))]
 #[case::timeout(
-    || crate::StorageError::new(crate::StorageClass::Timeout, "s3://b/slide.Full", true).into(),
+    || crate::StorageError::of(crate::StorageClass::Timeout, "s3://b/slide.Full").into(),
     Some(ErrorKind::Retryable)
 )]
 #[case::absent(|| std::io::Error::from(std::io::ErrorKind::NotFound).into(), None)]

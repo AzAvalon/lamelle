@@ -9,6 +9,8 @@ const ALLOWED: &[(&str, &str)] = &[
     // the default engine
     ("api/global/native.rs", "GLOBAL"),
     ("api/global/browser.rs", "GLOBAL"),
+    // held while the default engine starts
+    ("api/global/native.rs", "STARTING"),
     // per-thread decode scratch
     ("codecs/jpeg/decode.rs", "SCRATCH"),
     // per-thread decoders, which keep their tables and working memory between tiles

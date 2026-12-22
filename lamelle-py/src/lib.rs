@@ -10,6 +10,7 @@ mod deepzoom;
 mod engine;
 mod error;
 mod logs;
+mod native;
 mod pixels;
 mod slide;
 mod wait;

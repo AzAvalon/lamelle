@@ -318,8 +318,8 @@ None.
 ## Quirks
 
 - **64-bit fields in a classic TIFF**: the header high word, 8-byte next pointers and the `ext`
-  block apply only in NDPI mode. A file whose first-directory trial parse fails is read as a
-  classic TIFF with 32-bit offsets.
+  block apply only in NDPI mode. A file whose first directory is damaged in the trial parse is read
+  as a classic TIFF with 32-bit offsets; a failure of the storage in the trial fails the open.
 - **Short ASCII values are out of line** in NDPI mode (entry rule 1).
 - **SOF dimensions** are 0 or wrong on levels above 65535 pixels a side.
 - **McuStarts may be absent, short, or wrong**; the format has no checksum. Scanning is always
@@ -350,7 +350,8 @@ None.
   (65424) are skipped.
 - **Segment offsets** ([`crates/lamelle-core/src/formats/ndpi/strip.rs`](../crates/lamelle-core/src/formats/ndpi/strip.rs)): with usable
   tags, each block reads only the McuStarts / McuStartsHigh entries of its own segments (one small
-  read), so no read waits for a table of millions of entries. The resulting offsets must be
+  read; one a segment row when more than 1024 entries lie between two of its rows), so no read
+  waits for a table of millions of entries. The resulting offsets must be
   strictly increasing and inside `[scan_start, strip_end]`; otherwise the strip is scanned. The
   scan runs once per strip (shared by every level decoded from it), in 4 MiB pieces, up to 16
   per round; it gives up once more bytes than a segment can hold pass without a marker. It keeps

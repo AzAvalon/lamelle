@@ -24,26 +24,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mpp = slide.info().mpp.map_or(0.25, |(x, _)| x);
     let level = slide.best_level(TARGET_MPP / mpp);
 
-    // the areas that hold data (the scanned tissue); the whole level when the file does not say
-    let mut areas: Vec<(i64, i64, u64, u64)> = slide
-        .data_regions(level)?
-        .iter()
-        .map(|r| (r.x, r.y, r.width, r.height))
-        .collect();
-    if areas.is_empty() {
-        let l = slide.levels()[level];
-        areas.push((0, 0, l.width, l.height));
-    }
+    // the areas that hold data (the scanned tissue): the whole level when the format does not
+    // say, and none when the level is empty
+    let areas = slide.data_regions(level)?;
 
     let start = Instant::now();
     let mut patches: u32 = 0;
-    for (x0, y0, width, height) in areas {
+    for area in areas {
         let (x1, y1) = (
-            x0.saturating_add_unsigned(width),
-            y0.saturating_add_unsigned(height),
+            area.x.saturating_add_unsigned(area.width),
+            area.y.saturating_add_unsigned(area.height),
         );
-        for y in (y0..y1).step_by(PATCH as usize) {
-            for x in (x0..x1).step_by(PATCH as usize) {
+        for y in (area.y..y1).step_by(PATCH as usize) {
+            for x in (area.x..x1).step_by(PATCH as usize) {
                 let image = slide.read(
                     ReadRequest::builder()
                         .location(x, y)

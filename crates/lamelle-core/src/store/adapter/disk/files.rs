@@ -1,6 +1,8 @@
 //! The files of the disk tier: the private directory they live in, its lock, their names and
 //! how they are opened.
 
+#[cfg(unix)]
+use std::hash::{BuildHasher, RandomState};
 use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
@@ -27,6 +29,9 @@ pub(super) fn try_lock(dir: &Path) -> DirLock {
         Err(e) => return DirLock::Busy(Some(e)),
     };
     match f.try_lock() {
+        // removed, or put anew by another process, since it was opened: this lock keeps nobody
+        // out of the directory
+        Ok(()) if !is_lock_file(&f, dir) => DirLock::Busy(None),
         Ok(()) => DirLock::Held(f),
         Err(TryLockError::WouldBlock) => DirLock::Busy(None),
         Err(TryLockError::Error(e))
@@ -36,6 +41,45 @@ pub(super) fn try_lock(dir: &Path) -> DirLock {
         }
         Err(TryLockError::Error(e)) => DirLock::Busy(Some(e)),
     }
+}
+
+/// Whether `f` is still the lock file of `dir`. Another process may remove it (a cleaner of old
+/// files, an administrator): the next process then locks a new file, and the directory is its
+/// own.
+#[cfg(unix)]
+pub(super) fn is_lock_file(f: &File, dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match (f.metadata(), std::fs::symlink_metadata(dir.join(LOCK_FILE))) {
+        (Ok(held), Ok(named)) => (held.dev(), held.ino()) == (named.dev(), named.ino()),
+        _ => false,
+    }
+}
+
+/// When the lock file `f` last changed, in nanoseconds: the system notes it when a file is
+/// removed, renamed, linked or replaced by another one of its name. `None` once `f` has no name
+/// left. One call on an open file, where [`is_lock_file`] also looks its path up.
+#[cfg(unix)]
+pub(super) fn lock_changed(f: &File) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let held = f.metadata().ok().filter(|m| m.nlink() > 0)?;
+    held.ctime()
+        .checked_mul(1_000_000_000)?
+        .checked_add(held.ctime_nsec())
+}
+
+/// Elsewhere [`is_lock_file`] always holds: nothing changes.
+#[cfg(not(unix))]
+pub(super) fn lock_changed(_: &File) -> Option<i64> {
+    Some(0)
+}
+
+/// Elsewhere the standard library does not tell two files apart: the lock file is taken to be
+/// there still.
+#[cfg(not(unix))]
+pub(super) fn is_lock_file(_: &File, _: &Path) -> bool {
+    true
 }
 
 /// Whether `name` is one the cache gives its files: 32 hex digits ([`file_name`]), the same with
@@ -193,11 +237,10 @@ pub(in crate::store::adapter) fn private_dir(base: &Path) -> std::io::Result<Pat
 fn effective_uid(dir: &Path) -> std::io::Result<u32> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-    // A name no other probe uses at the same time: one thread makes one probe at a time, and
-    // removes it before the next.
-    let thread = format!("{:?}", std::thread::current().id());
-    let thread: String = thread.chars().filter(char::is_ascii_digit).collect();
-    let probe = dir.join(format!(".lamelle-uid-{}-{thread}", std::process::id()));
+    // A name nobody can tell in advance: a process killed here leaves its probe behind, and
+    // another user may put files in a directory open to all.
+    let name = RandomState::new().hash_one(std::process::id());
+    let probe = dir.join(format!(".lamelle-uid-{name:016x}"));
     // a new file only: never a file or link someone else put there
     let f = File::options()
         .write(true)
@@ -271,6 +314,40 @@ mod tests {
         assert_ne!(file_name(&object_key("s3://b", "x", 8, "E")), n);
         assert_ne!(file_name(&object_key("s3://b", "x", 7, "F")), n);
         assert_ne!(file_name(""), file_name(" "));
+    }
+
+    /// A probe file that a killed process of the same number left behind does not turn the cache
+    /// off.
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_left_behind_is_no_obstacle() {
+        let base = std::env::temp_dir().join(format!("lamelle-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        for thread in 0..100 {
+            let left = format!(".lamelle-uid-{}-{thread}", std::process::id());
+            std::fs::write(base.join(left), "").unwrap();
+        }
+        assert!(private_dir(&base).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A lock file removed, or removed and made again, is no longer the one held.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_removed_is_told() {
+        let dir = std::env::temp_dir().join(format!("lamelle-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let DirLock::Held(f) = try_lock(&dir) else {
+            panic!("not locked");
+        };
+        assert!(is_lock_file(&f, &dir));
+        std::fs::remove_file(dir.join(LOCK_FILE)).unwrap();
+        assert!(!is_lock_file(&f, &dir));
+        let DirLock::Held(next) = try_lock(&dir) else {
+            panic!("the new file is free");
+        };
+        assert!(!is_lock_file(&f, &dir) && is_lock_file(&next, &dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The private directory: made 0700 inside a directory open to all (left so), the same one

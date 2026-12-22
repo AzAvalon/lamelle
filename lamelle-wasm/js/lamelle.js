@@ -33,11 +33,53 @@ import { Pool } from "./pool.js";
 
 export { LamelleError };
 
-/** `createEngine`'s options but `store`. */
-const ENGINE_OPTIONS = [
-  "workers", "memoryMiB", "inFlight", "workerUrl", "logLevel", "maxRegionMiB",
-  "tileCacheMiB", "metadataCacheMiB", "deepZoomCacheMiB",
-];
+const invalid = (message) => new LamelleError({ kind: "InvalidArgument", message });
+
+/** Throws when `rest`, the options of a call beside those it takes, holds any. */
+function refuseUnknown(rest) {
+  const key = Object.keys(rest)[0];
+  if (key !== undefined) throw invalid(`unknown option: ${key}`);
+}
+
+/** Throws unless `value`, the argument `name` of a call, is an index: a non-negative integer. What
+ *  is past the last one is for the caller to refuse. */
+function checkIndex(value, name) {
+  if (!Number.isSafeInteger(value)) throw invalid(`${name} must be an integer`);
+  if (value < 0) throw new LamelleError({ kind: "OutOfRange", message: `${name} ${value} is out of range: it is negative` });
+}
+
+/** The values an engine option takes: what the error says, and the test. */
+const POSITIVE_INTEGER = { says: "a positive integer", takes: (v) => Number.isSafeInteger(v) && v > 0 };
+const WHOLE_NUMBER = { says: "a non-negative integer", takes: (v) => Number.isSafeInteger(v) && v >= 0 };
+const POSITIVE_NUMBER = { says: "a positive number", takes: (v) => typeof v === "number" && Number.isFinite(v) && v > 0 };
+const BOOLEAN = { says: "true or false", takes: (v) => typeof v === "boolean" };
+const STRING = { says: "a string", takes: (v) => typeof v === "string" };
+// an object: a `URL`, or a `TrustedScriptURL` on a page that requires them
+const SCRIPT_URL = { says: "a string or a URL", takes: (v) => typeof v === "string" || typeof v === "object" };
+
+/** `createEngine`'s options but `store`. The engine checks their ranges and names. */
+const ENGINE_OPTIONS = {
+  workers: POSITIVE_INTEGER,
+  memoryMiB: POSITIVE_NUMBER,
+  inFlight: POSITIVE_INTEGER,
+  workerUrl: SCRIPT_URL,
+  logLevel: STRING,
+  maxRegionMiB: WHOLE_NUMBER,
+  tileCacheMiB: WHOLE_NUMBER,
+  metadataCacheMiB: WHOLE_NUMBER,
+  deepZoomCacheMiB: WHOLE_NUMBER,
+};
+
+/** The options of `store`. */
+const STORE_OPTIONS = {
+  diskCacheMiB: WHOLE_NUMBER,
+  blockCacheMiB: WHOLE_NUMBER,
+  requestTimeoutMs: WHOLE_NUMBER,
+  maxRetries: WHOLE_NUMBER,
+  maxRequests: WHOLE_NUMBER,
+  hedge: BOOLEAN,
+  maxBlockKiB: WHOLE_NUMBER,
+};
 
 /**
  * A set of workers and their engines. `options`: `workers` (a positive integer, default cores - 1,
@@ -52,36 +94,29 @@ const ENGINE_OPTIONS = [
  * (per worker, default 64), `hedge` (a twin for a slow request, default true); engine `maxRegionMiB`
  * (the largest read, default 1024); `store.maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
  * default each format's own, 1 MiB for most); `logLevel` (lamelle's records on the console: "off", "error", "warn"
- * (default), "info", "debug"). A setting out of range rejects with an `InvalidArgument`
- * `LamelleError`, and no worker is left running.
+ * (default), "info", "debug"). An unknown setting, or one of a wrong type or out of range, rejects
+ * with an `InvalidArgument` `LamelleError`, and no worker is left running.
  */
 export async function createEngine({ store, ...options } = {}) {
   store ??= {};
+  if (typeof store !== "object") throw invalid("store must be an object");
   for (const key of Object.keys(options)) {
-    // `null` is the default, as absent
-    if (options[key] === null) delete options[key];
-  }
-  const keys = ["diskCacheMiB", "blockCacheMiB", "requestTimeoutMs", "maxRetries", "maxRequests", "hedge", "maxBlockKiB"];
-  for (const key of keys) {
-    if (key in options) throw new LamelleError({ kind: "InvalidArgument", message: `use store.${key}` });
+    if (Object.hasOwn(STORE_OPTIONS, key)) throw invalid(`use store.${key}`);
+    if (!Object.hasOwn(ENGINE_OPTIONS, key)) throw invalid(`unknown option: ${key}`);
   }
   for (const key of Object.keys(store)) {
-    if (!keys.includes(key)) throw new LamelleError({ kind: "InvalidArgument", message: `unknown store option: ${key}` });
+    if (!Object.hasOwn(STORE_OPTIONS, key)) throw invalid(`unknown store option: ${key}`);
   }
-  for (const key of Object.keys(options)) {
-    if (!ENGINE_OPTIONS.includes(key)) throw new LamelleError({ kind: "InvalidArgument", message: `unknown option: ${key}` });
-  }
-  for (const key of ["workers", "inFlight"]) {
-    const n = options[key];
-    if (n !== undefined && !(Number.isSafeInteger(n) && n > 0)) {
-      throw new LamelleError({ kind: "InvalidArgument", message: `${key} must be a positive integer` });
+  // `null` and `undefined` keep the default: given to the pool, they would replace it
+  const given = {};
+  for (const [values, kinds, prefix] of [[options, ENGINE_OPTIONS, ""], [store, STORE_OPTIONS, "store."]]) {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null || value === undefined) continue;
+      if (!kinds[key].takes(value)) throw invalid(`${prefix}${key} must be ${kinds[key].says}`);
+      given[key] = value;
     }
   }
-  const memoryMiB = options.memoryMiB;
-  if (memoryMiB !== undefined && !(typeof memoryMiB === "number" && Number.isFinite(memoryMiB) && memoryMiB > 0)) {
-    throw new LamelleError({ kind: "InvalidArgument", message: "memoryMiB must be a positive number" });
-  }
-  const pool = new Pool({ ...options, ...store });
+  const pool = new Pool(given);
   try {
     await pool.ready();
   } catch (err) {
@@ -104,21 +139,54 @@ function absolute(url) {
   }
 }
 
-/** `source` with its URLs (`url`, a manifest's) relative to the page made absolute, and a
- *  `FileList` of `files` as an array. */
-function withAbsoluteUrls(source) {
-  if (source?.files && !Array.isArray(source.files)) return { ...source, files: Array.from(source.files) };
-  if (typeof source?.url === "string") return { ...source, url: absolute(source.url) };
-  if (source?.manifest && typeof source.manifest === "object") {
-    const manifest = {};
-    for (const [path, e] of Object.entries(source.manifest)) {
-      if (typeof e === "string") manifest[path] = absolute(e);
-      else if (typeof e?.url === "string") manifest[path] = { ...e, url: absolute(e.url) };
-      else manifest[path] = e;
-    }
-    return { ...source, manifest };
+/** Throws when `object`, the part `what` of a source, holds a key that is not among `keys`. */
+function refuseUnknownKeys(object, keys, what) {
+  const key = Object.keys(object).find((k) => !keys.includes(k));
+  if (key !== undefined) throw invalid(`${what}: unknown key: ${key}`);
+}
+
+/** `source` as the workers take it: its URLs (`url`, a manifest's) relative to the page made
+ *  absolute, a `FileList` of `files` as an array, `bytes` as a `Blob` (the workers share a `Blob`,
+ *  and would each copy the bytes). Throws when it is none of the known forms, or holds a key its
+ *  form does not have. */
+function checkedSource(source) {
+  if (source?.url) {
+    refuseUnknownKeys(source, ["url"], "source { url }");
+    return typeof source.url === "string" ? { url: absolute(source.url) } : source;
   }
-  return source;
+  if (source?.manifest) {
+    refuseUnknownKeys(source, ["manifest", "path"], "source { manifest, path }");
+    const manifest = {};
+    for (const [path, entry] of Object.entries(source.manifest)) {
+      if (typeof entry === "string") {
+        manifest[path] = absolute(entry);
+        continue;
+      }
+      if (typeof entry?.url !== "string") throw invalid(`manifest: ${path}: not a URL nor { url }`);
+      refuseUnknownKeys(entry, ["url"], `manifest: ${path}`);
+      manifest[path] = absolute(entry.url);
+    }
+    return { manifest, path: source.path };
+  }
+  if (source?.files) {
+    refuseUnknownKeys(source, ["files", "path"], "source { files, path }");
+    const files = Array.from(source.files);
+    for (const item of files) {
+      // a `File` may carry properties of the page's own (a drop zone adds the file's path)
+      if (item && typeof item === "object" && !(item instanceof Blob)) refuseUnknownKeys(item, ["file", "path"], "files");
+    }
+    return { files, path: source.path };
+  }
+  if (source?.blob) {
+    refuseUnknownKeys(source, ["blob", "name"], "source { blob, name }");
+    return source;
+  }
+  if (source?.bytes) {
+    refuseUnknownKeys(source, ["name", "bytes"], "source { name, bytes }");
+    if (!ArrayBuffer.isView(source.bytes)) throw invalid("source { name, bytes }: bytes must be a Uint8Array");
+    return { blob: new Blob([source.bytes]), name: source.name };
+  }
+  throw invalid("source: { url }, { manifest, path }, { files, path }, { blob, name } or { name, bytes }");
 }
 
 /** `a` plus `b`, field by field, through nested objects of counters; arrays (a histogram's
@@ -200,10 +268,12 @@ export class Engine {
    * presigned S3 / R2 URL), `{ manifest, path }` (the URLs of a slide's files,
    * `{ "s.mrxs": url, ... }`), `{ files, path }` (the user's `File`s, or `{ file, path }`),
    * `{ blob, name }` or `{ name, bytes }`; URLs relative to the page. `path`: the slide among
-   * the files, guessed when absent. `signal` cancels it.
+   * the files, guessed when absent. A key the form does not have rejects with an
+   * `InvalidArgument` `LamelleError`. `signal` cancels it.
    */
-  async open(source, { signal } = {}) {
-    const { id, info } = await this.#pool.open(withAbsoluteUrls(source), { signal });
+  async open(source, { signal, ...rest } = {}) {
+    refuseUnknown(rest);
+    const { id, info } = await this.#pool.open(checkedSource(source), { signal });
     return new Slide(this.#pool, id, info);
   }
 
@@ -218,8 +288,8 @@ export class Engine {
     return this.#pool.clear();
   }
 
-  /** Stops the workers. The engine and its slides cannot be used after: their calls reject
-   *  with an `InvalidArgument` `LamelleError`. */
+  /** Stops the workers. The engine and its slides cannot be used after: their calls, and those
+   *  still running, reject with an `InvalidArgument` `LamelleError`. */
   dispose() {
     this.#pool.dispose();
   }
@@ -256,29 +326,31 @@ const DEEP_ZOOM_NAMES = {
   pixelFormat: ["rgba", "rgb"],
 };
 
-/** The Deep Zoom options, every one set; throws on a bad or unknown one. */
+/** The Deep Zoom options, every one set (`null` is the default, as absent); throws on a bad or
+ *  unknown one. */
 function deepZoomOptions(options = {}) {
-  const invalid = (message) => new LamelleError({ kind: "InvalidArgument", message });
   const {
-    tileSize,
-    overlap = 0,
-    limitBounds = false,
-    composedLevels = false,
-    reducedDecode = false,
-    levelSelection = "finer_within",
-    tolerance = 0.01,
-    resizeFilter = "lanczos3",
-    pixelFormat = "rgba",
+    tileSize, overlap, limitBounds, composedLevels, reducedDecode, levelSelection, tolerance, resizeFilter, pixelFormat,
     ...rest
   } = options;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) throw invalid(`unknown Deep Zoom option: ${unknown}`);
-  if (!positiveDimension(tileSize)) throw invalid("tileSize must be a positive integer");
-  if (!(overlap === 0 || positiveDimension(overlap))) throw invalid("overlap must be a non-negative integer");
-  if (!(typeof tolerance === "number" && Number.isFinite(tolerance) && tolerance >= 0)) {
+  const o = {
+    tileSize,
+    overlap: overlap ?? 0,
+    limitBounds: limitBounds ?? false,
+    composedLevels: composedLevels ?? false,
+    reducedDecode: reducedDecode ?? false,
+    levelSelection: levelSelection ?? "finer_within",
+    tolerance: tolerance ?? 0.01,
+    resizeFilter: resizeFilter ?? "lanczos3",
+    pixelFormat: pixelFormat ?? "rgba",
+  };
+  if (!positiveDimension(o.tileSize)) throw invalid("tileSize must be a positive integer");
+  if (!dimension(o.overlap)) throw invalid("overlap must be a non-negative integer");
+  if (!(typeof o.tolerance === "number" && Number.isFinite(o.tolerance) && o.tolerance >= 0)) {
     throw invalid("tolerance must be a non-negative number");
   }
-  const o = { tileSize, overlap, limitBounds, composedLevels, reducedDecode, levelSelection, tolerance, resizeFilter, pixelFormat };
   for (const [key, names] of Object.entries(DEEP_ZOOM_NAMES)) {
     if (!names.includes(o[key])) {
       throw invalid(`${key} must be one of ${names.map((n) => JSON.stringify(n)).join(", ")}, not ${JSON.stringify(o[key])}`);
@@ -300,11 +372,18 @@ function point(p) {
   return Array.isArray(p) && p.length === 2 && Number.isSafeInteger(p[0]) && Number.isSafeInteger(p[1]);
 }
 
+/** The tile sources made so far. Each one's number is in the URLs of its tiles: OpenSeadragon keeps
+ *  the tiles of every image of a viewer in one cache, by URL, so the same URL in two sources would
+ *  show the tiles of one slide in the other. */
+let tileSources = 0;
+
 /**
  * An OpenSeadragon tile source of a `width` x `height` image in `levels` Deep Zoom levels, its
- * tiles from `tile(level, col, row, signal)` (a promise of an ImageBitmap).
+ * tiles from `tile(level, col, row, signal)` (a promise of an ImageBitmap). Its hooks are those of
+ * OpenSeadragon 4 and 5; version 6 is not tested.
  */
 function openSeadragonSource(width, height, levels, { tileSize, overlap }, tile) {
+  const prefix = `lamelle:${++tileSources}/`;
   return {
     width,
     height,
@@ -312,19 +391,31 @@ function openSeadragonSource(width, height, levels, { tileSize, overlap }, tile)
     tileOverlap: overlap,
     minLevel: 0,
     maxLevel: levels - 1,
-    getTileUrl: (level, col, row) => `lamelle:${level}/${col}/${row}`,
+    getTileUrl: (level, col, row) => `${prefix}${level}/${col}/${row}`,
     downloadTileStart(job) {
-      const [level, col, row] = job.src.slice("lamelle:".length).split("/").map(Number);
-      job.abort = new AbortController();
-      tile(level, col, row, job.abort.signal).then(
-        (bitmap) => job.finish(bitmap),
+      const [level, col, row] = job.src.slice(prefix.length).split("/").map(Number);
+      // OpenSeadragon starts a job again after a failure: the read of a try that timed out may
+      // still be running
+      job.userData.abort?.abort();
+      const abort = new AbortController();
+      // not in `job.abort`, a method OpenSeadragon sets
+      job.userData.abort = abort;
+      job.errorMsg = null;
+      // when a job times out, OpenSeadragon finishes it itself (with an error) and does not say
+      // so here: finishing it twice would free two places in its queue
+      const over = () => abort.signal.aborted || job.errorMsg !== null;
+      tile(level, col, row, abort.signal).then(
+        (bitmap) => {
+          if (over()) bitmap.close();
+          else job.finish(bitmap);
+        },
         (err) => {
-          if (err.name !== "AbortError") job.finish(null, null, err.message);
+          if (!over()) job.finish(null, null, err.message);
         },
       );
     },
     downloadTileAbort(job) {
-      job.abort?.abort();
+      job.userData.abort?.abort();
     },
     createTileCache(cache, bitmap) {
       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
@@ -384,16 +475,17 @@ export class DeepZoom {
     this.tiles = tiles;
   }
 
-  /** `as` of a tile or thumbnail: `"bitmap"` or the pyramid's format; else why not. */
+  /** `as` of a tile or thumbnail: `"bitmap"` or the pyramid's format; throws for another. */
   #as(as) {
     as = imageAs(as);
     if (as === "bitmap" || as === this.pixelFormat) return as;
-    return new LamelleError({ kind: "InvalidArgument", message: `this Deep Zoom gives "bitmap" or "${this.pixelFormat}", not ${JSON.stringify(as)}` });
+    throw invalid(`this Deep Zoom gives "bitmap" or "${this.pixelFormat}", not ${JSON.stringify(as)}`);
   }
 
   /** Whether `level` is made from the next finer level (`composedLevels`) rather than read. */
   composed(level) {
-    if (!Number.isSafeInteger(level) || level < 0 || level >= this.levels.length) {
+    checkIndex(level, "level");
+    if (level >= this.levels.length) {
       throw new LamelleError({ kind: "OutOfRange", message: `level ${level} is out of range: the pyramid has ${this.levels.length} levels` });
     }
     return !!this.#composed[level];
@@ -401,16 +493,20 @@ export class DeepZoom {
 
   /** The native region tile (`col`, `row`) of `level` reads: `{ level, x, y, width, height,
    *  tileWidth, tileHeight }`. */
-  tileRegion(level, col, row, { signal } = {}) {
+  async tileRegion(level, col, row, { signal, ...rest } = {}) {
+    refuseUnknown(rest);
+    checkIndex(level, "level");
+    checkIndex(col, "col");
+    checkIndex(row, "row");
     return this.#request({ type: "tileRegion", options: this.#options, level, col, row }, signal);
   }
 
   /** The pyramid fitting in `maxWidth` x `maxHeight`, aspect ratio kept, `as` as a tile's. */
-  thumbnail(maxWidth, maxHeight, { as, signal } = {}) {
+  async thumbnail(maxWidth, maxHeight, { as, signal, ...rest } = {}) {
+    refuseUnknown(rest);
     as = this.#as(as);
-    if (as instanceof LamelleError) return Promise.reject(as);
     if (!positiveDimension(maxWidth) || !positiveDimension(maxHeight)) {
-      return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: "maxWidth and maxHeight must be positive integers" }));
+      throw invalid("maxWidth and maxHeight must be positive integers");
     }
     return this.#request({ type: "pyramidThumbnail", options: this.#options, maxWidth, maxHeight, as }, signal);
   }
@@ -421,16 +517,20 @@ export class DeepZoom {
    * `pixelFormat` (`{ width, height, data }`); any other `as` rejects with an
    * `InvalidArgument` `LamelleError`. `signal` cancels it.
    */
-  tile(level, col, row, { as, signal } = {}) {
+  async tile(level, col, row, { as, signal, ...rest } = {}) {
+    refuseUnknown(rest);
     as = this.#as(as);
-    if (as instanceof LamelleError) return Promise.reject(as);
+    checkIndex(level, "level");
+    checkIndex(col, "col");
+    checkIndex(row, "row");
     // the worker that owns the first stored chunk the tile reads
     const r = this.#routes[level];
     const route = r ? this.#route(r[0], Math.floor(r[1] + col * this.tileSize * r[3]), Math.floor(r[2] + row * this.tileSize * r[3])) : undefined;
     return this.#request({ type: "tile", options: this.#options, level, col, row, as }, signal, route);
   }
 
-  /** An OpenSeadragon tile source of this pyramid. */
+  /** An OpenSeadragon tile source of this pyramid, for OpenSeadragon 4 and 5 (version 6 is not
+   *  tested). */
   tileSource() {
     const [width, height] = this.levels[this.levels.length - 1];
     return openSeadragonSource(width, height, this.levels.length, this, (level, col, row, signal) => this.tile(level, col, row, { signal }));
@@ -503,9 +603,13 @@ export class Slide {
 
   /**
    * The request of the window `read` and `hasData` take: `{ level, x, y, width, height,
-   * coords, reduce, image }`, or an `InvalidArgument` thrown.
+   * coords, reduce, image }`, or a `LamelleError` thrown: `OutOfRange` for a negative `level` or
+   * `image`, `InvalidArgument` for any other bad argument.
    */
-  #window({ level, location, locationLevel0, size, reduce = 0, image = 0, ...rest }) {
+  #window({ level, location, locationLevel0, size, reduce, image, ...rest }) {
+    // `null` is the default, as absent
+    reduce ??= 0;
+    image ??= 0;
     // the arguments of the API before: an error, not a read of other pixels
     for (const key of Object.keys(rest)) {
       if (key in REPLACED_READ_KEYS) throw new LamelleError({ kind: "InvalidArgument", message: REPLACED_READ_KEYS[key] });
@@ -516,6 +620,9 @@ export class Slide {
         : "coords was replaced by location (level pixels) or locationLevel0 (level-0 pixels)";
       throw new LamelleError({ kind: "InvalidArgument", message });
     }
+    refuseUnknown(rest);
+    location ??= undefined;
+    locationLevel0 ??= undefined;
     if ((location === undefined) === (locationLevel0 === undefined)) {
       throw new LamelleError({ kind: "InvalidArgument", message: "supply exactly one of location or locationLevel0 as [x, y]" });
     }
@@ -524,15 +631,11 @@ export class Slide {
       const name = location === undefined ? "locationLevel0" : "location";
       throw new LamelleError({ kind: "InvalidArgument", message: `${name} must be two safe integers [x, y]` });
     }
-    if (!Number.isSafeInteger(level) || level < 0) {
-      throw new LamelleError({ kind: "InvalidArgument", message: "level must be a non-negative integer" });
-    }
+    checkIndex(level, "level");
     if (!Number.isSafeInteger(reduce) || reduce < 0 || reduce > 255) {
       throw new LamelleError({ kind: "InvalidArgument", message: "reduce must be an integer from 0 to 255" });
     }
-    if (!Number.isSafeInteger(image) || image < 0) {
-      throw new LamelleError({ kind: "InvalidArgument", message: "image must be a non-negative integer" });
-    }
+    checkIndex(image, "image");
     const dims = Array.isArray(size) ? size : [size, size];
     if (dims.length !== 2 || !dimension(dims[0]) || !dimension(dims[1])) {
       throw new LamelleError({ kind: "InvalidArgument", message: "size must be a side or [width, height] of whole pixels" });
@@ -543,10 +646,10 @@ export class Slide {
     return { level, x, y, width, height, coords, reduce, image };
   }
 
-  /** The worker of the window `w`: by its origin in the level's pixels, truncated. */
+  /** The worker of the window `w`: by its origin in the level's pixels, rounded down. */
   #routeOf(w) {
     const d = w.coords === "level0" ? (this.#levels(w.image)[w.level]?.downsample ?? 1) : 2 ** -w.reduce;
-    return this.#route(w.level, Math.trunc(w.x / d), Math.trunc(w.y / d), w.image);
+    return this.#route(w.level, Math.floor(w.x / d), Math.floor(w.y / d), w.image);
   }
 
   /**
@@ -554,7 +657,8 @@ export class Slide {
    * `location` in the level's pixels or `locationLevel0` (in level-0 pixels, as OpenSlide's
    * `read_region`; the size stays in the level's pixels). `reduce`: the level read at
    * 1/2^`reduce` of its resolution, where the codec can; the size and `location` are then in
-   * those reduced pixels. `image`: an index of `info.images` (default 0, the main one). `as`:
+   * those reduced pixels. `image`: an index of `info.images` (default 0, the main one). `null`
+   * is the default of `reduce` and `image`. `as`:
    * `"bitmap"` (an ImageBitmap, the default, also for `undefined` and `null`; close it once
    * drawn), or `{ width, height, data }` in a pixel format of lamelle's: `"rgba"` (alpha 0
    * where the slide has no data), `"rgb"` (the background there) or `"bgra"`. Every format is
@@ -572,7 +676,8 @@ export class Slide {
     return this.#request({ type: "read", ...w, as }, signal, this.#routeOf(w));
   }
 
-  /** Whether the window of a `read` with these arguments meets a region holding data. */
+  /** Whether the window of a `read` with these arguments (but `as`) meets a region holding
+   *  data. */
   async hasData({ signal, ...options } = {}) {
     const w = this.#window(options);
     return this.#request({ type: "has", ...w }, signal, this.#routeOf(w));
@@ -582,9 +687,13 @@ export class Slide {
    * How `level` of `image` is stored: `{ cols, rows, tileWidth, tileHeight }`, `null` when not
    * stored as a grid. `OutOfRange` for a level or image the slide does not have.
    */
-  tiles(level, { image = 0 } = {}) {
+  tiles(level, { image, ...rest } = {}) {
+    refuseUnknown(rest);
+    image ??= 0;
+    checkIndex(image, "image");
+    checkIndex(level, "level");
     const levels = this.#levels(image);
-    if (!Number.isSafeInteger(level) || level < 0 || level >= levels.length) {
+    if (level >= levels.length) {
       throw new LamelleError({ kind: "OutOfRange", message: `level ${level} is out of range: the image has ${levels.length} levels` });
     }
     const grid = this.#grids[image]?.[level];
@@ -604,17 +713,23 @@ export class Slide {
   }
 
   /** An associated image (`info.associated`), `as` in `read`'s formats (opaque). */
-  readAssociated(name, { as, signal } = {}) {
+  async readAssociated(name, { as, signal, ...rest } = {}) {
+    refuseUnknown(rest);
     return this.#request({ type: "associated", name, as: imageAs(as) }, signal);
   }
 
   /** The regions of `level` of `image` that hold data: `[[x, y, width, height], ...]`. */
-  dataRegions(level, { image = 0, signal } = {}) {
+  async dataRegions(level, { image, signal, ...rest } = {}) {
+    refuseUnknown(rest);
+    image ??= 0;
+    checkIndex(image, "image");
+    checkIndex(level, "level");
     return this.#request({ type: "regions", level, image }, signal);
   }
 
   /** The ICC profile's bytes, or `null` (Python's `icc_profile()`, Rust's `icc_profile`). */
-  iccProfile({ signal } = {}) {
+  async iccProfile({ signal, ...rest } = {}) {
+    refuseUnknown(rest);
     return this.#request({ type: "icc" }, signal);
   }
 
@@ -631,9 +746,11 @@ export class Slide {
    * slides with one level or few, whose overview tiles would otherwise read the whole slide;
    * default false), `levelSelection` (`"finer_within"`, the default, with `tolerance` 0.01;
    * `"finer"`; `"closest"`), `resizeFilter` (default `"lanczos3"`), `pixelFormat` (`"rgba"`,
-   * the default, or `"rgb"`), `reducedDecode` (default false).
+   * the default, or `"rgb"`), `reducedDecode` (default false). `null` is the default of every
+   * option but `tileSize`.
    */
-  async deepZoom(options = {}, { signal } = {}) {
+  async deepZoom(options = {}, { signal, ...rest } = {}) {
+    refuseUnknown(rest);
     const o = deepZoomOptions(options);
     const geometry = await this.#request({ type: "deepzoom", options: o }, signal);
     return new DeepZoom(o, geometry, (msg, sig, route) => this.#request(msg, sig, route), (level, x, y) => this.#route(level, x, y));
@@ -642,7 +759,8 @@ export class Slide {
   /**
    * An OpenSeadragon tile source of the slide's Deep Zoom tiles, at once: `options` as
    * `deepZoom`'s, but `limitBounds`, whose geometry the workers compute (use
-   * `(await slide.deepZoom({ tileSize: 254, limitBounds: true })).tileSource()`).
+   * `(await slide.deepZoom({ tileSize: 254, limitBounds: true })).tileSource()`). For
+   * OpenSeadragon 4 and 5; version 6 is not tested.
    */
   tileSource(options = {}) {
     const o = deepZoomOptions(options);
@@ -665,9 +783,10 @@ export class Slide {
    * The whole slide within `maxWidth` x `maxHeight` pixels, its aspect ratio kept, `as` in
    * `read`'s formats (opaque).
    */
-  thumbnail(maxWidth, maxHeight, { as, signal } = {}) {
+  async thumbnail(maxWidth, maxHeight, { as, signal, ...rest } = {}) {
+    refuseUnknown(rest);
     if (!positiveDimension(maxWidth) || !positiveDimension(maxHeight)) {
-      return Promise.reject(new LamelleError({ kind: "InvalidArgument", message: "maxWidth and maxHeight must be positive integers" }));
+      throw invalid("maxWidth and maxHeight must be positive integers");
     }
     return this.#request({ type: "thumbnail", maxWidth, maxHeight, as: imageAs(as) }, signal);
   }

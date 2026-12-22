@@ -27,14 +27,16 @@ pub struct Limits {
     /// tiles are KiB to a few MiB, NDPI restart segments up to tens. VMS NGR tiles and iSyntax
     /// codeblocks stay within 64 MiB as well.
     pub tile_bytes: ByteSize,
-    /// Most compressed bytes of an image read whole: an associated image, a DICOM frame of one
-    /// (default 1 GiB, ceiling 4 GiB). VMS and Trestle macro JPEGs stay within 64 MiB as well.
+    /// Most compressed bytes of an image read whole, over all its chunks, and most decoded ones:
+    /// an associated image, a DICOM frame of one (default 1 GiB, ceiling 4 GiB). VMS and Trestle macro JPEGs stay within 64 MiB as well.
     pub image_bytes: ByteSize,
     /// Largest image a decoder writes, in pixels (default 2²⁷, 384 MiB of RGB; ceiling 2²⁹): far
     /// above any tile or associated image, and the largest NDPI JPEG without restart markers. A
     /// stream declaring more is refused before anything is allocated: a tile of a few hundred
     /// bytes must not ask for gigabytes. Uncompressed TIFF samples of 16 bits take 6 bytes a
-    /// pixel of it.
+    /// pixel of it. A read of a level of placed chunks (CZI, MIRAX, BIF) decodes at most four times
+    /// the area of its window and four times this limit, its default at least: chunks piled on
+    /// one another are all decoded.
     pub decode_pixels: u64,
     /// Most bytes the JPEG 2000 decoder's planes of one codestream take, 4 a sample at full
     /// resolution (default 512 MiB, 3 components of 6688 x 6688; ceiling 2 GiB). Slide tiles and

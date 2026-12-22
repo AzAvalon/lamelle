@@ -47,7 +47,7 @@ async fn both_origins_select_known_level_two_pixels() -> lamelle::Result<()> {
     let sync = engine.open_blocking(&path)?;
     let window = ReadRequest::builder().level(2).size(3, 2);
     let local = window.location(7, 9).build();
-    // Level 2 is 4x downsampled. Only the origin is scaled, truncating 31/4 to 7.
+    // Level 2 is 4x downsampled. Only the origin is scaled: 31/4 is rounded down to 7.
     let full = ReadRequest::builder()
         .location_level0(31, 36)
         .size(3, 2)
@@ -65,6 +65,14 @@ async fn both_origins_select_known_level_two_pixels() -> lamelle::Result<()> {
         assert_eq!(image.as_bytes(), expected);
         assert_eq!(sync.read(request)?, image);
     }
+    // a negative origin is rounded down too, and `has_data` places its window at the same pixel
+    let one_before = ReadRequest::builder()
+        .location_level0(-1, 0)
+        .size(1, 1)
+        .level(2)
+        .build();
+    assert!(!sync.has_data(one_before)?);
+    assert!(!slide.has_data(one_before).await?);
     let padded = ReadRequest::builder()
         .location(-1, 0)
         .level(2)
@@ -413,4 +421,91 @@ async fn engines_and_slides_debug_without_their_internals() -> lamelle::Result<(
         "{shown}"
     );
     Ok(())
+}
+
+/// The async handles and the futures of their calls are `Send` on native targets, so an
+/// application can run them on an executor with several threads. Compiled, never called.
+#[allow(dead_code, reason = "a check of the compiler")]
+fn async_calls_are_send(
+    engine: &Engine,
+    slide: &Slide,
+    request: ReadRequest,
+    options: lamelle::OpenOptions,
+    out: &mut (dyn lamelle::output::Sink + Send),
+) {
+    fn send<T: Send>(_: T) {}
+    fn shared<T: Send + Sync + Clone + 'static>() {}
+    shared::<Engine>();
+    shared::<Slide>();
+    shared::<blocking::Slide>();
+    send(Slide::open("slide.svs"));
+    send(engine.open("slide.svs"));
+    send(engine.open_with("slide.svs", options));
+    send(slide.read(request));
+    send(slide.read_into(request, out));
+    send(slide.has_data(request));
+    send(slide.read_associated("label"));
+    send(slide.data_regions(0));
+    send(slide.image_data_regions(0, 0));
+    send(slide.icc_profile());
+}
+
+/// [`async_calls_are_send`] for the calls of the feature `deepzoom`.
+#[cfg(feature = "deepzoom")]
+#[allow(dead_code, reason = "a check of the compiler")]
+fn deepzoom_calls_are_send(slide: &Slide, dz: &lamelle::DeepZoom) {
+    fn send<T: Send>(_: T) {}
+    fn shared<T: Send + Sync + Clone + 'static>() {}
+    shared::<lamelle::DeepZoom>();
+    shared::<blocking::DeepZoom>();
+    send(slide.thumbnail(8, 8));
+    send(dz.tile(0, 0, 0));
+    send(dz.thumbnail(8, 8));
+}
+
+/// [`async_calls_are_send`] for the calls of the feature `object-store`.
+#[cfg(feature = "object-store")]
+#[allow(dead_code, reason = "a check of the compiler")]
+fn store_calls_are_send(
+    engine: &Engine,
+    store: &std::sync::Arc<dyn lamelle::object_store::ObjectStore>,
+    options: lamelle::OpenOptions,
+) {
+    fn send<T: Send>(_: T) {}
+    send(Slide::open_store(store.clone(), "slide.svs"));
+    send(engine.open_store(store.clone(), "slide.svs"));
+    send(engine.open_store_with(store.clone(), "slide.svs", options));
+}
+
+/// When the default engine cannot start its threads, `Slide::open` returns the error. The test
+/// runs itself again in a process that may start no thread. A user without that limit (root)
+/// can start them all the same, and then there is nothing to check.
+#[cfg(target_os = "linux")]
+#[test]
+fn open_returns_the_error_of_a_default_engine_that_cannot_start() {
+    const NAME: &str = "open_returns_the_error_of_a_default_engine_that_cannot_start";
+    const CHILD: &str = "LAMELLE_TEST_NO_THREADS";
+
+    if std::env::var_os(CHILD).is_some() {
+        if std::thread::Builder::new().spawn(|| ()).is_ok() {
+            return;
+        }
+        let missing = blocking::Slide::open("no-such-slide.svs");
+        // a missing slide is `NotFound` once the engine runs: this is the engine's own error
+        assert!(matches!(missing, Err(Error::Io(_))), "{missing:?}");
+        let again = blocking::Slide::open("no-such-slide.svs");
+        assert!(matches!(again, Err(Error::Io(_))), "{again:?}");
+        return;
+    }
+    let status = std::process::Command::new("bash")
+        .args([
+            "-c",
+            "ulimit -u 1 && exec \"$0\" --exact \"$1\" --test-threads=1",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .arg(NAME)
+        .env(CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
 }

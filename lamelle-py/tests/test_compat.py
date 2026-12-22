@@ -7,7 +7,7 @@ import pytest
 from conftest import LEVELS, expected
 
 pytest.importorskip("PIL")
-from lamelle.compat.openslide import OpenSlide  # noqa: E402
+from lamelle.compat.openslide import DeepZoomGenerator, OpenSlide  # noqa: E402
 
 
 def test_openslide_interface(grid: Path) -> None:
@@ -29,8 +29,6 @@ def test_openslide_interface(grid: Path) -> None:
 def test_images_without_deprecated_pillow_arguments(grid: Path) -> None:
     import warnings
 
-    from lamelle.compat.openslide import DeepZoomGenerator
-
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         with OpenSlide(grid) as s:
@@ -41,3 +39,14 @@ def test_images_without_deprecated_pillow_arguments(grid: Path) -> None:
             # OpenSlide's default overlap of 1: a corner tile overlaps on its two inner sides
             assert tile.mode == "RGB" and tile.size == (255, 255)
             np.testing.assert_array_equal(np.asarray(tile), expected(0, 0, 255, 255))
+
+
+def test_a_tile_out_of_range_is_openslide_s_value_error(grid: Path) -> None:
+    with OpenSlide(grid) as s:
+        dz = DeepZoomGenerator(s)
+        top = dz.level_count - 1
+        for level, address in [(-1, (0, 0)), (top + 1, (0, 0)), (top, (1000, 0)), (top, (0, -1))]:
+            # openslide-python raises ValueError; IndexError is what lamelle.DeepZoom raises
+            for kind in (ValueError, IndexError):
+                with pytest.raises(kind):
+                    dz.get_tile(level, address)

@@ -91,7 +91,8 @@ syntax:
   encapsulated Pixel Data.
 - A sequence (SQ) is a list of items, each a nested dataset. A defined-length item ends after its
   length; an undefined-length item ends with (FFFE,E00D). An undefined-length sequence ends with
-  (FFFE,E0DD).
+  (FFFE,E0DD). Whatever an item or a sequence holds ends within it: lamelle refuses an element,
+  an item or a sequence that ends past what holds it.
 - UN with undefined length holds a sequence encoded in Implicit VR Little Endian (PS3.5 6.2.2).
 - Values: binary numbers little endian; strings multi-valued with `\` as separator; IS and DS are
   decimal text with optional leading/trailing spaces.
@@ -246,6 +247,13 @@ tile size). For TILED_FULL, part `p` holds global frames
 `[offset_p, offset_p + NumberOfFrames_p)`; for sparse, each part's per-frame groups give the
 positions of its own frames.
 
+### Sequences of VR UN
+
+A writer that does not know the tag of a sequence may write it with VR UN. Its value is then in
+implicit VR little endian, whatever the transfer syntax of the file (PS3.5 6.2.2). A UN of
+undefined length is always a sequence; one of defined length is a sequence when its tag is one of
+those named in this document.
+
 ### Pixel data elements
 
 | Tag | Keyword | VR | Notes |
@@ -350,7 +358,8 @@ Ways to find frame `i` of an encapsulated file, best first:
 1. **Extended Offset Table** (`8*N` bytes): item tag at `F + EOT[i]`; codestream at `+8`, length
    `EOTL[i]` (or the item length when EOTL is absent).
 2. **Basic Offset Table** (`L0 == 4*N`): item tag at `F + BOT[i]`; frame `i` spans the items up to
-   `F + BOT[i+1]`, the last frame up to the Sequence Delimitation Item. Repair u32 wrap-around: when
+   `F + BOT[i+1]`, the last frame up to the Sequence Delimitation Item, or the end of a file cut
+   before it. Repair u32 wrap-around: when
    an entry is smaller than the previous one, add 2^32 to it and all later entries.
 3. **No usable table**: walk the item headers from `F` (8 bytes each, skip the value) until the
    delimiter. Then:
@@ -499,7 +508,8 @@ API exposes only the slide profile.
   of this file could have given it). A
   frame over `Limits::tile_bytes` (`Limits::image_bytes` for an associated image) is an error.
 - **Sparse map**, built on the first read and kept in the slide's metadata cache: the per-frame
-  sequence is loaded whole and parsed; item `i` is frame `i`; positions from
+  sequence is loaded whole and parsed an item at a time (one of more than 2^20 elements is an
+  error); item `i` is frame `i`; positions from
   `PlanePositionSlideSequence[0]`; negative, non-aligned or out-of-matrix positions are skipped;
   for a tile listed twice the first frame wins (so the first focal plane / optical path in frame
   order). Hash map from tile index to frame.
@@ -516,10 +526,14 @@ API exposes only the slide profile.
   skipped with a debug log; a storage failure or a limit fails the open, and so does an error
   in the given file. The series is the given file's, or, for a directory, that of the first WSI
   file in listing order. Files that cannot be part of the slide are closed at once.
-- **Levels**: VOLUME files grouped by (width, height), duplicates by SOPInstanceUID dropped; parts
-  sorted by (InConcatenationNumber, default 1; ConcatenationFrameOffsetNumber). If a level has
-  several files and one lacks a ConcatenationUID, only the first in that order is kept. The level's tile size is
-  the first part's.
+- **Levels**: VOLUME files grouped by (width, height), duplicates by SOPInstanceUID dropped. A
+  level is the first instance found without a ConcatenationUID, else the parts of the first
+  concatenation found, the file the caller opened being found first and the others in listing
+  order: parts of two concatenations are never mixed. Parts are sorted by (InConcatenationNumber,
+  default 1; ConcatenationFrameOffsetNumber); the level's tile size is the first part's.
+- **Incomplete concatenations** fail the open: a part number missing below the last one, fewer
+  parts than InConcatenationTotalNumber, or, when no part is sparse, a frame of the level's grid
+  that no part's frame range holds. Sparse parts may lack tiles.
 - **Reads** ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)): one planned range per tile (the
   frame's bytes). For each tile the parts are tried in order; the first that has the frame is
   used. Tiles are heavy (handed to the decode pool) from 256K pixels, or 64K pixels for
@@ -528,9 +542,9 @@ API exposes only the slide profile.
 - **Decode** (`crates/lamelle-core/src/codecs/`): item headers are stripped (fast path when the range is one item). Native:
   the first `Columns*Rows*SamplesPerPixel*BitsAllocated/8` bytes (16-bit and grey samples
   reduced / repeated into 8-bit RGB as in [Pixel data](#pixel-data); planar RGB, PlanarConfiguration
-  1, interleaved; 8-bit RGB copied). JPEG: an Adobe APP14 segment is inserted after SOI with
-  transform 0 for photometric `RGB` and 1 for anything else, so the decoder's colour handling
-  follows PhotometricInterpretation. Deep JPEG (lossless, 12-bit): the SOF of the frame picks the
+  1, interleaved; 8-bit RGB copied). JPEG: the decoder is told that the components are
+  RGB for photometric `RGB` and YCbCr for anything else, over the stream's own JFIF and Adobe
+  segments. Deep JPEG (lossless, 12-bit): the SOF of the frame picks the
   path; an 8-bit DCT stream takes the 8-bit one, the others lamelle-jpeg's 16-bit samples,
   narrowed to 8 bits, sizes bounded before decoding (`Limits::decode_pixels`, and half that pixel count above 8
   bits: the 16-bit samples take twice the bytes). JPEG 2000: raw codestream or JP2 (sniffed), 8-bit components
@@ -567,7 +581,8 @@ Observable behaviour of OpenSlide 4.0.x on the same files, and where lamelle dif
 - **Concatenations**: OpenSlide fails on same-size instances without a common ConcatenationUID
   ("unexpected image"), on differing ConcatenationUIDs, differing tile sizes, two files in one
   InConcatenationNumber slot, a missing slot, InConcatenationTotalNumber not matching the count,
-  or a one-file concatenation. lamelle performs none of these checks.
+  or a one-file concatenation. lamelle fails on a missing part only: it reads the whole instance
+  or the first concatenation of a size, and parts whose frames overlap.
 - **Sparse files**: OpenSlide treats a file declared TILED_FULL as sparse as soon as its per-frame
   groups hold one in-grid position; numbers frames by counting complete position sequences, not
   items; lets the last frame written win for a tile listed twice (so multi-plane / multi-path
@@ -602,8 +617,7 @@ Observable behaviour of OpenSlide 4.0.x on the same files, and where lamelle dif
 - Focal planes and optical paths: TotalPixelMatrixFocalPlanes and NumberOfOpticalPaths are not
   read; multi-plane or multi-path files show the first plane/path without warning.
 - Non-tile-aligned sparse positions (and overlapping tiles) are skipped instead of composited.
-- Concatenation consistency checks (common ConcatenationUID, slot holes,
-  InConcatenationTotalNumber, equal tile sizes, non-overlapping frame ranges) are not done; for
+- Concatenation parts of unequal tile sizes or overlapping frame ranges are not refused; for
   TILED_FULL the part could be found by binary search on frame ranges instead of probing parts in
   order.
 - PhotometricInterpretation is checked only for one sample (MONOCHROME2) and for three-sample
@@ -616,8 +630,6 @@ Observable behaviour of OpenSlide 4.0.x on the same files, and where lamelle dif
   using a fraction of it come out dark).
 - A sibling with an unsupported syntax is skipped with a debug log only; if it was the only file of a level, the
   level disappears.
-- A JPEG frame carrying its own Adobe APP14 segment after SOI: whether the decoder then follows the
-  inserted segment or the stream's is unverified.
 - Two VOLUME files without SOPInstanceUID compare equal (empty string) and one is dropped as a
   duplicate.
 - Single-frame associated images whose frame is smaller than the declared Total Pixel Matrix (the

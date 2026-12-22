@@ -15,10 +15,10 @@ use bytes::Bytes;
 use smallvec::smallvec;
 
 use super::read::Mode;
-use super::{OutLayout, ReadJob, Sink, SlideState, chunk, read};
+use super::{OutLayout, ReadJob, Sink, SlideState, chunk, read, whole};
 use crate::core::{
     chunk::{Chunk, SlideId},
-    error::{CodecName, Result},
+    error::{CodecName, Error, InvalidRequest, Result},
     geom::{Extent, Grid, Point, Rect, Size},
     io::{Access, Blob, BoxFut, Version},
     limits::Limits,
@@ -490,6 +490,27 @@ impl Decoders for Gray16 {
     fn name(&self, _: &Codec) -> CodecName {
         CodecName::Raw
     }
+}
+
+/// An associated image of several chunks whose samples it cannot hold is refused, not returned
+/// with those chunks left white.
+#[test]
+fn a_whole_image_of_16_bit_chunks_is_refused() {
+    let (desc, _) = grid_slide(2, 1, 8);
+    let spawn = CountSpawn::new();
+    let core = core_of(Arc::new(Gray16), Arc::clone(&spawn));
+    let slide = state(desc);
+    let src = &slide.desc.images[0].levels[0];
+    for mode in [Mode::Caller, Mode::Pool] {
+        assert!(
+            matches!(
+                block_on(whole(&core, &slide, src, mode)),
+                Err(Error::InvalidRequest(InvalidRequest::Format { .. }))
+            ),
+            "{mode:?}: the image is returned"
+        );
+    }
+    spawn.join();
 }
 
 /// Fix 1: `read_owned_cached` caps the window's bytes, but a 16-bit chunk is
@@ -1639,5 +1660,165 @@ fn a_part_waits_for_the_whole_chunk_in_flight() {
     assert!(dec.parts.lock().unwrap().is_empty(), "no part decoded");
     assert_eq!(dec.whole.load(Ordering::SeqCst), 0);
     assert_eq!(&got[..3], &pixel(0, 10, 20));
+    spawn.join();
+}
+
+/// A file counting the bytes it is asked for, none at hand.
+struct Asked {
+    bytes: Bytes,
+    asked: AtomicUsize,
+}
+
+impl Blob for Asked {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn version(&self) -> Option<Version> {
+        None
+    }
+
+    fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
+        None
+    }
+
+    fn get<'a>(&'a self, ranges: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
+        let out = ranges
+            .iter()
+            .map(|r| {
+                let r = r.start as usize..r.end as usize;
+                self.asked.fetch_add(r.len(), Ordering::SeqCst);
+                self.bytes.slice(r)
+            })
+            .collect();
+        Box::pin(std::future::ready(Ok(out)))
+    }
+}
+
+/// A slide of `locs`, tiles of `tile` pixels in rows of `cols`, over a file of `bytes`.
+fn over_file(cols: u32, tile: u32, locs: Vec<Range<u64>>, bytes: Bytes) -> (SlideDesc, Arc<Asked>) {
+    let (mut desc, _) = grid_slide(cols, locs.len() as u32 / cols, tile);
+    let Layout::Grid { grid, .. } = &desc.images[0].levels[0].layout else {
+        panic!("a grid");
+    };
+    let grid = *grid;
+    desc.images[0].levels[0].layout = Layout::Grid {
+        grid,
+        index: Arc::new(Fixed {
+            locs: locs
+                .into_iter()
+                .map(|r| {
+                    Some(Loc {
+                        blob: BlobId(0),
+                        ranges: smallvec![r],
+                        codec: 0,
+                        size: Size { w: tile, h: tile },
+                    })
+                })
+                .collect(),
+        }),
+    };
+    let file = Arc::new(Asked {
+        bytes,
+        asked: AtomicUsize::new(0),
+    });
+    desc.blobs = vec![file.clone()];
+    (desc, file)
+}
+
+/// 4,096 tiles naming one range of 32 MiB ask for it once; as many ranges of it, each a byte
+/// further, are refused before anything is asked. A source that copies would hold 128 GiB.
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri")]
+fn tiles_of_one_range_ask_for_it_once() {
+    const LEN: u64 = 32 << 20;
+    let spawn = CountSpawn::new();
+    let bytes = Bytes::from(vec![0u8; LEN as usize]);
+    let read_all = |locs: Vec<Range<u64>>| {
+        let (desc, file) = over_file(64, 8, locs, bytes.clone());
+        let dec = Arc::new(Pattern {
+            calls: AtomicUsize::new(0),
+        });
+        let core = core_of(dec as Arc<dyn Decoders>, Arc::clone(&spawn));
+        let slide = state(desc);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect: Rect::new(0, 0, 512, 512),
+            reduce: 0,
+            cache: true,
+        };
+        let mut window = Window::new(PixelFormat::Rgb8, 512, 512);
+        let got = block_on(read(&core, job, &mut window, Mode::Caller));
+        (got.map(|()| window.buf), file.asked.load(Ordering::SeqCst))
+    };
+    let (got, asked) = read_all(vec![0..LEN; 4096]);
+    assert_eq!(asked as u64, LEN);
+    let got = got.unwrap();
+    assert_eq!(got[..3], pixel(0, 0, 0));
+    assert_eq!(got[(511 * 512 + 511) * 3..], pixel(4095, 7, 7));
+    let (got, asked) = read_all((0..4096).map(|i| i..LEN - 4096 + i).collect());
+    let e = got.unwrap_err();
+    assert!(e.to_string().contains("in ranges that overlap"), "{e}");
+    assert_eq!(asked, 0);
+    spawn.join();
+}
+
+/// Chunks of 12 MB of which two name one range: each gets its own bytes, whatever their order in
+/// the file.
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri")]
+fn shared_ranges_reach_each_of_their_chunks() {
+    const TILE: u64 = 2048 * 2048 * 3;
+    let bytes = [vec![10u8; TILE as usize], vec![20u8; TILE as usize]].concat();
+    let locs = vec![TILE..2 * TILE, 0..TILE, TILE..2 * TILE];
+    let (desc, file) = over_file(3, 2048, locs, bytes.into());
+    let spawn = CountSpawn::new();
+    let core = core_of(Arc::new(crate::codecs::CodecSet::new()), Arc::clone(&spawn));
+    let slide = state(desc);
+    let job = ReadJob {
+        slide: &slide,
+        image: 0,
+        level: 0,
+        rect: Rect::new(0, 0, 6144, 1),
+        reduce: 0,
+        cache: true,
+    };
+    let mut window = Window::new(PixelFormat::Rgb8, 6144, 1);
+    block_on(read(&core, job, &mut window, Mode::Caller)).unwrap();
+    let want = [[20u8; 6144], [10; 6144], [20; 6144]].concat();
+    assert!(window.buf == want, "another chunk's bytes");
+    assert_eq!(file.asked.load(Ordering::SeqCst) as u64, 2 * TILE);
+    spawn.join();
+}
+
+/// An associated image reads each of its chunks: 4,096 of them naming one MiB, 4 GiB in all, are
+/// past `image_bytes`, and nothing is asked.
+#[test]
+fn an_associated_image_of_one_range_is_bounded() {
+    let (desc, file) = over_file(64, 8, vec![0..1 << 20; 4096], vec![0u8; 1 << 20].into());
+    let dec = Arc::new(Pattern {
+        calls: AtomicUsize::new(0),
+    });
+    let spawn = CountSpawn::new();
+    let core = core_of(dec as Arc<dyn Decoders>, Arc::clone(&spawn));
+    let slide = state(desc);
+    let src = &slide.desc.images[0].levels[0];
+    let Err(e) = block_on(whole(&core, &slide, src, Mode::Caller)) else {
+        panic!("read 4 GiB");
+    };
+    assert!(
+        matches!(
+            e,
+            Error::LimitExceeded {
+                limit: crate::core::error::Limit::ImageBytes,
+                value: 4_294_967_296,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert_eq!(file.asked.load(Ordering::SeqCst), 0);
     spawn.join();
 }

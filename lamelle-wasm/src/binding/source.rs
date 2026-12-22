@@ -1,5 +1,5 @@
 //! A slide's files as the store's back-end: URLs (one, or a manifest of a slide's files), the
-//! user's `File`s and `Blob`s, or bytes. Their requests, and the seed: what one worker's open
+//! user's `File`s and `Blob`s. Their requests, and the seed: what one worker's open
 //! fetched, handed to the other workers so that their opens of the same slide send no request.
 
 use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
@@ -27,8 +27,6 @@ pub(crate) enum Origin {
     Url(String),
     /// A `File` the user picked or a `Blob` of the page.
     Blob(Blob),
-    /// Bytes the page gave.
-    Bytes(Bytes),
 }
 
 /// Bytes of one file another worker's open fetched (or this one's, kept for the others).
@@ -314,7 +312,6 @@ impl Sources {
             // a size is an exact integer below 2^53 in JavaScript
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             Origin::Blob(b) => b.size() as u64,
-            Origin::Bytes(b) => b.len() as u64,
             Origin::Url(_) => 0,
         };
         ObjectMeta { len, version: None }
@@ -325,21 +322,8 @@ impl Sources {
         match o {
             Origin::Blob(b) => blob_slice(b, r)
                 .await
-                .map_err(|f| failure(key, StorageClass::Other, f.transient, f.message)),
-            Origin::Bytes(b) => {
-                let a = usize::try_from(r.start).ok();
-                let e = usize::try_from(r.end).ok();
-                match (a, e) {
-                    (Some(a), Some(e)) if a <= e && e <= b.len() => Ok(b.slice(a..e)),
-                    _ => Err(failure(
-                        key,
-                        StorageClass::ShortRead,
-                        false,
-                        format!("{r:?} of {} bytes", b.len()),
-                    )),
-                }
-            }
-            Origin::Url(_) => Err(failure(key, StorageClass::Other, false, "a URL")),
+                .map_err(|f| failure(key, StorageClass::Other, f.message)),
+            Origin::Url(_) => Err(failure(key, StorageClass::Other, "a URL")),
         }
     }
 }
@@ -460,11 +444,11 @@ impl Backend for Sources {
     }
 
     /// A file's URL as the page gave it, without its fragment: the place its parsed tables are
-    /// shared under. Files and bytes of the page have none: they have no version either.
+    /// shared under. The page's files and blobs have none: they have no version either.
     fn place(&self, key: &str) -> Option<String> {
         match self.files.get(key)? {
             Origin::Url(url) => Some(place(url).to_string()),
-            Origin::Blob(_) | Origin::Bytes(_) => None,
+            Origin::Blob(_) => None,
         }
     }
 

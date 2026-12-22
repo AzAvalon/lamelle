@@ -6,12 +6,14 @@
 use std::cell::RefCell;
 
 use lamelle_jpeg::{
-    Coding, ColorCoding, DecodeOptions, Decoder, Header, Limits, PixelFormat, Rect as JpegRect,
+    Coding, ColorCoding, ColorTransform, DecodeOptions, Decoder, Header, Limits, PixelFormat,
+    Rect as JpegRect,
 };
 
 use crate::core::{
     buf::PoolBuf,
     error::{CodecName, Error, Result, decode_err},
+    source::JpegColor,
 };
 
 use super::{
@@ -50,9 +52,16 @@ fn header(
     Ok(h)
 }
 
-/// The options of a decode into `format`: the image's own limits (checked by [`header`] already).
-fn options(env: Env<'_>, format: PixelFormat) -> DecodeOptions {
+/// The options of a decode into `format`: the image's own limits (checked by [`header`]
+/// already), and the components taken as `color` says, over the stream's markers.
+fn options(env: Env<'_>, format: PixelFormat, color: JpegColor) -> DecodeOptions {
+    let transform = match color {
+        JpegColor::Auto => ColorTransform::Auto,
+        JpegColor::Rgb => ColorTransform::None,
+        JpegColor::YCbCr => ColorTransform::YCbCr,
+    };
     DecodeOptions::new(format)
+        .with_color_transform(transform)
         .with_limits(Limits::default().with_max_pixels(env.limits.decode_pixels))
 }
 
@@ -62,6 +71,7 @@ pub(super) fn decode_scaled(
     env: Env<'_>,
     stream: &[u8],
     denom: u32,
+    color: JpegColor,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
     DECODER.with_borrow_mut(|d| {
@@ -69,13 +79,21 @@ pub(super) fn decode_scaled(
         if h.coding == Coding::Lossless && denom > 1 {
             // libjpeg does not scale it: decoded whole, then box-averaged
             let (w, ht) = (h.width, h.height);
-            let out = decode8(env, d, stream, &options(env, PixelFormat::Rgb), w, ht, 3)?;
+            let out = decode8(
+                env,
+                d,
+                stream,
+                &options(env, PixelFormat::Rgb, color),
+                w,
+                ht,
+                3,
+            )?;
             return Ok(box_downscale(&Tile::new(w, ht, out), denom));
         }
         // 8 / denom eighths: 8, 4, 2, 1
         let eighths = u8::try_from(8 / denom.clamp(1, 8)).unwrap_or(8);
         let (w, ht) = h.scaled_size(eighths);
-        let opts = options(env, PixelFormat::Rgb).with_scale(eighths);
+        let opts = options(env, PixelFormat::Rgb, color).with_scale(eighths);
         let out = decode8(env, d, stream, &opts, w, ht, 3)?;
         Ok(Tile::new(w, ht, out))
     })
@@ -91,6 +109,7 @@ pub(super) fn decode_scaled_region(
     env: Env<'_>,
     stream: &[u8],
     denom: u32,
+    color: JpegColor,
     (x, y, w, h): (u32, u32, u32, u32),
 ) -> Result<Option<(Tile, (u32, u32))>> {
     DECODER.with_borrow_mut(|d| {
@@ -112,7 +131,7 @@ pub(super) fn decode_scaled_region(
         if r.y != y || r.height != ch || r.x > x || r.x + r.width != x1 {
             return Ok(None);
         }
-        let opts = options(env, PixelFormat::Rgb)
+        let opts = options(env, PixelFormat::Rgb, color)
             .with_scale(eighths)
             .with_crop(r.x, r.y, r.width, r.height);
         let mut out = decode8(env, d, stream, &opts, r.width, r.height, 3)?;
@@ -159,6 +178,7 @@ fn decode8(
 pub(super) fn decode_deep(
     env: Env<'_>,
     stream: &[u8],
+    color: JpegColor,
     stored: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
@@ -171,7 +191,7 @@ pub(super) fn decode_deep(
         } else {
             (PixelFormat::Rgb, 3)
         };
-        let opts = options(env, fmt);
+        let opts = options(env, fmt, color);
         let n = w as usize * ht as usize;
         if !h.is_wide() {
             let px = decode8(env, d, stream, &opts, w, ht, channels)?;

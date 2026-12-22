@@ -1334,8 +1334,8 @@ mod tests {
             false
         }
 
-        fn read_nowait(&self, _: &Range<u64>) -> Result<Option<Bytes>, OnDisk> {
-            Ok(None)
+        fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
+            ranges.iter().map(|_| Ok(None)).collect()
         }
 
         fn read(&self, _: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
@@ -1398,8 +1398,8 @@ mod tests {
             false
         }
 
-        fn read_nowait(&self, _: &Range<u64>) -> Result<Option<Bytes>, OnDisk> {
-            Ok(None)
+        fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
+            ranges.iter().map(|_| Ok(None)).collect()
         }
 
         fn read(&self, _: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
@@ -1477,8 +1477,8 @@ mod tests {
             None
         }
 
-        fn read_nowait(&self, _: &Range<u64>) -> Result<Option<Bytes>, OnDisk> {
-            Ok(None)
+        fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
+            ranges.iter().map(|_| Ok(None)).collect()
         }
 
         fn read(&self, _: Range<u64>) -> BoxFut<'static, Option<Bytes>> {

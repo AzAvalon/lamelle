@@ -17,6 +17,10 @@ mod sealed {
 /// `scheme://` (`https`, `s3`, `gs`, `az`, ... with the matching feature) and a local path
 /// otherwise.
 ///
+/// What follows the bucket of an `s3`, `gs` or `az` URL is the key of the object as it is, never
+/// encoded: `s3://bucket/slide [1].svs`. An `http` or `https` URL is percent-encoded, as in a
+/// browser, and has no query and no fragment: a presigned URL is refused.
+///
 /// ```no_run
 /// # async fn f(engine: lamelle::Engine) -> lamelle::Result<()> {
 /// use std::path::{Path, PathBuf};
@@ -113,7 +117,9 @@ impl EngineBuilder {
     ///
     /// # Errors
     ///
-    /// A setting is out of range, or the threads or the disk cache cannot start.
+    /// A setting is out of range, or the threads cannot start. The disk cache starts later, when
+    /// the engine opens its first URL: a directory it cannot use leaves the cache off, with a
+    /// warning in the logs, and no call fails.
     pub fn build(self) -> Result<Engine> {
         self.0.build().map(Engine)
     }
@@ -130,11 +136,20 @@ impl Engine {
     ///
     /// # Panics
     ///
+    /// When the default engine cannot start its threads, in a container at its limit of threads
+    /// for example. [`Slide::open`] returns that error instead. To handle it here, build the
+    /// engine with [`Engine::builder`] and install it with [`Engine::set_global`].
+    ///
     /// On `wasm32`, when no binding installed a default engine: a browser engine needs the
     /// spawner of its binding, which this crate does not expose. Use `lamelle-wasm` there.
     #[must_use]
     pub fn global() -> Self {
         Self(lamelle_core::Engine::global().clone())
+    }
+
+    /// [`Engine::global`], with an error when the engine cannot start.
+    pub(crate) fn start_global() -> Result<Self> {
+        lamelle_core::Engine::start_global().cloned().map(Self)
     }
 
     /// Makes `engine` the one [`Engine::global`] returns. Call it before the first use of the

@@ -870,9 +870,9 @@ fn an_async_associated_read_decodes_on_the_pool() {
 
 /// The async metadata calls of a local slide (its data regions, its ICC
 /// profile, an associated image) run on the engine's local-I/O lane, off the caller's task, as
-/// its reads do; those of a caller's blob stay on the caller's task.
+/// its reads do; those of a caller's blob too.
 #[test]
-fn async_metadata_of_a_local_slide_leaves_the_callers_task() {
+fn async_metadata_leaves_the_callers_task() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::core::task::Spawn;
@@ -925,18 +925,18 @@ fn async_metadata_of_a_local_slide_leaves_the_callers_task() {
         "an associated image on the caller's task"
     );
     assert_eq!(counts().0, plain, "a local slide's calls on the plain lane");
-    // a caller's blob: its calls only await, on the caller's task
+    // a caller's blob: on the engine's threads too, where its reads are
     let blob = engine
         .open(Location::Blob(Arc::new(MemBlob::new(tiny().bytes()))))
         .unwrap();
-    let before = counts();
+    let before = counts().1;
     assert_eq!(block_on(blob.data_regions_async(1)).unwrap().len(), 1);
     assert_eq!(block_on(blob.icc_profile_async()).unwrap(), None);
     assert!(block_on(blob.read_associated_async("macro")).is_ok());
     assert_eq!(
-        counts(),
-        before,
-        "a caller's blob's calls left the caller's task"
+        counts().1,
+        before + 3,
+        "a caller's blob's calls on the caller's task"
     );
 }
 

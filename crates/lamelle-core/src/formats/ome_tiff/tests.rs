@@ -13,7 +13,10 @@ use crate::{
         error::{Error, ErrorKind},
         source::Container,
     },
-    formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
+    formats::{
+        restart_damage::faults_leave_nothing_out,
+        tiff::testutil::{check_two_tile_slide, two_tile_file},
+    },
 };
 
 fn engine() -> Engine {
@@ -358,6 +361,68 @@ fn an_orientation_other_than_top_left_is_refused(#[case] orientation: u16) {
     let (p, _d) = write_ome("orientation", &bytes);
     golden_summary!("ome_tiff", &p);
     assert!(golden!("ome_tiff", &p).is_err());
+}
+
+/// A main image of 64 x 48 pixels with SubIFDs of 32 x 24 and 16 x 12, and a macro; the first
+/// SubIFD, or the macro, has the `Orientation` 3 (turned by 180 degrees). It is left out: its
+/// pixels would show turned against the slide.
+#[rstest]
+#[case::none(1, 1, &[(64, 48), (32, 24), (16, 12)], &["macro"])]
+#[case::level(3, 1, &[(64, 48), (16, 12)], &["macro"])]
+#[case::macro_image(1, 3, &[(64, 48), (32, 24), (16, 12)], &[])]
+fn a_level_or_an_associated_image_of_another_orientation_is_left_out(
+    #[case] level: u16,
+    #[case] macro_: u16,
+    #[case] want_sizes: &[(u64, u64)],
+    #[case] want_names: &[&str],
+) {
+    let xml = ome_xml(&[
+        ("", "uint8", 64, 48, 3, 1, 0),
+        ("macro", "uint8", 40, 30, 3, 1, 1),
+    ]);
+    let mut w = W::classic();
+    let half = w.rgb_tiled(32, 24, 16, |x, y| px(2 * x, 2 * y));
+    let half = with(half, w.short(274, level));
+    let half = w.ifd(&half);
+    let quarter = w.rgb_tiled(16, 12, 16, |x, y| px(4 * x, 4 * y));
+    let quarter = w.ifd(&quarter);
+    let main = with(w.rgb_tiled(64, 48, 16, px), w.ascii(270, &xml));
+    let main = with(main, w.longs(330, &[half as u32, quarter as u32]));
+    let main = w.ifd(&main);
+    let overview = w.rgb_tiled(40, 30, 16, px);
+    let overview = with(overview, w.short(274, macro_));
+    let overview = w.ifd(&overview);
+    w.chain(&[main, overview]);
+    let (s, _d) = open_ok("turned", &w.finish());
+    assert_eq!(sizes(&s), want_sizes);
+    assert_eq!(names(&s), want_names);
+}
+
+/// `SamplesPerPixel` is optional in OME-XML: without it, the image has the samples of its
+/// directory, and an RGB one opens.
+#[test]
+fn an_rgb_image_whose_channel_does_not_give_its_samples_opens() {
+    let xml = one_image_xml((64, 48), "0").replace(" SamplesPerPixel=\"3\"", "");
+    assert!(!xml.contains("SamplesPerPixel"));
+    let (s, _d) = open_ok("no-samples", &ome(&xml, &[None]));
+    assert_eq!(s.info().flavor, "ome-tiff");
+    assert_eq!(sizes(&s), [(64, 48), (32, 24)]);
+}
+
+/// The storage failing on a SubIFD or on the macro's directory fails the open: neither is a
+/// damaged image, left out.
+#[test]
+fn a_storage_fault_on_a_level_or_the_macro_fails_the_open() {
+    let xml = ome_xml(&[
+        ("macro", "uint8", 40, 30, 3, 1, 0),
+        ("", "uint8", 256, 192, 3, 1, 1),
+    ]);
+    let macro_ = Dir {
+        desc: Some(xml),
+        ..Dir::rgb(40, 30, 64, 3)
+    };
+    let bytes = tiff_dirs(&[macro_, pyramid(256, 192, false)]);
+    faults_leave_nothing_out("faults.ome.tif", bytes);
 }
 
 /// Two images of one associated name (`macro` and `overview` are both the macro): the first is

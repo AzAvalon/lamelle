@@ -170,6 +170,18 @@ impl RemoteDir {
                 ));
             }
             (Err(e), _) if e.kind() == ErrorKind::NotFound => return Err(e),
+            // refused, or failed after the back-end's own retries: a HEAD would fare no better
+            (Err(Error::Storage(e)), _)
+                if matches!(
+                    e.class,
+                    StorageClass::Denied
+                        | StorageClass::Changed
+                        | StorageClass::Timeout
+                        | StorageClass::Server
+                ) =>
+            {
+                return Err(Error::Storage(e));
+            }
             // an empty object has no first byte to ask for; its version still names it
             // (If-Match, the caches' keys)
             (Err(_), _) => {
@@ -300,7 +312,7 @@ impl RemoteDir {
 /// A reply that is not an answer to the request sent.
 #[cold]
 fn wrong_reply(key: &str, what: impl Into<String>) -> Error {
-    Error::Storage(StorageError::new(StorageClass::Other, key, false).with_source(what.into()))
+    Error::Storage(StorageError::of(StorageClass::Other, key).with_source(what.into()))
 }
 
 impl Dir for RemoteDir {

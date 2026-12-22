@@ -375,6 +375,14 @@ fn decode_with(
         plus,
     };
     let n = message(&bits, pos, total, &table, &runs, ser)?;
+    // version 2 states no length: the planes of its masks do. A message that ends before them is
+    // of a cut or damaged codeblock, and the rest would read as zeros
+    if version == 2 && n < ser_len {
+        return Err(decode_err(
+            CodecName::Hulsken,
+            "Hulsken: the message ends before its bitplanes",
+        ));
+    }
 
     let bpp = n_s / 8;
     let mut total_planes = if version == 2 {
@@ -733,7 +741,15 @@ mod tests {
     #[case::run_to_the_end(8, |w: &mut W| { byte(w, 9); byte(w, 0); w.put(200, 8); }, &[9])]
     #[case::thirty_two_bit_counter(32, |w: &mut W| { byte(w, 5); byte(w, 0); w.put(u64::from(u32::MAX), 32); }, &[5])]
     fn zero_runs(#[case] zc: u8, #[case] msg: fn(&mut W), #[case] ser: &[u8]) {
-        let runs = decode8(&v2(0x8000, 0, zc, msg), 2).unwrap();
+        // then zeros to the end of the plane: a run of 8 bits of count at least, all ones
+        let whole = |w: &mut W| {
+            msg(w);
+            for _ in 0..8u32.div_ceil(u32::from(zc)) {
+                byte(w, 0);
+                w.put(u64::MAX, u32::from(zc));
+            }
+        };
+        let runs = decode8(&v2(0x8000, 0, zc, whole), 2).unwrap();
         let mut full = ser.to_vec();
         full.resize(BPP, 0);
         let lit = decode8(&v2(0x8000, 0xee, 0, literal(full)), 2).unwrap();
@@ -765,6 +781,7 @@ mod tests {
         for _ in 0..4 {
             leaf(&mut w, 2);
         }
+        w.bytes.extend_from_slice(&[0; 16]);
         let out = decode8(&w.bytes, 2).unwrap();
         // the rest of the plane: leaf 1 (10) for every zero bit after the message
         let mut ser = vec![0xab, 130, 10, 120, 20, 20, 20, 20];
@@ -837,6 +854,7 @@ mod tests {
         w.bytes
     }, 2, "bad Huffman table")]
     #[case::v1_no_room_for_masks({ let mut w = W::default(); w.put(1, 32).put(0xee, 8).put(0, 8); bytes_tree(&mut w); byte(&mut w, 1); w.bytes.extend_from_slice(&[0; 4]); w.bytes }, 1, "missing bitmasks")]
+    #[case::v2_message_cut(v2(0x8000, 0xee, 0, literal(vec![1; 8])), 2, "the message ends before its bitplanes")]
     fn refused_streams(#[case] data: Vec<u8>, #[case] version: u32, #[case] what: &str) {
         let e = err(&data, 0, version, N);
         assert_eq!(e, format!("Hulsken decode error: Hulsken: {what}"));

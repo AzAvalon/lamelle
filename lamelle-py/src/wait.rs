@@ -36,20 +36,22 @@ impl Wake for Unpark {
 /// Runs `fut` to its end on this thread, the GIL released. The work runs on the engine's
 /// threads; this thread waits, and every [`SIGNAL_CHECK`] takes the GIL to let Python handle a
 /// signal. When a handler raises (Ctrl-C raises `KeyboardInterrupt`), `fut` is dropped, which
-/// cancels the call, and the exception is returned.
+/// cancels the call, and the exception is returned. `fut` and what it holds (a slide, an engine)
+/// are dropped with the GIL released: an `async move` block drops its captures as it ends.
 pub(crate) fn wait<F>(py: Python<'_>, fut: F) -> PyResult<F::Output>
 where
     F: Future + Send,
     F::Output: Send,
 {
-    let mut fut = pin!(fut);
+    let mut fut = pin!(Some(fut));
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     loop {
         let done = py.detach(|| {
             let mut cx = Context::from_waker(&waker);
             let until = Instant::now() + SIGNAL_CHECK;
             loop {
-                if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+                let running = fut.as_mut().as_pin_mut()?;
+                if let Poll::Ready(v) = running.poll(&mut cx) {
                     return Some(v);
                 }
                 let now = Instant::now();
@@ -62,7 +64,10 @@ where
         if let Some(v) = done {
             return Ok(v);
         }
-        py.check_signals()?;
+        if let Err(raised) = py.check_signals() {
+            py.detach(|| fut.set(None));
+            return Err(raised);
+        }
     }
 }
 

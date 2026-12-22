@@ -11,7 +11,8 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mean_downsample, mpp,
+    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    main_file_fails_the_open, mean_downsample, mpp,
     properties::{Properties, tiff_resolution_mpp},
     tiff::{BytesAt, Tiff, TiffImage, tag},
 };
@@ -144,15 +145,19 @@ fn check_orientation(tiff: &Tiff, i: usize) -> Result<()> {
     Ok(())
 }
 
-/// Every tiled directory; the first must be readable, later ones are skipped when not.
+/// Every tiled directory; the first must be readable, later ones are skipped when damaged (a
+/// failure of the storage, a limit or a cancel fails the open).
 async fn tiled_levels(blob: &dyn Blob, tiff: &Tiff) -> Result<Vec<TiffImage>> {
     let mut levels = Vec::new();
     for (i, ifd) in tiff.ifds.iter().enumerate() {
         if tiff.has(ifd, tag::TILE_WIDTH) {
             check_orientation(tiff, i)?;
             match TiffImage::new(tiff, blob, i).await {
-                Ok(img) => levels.push(img),
-                Err(e) if levels.is_empty() => return Err(e),
+                Ok(img) => {
+                    levels.push(img);
+                    check_level_count(levels.len())?;
+                }
+                Err(e) if levels.is_empty() || main_file_fails_the_open(&e) => return Err(e),
                 Err(_) => {}
             }
         }
@@ -207,8 +212,13 @@ async fn stripped_levels(blob: &dyn Blob, tiff: &Tiff, limits: &Limits) -> Resul
         if check_orientation(tiff, i).is_err() {
             continue;
         }
-        if let Ok(img) = stripped_level(blob, tiff, i, limits).await {
-            levels.push(img);
+        match stripped_level(blob, tiff, i, limits).await {
+            Ok(img) => {
+                levels.push(img);
+                check_level_count(levels.len())?;
+            }
+            Err(e) if main_file_fails_the_open(&e) => return Err(e),
+            Err(_) => {}
         }
     }
     Ok(levels)

@@ -47,9 +47,9 @@ pub(crate) fn size(v: f64, name: &str) -> Result<u32, JsValue> {
     u32::try_from(index(v, name)?).map_err(|_| invalid(&format!("{name} of {v} is too large")))
 }
 
-/// `v` as a level number.
+/// `v` as a level number. One past what memory can count is past the last level too.
 pub(crate) fn level(v: f64) -> Result<usize, JsValue> {
-    usize::try_from(index(v, "level")?).map_err(|_| invalid(&format!("level {v} is too large")))
+    Ok(usize::try_from(index(v, "level")?).unwrap_or(usize::MAX))
 }
 
 pub(crate) fn set(o: &JsValue, k: &str, v: &JsValue) {

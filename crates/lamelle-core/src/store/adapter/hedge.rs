@@ -127,7 +127,8 @@ impl Hedger {
 
     /// `get()`, a GET of `len` bytes; when it is slower than the recent GETs of its size and a
     /// request slot is free, a second `get()` too: the first answer wins, the other is dropped
-    /// (its request cancelled with it). Runs on the I/O runtime (its timer).
+    /// (its request cancelled with it). A failure is no answer: the other request is waited for,
+    /// and when both fail the error is the first request's. Runs on the I/O runtime (its timer).
     pub(super) async fn run<T, F: Future<Output = Result<T>>>(
         &self,
         len: u64,
@@ -151,14 +152,26 @@ impl Hedger {
                             let meter = Arc::clone(store.limiter.meter());
                             drop(store);
                             match select(first, pin!(get())).await {
-                                Either::Left((got, _)) => got,
-                                Either::Right((got, _)) => {
+                                Either::Left((Ok(got), _)) => Ok(got),
+                                Either::Left((Err(e), second)) => match second.await {
+                                    Ok(got) => {
+                                        meter.hedge_won();
+                                        Ok(got)
+                                    }
+                                    Err(_) => Err(e),
+                                },
+                                Either::Right((Ok(got), _)) => {
                                     meter.hedge_won();
-                                    got
+                                    Ok(got)
                                 }
+                                Either::Right((Err(_), first)) => first.await,
                             }
                         }
-                        _ => first.await,
+                        refused => {
+                            // the place of the second request is another one's meanwhile
+                            drop(refused);
+                            first.await
+                        }
                     }
                 }
             },
@@ -172,9 +185,15 @@ impl Hedger {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use rstest::rstest;
 
     use super::*;
+    use crate::{
+        core::{error::Error, io::BoxFut, limits::Limits, task::Spawn},
+        store::{Store, StoreOptions},
+    };
 
     /// Size classes: under 64 KiB, then one per doubling, 8 MiB and more together.
     #[rstest]
@@ -214,6 +233,69 @@ mod tests {
         // 64 sent: (h + 1) * 20 <= 64 + 20 for h < 4
         let hedged = (0..10).filter(|_| l.take()).count();
         assert_eq!(hedged, 4);
+    }
+
+    /// The engine's lanes, for a store that starts no task of its own.
+    struct Never;
+
+    impl Spawn for Never {
+        fn spawn(&self, _: BoxFut<'static, ()>) {}
+        fn spawn_blocking(&self, _: BoxFut<'static, ()>) {}
+    }
+
+    /// How a request of [`a_failure_waits_for_the_other_request`] ends: after how many
+    /// milliseconds, and whether it answers.
+    type End = (u64, bool);
+
+    /// A request that fails does not win against one still running: the read gets the other's
+    /// answer. When both fail, the error is the first request's, whichever ended first.
+    #[rstest]
+    #[case::the_hedge_fails_at_once((60, true), (0, false), Ok(0), 0)]
+    #[case::the_first_fails_after_its_hedge_is_sent((40, false), (80, true), Ok(1), 1)]
+    #[case::both_fail_the_hedge_first((60, false), (0, false), Err(0), 0)]
+    #[case::both_fail_the_first_first((40, false), (80, false), Err(0), 0)]
+    #[case::the_hedge_answers_first((5_000, true), (0, true), Ok(1), 1)]
+    fn a_failure_waits_for_the_other_request(
+        #[case] first: End,
+        #[case] second: End,
+        #[case] want: std::result::Result<usize, usize>,
+        #[case] won: u64,
+    ) {
+        let store =
+            Store::new(StoreOptions::default(), Limits::default(), Arc::new(Never)).unwrap();
+        let latencies = Arc::new(Latencies::default());
+        for _ in 0..MIN_SAMPLES {
+            latencies.record(1000, Duration::from_micros(5));
+        }
+        let hedger = Hedger::new(latencies, store.downgrade());
+        hedger.set_slots(None);
+        let sent = Cell::new(0);
+        let get = || {
+            let n = sent.replace(sent.get() + 1);
+            let (ms, answers) = [first, second][n];
+            async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                if answers {
+                    Ok(n)
+                } else {
+                    Err(Error::not_found(&format!("request {n}")))
+                }
+            }
+        };
+        let got = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(hedger.run(1000, get));
+        assert_eq!(sent.get(), 2, "hedged");
+        match (got, want) {
+            (Ok(got), Ok(want)) => assert_eq!(got, want),
+            (Err(Error::NotFound { path }), Err(want)) => {
+                assert_eq!(path, format!("request {want}"));
+            }
+            (got, want) => panic!("{got:?}, not {want:?}"),
+        }
+        assert_eq!(store.stats().hedges_won, won);
     }
 
     /// Two stores learn apart (a latency model per store).

@@ -1,8 +1,7 @@
-//! The page's description of a slide's files (`engine.open`'s `source`) as the files of the
-//! store, and the slide among them.
+//! The page's description of a slide's files (`engine.open`'s `source`, checked by lamelle.js,
+//! which gives bytes as a `Blob`) as the files of the store, and the slide among them.
 
-use bytes::Bytes;
-use js_sys::{Array, Object, Reflect, Uint8Array};
+use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::{
@@ -73,15 +72,7 @@ pub(crate) fn of(source: &JsValue) -> Result<(Files, Option<String>), JsValue> {
         let name = normalize(&name);
         return Ok((vec![(name.clone(), Origin::Blob(blob))], Some(name)));
     }
-    if let Some(name) = string_field(source, "name")
-        && let Ok(bytes) = Reflect::get(source, &"bytes".into())
-        && let Ok(bytes) = bytes.dyn_into::<Uint8Array>()
-    {
-        let name = normalize(&name);
-        let o = Origin::Bytes(Bytes::from(bytes.to_vec()));
-        return Ok((vec![(name.clone(), o)], Some(name)));
-    }
     Err(invalid(
-        "source: { url }, { manifest, path }, { files, path }, { blob, name } or { name, bytes }",
+        "source: { url }, { manifest, path }, { files, path } or { blob, name }",
     ))
 }

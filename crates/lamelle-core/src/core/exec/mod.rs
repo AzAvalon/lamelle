@@ -26,10 +26,10 @@ mod rules;
 pub use canvas::{Canvas, OutLayout, Paint, SampleView, Sink, band_rows};
 #[allow(unused_imports, reason = "not every build uses all of the pool")]
 pub use pool::{ActiveRead, DecodeJob, DecodePool, PoolStats, Ticket, decode_on_pool, fan_out};
-pub(crate) use read::read_owned_cached;
 #[allow(unused_imports, reason = "the facade, not every build uses all of it")]
 pub use read::{
     ExtraGroup, ExtraLevel, ExtraLevels, Mode, ReadJob, SlideState, chunk, chunk_until,
     data_regions, locate_indices, prefetch_reads, read, read_owned, read_owned_until,
     uncached_window_ranges, whole, window_ranges,
 };
+pub(crate) use read::{StopOnDrop, read_owned_cached};

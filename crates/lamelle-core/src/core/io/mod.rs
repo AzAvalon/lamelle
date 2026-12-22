@@ -25,6 +25,5 @@ pub use self::{
     native::*,
     read_at::{ReadAt, ReadAtBlob},
 };
-pub(crate) use redact::redact;
-#[allow(unused_imports, reason = "for the browser binding")]
-pub(crate) use redact::redact_urls;
+// for the browser binding too, whose errors name URLs
+pub use redact::{redact, redact_urls};

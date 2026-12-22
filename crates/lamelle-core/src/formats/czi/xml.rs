@@ -4,9 +4,13 @@
 use std::collections::HashMap;
 
 use crate::{
-    core::error::{Result, bail},
+    core::{
+        cursor::wide,
+        error::{Limit, Result, bail},
+        limits::Limits,
+    },
     formats::{
-        properties::{Properties, fmt_f64},
+        properties::{MAX_NAME_BYTES, Properties, fmt_f64},
         xml::parse_xml,
     },
 };
@@ -33,7 +37,10 @@ pub(super) struct Metadata {
     pub(super) scenes: u64,
 }
 
-pub(super) fn parse(xml: &str) -> Result<Metadata> {
+/// The metadata of `xml`. Its properties, names and values, take at most [`Limits::tag_bytes`]: a
+/// name repeats those of the elements above it, so a small document of deep ones could hold a
+/// hundred times its size (the samples hold 1 MB at most).
+pub(super) fn parse(xml: &str, limits: &Limits) -> Result<Metadata> {
     let opts = roxmltree::ParsingOptions {
         nodes_limit: MAX_NODES,
         ..Default::default()
@@ -44,11 +51,12 @@ pub(super) fn parse(xml: &str) -> Result<Metadata> {
         .then(|| child(root, "Metadata"))
         .flatten();
     let mut props = Properties::new();
+    let mut bytes = 0;
     if let Some(m) = metadata {
         for s in SECTIONS {
             if let Some(n) = child(m, s) {
                 let mut path = vec!["zeiss".to_string()];
-                add(n, &mut path, &mut props);
+                add(n, &mut path, &mut props, &mut bytes, limits)?;
             }
         }
     }
@@ -148,19 +156,31 @@ fn blank(s: &str) -> bool {
 
 /// OpenSlide's walk: `path.Attribute` for each attribute, `path` for the element's text, then
 /// the child elements, except those whose name is shared by a sibling (they would overwrite
-/// each other) and list members without an identifier.
-fn add(n: roxmltree::Node, path: &mut Vec<String>, props: &mut Properties) {
+/// each other) and list members without an identifier. A property named past
+/// [`MAX_NAME_BYTES`] is left out, and an element whose path is, with all it holds. `bytes` counts
+/// the names and values made, a value set twice counted twice.
+fn add(
+    n: roxmltree::Node,
+    path: &mut Vec<String>,
+    props: &mut Properties,
+    bytes: &mut u64,
+    limits: &Limits,
+) -> Result<()> {
     // the document passed the nesting check: this is at most MAX_NESTING deep
     let Some(own) = name(path.last().map_or("", String::as_str), n) else {
-        return;
+        return Ok(());
     };
+    let above = path.iter().map(|p| p.len() + 1).sum::<usize>();
+    if above + own.len() > MAX_NAME_BYTES {
+        return Ok(());
+    }
     path.push(own);
+    let joined = path.join(".");
     for a in n.attributes() {
-        if !blank(a.value()) {
-            props.insert(
-                format!("{}.{}", path.join("."), a.name()),
-                a.value().to_string(),
-            );
+        if !blank(a.value()) && joined.len() + 1 + a.name().len() <= MAX_NAME_BYTES {
+            *bytes += wide(joined.len() + 1 + a.name().len() + a.value().len());
+            limits.within(Limit::TagBytes, *bytes)?;
+            props.insert(format!("{joined}.{}", a.name()), a.value().to_string());
         }
     }
     let parent = path.last().cloned().unwrap_or_default();
@@ -178,20 +198,29 @@ fn add(n: roxmltree::Node, path: &mut Vec<String>, props: &mut Properties) {
         if c.is_text() {
             let t = c.text().unwrap_or("");
             if !blank(t) {
-                props.insert(path.join("."), t.to_string());
+                *bytes += wide(joined.len() + t.len());
+                limits.within(Limit::TagBytes, *bytes)?;
+                props.insert(joined.clone(), t.to_string());
             }
         } else if let Some(cn) = cn
             && count[cn.as_str()] == 1
         {
-            add(c, path, props);
+            add(c, path, props, bytes, limits)?;
         }
     }
     path.pop();
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{error::Error, size::ByteSize};
+
+    /// The metadata of `xml` under the default limits.
+    fn parsed(xml: &str) -> Result<Metadata> {
+        parse(xml, &Limits::DEFAULT)
+    }
 
     const DOC: &str = r#"<ImageDocument><Metadata>
       <Information>
@@ -212,9 +241,27 @@ mod tests {
       <Experiment><Ignored>1</Ignored></Experiment>
     </Metadata></ImageDocument>"#;
 
+    /// The names above a property are repeated in it: past [`MAX_NAME_BYTES`], from a tag or
+    /// from the identifier of a list member, none is made.
+    #[test]
+    fn properties_of_long_names_are_left_out() {
+        let long = "n".repeat(100_000);
+        let xml = DOC.replace(
+            "</Information>",
+            &format!(
+                "<{long}><A>1</A><B b=\"2\"/></{long}><Users><User Id=\"{long}\"><C>3</C></User></Users>\
+                 <Kept {long}=\"4\">5</Kept></Information>"
+            ),
+        );
+        let (short, m) = (parsed(DOC).unwrap().props, parsed(&xml).unwrap().props);
+        assert_eq!(m.len(), short.len() + 1);
+        assert_eq!(m["zeiss.Information.Kept"], "5");
+        assert!(m.keys().all(|k| k.len() <= MAX_NAME_BYTES));
+    }
+
     #[test]
     fn properties_as_openslide() {
-        let m = parse(DOC).unwrap();
+        let m = parsed(DOC).unwrap();
         let p = &m.props;
         assert_eq!((m.width, m.height, m.scenes), (100, 50, 2));
         assert_eq!(p["zeiss.Information.Image.SizeY"], " 50");
@@ -247,7 +294,7 @@ mod tests {
     #[test]
     fn sizes_required_and_bounded() {
         assert_eq!(
-            parse("<ImageDocument/>").err().unwrap().to_string(),
+            parsed("<ImageDocument/>").err().unwrap().to_string(),
             "corrupt file: CZI: no image size in the metadata"
         );
         let doc = |x: &str, s: &str| {
@@ -255,31 +302,31 @@ mod tests {
                 "<ImageDocument><Metadata><Information><Image><SizeX>{x}</SizeX><SizeY>8</SizeY>{s}</Image></Information></Metadata></ImageDocument>"
             )
         };
-        assert_eq!(parse(&doc("8", "")).unwrap().scenes, 1);
+        assert_eq!(parsed(&doc("8", "")).unwrap().scenes, 1);
         assert_eq!(
-            parse(&doc("0", "")).err().unwrap().to_string(),
+            parsed(&doc("0", "")).err().unwrap().to_string(),
             "corrupt file: CZI: image of 0x8 pixels in 1 scenes"
         );
         assert_eq!(
-            parse(&doc("8x", "")).err().unwrap().to_string(),
+            parsed(&doc("8x", "")).err().unwrap().to_string(),
             "corrupt file: CZI: no image size in the metadata"
         );
         assert_eq!(
-            parse(&doc("8", "<SizeS>-1</SizeS>"))
+            parsed(&doc("8", "<SizeS>-1</SizeS>"))
                 .err()
                 .unwrap()
                 .to_string(),
             "corrupt file: CZI: image of 8x8 pixels in -1 scenes"
         );
         assert_eq!(
-            parse(&doc("8", "<SizeS>99999999</SizeS>"))
+            parsed(&doc("8", "<SizeS>99999999</SizeS>"))
                 .err()
                 .unwrap()
                 .to_string(),
             "corrupt file: CZI: image of 8x8 pixels in 99999999 scenes"
         );
         assert_eq!(
-            parse("<ImageDocument").err().unwrap().to_string(),
+            parsed("<ImageDocument").err().unwrap().to_string(),
             "corrupt file: CZI metadata: the document does not have a root node"
         );
     }
@@ -294,10 +341,45 @@ mod tests {
             "<Dup>1</Dup>".repeat(300_000)
         );
         let t = std::time::Instant::now();
-        let m = parse(&xml).unwrap();
+        let m = parsed(&xml).unwrap();
         assert!(t.elapsed().as_secs() < 30);
         assert_eq!(m.props["zeiss.Information.Image.One"], "1");
         assert!(!m.props.keys().any(|k| k.contains("Dup")));
+    }
+
+    /// 5,000 elements of a few bytes under a path of 900: their names, 4.5 MB from a document of
+    /// 60 KB, pass a `tag_bytes` of 1 MiB. Under 8 MiB the document reads.
+    #[test]
+    fn the_names_and_values_kept_are_bounded() {
+        let elements: String = (0..5000).map(|i| format!("<e{i}>1</e{i}>")).collect();
+        let deep = "n".repeat(900);
+        let xml = DOC.replace(
+            "</Information>",
+            &format!("<{deep}>{elements}</{deep}></Information>"),
+        );
+        assert!(xml.len() < 100_000);
+        let under = |max| Limits {
+            tag_bytes: max,
+            ..Limits::DEFAULT
+        };
+        let kept = parsed(DOC).unwrap().props.len() + 5000;
+        assert_eq!(
+            parse(&xml, &under(ByteSize::mib(8))).unwrap().props.len(),
+            kept
+        );
+        assert!(matches!(
+            parse(&xml, &under(ByteSize::mib(1))),
+            Err(Error::LimitExceeded {
+                limit: Limit::TagBytes,
+                ..
+            })
+        ));
+        // one attribute's name and value: 1 MiB of value alone
+        let xml = DOC.replace(
+            "<Dup>1</Dup>",
+            &format!("<Long v=\"{}\"/>", "v".repeat(1 << 20)),
+        );
+        assert!(parse(&xml, &under(ByteSize::mib(1))).is_err());
     }
 
     #[test]
@@ -307,7 +389,7 @@ mod tests {
             "<a>".repeat(10_000),
             "</a>".repeat(10_000)
         );
-        let err = parse(&xml).err().unwrap();
+        let err = parsed(&xml).err().unwrap();
         assert!(err.to_string().contains("nested deeper than"), "{err}");
     }
 }

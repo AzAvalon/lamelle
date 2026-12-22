@@ -2,16 +2,31 @@
 
 use std::ops::Range;
 
-/// The key of the bytes `r` of the file at `place` (its URL without its fragment, query kept),
-/// `len` bytes long, at version `etag` (a strong entity tag): one line each, so no two files,
-/// versions or ranges share a key.
+/// The key of the bytes `r` of the file at `place` (its URL without its fragment), `len` bytes
+/// long, at version `etag` (a strong entity tag): one line each, so no two files, versions or
+/// ranges share a key.
 pub(crate) fn key(place: &str, len: u64, etag: &str, r: &Range<u64>) -> String {
-    format!("{place}\n{len}\n{etag}\n{}-{}", r.start, r.end)
+    format!(
+        "{}\n{len}\n{etag}\n{}-{}",
+        without_query(place),
+        r.start,
+        r.end
+    )
 }
 
 /// The key of the record of the file at `place`: its size and entity tag when last opened.
 pub(crate) fn record_key(place: &str) -> String {
-    format!("{place}\nversion")
+    format!("{}\nversion", without_query(place))
+}
+
+/// `place` with a hash of its query in place of the query. The keys are written in the files of
+/// the cache, and a query may hold a signature or a token; the hash still tells two files apart
+/// that only their query does.
+fn without_query(place: &str) -> String {
+    match place.split_once('?') {
+        Some((path, query)) => format!("{path}?{}", name(query)),
+        None => place.to_string(),
+    }
 }
 
 /// A record's text: the size, a line break, the entity tag.
@@ -64,6 +79,20 @@ mod tests {
         assert!(name(&a).bytes().all(|b| b.is_ascii_hexdigit()));
         // a record is no range of any file
         assert_ne!(name(&record_key("https://h/s.tif?f=a")), name(&a));
+    }
+
+    /// The keys, written in the files of the cache, hold nothing of the query of a presigned
+    /// URL.
+    #[test]
+    fn keys_hold_no_signature() {
+        let place = "https://h/a/s.tif?X-Amz-Credential=AKIA&X-Amz-Signature=deadbeef";
+        for k in [key(place, 9, "\"e\"", &(0..4)), record_key(place)] {
+            assert!(k.starts_with("https://h/a/s.tif?"), "{k}");
+            for secret in ["Signature", "deadbeef", "AKIA"] {
+                assert!(!k.contains(secret), "{k}");
+            }
+        }
+        assert!(record_key("https://h/s.tif").starts_with("https://h/s.tif\n"));
     }
 
     #[test]

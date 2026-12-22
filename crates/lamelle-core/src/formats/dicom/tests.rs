@@ -715,6 +715,233 @@ fn concatenations_join_their_parts(#[case] a: Dcm, #[case] b: Dcm, #[case] open:
     same_through_dir(&s.dir.0, &s.dir.0);
 }
 
+/// The parts of a concatenation, and how many the files say it has
+/// (InConcatenationTotalNumber).
+fn part_of(n: u16, total: u16, offset: u32, frames: usize) -> Dcm {
+    let mut d = part(n, offset, frames, EXPLICIT);
+    d.extra.push((t(0x20, 0x9163), us(total)));
+    d
+}
+
+/// A concatenation of which a part is missing fails the open and says what is missing, whether
+/// the slide is opened by a file or by its directory: its tiles would read as background.
+#[rstest]
+#[case::the_last(vec![part(1, 0, 2, EXPLICIT)], "no part holds frame 2 of 4")]
+#[case::the_first(vec![part(2, 2, 2, EXPLICIT)], "part 1 is missing")]
+#[case::the_middle(
+    vec![part(1, 0, 1, EXPLICIT), part(3, 3, 1, EXPLICIT)],
+    "part 2 is missing"
+)]
+#[case::a_hole_in_the_frames(
+    vec![part(1, 0, 1, EXPLICIT), part(2, 2, 2, EXPLICIT)],
+    "no part holds frame 1 of 4"
+)]
+#[case::fewer_than_the_total(
+    vec![part_of(1, 3, 0, 2), part_of(2, 3, 2, 2)],
+    "2 of its 3 parts"
+)]
+#[case::a_sparse_part_alone(
+    vec![Dcm { positions: Some(vec![(1, 1)]), ..part_of(1, 2, 0, 1) }],
+    "1 of its 2 parts"
+)]
+fn an_incomplete_concatenation_fails_the_open(#[case] parts: Vec<Dcm>, #[case] what: &str) {
+    let names = ["a.dcm", "b.dcm"];
+    let files: Vec<_> = names
+        .into_iter()
+        .zip(parts.iter().map(Dcm::bytes))
+        .collect();
+    let s = series("concat-cut", &files);
+    for open in [&s.first, &s.dir.0] {
+        let e = open_err(open);
+        assert!(matches!(e, Error::Corrupt { .. }), "{e}");
+        assert_eq!(
+            e.to_string(),
+            format!("corrupt file: DICOM: the 8x8 level is an incomplete concatenation: {what}")
+        );
+    }
+}
+
+/// A sparse concatenation with every part present opens, the tiles it does not hold being
+/// background.
+#[test]
+fn a_sparse_concatenation_may_lack_tiles() {
+    let sparse = |d: Dcm, at| Dcm {
+        positions: Some(vec![at]),
+        ..d
+    };
+    let a = sparse(part_of(1, 2, 0, 1), (1, 1));
+    let b = sparse(part_of(2, 2, 1, 1), (5, 5));
+    let s = series(
+        "concat-sparse",
+        &[("a.dcm", a.bytes()), ("b.dcm", b.bytes())],
+    );
+    let slide = Slide::open(s.first.as_path()).unwrap();
+    let img = slide.read_region(0, 0, 0, 8, 8).unwrap();
+    check(&img, 0, 0, |x, y| match (x / 4, y / 4) {
+        (0, 0) => px(0, x as u32, y as u32),
+        (1, 1) => px(1, (x - 4) as u32, (y - 4) as u32),
+        _ => BG,
+    });
+}
+
+/// The positions of every sparse part come in one round: a cold read of a tile the last of ten
+/// parts holds, of files that are not mapped, fits `plan_rounds` (8); so do the data regions.
+#[test]
+fn a_cold_read_of_many_sparse_parts_fits_plan_rounds() {
+    let names: Vec<String> = (0..10).map(|i| format!("{i}.dcm")).collect();
+    let files: Vec<_> = (0..10u16)
+        .map(|i| {
+            let d = Dcm {
+                positions: Some(vec![if i == 9 { (5, 5) } else { (1, 1) }]),
+                ..part_of(i + 1, 10, u32::from(i), 1)
+            };
+            (names[usize::from(i)].as_str(), d.bytes())
+        })
+        .collect();
+    let s = series("concat-many", &files);
+    let opened = || {
+        engine()
+            .open_with(
+                s.first.as_path(),
+                crate::OpenOptions::default().with_mmap(false),
+            )
+            .unwrap()
+    };
+    let img = Slide(opened()).read_region(0, 4, 4, 4, 4).unwrap();
+    check(&img, 0, 0, |x, y| px(9, x as u32, y as u32));
+    assert_eq!(opened().data_regions(0).unwrap().len(), 2);
+}
+
+/// Two concatenations of one size are two images, never mixed: the level is the one of the file
+/// opened, or, by the directory, the first listed.
+#[rstest]
+#[case::by_a_part_of_the_first("a.dcm", 0)]
+#[case::by_a_part_of_the_second("d.dcm", 4)]
+#[case::by_the_directory("", 0)]
+fn concatenations_are_not_mixed(#[case] open: &str, #[case] first: usize) {
+    // the other image: its frames are pictures 4 to 7, and its part 1 holds one more frame
+    let other = |n: u16, offset: u32, frames| {
+        let mut d = part(n, offset, frames, EXPLICIT);
+        d.sop = format!("1.2.3.4.5.{}", 20 + n);
+        d.first = 4 + offset as usize;
+        d.extra[0].1 = s(b"UI", "1.2.3.4.5.98");
+        d
+    };
+    let s = series(
+        "concat-two",
+        &[
+            ("a.dcm", part(1, 0, 2, EXPLICIT).bytes()),
+            ("b.dcm", part(2, 2, 2, EXPLICIT).bytes()),
+            ("c.dcm", other(1, 0, 3).bytes()),
+            ("d.dcm", other(2, 3, 1).bytes()),
+        ],
+    );
+    let slide = Slide::open(s.dir.0.join(open)).unwrap();
+    assert_eq!(slide.levels().len(), 1);
+    let img = slide.read_region(0, 0, 0, 8, 8).unwrap();
+    check(&img, 0, 0, |x, y| {
+        let frame = first + (y / 4 * 2 + x / 4) as usize;
+        px(frame, (x % 4) as u32, (y % 4) as u32)
+    });
+}
+
+/// An instance that is a whole level on its own is read rather than a concatenation of the same
+/// size, even opened by the concatenation's first part.
+#[rstest]
+#[case::by_the_part("a.dcm")]
+#[case::by_the_instance("b.dcm")]
+#[case::by_the_directory("")]
+fn a_whole_instance_is_read_rather_than_parts(#[case] open: &str) {
+    let s = series(
+        "concat-whole",
+        &[
+            ("a.dcm", part(1, 0, 2, EXPLICIT).bytes()),
+            ("b.dcm", instance(4, 1).bytes()),
+        ],
+    );
+    let slide = Slide::open(s.dir.0.join(open)).unwrap();
+    let img = slide.read_region(0, 0, 0, 8, 8).unwrap();
+    check(&img, 0, 0, |x, y| {
+        let frame = 4 + (y / 4 * 2 + x / 4) as usize;
+        px(frame, (x % 4) as u32, (y % 4) as u32)
+    });
+}
+
+/// Per-frame groups of VR UN, as a writer that does not know the tag leaves them: a sequence in
+/// implicit VR little endian, of undefined or defined length. The frames are at their positions.
+#[rstest]
+#[case::undefined_length(true)]
+#[case::defined_length(false)]
+fn per_frame_groups_of_unknown_vr_are_read(#[case] undefined: bool) {
+    let positions = [(5, 5), (1, 1)].map(|(c, r)| {
+        let at = vec![(t(0x48, 0x21e), sl(c)), (t(0x48, 0x21f), sl(r))];
+        vec![(t(0x48, 0x21a), V::Seq(vec![at]))]
+    });
+    let mut implicit = Vec::new();
+    put(
+        &mut implicit,
+        true,
+        t(0x5200, 0x9230),
+        &V::Seq(positions.to_vec()),
+    );
+    // after the tag and the length: the items, then the end of the sequence (8 bytes)
+    let items = &implicit[8..];
+    let (len, items) = if undefined {
+        (UNDEFINED, items)
+    } else {
+        let items = &items[..items.len() - 8];
+        (items.len() as u32, items)
+    };
+    let groups = [&implicit[..4], b"UN\0\0", &len.to_le_bytes(), items].concat();
+    let d = Dcm {
+        frames: 2,
+        // the later element of a tag is kept
+        extra: vec![(t(0x20, 0x9311), s(b"CS", "TILED_SPARSE"))],
+        ..native_dcm()
+    };
+    let bytes = d.bytes();
+    let at = bytes
+        .windows(4)
+        .position(|w| w == [0xe0, 0x7f, 0x10, 0x00])
+        .unwrap();
+    let bytes = [&bytes[..at], &groups, &bytes[at..]].concat();
+    let s = series("per-frame-un", &[("a.dcm", bytes)]);
+    let slide = Slide::open(s.first.as_path()).unwrap();
+    let img = slide.read_region(0, 0, 0, 8, 8).unwrap();
+    check(&img, 0, 0, |x, y| match (x / 4, y / 4) {
+        (1, 1) => px(0, (x - 4) as u32, (y - 4) as u32),
+        (0, 0) => px(1, x as u32, y as u32),
+        _ => BG,
+    });
+}
+
+/// A file cut in or after its last frame, its offset table whole: the frames before the cut are
+/// read, the frame that is cut fails alone.
+#[rstest]
+#[case::the_delimiter_only(8, true)]
+#[case::in_the_last_frame(20, false)]
+fn a_file_cut_in_its_last_frame_reads_the_others(#[case] cut: usize, #[case] last: bool) {
+    let mut bytes = Dcm {
+        bot: Bot::Right,
+        ..Dcm::new(RLE)
+    }
+    .bytes();
+    bytes.truncate(bytes.len() - cut);
+    let s = series("cut-last", &[("a.dcm", bytes)]);
+    let slide = Slide::open(s.first.as_path()).unwrap();
+    for (x, y) in [(0, 0), (4, 0), (0, 4)] {
+        let img = slide.read_region(0, x, y, 4, 4).unwrap();
+        check(&img, x, y, |x, y| full_px(x, y, 8, 8));
+    }
+    match slide.read_region(0, 4, 4, 4, 4) {
+        Ok(img) => {
+            assert!(last, "the cut frame was read");
+            check(&img, 4, 4, |x, y| full_px(x, y, 8, 8));
+        }
+        Err(e) => assert!(!last, "{e}"),
+    }
+}
+
 /// A concatenation part whose frames are another size (8 x 8 for a level of 4 x 4 tiles): its
 /// frames are kept to their cell; they never paint over the other part's tiles.
 #[test]
@@ -1203,12 +1430,17 @@ fn same_as_recorded(dir: &Path, open: &Path, key: &str, opts: crate::OpenOptions
     golden_summary!("dicom", open);
     let gold = golden!("dicom", open).unwrap();
     let e = engine();
-    let opened = vec![("file", e.open_with(open, opts.with_mmap(true)).unwrap())];
+    let opened = vec![(
+        "file",
+        e.open_with(open, opts.clone().with_mmap(true)).unwrap(),
+    )];
     let pread = engine();
     let mut opened = opened;
     opened.push((
         "pread",
-        pread.open_with(open, opts.with_mmap(false)).unwrap(),
+        pread
+            .open_with(open, opts.clone().with_mmap(false))
+            .unwrap(),
     ));
     #[cfg(feature = "object-store")]
     {
@@ -1347,7 +1579,7 @@ fn a_long_walk_is_read_in_bounded_pieces() {
     let mut opened = Vec::new();
     let e = engine();
     let s = e
-        .open_with(dir.0.join("a.dcm"), opts.with_mmap(false))
+        .open_with(dir.0.join("a.dcm"), opts.clone().with_mmap(false))
         .unwrap();
     opened.push(("pread", e, s));
     #[cfg(feature = "object-store")]
@@ -2158,6 +2390,97 @@ fn a_per_frame_sequence_far_longer_than_the_frames_is_refused() {
     let (s, _dir) = open_one("per-frame-bomb", &d);
     let e = s.read_region(0, 0, 0, 4, 4).unwrap_err();
     assert!(inner(&e).to_string().contains("too many elements"), "{e}");
+}
+
+/// The process's peak resident memory, MiB (Linux).
+#[cfg(all(target_os = "linux", not(lamelle_asan)))]
+fn peak_mib() -> u64 {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap();
+    let l = s.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024
+}
+
+/// 100,000 per-frame items, about 1 KiB each once parsed, are held one at a time: the read
+/// that finds the frames grows by little more than the file. Not under AddressSanitizer, which
+/// holds freed memory back.
+#[cfg(all(target_os = "linux", not(lamelle_asan)))]
+#[test]
+fn per_frame_items_are_held_one_at_a_time() {
+    let d = Dcm {
+        positions: Some(vec![(1, 1); 100_000]),
+        frames: 20_000,
+        total: (80_000, 4),
+        ..native_dcm()
+    };
+    let dir = MemDir::new().with("a.dcm", d.bytes()).unwrap();
+    let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
+    let before = peak_mib();
+    let img = s.read_region(0, 0, 0, 4, 4).unwrap();
+    let grew = peak_mib().saturating_sub(before);
+    check(&img, 0, 0, |x, y| px(0, x as u32, y as u32));
+    assert!(grew < 32, "{grew} MiB");
+}
+
+/// One per-frame item of 2^20 empty items, in a file whose frames allow the sequence more: an
+/// item may hold what a dataset may, no more.
+#[test]
+fn a_per_frame_item_holds_no_more_than_a_dataset() {
+    let nested = V::Seq(vec![vec![(
+        t(8, 0x1115),
+        V::Seq(vec![Vec::new(); 1 << 20]),
+    )]]);
+    let d = Dcm {
+        frames: 40_000,
+        total: (160_000, 4),
+        extra: vec![
+            (t(0x20, 0x9311), s(b"CS", "TILED_SPARSE")),
+            (t(0x5200, 0x9230), nested),
+        ],
+        ..native_dcm()
+    };
+    // of defined length, so that the open does not walk it
+    let mut b = d.bytes();
+    let at = b
+        .windows(6)
+        .position(|w| w == [0x00, 0x52, 0x30, 0x92, b'S', b'Q'])
+        .unwrap();
+    let end = b
+        .windows(4)
+        .rposition(|w| w == [0xe0, 0x7f, 0x10, 0x00])
+        .unwrap();
+    let len = (end - at - 12) as u32;
+    b[at + 8..at + 12].copy_from_slice(&len.to_le_bytes());
+    let dir = MemDir::new().with("a.dcm", b).unwrap();
+    let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
+    let e = s.read_region(0, 0, 0, 4, 4).unwrap_err();
+    assert!(inner(&e).to_string().contains("too many elements"), "{e}");
+}
+
+/// Four levels, each a file whose dataset holds 2^16 items of one element (1 MB of file, some
+/// 35 MiB parsed): the elements of a file are dropped once it is read, not kept by the slide.
+/// Not under AddressSanitizer, which holds freed memory back.
+#[cfg(all(target_os = "linux", not(lamelle_asan)))]
+#[test]
+fn the_elements_of_the_files_are_not_kept() {
+    let mut dir = MemDir::new();
+    for i in 0..4u32 {
+        let d = Dcm {
+            sop: format!("1.2.3.4.5.{i}"),
+            total: (8 << i, 8),
+            frames: 2 << (i + 1),
+            extra: vec![(
+                t(8, 0x1115),
+                V::Seq(vec![vec![(t(8, 0x60), us(1))]; 1 << 16]),
+            )],
+            ..native_dcm()
+        };
+        dir = dir.with(&format!("{i}.dcm"), d.bytes()).unwrap();
+    }
+    let before = peak_mib();
+    let s = Slide::open(Location::Dir(Arc::new(dir), "0.dcm".into())).unwrap();
+    let grew = peak_mib().saturating_sub(before);
+    assert_eq!(s.levels().len(), 4);
+    assert!(grew < 80, "{grew} MiB");
 }
 
 /// A concatenation part present twice under two names is one part:

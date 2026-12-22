@@ -241,7 +241,8 @@ impl DeepZoom {
     /// # Errors
     ///
     /// [`InvalidRequest::Settings`] for a size of 0; [`Error::LimitExceeded`] for a thumbnail
-    /// of more than [`MAX_THUMBNAIL_PIXELS`], or a read past [`Limits::read_bytes`]; the
+    /// of more than [`MAX_THUMBNAIL_PIXELS`] ([`Limit::ThumbnailPixels`]), or a read past
+    /// [`Limits::read_bytes`]; the
     /// errors of the reads.
     pub async fn thumbnail_async(&self, max_width: u32, max_height: u32) -> Result<Image> {
         self.thumbnail_in(max_width, max_height, Mode::Pool).await
@@ -296,11 +297,10 @@ impl DeepZoom {
         };
         let pixels = u64::from(tw) * u64::from(th);
         if pixels > MAX_THUMBNAIL_PIXELS {
-            let bpp = self.bytes_per_pixel();
             return Err(crate::core::error::exceeded(
-                Limit::ReadBytes,
-                pixels.saturating_mul(bpp),
-                MAX_THUMBNAIL_PIXELS.saturating_mul(bpp),
+                Limit::ThumbnailPixels,
+                pixels,
+                MAX_THUMBNAIL_PIXELS,
             ));
         }
         // the full-resolution level always is that large

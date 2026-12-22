@@ -169,12 +169,13 @@ fn reads_tiles_regions_and_associated_images() {
 /// Each awaited step of the open fails in turn: every open either fails or has the macro.
 #[test]
 fn a_storage_fault_on_a_philips_associated_image_fails_the_open() {
-    use crate::formats::restart_damage::open_each_step_failing;
+    use crate::formats::restart_damage::{faults_leave_nothing_out, open_each_step_failing};
     let philips = vec![ascii(305, "Philips DP v1.0"), ascii(270, PHILIPS_XML)];
     let bytes = two_tile_file([9, 99, 199], philips, vec![ascii(270, "Macro")]);
     let (clean, _dir) = open_ok("assoc-clean.tiff", &bytes);
     let names: Vec<&str> = clean.associated().iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["macro"]);
+    faults_leave_nothing_out("assoc.tiff", bytes.clone());
     let opens = open_each_step_failing(&[("assoc.tiff", bytes)], "assoc.tiff");
     assert!(opens.len() > 3, "{} steps", opens.len());
     assert!(opens.iter().any(Result::is_err));
@@ -365,6 +366,61 @@ fn philips_spacings_give_the_downsamples(
         (0, 0, 32, 24),
         pattern(size.0 as u32, size.1 as u32, 2),
     );
+}
+
+/// A level padded by whole columns of tiles: the rows of its tile table keep the TIFF's columns,
+/// which the smaller size of the pixel spacings does not change. Every tile has a colour of its
+/// own; one of the second row and those of the padding are absent.
+#[test]
+fn philips_padding_columns_stay_in_the_tile_table() {
+    const T: u32 = 512;
+    // level 0 of 2816 x 1536 and its half in 4 x 3 tiles, 2048 x 1536: true size 1408 x 768
+    let spacings = [r#""0.00025" "0.00025""#, r#""0.0005" "0.0005""#];
+    let color = |i: u32| [(i * 20) as u8, 100, 7];
+    let mut w = W::classic();
+    let level = |w: &mut W, width: u32, stored: &dyn Fn(u32) -> bool| {
+        let mut e = w.rgb_tags(width, 1536);
+        let n = width.div_ceil(T) * 3;
+        let (mut offsets, mut counts) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let tile = color(i).repeat((T * T) as usize);
+            offsets.push(if stored(i) { w.blob(&tile) } else { 0 });
+            counts.push(if stored(i) { tile.len() as u64 } else { 0 });
+        }
+        e.extend([
+            w.long(322, T),
+            w.long(323, T),
+            w.offsets(324, &offsets),
+            w.offsets(325, &counts),
+        ]);
+        e
+    };
+    let mut e0 = level(&mut w, 2816, &|_| true);
+    e0 = with(e0, ascii(305, "Philips DP v1.0"));
+    e0 = with(e0, ascii(270, &philips_xml("", &spacings)));
+    let e1 = level(&mut w, 2048, &|i| i % 4 != 3 && i != 5);
+    let d = [w.ifd(&e0), w.ifd(&e1)];
+    w.chain(&d);
+    let (s, _dir) = open_ok("padded.tiff", &w.finish());
+    let l = &s.levels()[1];
+    assert_eq!((l.width, l.height, l.downsample), (1408, 768, 2.0));
+    // tile (column, row) is entry `4 * row + column` of the table
+    for (x, y, want) in [
+        (0, 0, Some(color(0))),
+        (1100, 0, Some(color(2))),
+        (0, 600, Some(color(4))),
+        (600, 600, None),
+        (1100, 600, Some(color(6))),
+    ] {
+        check_window(&s, 1, (x, y, 4, 4), |_, _| want);
+    }
+    // the tiles held touch around the absent one: one box, of the level's own size
+    let regions = s.data_regions(1).unwrap();
+    let boxes: Vec<_> = regions
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    assert_eq!(boxes, [(0, 0, 1408, 768)]);
 }
 
 /// Pixel spacings that give no usable downsample are ignored: the levels keep their TIFF sizes.

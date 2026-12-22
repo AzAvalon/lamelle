@@ -16,13 +16,10 @@ pub(super) fn tries(retries: usize) -> u32 {
     u32::try_from(retries).unwrap_or(u32::MAX).saturating_add(1)
 }
 
-pub(super) fn failure(
-    location: &str,
-    class: StorageClass,
-    retryable: bool,
-    why: impl Into<String>,
-) -> Error {
-    Error::Storage(StorageError::new(class, location, retryable).with_source(why.into()))
+/// A failed request at `location`. Its class says whether it is asked again
+/// ([`StorageClass::is_retryable`]): `Client` for what another try would answer the same.
+pub(super) fn failure(location: &str, class: StorageClass, why: impl Into<String>) -> Error {
+    Error::Storage(StorageError::of(class, location).with_source(why.into()))
 }
 
 /// A version from an entity tag: none for a weak one, which a server never matches.
@@ -47,7 +44,7 @@ fn transient(status: u16) -> bool {
 }
 
 /// Whether a try that answered `status` or failed is worth asking again: no answer (an error
-/// marked retryable), throttling or a server error.
+/// of a class that is retryable), throttling or a server error.
 pub(super) fn worth_again(r: Result<u16, &Error>) -> bool {
     match r {
         Ok(status) => transient(status),
@@ -100,20 +97,15 @@ pub(super) fn refused(url: &str, status: u16) -> Error {
     match status {
         // redacted: a presigned URL's signature stays out of the error
         404 => Error::not_found(url),
-        412 => failure(url, StorageClass::Changed, false, "HTTP 412"),
-        401 | 403 => failure(url, StorageClass::Denied, false, format!("HTTP {status}")),
+        412 => failure(url, StorageClass::Changed, "HTTP 412"),
+        401 | 403 => failure(url, StorageClass::Denied, format!("HTTP {status}")),
         200 => failure(
             url,
             StorageClass::Client,
-            false,
             "the server does not answer range requests",
         ),
-        s => failure(
-            url,
-            StorageClass::Server,
-            s >= 500 || s == 429,
-            format!("HTTP {s}"),
-        ),
+        s if transient(s) => failure(url, StorageClass::Server, format!("HTTP {s}")),
+        s => failure(url, StorageClass::Client, format!("HTTP {s}")),
     }
 }
 
@@ -129,7 +121,6 @@ pub(super) fn same_version(
         (Some(want), Some(got)) if want != got => Err(failure(
             url,
             StorageClass::Changed,
-            false,
             "the file changed on the server",
         )),
         _ => Ok(()),
@@ -152,10 +143,10 @@ mod tests {
         for s in [200, 206, 304, 400, 401, 403, 404, 412, 416, 428] {
             assert!(!again(Ok(s), 1, TRIES), "{s}");
         }
-        let no_answer = failure("u", StorageClass::Timeout, true, "no answer");
+        let no_answer = failure("u", StorageClass::Timeout, "no answer");
         assert!(again(Err(&no_answer), 1, TRIES));
         assert!(!again(Err(&no_answer), TRIES, TRIES));
-        let refused_once = failure("u", StorageClass::Denied, false, "HTTP 403");
+        let refused_once = failure("u", StorageClass::Denied, "HTTP 403");
         assert!(!again(Err(&refused_once), 1, TRIES));
         assert!(!again(Err(&Error::Cancelled), 1, TRIES));
         // the page's `maxRetries`: one try more than retries
@@ -240,12 +231,12 @@ mod tests {
         // the twin's 503 comes first: the late success wins
         assert_eq!(race(Ok(206), Ok(503)).ok(), Some(206));
         assert_eq!(race(Ok(206), Ok(429)).ok(), Some(206));
-        let no_answer = failure("u", StorageClass::Timeout, true, "no answer");
+        let no_answer = failure("u", StorageClass::Timeout, "no answer");
         assert_eq!(race(Ok(206), Err(no_answer)).ok(), Some(206));
         // a final answer first wins: a success, a refusal
         assert_eq!(race(Ok(503), Ok(206)).ok(), Some(206));
         assert_eq!(race(Ok(206), Ok(404)).ok(), Some(404));
-        let refused = failure("u", StorageClass::Denied, false, "HTTP 403");
+        let refused = failure("u", StorageClass::Denied, "HTTP 403");
         assert!(race(Ok(206), Err(refused)).is_err());
         assert!(race(Ok(206), Err(Error::Cancelled)).is_err());
         // both worth asking again: the later one is kept
@@ -322,7 +313,7 @@ mod tests {
         let url = "https://user:secret@host/d/slide.tif?X-Amz-Signature=sig";
         let shown = "https://host/d/slide.tif";
         match refused(url, 404) {
-            Error::NotFound { path } => assert_eq!(path, shown),
+            Error::NotFound { path, .. } => assert_eq!(path, shown),
             e => panic!("{e}"),
         }
         let classes = [
@@ -330,7 +321,7 @@ mod tests {
             (401, StorageClass::Denied, false),
             (403, StorageClass::Denied, false),
             (200, StorageClass::Client, false),
-            (400, StorageClass::Server, false),
+            (400, StorageClass::Client, false),
             (429, StorageClass::Server, true),
             (500, StorageClass::Server, true),
             (503, StorageClass::Server, true),

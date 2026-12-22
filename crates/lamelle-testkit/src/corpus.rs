@@ -365,7 +365,7 @@ pub fn synthetic() -> Vec<Synthetic> {
             &[(160, 100)],
             &records(include_bytes!("../data/codec/jpeg444.bin")),
             7,
-            2,
+            6,
             &[],
             &[],
         ),

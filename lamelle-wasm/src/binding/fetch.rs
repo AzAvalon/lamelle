@@ -137,7 +137,8 @@ async fn get(
     if_none_match: Option<&str>,
     timeout: Duration,
 ) -> Result<Reply, Error> {
-    let fail = |why: String| failure(url, StorageClass::Other, false, why);
+    // what this page or this URL cannot do: another try would fail the same
+    let fail = |why: String| failure(url, StorageClass::Client, why);
     let mut req = Request::new().map_err(|f| fail(f.message))?;
     let init = Object::new();
     let headers = Object::new();
@@ -166,7 +167,7 @@ async fn get(
     let answer = Box::pin(async {
         let resp: Response = JsFuture::from(p)
             .await
-            .map_err(|_| failure(url, StorageClass::Server, true, NO_ANSWER))?
+            .map_err(|_| failure(url, StorageClass::Server, NO_ANSWER))?
             .dyn_into()
             .map_err(|_| fail("not a response".into()))?;
         let status = resp.status();
@@ -190,9 +191,14 @@ async fn get(
             }
             _ => want,
         };
-        let bytes = read_body(&resp, want)
-            .await
-            .map_err(|f| failure(url, StorageClass::Server, f.transient, f.message))?;
+        let bytes = read_body(&resp, want).await.map_err(|f| {
+            let class = if f.transient {
+                StorageClass::Server
+            } else {
+                StorageClass::Client
+            };
+            failure(url, class, f.message)
+        })?;
         Ok(Reply {
             status,
             bytes: Bytes::from(bytes),
@@ -207,7 +213,6 @@ async fn get(
             return Err(failure(
                 url,
                 StorageClass::Timeout,
-                true,
                 "no answer within the request timeout",
             ));
         }
@@ -254,8 +259,7 @@ pub(super) async fn first(
     let Some((answered, Some(len))) = r.range else {
         return Err(failure(
             url,
-            StorageClass::ShortRead,
-            false,
+            StorageClass::Client,
             "no Content-Range with the file's size",
         ));
     };
@@ -264,7 +268,6 @@ pub(super) async fn first(
         return Err(failure(
             url,
             StorageClass::ShortRead,
-            false,
             format!("bytes {answered:?} of {len} for the first {first}"),
         ));
     }
@@ -273,7 +276,6 @@ pub(super) async fn first(
         return Err(failure(
             url,
             StorageClass::ShortRead,
-            false,
             format!("{} bytes for {answered:?}", bytes.len()),
         ));
     }
@@ -294,7 +296,6 @@ pub(super) async fn head(url: &str, how: &Requests) -> Result<ObjectMeta, Error>
         Opened::Unchanged => Err(failure(
             url,
             StorageClass::Other,
-            false,
             "an unconditional request answered as unchanged",
         )),
     }
@@ -324,7 +325,6 @@ pub(super) async fn ranges(
                 return Err(failure(
                     url,
                     StorageClass::ShortRead,
-                    false,
                     format!("{:?}, {} bytes, for {r:?}", got.range, got.bytes.len()),
                 ));
             }

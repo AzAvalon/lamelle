@@ -1,6 +1,9 @@
 """Deep Zoom: pyramid geometry, tiles, options, and the same tiles as the stored answers."""
 
 import json
+import os
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -99,3 +102,56 @@ def test_compat_overlap_defaults_to_openslides(grid: Path) -> None:
     assert 'Overlap="1"' in gen.get_dzi("jpeg")
     assert gen.level_tiles == tuple(dz.level_tiles)
     np.testing.assert_array_equal(np.asarray(gen.get_tile(top, (1, 1))), dz.tile(top, 1, 1))
+
+
+def _open_files(path: Path) -> int:
+    """How many descriptors of this process are open on `path`."""
+    return sum(os.path.samefile(fd, path) for fd in Path("/proc/self/fd").iterdir() if fd.exists())
+
+
+def test_a_pyramid_of_a_closed_slide_raises(grid: Path) -> None:
+    s = lamelle.open(grid)
+    dz = lamelle.DeepZoom(s, tile_size=254)
+    s.close()
+    calls: list[Callable[[], object]] = [
+        lambda: dz.tile(0, 0, 0),
+        lambda: dz.tile_region(0, 0, 0),
+        lambda: dz.thumbnail(8, 8),
+        lambda: dz.composed(0),
+        lambda: dz.level_count,
+        lambda: dz.level_dimensions,
+        lambda: dz.level_tiles,
+        lambda: dz.tile_count,
+    ]
+    for call in calls:
+        with pytest.raises(ValueError, match="closed"):
+            call()
+    assert dz.slide is s
+    assert repr(dz) == "DeepZoom(closed)"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="counts descriptors in /proc")
+def test_closing_a_slide_closes_the_file_its_pyramids_read(grid: Path, tmp_path: Path) -> None:
+    path = tmp_path / "own.tif"
+    path.write_bytes(grid.read_bytes())
+    s = lamelle.Engine(local=lamelle.LocalOptions(mmap=False)).open(path)
+    dz = lamelle.DeepZoom(s, tile_size=254)
+    dz.tile(dz.level_count - 1, 0, 0)
+    assert _open_files(path) > 0
+    s.close()
+    assert _open_files(path) == 0
+
+
+def test_a_pyramid_freed_leaves_the_slide_open(grid: Path) -> None:
+    s = lamelle.open(grid)
+    first, second = (lamelle.DeepZoom(s, tile_size=n) for n in (254, 128))
+    del first
+    assert second.tile(second.level_count - 1, 0, 0).shape == (128, 128, 3)
+    assert lamelle.DeepZoom(s, tile_size=100).level_tiles[-1] == (10, 7)
+
+
+def test_tile_regions_compare_by_value(grid: Path) -> None:
+    dz = lamelle.DeepZoom(lamelle.open(grid), tile_size=254)
+    top = dz.level_count - 1
+    assert dz.tile_region(top, 1, 1) == dz.tile_region(top, 1, 1) != dz.tile_region(top, 1, 0)
+    assert len({dz.tile_region(top, 1, 1), dz.tile_region(top, 1, 1)}) == 1

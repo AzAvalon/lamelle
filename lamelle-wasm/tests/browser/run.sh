@@ -1,6 +1,6 @@
 #!/bin/bash
-# The browser check of the binding (`make wasm-test`): the pool's own tests (node, a fake
-# Worker), the HTTP behaviour tests (http/index.html, headless Firefox), then every format read
+# The browser check of the binding (`make wasm-test`): the pool's and the disk cache's own tests
+# (node, a fake Worker, a fake file system), the HTTP behaviour tests (http/index.html, headless Firefox), then every format read
 # in headless Firefox through `js/lamelle.js` (a pool of workers, each with its engine), against
 # the golden corpus (synthetic slides) and against stored answers (one real slide of each format
 # from LAMELLE_TEST_DATA), and two slides read at once in one pool (the page checks their pixels
@@ -22,7 +22,7 @@ if [ ! -f examples/wasm/pkg/lamelle_wasm_bg.wasm ]; then
     echo "no examples/wasm/pkg: run make wasm-build first" >&2
     exit 2
 fi
-node --test lamelle-wasm/tests/browser/pool.test.mjs
+node --test lamelle-wasm/tests/browser/pool.test.mjs lamelle-wasm/tests/browser/opfs.test.mjs
 # the HTTP behaviour (HEAD refused, retries, hostile and silent servers, the disk cache, a
 # crashed worker): its own site of fixtures (Pillow)
 if [ "${HTTP:-1}" = 0 ]; then

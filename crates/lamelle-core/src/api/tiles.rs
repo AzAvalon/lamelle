@@ -4,7 +4,7 @@ use crate::core::geom::{Grid, Region};
 
 /// The grid of stored chunks of one level. Not [`Level::tile_width`](super::Level::tile_width):
 /// for NDPI and VMS this is the block grid.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TileGrid {
     grid: Grid,
 }
@@ -42,7 +42,7 @@ impl TileGrid {
     /// Edge tiles that are stored full size may extend past the level; [`TileGrid::valid_size`]
     /// is the part inside it.
     #[must_use]
-    pub fn rect(&self, col: u32, row: u32) -> Option<Region> {
+    pub fn rect(&self, col: u64, row: u64) -> Option<Region> {
         let index = self.index(col, row)?;
         let size = self.grid.stored_size(index)?;
         let cols = self.cols();
@@ -65,8 +65,7 @@ impl TileGrid {
 
     /// Chunk index of `(col, row)`. `None` outside the grid or past `u64`.
     #[must_use]
-    pub fn index(&self, col: u32, row: u32) -> Option<u64> {
-        let (col, row) = (u64::from(col), u64::from(row));
+    pub fn index(&self, col: u64, row: u64) -> Option<u64> {
         let cols = self.cols();
         if col >= cols || row >= self.rows() {
             return None;
@@ -76,7 +75,7 @@ impl TileGrid {
 
     /// The part of `(col, row)` inside the level. Padding outside the level is not included.
     #[must_use]
-    pub fn valid_size(&self, col: u32, row: u32) -> Option<(u32, u32)> {
+    pub fn valid_size(&self, col: u64, row: u64) -> Option<(u32, u32)> {
         let region = self.rect(col, row)?;
         if self.grid.clipped_edge {
             return Some((

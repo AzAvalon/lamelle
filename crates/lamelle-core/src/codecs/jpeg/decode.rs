@@ -16,20 +16,12 @@ use super::{
     rust,
 };
 
-/// Adobe APP14 segment with transform 0: tells the decoder the components are not YCbCr.
-const ADOBE_RGB: [u8; 16] = [
-    0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0, 0, 0, 0, 0,
-];
-/// The same with transform 1: YCbCr.
-const ADOBE_YCBCR: [u8; 16] = [
-    0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0, 0, 0, 0, 1,
-];
-
 thread_local! {
     static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Builds one complete stream from optional shared tables and a tile stream, then decodes it.
+/// `coding`: what the container says the components are, whatever the stream's own markers say.
 /// `declared`: the frame size the container gives the stream (a TIFF tile, a DICOM frame), if
 /// any; a frame header declaring more is refused before decoding ([`check_frame`]).
 pub(crate) fn decode(
@@ -40,9 +32,9 @@ pub(crate) fn decode(
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
     if tables.is_none() && coding == Coding::Auto {
-        return decode_stream(env, data, declared);
+        return decode_stream(env, data, coding, declared);
     }
-    with_stream(data, tables, coding, |s| decode_stream(env, s, declared))
+    with_stream(data, tables, |s| decode_stream(env, s, coding, declared))
 }
 
 /// [`decode`] at 1/2^`shift` scale (`shift` 0 to 3): libjpeg's DCT scaling, which skips most of
@@ -58,11 +50,11 @@ pub(crate) fn decode_reduced(
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
     let denom = 1u32 << shift.min(3);
-    let scaled = |s: &[u8]| decode_scaled(env, s, denom, declared);
+    let scaled = |s: &[u8]| decode_scaled(env, s, denom, coding, declared);
     let t = if tables.is_none() && coding == Coding::Auto {
         scaled(data)
     } else {
-        with_stream(data, tables, coding, scaled)
+        with_stream(data, tables, scaled)
     };
     match t {
         Ok(t) => Ok(t),
@@ -76,31 +68,54 @@ pub(crate) fn decode_reduced(
     }
 }
 
-/// Runs `f` on one complete stream: SOI, the colour marker of `coding`, the tables, the tile
-/// stream.
+/// Runs `f` on one complete stream: SOI, the tables, the tile stream. `data` itself when it is
+/// one already.
 fn with_stream(
     data: &[u8],
     tables: Option<&[u8]>,
-    coding: Coding,
     f: impl FnOnce(&[u8]) -> Result<Tile>,
 ) -> Result<Tile> {
+    if tables.is_none() && data.starts_with(&[0xff, 0xd8]) {
+        return f(data);
+    }
     SCRATCH.with_borrow_mut(|buf| {
         buf.clear();
         buf.extend_from_slice(&[0xff, 0xd8]);
-        match coding {
-            Coding::Rgb => buf.extend_from_slice(&ADOBE_RGB),
-            Coding::YCbCr => buf.extend_from_slice(&ADOBE_YCBCR),
-            Coding::Auto => {}
-        }
         if let Some(t) = tables {
-            // tables-only stream: SOI tables EOI
-            let t = t.strip_prefix(&[0xff, 0xd8]).unwrap_or(t);
-            let t = t.strip_suffix(&[0xff, 0xd9]).unwrap_or(t);
-            buf.extend_from_slice(t);
+            buf.extend_from_slice(table_segments(t));
         }
         buf.extend_from_slice(data.strip_prefix(&[0xff, 0xd8]).unwrap_or(data));
         f(buf)
     })
+}
+
+/// The table segments of a tables-only stream (SOI, segments, EOI; either marker may be missing).
+/// What follows the EOI is dropped (some writers pad the tables to an even length): kept with
+/// the EOI, it would end the joined stream before its scan.
+fn table_segments(tables: &[u8]) -> &[u8] {
+    let t = tables.strip_prefix(&[0xff, 0xd8]).unwrap_or(tables);
+    let mut at = 0;
+    while let [0xff, marker, rest @ ..] = &t[at..] {
+        match marker {
+            0xd9 => return &t[..at],
+            // a fill byte before the marker
+            0xff => at += 1,
+            // markers without a segment: TEM, RST0 to RST7, SOI
+            0x01 | 0xd0..=0xd8 => at += 2,
+            _ => {
+                let Some(len) = rest.first_chunk::<2>() else {
+                    break;
+                };
+                let next = at + 2 + usize::from(u16::from_be_bytes(*len));
+                if next > t.len() {
+                    break;
+                }
+                at = next;
+            }
+        }
+    }
+    // segments that cannot be walked: the decoder judges them
+    t.strip_suffix(&[0xff, 0xd9]).unwrap_or(t)
 }
 
 /// Decodes a stream of any precision (2 to 16 bits: JPEG Lossless, 12-bit JPEG Extended) into
@@ -114,43 +129,46 @@ pub(crate) fn decode_deep(
     stored: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
-    with_stream(data, None, coding, |s| {
-        decode_deep_stream(env, s, stored, declared)
+    with_stream(data, None, |s| {
+        decode_deep_stream(env, s, coding, stored, declared)
     })
 }
 
 fn decode_deep_stream(
     env: Env<'_>,
     s: &[u8],
+    coding: Coding,
     stored: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
     let h = parse_header(s)?.ok_or_else(|| decode_err(CodecName::Jpeg, "JPEG: no scan"))?;
     let (marker, precision) = (s[h.sof + 1], s[h.sof + 4]);
     if matches!(marker, 0xc0..=0xc2) && precision == 8 {
-        return decode_stream(env, s, declared);
+        return decode_stream(env, s, coding, declared);
     }
-    rust::decode_deep(env, s, stored, declared)
+    rust::decode_deep(env, s, coding, stored, declared)
 }
 
-/// A complete stream; `declared` as for [`decode`].
+/// A complete stream; `coding` and `declared` as for [`decode`].
 pub(crate) fn decode_stream(
     env: Env<'_>,
     stream: &[u8],
+    coding: Coding,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
-    decode_scaled(env, stream, 1, declared)
+    decode_scaled(env, stream, 1, coding, declared)
 }
 
 /// Decodes at 1/`denom` scale (1, 2, 4 or 8); output sizes round up like libjpeg's. `declared`
-/// is the full-resolution frame size, as for [`decode`].
+/// is the full-resolution frame size, `coding` as for [`decode`].
 pub(crate) fn decode_scaled(
     env: Env<'_>,
     stream: &[u8],
     denom: u32,
+    coding: Coding,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
-    rust::decode_scaled(env, stream, denom, declared)
+    rust::decode_scaled(env, stream, denom, coding, declared)
 }
 
 /// [`decode_scaled`] of `region` (in the scaled frame's pixels) only: the tile holds the region
@@ -160,6 +178,7 @@ pub(crate) fn decode_scaled_region(
     env: Env<'_>,
     stream: &[u8],
     denom: u32,
+    coding: Coding,
     region: Rect,
 ) -> Result<(Tile, (u32, u32))> {
     let cut = |t: Tile| {
@@ -168,14 +187,14 @@ pub(crate) fn decode_scaled_region(
     };
     let (x, y) = (u32::try_from(region.x), u32::try_from(region.y));
     let (Ok(x), Ok(y)) = (x, y) else {
-        return Ok(cut(decode_scaled(env, stream, denom, None)?));
+        return Ok(cut(decode_scaled(env, stream, denom, coding, None)?));
     };
     // a failed crop goes to the read, with no whole decode to fall back on (unlike J2K and JPEG
     // XR): lamelle-jpeg's whole and crop decodes are both strict, and its fuzz harness treats
     // "the whole decodes, the crop fails" as a bug
-    match rust::decode_scaled_region(env, stream, denom, (x, y, region.w, region.h))? {
+    match rust::decode_scaled_region(env, stream, denom, coding, (x, y, region.w, region.h))? {
         Some(part) => Ok(part),
-        None => Ok(cut(decode_scaled(env, stream, denom, None)?)),
+        None => Ok(cut(decode_scaled(env, stream, denom, coding, None)?)),
     }
 }
 
@@ -264,9 +283,9 @@ mod tests {
     }
 
     /// The stream `with_stream` hands its decoder.
-    fn built(data: &[u8], tables: Option<&[u8]>, coding: Coding) -> Vec<u8> {
+    fn built(data: &[u8], tables: Option<&[u8]>) -> Vec<u8> {
         let mut got = Vec::new();
-        let r = with_stream(data, tables, coding, |s| {
+        let r = with_stream(data, tables, |s| {
             got = s.to_vec();
             Err(decode_err(CodecName::Jpeg, "stop"))
         });
@@ -275,34 +294,25 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::bare(&[0xff, 0xd8, 1, 2], None, Coding::Auto, &[0xff, 0xd8, 1, 2])]
-    #[case::no_soi(&[1, 2], None, Coding::Auto, &[0xff, 0xd8, 1, 2])]
-    #[case::empty(&[], None, Coding::Auto, &[0xff, 0xd8])]
-    #[case::tables(&[0xff, 0xd8, 9], Some(&[0xff, 0xd8, 5, 6, 0xff, 0xd9][..]), Coding::Auto, &[0xff, 0xd8, 5, 6, 9])]
-    #[case::tables_without_soi_eoi(&[9], Some(&[5, 6][..]), Coding::Auto, &[0xff, 0xd8, 5, 6, 9])]
-    #[case::tables_soi_eoi_only(&[9], Some(&[0xff, 0xd8, 0xff, 0xd9][..]), Coding::Auto, &[0xff, 0xd8, 9])]
-    #[case::eoi_inside_tables_kept(&[9], Some(&[0xff, 0xd9, 5][..]), Coding::Auto, &[0xff, 0xd8, 0xff, 0xd9, 5, 9])]
-    #[case::only_one_soi_stripped(&[0xff, 0xd8, 0xff, 0xd8, 9], None, Coding::Auto, &[0xff, 0xd8, 0xff, 0xd8, 9])]
+    #[case::bare(&[0xff, 0xd8, 1, 2], None, &[0xff, 0xd8, 1, 2])]
+    #[case::no_soi(&[1, 2], None, &[0xff, 0xd8, 1, 2])]
+    #[case::empty(&[], None, &[0xff, 0xd8])]
+    #[case::tables(&[0xff, 0xd8, 9], Some(&[0xff, 0xd8, 5, 6, 0xff, 0xd9][..]), &[0xff, 0xd8, 5, 6, 9])]
+    #[case::tables_without_soi_eoi(&[9], Some(&[5, 6][..]), &[0xff, 0xd8, 5, 6, 9])]
+    #[case::tables_soi_eoi_only(&[9], Some(&[0xff, 0xd8, 0xff, 0xd9][..]), &[0xff, 0xd8, 9])]
+    #[case::nothing_after_the_eoi(&[9], Some(&[0xff, 0xd9, 5][..]), &[0xff, 0xd8, 9])]
+    #[case::padded_tables(&[9], Some(&[0xff, 0xd8, 0xff, 0xdb, 0, 3, 7, 0xff, 0xd9, 0][..]), &[0xff, 0xd8, 0xff, 0xdb, 0, 3, 7, 9])]
+    #[case::eoi_bytes_in_a_segment(&[9], Some(&[0xff, 0xdb, 0, 4, 0xff, 0xd9, 0xff, 0xd9][..]), &[0xff, 0xd8, 0xff, 0xdb, 0, 4, 0xff, 0xd9, 9])]
+    #[case::segment_past_the_end(&[9], Some(&[0xff, 0xdb, 0, 9, 7][..]), &[0xff, 0xd8, 0xff, 0xdb, 0, 9, 7, 9])]
+    #[case::only_one_soi_stripped(&[0xff, 0xd8, 0xff, 0xd8, 9], None, &[0xff, 0xd8, 0xff, 0xd8, 9])]
     fn streams_are_soi_tables_then_data(
         #[case] data: &[u8],
         #[case] tables: Option<&[u8]>,
-        #[case] coding: Coding,
         #[case] want: &[u8],
     ) {
-        assert_eq!(built(data, tables, coding), want);
-    }
-
-    #[rstest::rstest]
-    #[case::rgb(Coding::Rgb, 0)]
-    #[case::ycbcr(Coding::YCbCr, 1)]
-    fn coded_streams_carry_an_adobe_marker(#[case] coding: Coding, #[case] transform: u8) {
-        let got = built(&[0xff, 0xd8, 7], Some(&[0xff, 0xd8, 5, 0xff, 0xd9]), coding);
-        let mut want = vec![0xff, 0xd8, 0xff, 0xee, 0, 14];
-        want.extend_from_slice(b"Adobe");
-        want.extend_from_slice(&[0, 0x64, 0, 0, 0, 0, transform, 5, 7]);
-        assert_eq!(got, want);
+        assert_eq!(built(data, tables), want);
         // a reused scratch buffer: the next stream holds nothing of this one
-        assert_eq!(built(&[3], None, Coding::Auto), [0xff, 0xd8, 3]);
+        assert_eq!(built(&[3], None), [0xff, 0xd8, 3]);
     }
 }
 
@@ -349,7 +359,7 @@ mod decode_tests {
 
     fn decode_scaled(stream: &[u8], denom: u32, declared: Option<(u32, u32)>) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode_scaled(t.env(), stream, denom, declared).map(TestTile::from)
+        super::decode_scaled(t.env(), stream, denom, Coding::Auto, declared).map(TestTile::from)
     }
 
     fn box_downscale(t: &TestTile, d: u32) -> TestTile {
@@ -716,7 +726,8 @@ mod decode_tests {
                     (whole.width - 1, whole.height - 1, 1, 1),
                 ] {
                     let r = Rect::new(i64::from(x), i64::from(y), w, h);
-                    let (part, full) = decode_scaled_region(t.env(), &j, denom, r).unwrap();
+                    let (part, full) =
+                        decode_scaled_region(t.env(), &j, denom, Coding::Auto, r).unwrap();
                     let (cx, cy) = (x.min(whole.width), y.min(whole.height));
                     let (cw, ch) = (w.min(whole.width - cx), h.min(whole.height - cy));
                     let case = format!("{name} 1/{denom} {r:?}");
@@ -731,5 +742,113 @@ mod decode_tests {
                 }
             }
         }
+    }
+
+    /// `j` with `marker` as its only segment on colour: its JFIF segment replaced.
+    fn with_color_marker(j: &[u8], marker: &[u8]) -> Vec<u8> {
+        assert_eq!(&j[2..4], [0xff, 0xe0], "a JFIF segment after SOI");
+        let len = usize::from(u16::from_be_bytes([j[4], j[5]]));
+        [&j[..2], marker, &j[4 + len..]].concat()
+    }
+
+    /// An Adobe APP14 segment of colour `transform`.
+    fn adobe(transform: u8) -> Vec<u8> {
+        let mut m = vec![0xff, 0xee, 0, 14];
+        m.extend_from_slice(b"Adobe");
+        m.extend_from_slice(&[0, 0x64, 0, 0, 0, 0, transform]);
+        m
+    }
+
+    /// What the container says the components are decides, whatever the stream's markers say:
+    /// whole, reduced, as a region, as a stream of any precision and with shared tables. Without
+    /// it ([`Coding::Auto`]) the markers decide.
+    #[rstest::rstest]
+    #[case::rgb_no_marker(Coding::Rgb, &[], 0)]
+    #[case::rgb_jfif(Coding::Rgb, JFIF, 0)]
+    #[case::rgb_adobe_ycbcr(Coding::Rgb, &adobe(1), 0)]
+    #[case::rgb_jfif_adobe_ycbcr(Coding::Rgb, &[JFIF, &adobe(1)].concat(), 0)]
+    #[case::ycbcr_no_marker(Coding::YCbCr, &[], 1)]
+    #[case::ycbcr_adobe_rgb(Coding::YCbCr, &adobe(0), 1)]
+    #[case::auto_jfif(Coding::Auto, JFIF, 1)]
+    #[case::auto_adobe_rgb(Coding::Auto, &adobe(0), 0)]
+    #[case::auto_adobe_ycbcr(Coding::Auto, &adobe(1), 1)]
+    fn the_coding_decides_over_the_markers(
+        #[case] coding: Coding,
+        #[case] marker: &[u8],
+        #[case] transform: u8,
+        #[values(false, true)] subsampled: bool,
+    ) {
+        let t = TestEnv::new();
+        let j = if subsampled { jpeg420() } else { jpeg444().0 };
+        let s = with_color_marker(&j, marker);
+        // the same scan under the one marker that says what `transform` does
+        let plain = with_color_marker(&j, &adobe(transform));
+        let other = with_color_marker(&j, &adobe(1 - transform));
+        assert!(
+            decode_stream(&plain, None).unwrap().data != decode_stream(&other, None).unwrap().data
+        );
+        for shift in 0..=3 {
+            let denom = 1 << shift;
+            let want = decode_scaled(&plain, denom, None).unwrap();
+            let got = decode_reduced(&s, None, coding, shift, None).unwrap();
+            assert!(got.data == want.data, "1/{denom}");
+            let (w, h) = (want.width - 3, want.height - 2);
+            let r = Rect::new(3, 2, w, h);
+            let (part, _) = decode_scaled_region(t.env(), &s, denom, coding, r).unwrap();
+            let (want, _) = decode_scaled_region(t.env(), &plain, denom, Coding::Auto, r).unwrap();
+            assert_eq!((part.width, part.height), (w, h));
+            assert!(part.data[..] == want.data[..], "region at 1/{denom}");
+        }
+        let want = decode_stream(&plain, None).unwrap();
+        assert!(decode(&s, None, coding, None).unwrap().data == want.data);
+        assert!(decode_deep(&s, coding, 8, None).unwrap().data == want.data);
+        // the marker in the shared tables, then in the tile
+        let bare = with_color_marker(&j, &[]);
+        let tables = [&[0xff, 0xd8], marker, &[0xff, 0xd9]].concat();
+        let split = decode(&bare[2..], Some(&tables), coding, None).unwrap();
+        assert!(split.data == want.data, "marker in the tables");
+        let padded = [&tables[..], &[0]].concat();
+        let split = decode(&bare[2..], Some(&padded), coding, None).unwrap();
+        assert!(
+            split.data == want.data,
+            "a byte after the EOI of the tables"
+        );
+        let split = decode(&s, Some(&[0xff, 0xd8, 0xff, 0xd9]), coding, None).unwrap();
+        assert!(split.data == want.data, "marker in the tile");
+    }
+
+    /// The JFIF segment of version 1.1, density 1 x 1, without a thumbnail.
+    const JFIF: &[u8] = &[
+        0xff, 0xe0, 0, 16, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+    ];
+
+    /// A stream of one component is grey whatever its container says of its components.
+    #[rstest::rstest]
+    #[case::rgb(Coding::Rgb)]
+    #[case::ycbcr(Coding::YCbCr)]
+    fn grey_streams_stay_grey(#[case] coding: Coding) {
+        // 8 x 8 pixels of grey 160: a quantization of 1, one DC code (category 9, of value
+        // 256) and one AC code (end of block)
+        let quantization = [&[0xff, 0xdb, 0, 67, 0][..], &[1; 64]].concat();
+        let frame = [0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0];
+        let code = |class: u8, symbol: u8| {
+            let mut t = vec![0xff, 0xc4, 0, 20, class, 1];
+            t.extend_from_slice(&[0; 15]);
+            t.push(symbol);
+            t
+        };
+        // the bits 0, 1 0000 0000, 0, padded with ones
+        let scan = [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0x40, 0x1f, 0xff, 0xd9];
+        let j = [
+            &[0xff, 0xd8][..],
+            &quantization,
+            &frame,
+            &code(0x00, 9),
+            &code(0x10, 0),
+            &scan,
+        ]
+        .concat();
+        assert_eq!(decode(&j, None, coding, None).unwrap().data, [160; 192]);
+        assert_eq!(decode_deep(&j, coding, 8, None).unwrap().data, [160; 192]);
     }
 }

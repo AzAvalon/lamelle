@@ -160,10 +160,10 @@ fn tiff_case(
 fn jpeg_codec(tables: Option<&[u8]>, photometric: u16, (tw, th): (u32, u32)) -> Codec {
     Codec::Jpeg {
         tables: tables.map(Bytes::copy_from_slice),
-        color: if photometric == 2 {
-            JpegColor::Rgb
-        } else {
-            JpegColor::Auto
+        color: match photometric {
+            2 => JpegColor::Rgb,
+            6 => JpegColor::YCbCr,
+            _ => JpegColor::Auto,
         },
         invert: photometric == 0,
         frame: FrameRule::Within(Size { w: tw, h: th }),

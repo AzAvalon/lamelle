@@ -1,4 +1,10 @@
 // Types of lamelle.js: whole-slide images read in the browser.
+//
+// A call given an option it does not know is an `InvalidArgument` error naming the option. An index
+// (a level, an image, a column, a row) that is negative or past the last one is an `OutOfRange`
+// error.
+//
+// These types need TypeScript 5.7 or later (`Uint8Array<ArrayBuffer>`).
 
 /** What went wrong, as `LamelleError.kind`. */
 export type ErrorKind =
@@ -8,14 +14,16 @@ export type ErrorKind =
   | "Corrupt"
   | "Decode"
   | "Storage"
+  /** The file was replaced since the slide was opened: open it again. */
+  | "Changed"
   | "OutOfRange"
   | "TooLarge"
   | "InvalidArgument"
   | "Panic"
   | "Other";
 
-/** Every error of the library. A call cancelled with its `signal` rejects with an `AbortError`
- *  instead. */
+/** Every error of the library. A call cancelled with its `signal` rejects with the signal's
+ *  `reason` instead: an `AbortError` by default, a `TimeoutError` for `AbortSignal.timeout`. */
 export declare class LamelleError extends Error {
   constructor(error: { message: string; kind: ErrorKind; fatal?: boolean });
   kind: ErrorKind;
@@ -27,73 +35,75 @@ export declare class LamelleError extends Error {
 export interface EngineOptions {
   /** Workers, each with an engine of its own: a positive integer (default cores - 1, within
    *  the memory). Another value rejects `createEngine` with an `InvalidArgument`. */
-  workers?: number;
+  workers?: number | null;
   /** Every worker's caches together, a positive number (default a quarter of the device's
    *  memory, 512 to 2048). */
-  memoryMiB?: number;
+  memoryMiB?: number | null;
   /** Reads per worker at once, a positive integer (default 4). */
-  inFlight?: number;
+  inFlight?: number | null;
   /** Where the worker script is (default the package's `worker.js`). */
-  workerUrl?: string | URL;
+  workerUrl?: string | URL | null;
   /** How slides on HTTP servers are fetched. */
-  store?: StoreOptions;
+  store?: StoreOptions | null;
   /** lamelle's records on the console (default "warn"). */
-  logLevel?: "off" | "error" | "warn" | "info" | "debug";
+  logLevel?: "off" | "error" | "warn" | "info" | "debug" | null;
   /** The largest read, MiB (default 1024). */
-  maxRegionMiB?: number;
+  maxRegionMiB?: number | null;
   /** Decoded tiles, per worker, MiB (default a share of `memoryMiB`, as the next two). */
-  tileCacheMiB?: number;
+  tileCacheMiB?: number | null;
   /** Parsed tile tables and headers, per worker, MiB. */
-  metadataCacheMiB?: number;
+  metadataCacheMiB?: number | null;
   /** Composed Deep Zoom levels, per worker, MiB. */
-  deepZoomCacheMiB?: number;
+  deepZoomCacheMiB?: number | null;
 }
 
-/** How slides on HTTP servers are fetched and kept. */
+/** How slides on HTTP servers are fetched and kept. Each setting left out, or `null`, keeps its
+ *  default. */
 export interface StoreOptions {
   /** Ranges of files on HTTP servers kept across visits in the origin private file system
    *  (default 1024; 0 turns it off). Files whose responses carry no strong ETag (exposed to
    *  CORS) are not kept. */
-  diskCacheMiB?: number;
+  diskCacheMiB?: number | null;
   /** Longest wait for one request, ms: more than 0, at most 120000 (default 30000). */
-  requestTimeoutMs?: number;
+  requestTimeoutMs?: number | null;
   /** Tries again of a request that got no answer, 429 or 5xx (default 3, at most 3). */
-  maxRetries?: number;
+  maxRetries?: number | null;
   /** Requests in flight at once per worker, every slide's together (default 64). */
-  maxRequests?: number;
+  maxRequests?: number | null;
   /** A second request for a slow one (default true). */
-  hedge?: boolean;
+  hedge?: boolean | null;
   /** The largest block a read fetches, KiB, 4 to 65536, rounded down to a power of two (default
    *  0: each format's own, 1 MiB for most). Smaller blocks fetch less on a slow link, in more requests. */
-  maxBlockKiB?: number;
+  maxBlockKiB?: number | null;
   /** Fetched blocks kept in memory, per worker, MiB (default a share of `memoryMiB`). */
-  blockCacheMiB?: number;
+  blockCacheMiB?: number | null;
 }
 
-/** How a Deep Zoom pyramid is cut and drawn. */
+/** How a Deep Zoom pyramid is cut and drawn. Each option but `tileSize` left out, or `null`,
+ *  keeps its default. */
 export interface DeepZoomOptions {
   /** Tile side without the overlap, a positive integer (required). */
   tileSize: number;
   /** Pixels each tile shares with each neighbour, a non-negative integer. Default 0 (OpenSlide's
    *  `deepzoom.py` has 1). */
-  overlap?: number;
+  overlap?: number | null;
   /** The slide's non-empty rectangle only (`openslide.bounds-*`). Default false. */
-  limitBounds?: boolean;
+  limitBounds?: boolean | null;
   /** Levels below the slide's smallest made from finer ones in blocks (slides of one level or
    *  few). Default false. */
-  composedLevels?: boolean;
+  composedLevels?: boolean | null;
   /** How each level picks the native level it reads. Default "finer_within". */
-  levelSelection?: LevelSelection;
+  levelSelection?: LevelSelection | null;
   /** Of "finer_within": how much coarser than the Deep Zoom level a native level may be.
    *  Default 0.01. */
-  tolerance?: number;
+  tolerance?: number | null;
   /** The filter that resizes tiles. Default "lanczos3". */
-  resizeFilter?: ResizeFilter;
+  resizeFilter?: ResizeFilter | null;
   /** The format of tiles read as samples. Default "rgba". */
-  pixelFormat?: "rgba" | "rgb";
+  pixelFormat?: "rgba" | "rgb" | null;
   /** Decodes at a fraction of the resolution where the codec can: less work, pixels close to
    *  the default's. Default false. */
-  reducedDecode?: boolean;
+  reducedDecode?: boolean | null;
 }
 
 /** How a Deep Zoom level picks the slide level it reads: `"finer"`, never coarser;
@@ -150,12 +160,13 @@ export declare class DeepZoom {
   /** The pyramid fitting in `maxWidth` x `maxHeight`, aspect kept, `as` as a tile's. */
   thumbnail(maxWidth: number, maxHeight: number, options?: { as?: "bitmap" | null; signal?: AbortSignal }): Promise<ImageBitmap>;
   thumbnail(maxWidth: number, maxHeight: number, options: { as: "rgba" | "rgb"; signal?: AbortSignal }): Promise<Pixels>;
-  /** An OpenSeadragon tile source of this pyramid. */
+  /** An OpenSeadragon tile source of this pyramid, for OpenSeadragon 4 and 5 (version 6 is not
+   *  tested). */
   tileSource(): TileSource;
 }
 
 /** An OpenSeadragon tile source, for `viewer.open` or `addTiledImage({ tileSource })`. Its other
- *  members are the hooks OpenSeadragon calls to load tiles. */
+ *  members are the hooks OpenSeadragon 4 and 5 call to load tiles; version 6 is not tested. */
 export interface TileSource {
   width: number;
   height: number;
@@ -168,7 +179,8 @@ export interface TileSource {
 }
 
 /** What `engine.open` opens: a URL, the URLs of a slide's files by path, files the user chose, a
- *  `Blob`, or bytes. `path` is the slide's own file among the others, found when left out. */
+ *  `Blob`, or bytes. `path` is the slide's own file among the others, found when left out. A key
+ *  that the form does not have rejects with an `InvalidArgument`. */
 export type Source =
   | { url: string }
   | { manifest: Record<string, string | { url: string }>; path?: string }
@@ -241,14 +253,14 @@ export interface TileGrid {
 export interface Pixels {
   width: number;
   height: number;
-  data: Uint8ClampedArray;
+  data: Uint8ClampedArray<ArrayBuffer>;
 }
 
 /** Pixels of 16 bits, rows packed: `"rgb16"` (3 samples) or `"gray16"` (1). */
 export interface Pixels16 {
   width: number;
   height: number;
-  data: Uint16Array;
+  data: Uint16Array<ArrayBuffer>;
 }
 
 /** lamelle's pixel formats of 8 bits (Rust's `PixelFormat`, Python's `pixel_format`). */
@@ -263,20 +275,20 @@ export type Point = readonly [x: number, y: number];
 export type ReadOptions = {
   /** The level read, 0 for full resolution. */
   level: number;
-  /** Index in `info.images` (default 0, the main image). */
-  image?: number;
+  /** Index in `info.images` (default 0, the main image, also for `null`). */
+  image?: number | null;
   /** Square side or dimensions in the selected level's pixels. 0 reads no pixels: allowed
    *  with a sample format (`as: "rgba"`...), refused for an `ImageBitmap`. */
   size: number | readonly [width: number, height: number];
-  /** Reads the level at 1/2^`reduce` of its resolution, where the codec can (default 0): `size`
-   *  and `location` are then in those reduced pixels. */
-  reduce?: number;
+  /** Reads the level at 1/2^`reduce` of its resolution, where the codec can (default 0, also for
+   *  `null`): `size` and `location` are then in those reduced pixels. */
+  reduce?: number | null;
   /** Cancels the read. */
   signal?: AbortSignal;
 } & (
   /** Origin in the level's pixels. */
   | { location: Point; locationLevel0?: never }
-  /** Level-0 origin, truncated toward zero after conversion to level pixels. */
+  /** Level-0 origin, rounded down to a whole pixel of the level (a negative one too). */
   | { locationLevel0: Point; location?: never }
 );
 
@@ -391,8 +403,8 @@ export interface EngineStats {
   disk: { hits: number; bytes: number; writes: number } | null;
 }
 
-/** Starts an engine and its workers. Rejects with an `InvalidArgument` for an unknown setting or
- *  one out of range; no worker is then left running. */
+/** Starts an engine and its workers. Rejects with an `InvalidArgument` for an unknown setting, or
+ *  one of a wrong type or out of range; no worker is then left running. */
 export declare function createEngine(options?: EngineOptions): Promise<Engine>;
 
 /** Workers, their caches and their settings. Made by {@link createEngine}. */
@@ -406,8 +418,8 @@ export declare class Engine {
   stats(): Promise<EngineStats>;
   /** Empties the caches in memory of every worker (not the disk cache). */
   clear(): Promise<void>;
-  /** Stops the workers. Later calls on the engine or its slides reject with an
-   *  `InvalidArgument`. */
+  /** Stops the workers. Calls still running, and later calls on the engine or its slides, reject
+   *  with an `InvalidArgument`. */
   dispose(): void;
 }
 
@@ -416,10 +428,11 @@ export declare class Slide {
   private constructor();
   /** What the slide is: its levels, properties, images. */
   readonly info: SlideInfo;
-  /** Whether the window of a `read` with these arguments meets a region holding data. */
+  /** Whether the window of a `read` with these arguments (but `as`) meets a region holding
+   *  data. */
   hasData(r: ReadOptions): Promise<boolean>;
   /** How `level` is stored, `null` when not as a grid. */
-  tiles(level: number, options?: { image?: number }): TileGrid | null;
+  tiles(level: number, options?: { image?: number | null }): TileGrid | null;
   /** OpenSlide's best level for `downsample`. */
   bestLevel(downsample: number): number;
   /** Read outcomes for this open across current workers, available until close. */
@@ -434,15 +447,16 @@ export declare class Slide {
   readAssociated(name: string, options: ImageOptions & { as: Format8 }): Promise<Pixels>;
   readAssociated(name: string, options: ImageOptions & { as: Format16 }): Promise<Pixels16>;
   /** The areas of `level` that hold data, `[x, y, width, height]` in its pixels. */
-  dataRegions(level: number, options?: { image?: number; signal?: AbortSignal }): Promise<[number, number, number, number][]>;
+  dataRegions(level: number, options?: { image?: number | null; signal?: AbortSignal }): Promise<[number, number, number, number][]>;
   /** The ICC profile's bytes, or `null` (Python's `icc_profile()`). */
-  iccProfile(options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
+  iccProfile(options?: { signal?: AbortSignal }): Promise<Uint8Array<ArrayBuffer> | null>;
   /** @deprecated Use `iccProfile()`. */
-  icc(options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
+  icc(options?: { signal?: AbortSignal }): Promise<Uint8Array<ArrayBuffer> | null>;
   /** The Deep Zoom pyramid of the slide. */
   deepZoom(options: DeepZoomOptions, call?: { signal?: AbortSignal }): Promise<DeepZoom>;
   /** An OpenSeadragon tile source of Deep Zoom tiles, at once (not with `limitBounds`: use
-   *  `deepZoom(options)` then its `tileSource()`). */
+   *  `deepZoom(options)` then its `tileSource()`). For OpenSeadragon 4 and 5; version 6 is not
+   *  tested. */
   tileSource(options: DeepZoomOptions): TileSource;
   /** The whole slide within `maxWidth` x `maxHeight`, aspect kept, in `read`'s formats (opaque). */
   thumbnail(maxWidth: number, maxHeight: number, options?: ImageOptions & { as?: "bitmap" | null }): Promise<ImageBitmap>;

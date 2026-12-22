@@ -35,8 +35,10 @@ impl ReadRequest {
         self
     }
 
-    /// Decoded at 1/2^`shift` of the level's resolution, where the codec can: opt-in, as the
-    /// pixels differ from a full decode scaled down.
+    /// Decoded at 1/2^`shift` of the level's resolution: opt-in, as the pixels differ from a full
+    /// decode scaled down. A level whose tiles are not JPEG or JPEG 2000, or whose tile sides are
+    /// not multiples of 2^`shift`, and a `shift` past 3, are refused
+    /// ([`InvalidRequest::Reduce`]).
     #[must_use]
     pub fn with_reduce(mut self, shift: u8) -> ReadRequest {
         self.reduce = shift;
@@ -61,11 +63,13 @@ impl ReadRequest {
 
     /// A `w` x `h` window of `level` whose top-left is (`x0`, `y0`) in level-0 pixels, as
     /// `openslide_read_region` takes it; the size stays in the level's pixels. The origin is
-    /// divided by the level's downsample and truncated toward zero, so the window starts on a
-    /// whole pixel of the level and holds its stored pixels. OpenSlide (but for its Leica
-    /// reader) resamples at the fractional position instead: when `x0` or `y0` is not a
-    /// multiple of the downsample, its window is shifted by a fraction of a level pixel and
-    /// the pixels differ. Origins that are multiples of the downsample give the same pixels.
+    /// divided by the level's downsample (times `2^reduce`) and rounded down, for negative
+    /// origins too, so the window starts on a whole pixel of the level and holds its stored
+    /// pixels. OpenSlide (but for its Leica reader) keeps the fraction and resamples at that
+    /// position instead: when `x0` or `y0` is not a multiple of the downsample, its window
+    /// starts a fraction of a level pixel later and the pixels differ. Rounding down gives the
+    /// whole pixel that holds that position. Origins that are multiples of the downsample give
+    /// the same pixels.
     #[must_use]
     pub fn at_level0(level: usize, x0: i64, y0: i64, w: u32, h: u32) -> ReadRequest {
         ReadRequest {

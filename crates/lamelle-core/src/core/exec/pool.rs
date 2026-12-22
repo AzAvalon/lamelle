@@ -110,7 +110,7 @@ pub enum DecodeJob {
 /// The counters and histograms only grow: the work of an interval is the difference of two
 /// snapshots ([`Histogram::since`]).
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolStats {
     /// Decode threads.
     pub threads: usize,
@@ -456,17 +456,12 @@ impl DecodePool {
         caught(|| self.inner.exec.run(job, true))
     }
 
-    /// Runs `job` on this thread when a slot is free now; gives it back otherwise (boxed: a
-    /// job is larger than a result). Never waits: a [`Mode::Here`](super::Mode::Here) read
-    /// submits a job given back and awaits it.
-    pub(crate) fn try_run_now(
-        &self,
-        job: DecodeJob,
-    ) -> std::result::Result<Result<Chunk>, Box<DecodeJob>> {
-        match self.inner.exec.slots.try_acquire() {
-            Some(_hold) => Ok(caught(|| self.inner.exec.run(job, true))),
-            None => Err(Box::new(job)),
-        }
+    /// Runs `job` on this thread at once: with a slot when one is free, without one otherwise.
+    /// Never waits, for a [`Mode::Here`](super::Mode::Here) read, whose decodes are copies of
+    /// small chunks.
+    pub(crate) fn run_now(&self, job: DecodeJob) -> Result<Chunk> {
+        let _hold = self.inner.exec.slots.try_acquire();
+        caught(|| self.inner.exec.run(job, true))
     }
 }
 

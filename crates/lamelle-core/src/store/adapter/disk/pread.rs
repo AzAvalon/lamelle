@@ -4,7 +4,9 @@
 use std::fs::File;
 
 /// The `len` bytes at `offset` (a short file is an error). With `nowait`, only if every byte is
-/// in the page cache: `Ok(None)` when some are only on disk (nothing waited for them).
+/// in the page cache: `Ok(None)` when some are only on disk (nothing waited for them), and an
+/// error where such a read cannot be made (a kernel without `preadv2`, a sandbox that refuses
+/// it), which says nothing of a read that waits.
 ///
 /// `preadv2` / `pread` write the spare capacity of a new buffer, its length set to what they
 /// wrote: no zeroing of bytes about to be read (the reads of a disk-cache hit).

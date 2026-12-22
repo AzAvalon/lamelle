@@ -33,7 +33,7 @@ use crate::core::{
     limits::Limits,
     owner::CoreParts,
     pixel::{PixelFormat, SampleLayout},
-    plan::{Need, PlanError},
+    plan::{Need, PlanError, TableId, Tables},
     size::ByteSize,
     source::{
         BlobId, CacheClass, ChunkIndex, Codec, Container, DecodeCx, DecodeReq, Decoders,
@@ -254,7 +254,7 @@ impl ChunkIndex for ListIndex {
     fn locate_many(
         &self,
         chunks: &[u64],
-        _: &crate::core::plan::Tables<'_>,
+        _: &Tables<'_>,
         out: &mut Vec<Option<Loc>>,
     ) -> std::result::Result<(), PlanError> {
         for &c in chunks {
@@ -273,7 +273,7 @@ impl ChunkIndex for TwoLevel {
     fn locate_many(
         &self,
         chunks: &[u64],
-        _: &crate::core::plan::Tables<'_>,
+        _: &Tables<'_>,
         out: &mut Vec<Option<Loc>>,
     ) -> std::result::Result<(), PlanError> {
         let n = self.rounds.fetch_add(1, Ordering::SeqCst);
@@ -549,11 +549,7 @@ impl Synthesize for Solid {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Uncached
     }
-    fn inputs(
-        &self,
-        _: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(Vec::new())
     }
     fn compose(&self, piece: Rect, _: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
@@ -663,7 +659,7 @@ impl ChunkIndex for Script {
     fn locate_many(
         &self,
         chunks: &[u64],
-        t: &crate::core::plan::Tables<'_>,
+        t: &Tables<'_>,
         out: &mut Vec<Option<Loc>>,
     ) -> std::result::Result<(), PlanError> {
         if self.calls.fetch_add(1, Ordering::SeqCst) >= 64 {
@@ -746,7 +742,7 @@ fn an_empty_need_round_is_charged() {
         fn locate_many(
             &self,
             _: &[u64],
-            _: &crate::core::plan::Tables<'_>,
+            _: &Tables<'_>,
             _: &mut Vec<Option<Loc>>,
         ) -> std::result::Result<(), PlanError> {
             if self.0.fetch_add(1, Ordering::SeqCst) >= 64 {
@@ -1301,11 +1297,7 @@ impl Synthesize for Composes {
     fn key(&self, piece: Rect) -> DerivedKey {
         self.inner.key(piece)
     }
-    fn inputs(
-        &self,
-        piece: Rect,
-        t: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, piece: Rect, t: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         self.inner.inputs(piece, t)
     }
     fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
@@ -1486,11 +1478,7 @@ impl Synthesize for Down {
             DerivedKey::Chunk(0)
         }
     }
-    fn inputs(
-        &self,
-        piece: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         self.inputs.fetch_add(1, Ordering::SeqCst);
         Ok(vec![if self.from == u16::MAX {
             Input::Stored {
@@ -1715,11 +1703,7 @@ impl Synthesize for Shifted {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Uncached
     }
-    fn inputs(
-        &self,
-        piece: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(vec![Input::Read {
             level: 0,
             rect: Rect::new(piece.x + 2, piece.y + 2, piece.w, piece.h),
@@ -2171,11 +2155,7 @@ impl Synthesize for FailsOne {
     fn key(&self, piece: Rect) -> DerivedKey {
         DerivedKey::Chunk(cell_of(piece))
     }
-    fn inputs(
-        &self,
-        _: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(Vec::new())
     }
     fn compose(&self, piece: Rect, _: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
@@ -2582,11 +2562,7 @@ impl Synthesize for FailsInputs {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Chunk(0)
     }
-    fn inputs(
-        &self,
-        _: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         self.hold.entered.fetch_add(1, Ordering::SeqCst);
         self.hold.wait();
         Err(PlanError::Fail(corrupt(CorruptKind::Other, "no inputs")))
@@ -2647,7 +2623,7 @@ impl Synthesize for UncachedDown {
     fn inputs(
         &self,
         piece: Rect,
-        tables: &crate::core::plan::Tables<'_>,
+        tables: &Tables<'_>,
     ) -> std::result::Result<Vec<Input>, PlanError> {
         self.0.inputs(piece, tables)
     }
@@ -2770,11 +2746,7 @@ impl Synthesize for Composed {
     fn cache(&self) -> CacheClass {
         CacheClass::Derived
     }
-    fn inputs(
-        &self,
-        _: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(Vec::new())
     }
     fn compose(&self, piece: Rect, _: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
@@ -3039,11 +3011,7 @@ impl Synthesize for ReadsLevel0 {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Uncached
     }
-    fn inputs(
-        &self,
-        piece: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(vec![Input::Read {
             level: 0,
             rect: piece,
@@ -3202,11 +3170,7 @@ impl Synthesize for ComposeSeesLimits {
     fn key(&self, piece: Rect) -> DerivedKey {
         self.inner.key(piece)
     }
-    fn inputs(
-        &self,
-        piece: Rect,
-        t: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, piece: Rect, t: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         self.inner.inputs(piece, t)
     }
     fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
@@ -3335,10 +3299,10 @@ impl ChunkIndex for WalkIndex {
     fn locate_many(
         &self,
         chunks: &[u64],
-        t: &crate::core::plan::Tables<'_>,
+        t: &Tables<'_>,
         out: &mut Vec<Option<Loc>>,
     ) -> std::result::Result<(), PlanError> {
-        let id = crate::core::plan::TableId {
+        let id = TableId {
             image: 0,
             level: 0,
             tag: 9,
@@ -3409,7 +3373,7 @@ struct WalkRegions(Arc<WalkIndex>);
 impl crate::core::source::DataRegions for WalkRegions {
     fn regions(
         &self,
-        t: &crate::core::plan::Tables<'_>,
+        t: &Tables<'_>,
     ) -> std::result::Result<Vec<crate::core::geom::Region>, PlanError> {
         self.0.locate_many(&[0], t, &mut Vec::new())?;
         Ok(vec![crate::core::geom::Region {
@@ -3431,11 +3395,7 @@ impl Synthesize for WalkSynth {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Uncached
     }
-    fn inputs(
-        &self,
-        _: Rect,
-        t: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, _: Rect, t: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         self.0.locate_many(&[0], t, &mut Vec::new())?;
         Ok(Vec::new())
     }
@@ -3702,11 +3662,7 @@ impl Synthesize for Ramp {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Uncached
     }
-    fn inputs(
-        &self,
-        _: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(Vec::new())
     }
     fn compose(&self, piece: Rect, _: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
@@ -3794,6 +3750,50 @@ fn a_fallback_is_read_only_after_a_refusal() {
     spawn.join();
 }
 
+/// The producer of a dropped `Pool` read keeps the group of its extra level: the level's number
+/// goes to another group only once the producer ended, so it never reads, and never caches,
+/// another pyramid's level.
+#[test]
+fn a_dropped_read_keeps_its_extra_level_until_its_producer_ends() {
+    let index = Arc::new(ListIndex {
+        locs: vec![Some(loc(0, 4))],
+    });
+    let desc = grid_desc(1, 1, 4, index, BytesBlob::warm(4), Missing::Background);
+    let queue = Queue::new();
+    let core = queued(as_dec(&pattern()), Arc::clone(&queue));
+    let slide = state(desc);
+    let register = |variant| {
+        slide
+            .extra_group(0, variant, 1, |_| {
+                Ok(vec![super::ExtraLevel {
+                    image: 0,
+                    extent: Extent { w: 2, h: 2 },
+                    synth: Arc::new(Pick { fallback_level: 0 }),
+                    depth: 4,
+                }])
+            })
+            .unwrap()
+    };
+    let group = register(1);
+    let level = group.levels()[0];
+    let mut window = Window::new(PixelFormat::Rgb8, 2, 2);
+    let mut reading = Box::pin(read(
+        &core,
+        job_of(&slide, level, Rect::new(0, 0, 2, 2)),
+        &mut window,
+        Mode::Pool,
+    ));
+    assert!(poll_once(reading.as_mut()));
+    let producer = queue.take();
+    drop(reading);
+    drop(group);
+    let other = register(2);
+    assert_ne!(other.levels()[0], level, "the producer still reads it");
+    block_on(producer);
+    let third = register(3);
+    assert_eq!(third.levels()[0], level, "free once the producer ended");
+}
+
 /// Paints which input it got: 1 the reduced read, 2 the fallback.
 struct Pick {
     fallback_level: u16,
@@ -3808,11 +3808,7 @@ impl Synthesize for Pick {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Uncached
     }
-    fn inputs(
-        &self,
-        _: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, _: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(vec![
             Input::Read {
                 level: 0,
@@ -3859,11 +3855,7 @@ impl Synthesize for Chain {
     fn key(&self, _: Rect) -> DerivedKey {
         DerivedKey::Uncached
     }
-    fn inputs(
-        &self,
-        piece: Rect,
-        _: &crate::core::plan::Tables<'_>,
-    ) -> std::result::Result<Vec<Input>, PlanError> {
+    fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
         Ok(self
             .next
             .map(|level| Input::Read {
@@ -4004,4 +3996,156 @@ fn a_failed_reduced_read_is_not_a_refusal() {
         }
     }
     spawn.join();
+}
+
+/// Finds its chunks through a parsed table, which another read may be building.
+struct TableIndex;
+
+const TABLE: TableId = TableId {
+    image: 0,
+    level: 0,
+    tag: 1,
+};
+
+impl ChunkIndex for TableIndex {
+    fn locate_many(
+        &self,
+        chunks: &[u64],
+        t: &Tables<'_>,
+        out: &mut Vec<Option<Loc>>,
+    ) -> std::result::Result<(), PlanError> {
+        t.parsed::<u64>(TABLE, |_| Ok((1, 8)))?;
+        out.extend(chunks.iter().map(|&c| Some(loc(c, 4))));
+        Ok(())
+    }
+}
+
+/// A `Here` read that meets a table another read is building waits without a claim: while its
+/// caller does not poll it, a blocking read of its chunk ends. A producer then makes its chunk.
+#[test]
+fn a_here_read_that_waits_for_a_table_holds_no_claim() {
+    let desc = grid_desc(
+        1,
+        1,
+        4,
+        Arc::new(TableIndex),
+        BytesBlob::warm(4),
+        Missing::Background,
+    );
+    let queue = Queue::new();
+    let core = queued(as_dec(&pattern()), Arc::clone(&queue));
+    let slide = state(desc);
+    let limits = Limits::default();
+    let builder = Tables::new(&slide.desc.blobs, core.meta(), slide.id, &limits);
+    let begun = builder.parsed::<u64>(TABLE, |_| {
+        Err(PlanError::Need(Need {
+            wants: smallvec![(BlobId(0), 0..4)],
+        }))
+    });
+    assert!(matches!(begun, Err(PlanError::Need(_))));
+    let rect = Rect::new(0, 0, 4, 4);
+    let mut window = Window::new(PixelFormat::Rgb8, 4, 4);
+    let mut reading = Box::pin(read(
+        &core,
+        job_of(&slide, 0, rect),
+        &mut window,
+        Mode::Here,
+    ));
+    assert!(poll_once(reading.as_mut()), "the table is not built");
+    assert_eq!(
+        core.cache(CacheClass::Chunks).claimed(),
+        0,
+        "the read waits while it holds a claim"
+    );
+    builder.give_up_claims();
+    assert!(is_tile(&rgb(&core, &slide, rect, Mode::Caller), 0, 4));
+    block_on(queue.take());
+    block_on(reading).unwrap();
+    assert!(is_tile(&window.buf, 0, 4));
+}
+
+/// A derived level of 4 x 4 pieces, each made from the stored chunk of its cell.
+struct Cells;
+
+impl Synthesize for Cells {
+    fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+        FailsOne { bad: u64::MAX }.pieces(rect, out);
+    }
+    fn key(&self, piece: Rect) -> DerivedKey {
+        DerivedKey::Chunk(cell_of(piece))
+    }
+    fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
+        let index = cell_of(piece);
+        Ok(vec![Input::Stored {
+            level: 0,
+            kind: ChunkKind::Pixels { reduce: 0 },
+            index,
+            loc: loc(index, 4),
+        }])
+    }
+    fn compose(&self, piece: Rect, _: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+        FailsOne { bad: u64::MAX }.compose(piece, &[], cx)
+    }
+}
+
+/// A read of two pieces fails as the input of the first does not decode. A read waiting for the
+/// first piece gets that error. One waiting for the second, which is not damaged, does not: the
+/// piece's claim is abandoned, so the waiter makes the piece itself.
+#[test]
+fn a_failed_piece_does_not_fail_the_others() {
+    let hold = Hold::new();
+    let dec = Arc::new(PatternDec {
+        calls: AtomicUsize::new(0),
+        by_index: Mutex::new(Vec::new()),
+        fail: AtomicUsize::new(1),
+        hold: Some(Arc::clone(&hold)),
+    });
+    let core = queued(as_dec(&dec), Queue::new());
+    let slide = state(derived_slide(vec![Arc::new(Cells)], BytesBlob::warm(8)));
+    let owner = {
+        let (core, slide) = (core.clone(), Arc::clone(&slide));
+        thread::spawn(move || {
+            let mut window = Window::new(PixelFormat::Rgb8, 8, 4);
+            block_on(read(
+                &core,
+                job_of(&slide, 1, Rect::new(0, 0, 8, 4)),
+                &mut window,
+                Mode::Caller,
+            ))
+        })
+    };
+    while hold.entered.load(Ordering::SeqCst) == 0 {
+        thread::yield_now();
+    }
+    let cache = core.cache(CacheClass::Chunks);
+    let (Claimed::Theirs(bad), Claimed::Theirs(good)) = (
+        cache.claim(piece_key(&slide, 0)),
+        cache.claim(piece_key(&slide, 1)),
+    ) else {
+        panic!("the owner holds both pieces while it decodes");
+    };
+    hold.go();
+    let err = owner.join().unwrap().unwrap_err();
+    assert!(err.to_string().ends_with("bad tile"), "{err}");
+    assert_failed_with("damaged piece", bad, "bad tile");
+    assert!(
+        matches!(block_on(good), Outcome::Abandoned),
+        "the other piece got the damaged one's error"
+    );
+}
+
+/// The number of an option set is kept for the sets asked for last: a set first asked for once
+/// many others are known keeps its number too, and one in use is not forgotten.
+#[test]
+fn the_option_sets_asked_for_last_keep_their_numbers() {
+    let core = queued(as_dec(&pattern()), Queue::new());
+    let number = |set: u32| core.variant_of(&set.to_be_bytes(), 1 << 20).unwrap();
+    let first = number(0);
+    for set in 1..64 {
+        number(set);
+    }
+    assert_eq!(number(0), first);
+    let late = number(64);
+    assert_eq!(number(64), late, "the last set asked for is forgotten");
+    assert_eq!(number(0), first, "a set in use is forgotten");
 }

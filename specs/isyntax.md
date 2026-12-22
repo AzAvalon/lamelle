@@ -399,6 +399,7 @@ repeat until end:
 - v2 sample: 6123 clusters, 385764 codeblocks. First cluster: coordinates `(1025, 50177, 0)`,
   template 0, data offset 4999210, size 6314, 63 blocks; block offsets `8, 622, 636, 650, 743, ...`
   (each skips the 8-byte item tag of its block), sizes `606, 6, 6, 85, 1577, ...`.
+- A cluster whose items end past `pos + 8 + cluster_len` is an error.
 - Empty v2 codeblocks are 6 bytes (`<= 8` -> all-zero block).
 
 ### Chunks (v1) and clusters (v2)
@@ -657,7 +658,7 @@ while pos < total_bits && n < serialized_length {
     }
     n += actual                                        // zeros (out is pre-zeroed)
 }
-// n != serialized_length: size mismatch (not fatal with valid data, where they are equal)
+// valid data: n == serialized_length. In v2, n < serialized_length is a cut or damaged codeblock
 ```
 
 - Continuation symbols never act as escapes: a zero continuation counter just shifts.
@@ -935,7 +936,9 @@ pipeline, and lamelle does not expose it.
   codeblock size (from template 0's x range) other than 128, compression method other than
   16/19. Block coordinates off the grid (negative, or more than a block past it) and colours other
   than 0-2 are skipped; header envelopes keep at most 1024 polygons of 256 vertices, 4096
-  vertices in all.
+  vertices in all: a polygon past either number of vertices is replaced by the box around it, and
+  the polygons past the 1024th by one box around them all, so that no area with data is reported
+  empty.
 - **Codeblock index**: a sparse map `(scale, block_x, block_y)` -> per colour the H and LL
   `(offset, size)`; only present tiles are indexed (a few MiB, where a dense per-grid-tile table
   would cost ~68 MiB on a 9-level slide). Codeblocks with a colour outside `0..3` or a scale
@@ -974,7 +977,7 @@ pipeline, and lamelle does not expose it.
   table plus a search of longer codes, code lengths up to 32 accepted); 5/3 in
   [`wavelet.rs`](../crates/lamelle-core/src/formats/isyntax/wavelet.rs) (i32 arithmetic, i16 storage). A damaged
   codeblock (oversized `serialized_length`, `zero_counter_size > 32`, tree past the end, unknown
-  symbol, missing v1 bitmasks, bitplane count mismatch) fails the read with a decode error.
+  symbol, a v2 message shorter than its bitplanes, missing v1 bitmasks, bitplane count mismatch) fails the read with a decode error.
 - **Associated images**: the base64 text is kept from the header read (its size counts against
   the `tile_table_bytes` limit); the open decodes only its start, up to the JPEG's scan, for the
   image's size. A label or macro that is not a readable JPEG does not fail the open: it is listed

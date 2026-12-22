@@ -2,10 +2,15 @@
 
 use std::{collections::BTreeMap, ops::RangeInclusive};
 
-use crate::core::error::{CorruptKind, Result, corrupt};
+use crate::{
+    core::error::{CorruptKind, Result, corrupt},
+    formats::properties::MAX_NAME_BYTES,
+};
 
 pub(super) type Ini = BTreeMap<String, BTreeMap<String, String>>;
 
+/// The sections of `text`. A key whose name with its section's passes [`MAX_NAME_BYTES`] is left
+/// out: each property repeats the name of its section.
 pub(super) fn parse_ini(text: &str) -> Ini {
     let mut ini = Ini::new();
     let mut group = String::new();
@@ -20,7 +25,7 @@ pub(super) fn parse_ini(text: &str) -> Ini {
         }
         if let Some((k, v)) = l.split_once('=') {
             let k = k.trim();
-            if !k.is_empty() {
+            if !k.is_empty() && group.len() + k.len() <= MAX_NAME_BYTES {
                 ini.entry(group.clone())
                     .or_default()
                     .insert(k.to_string(), v.trim().to_string());
@@ -117,6 +122,19 @@ mod tests {
     #[case::empty("", vec![])]
     fn parsing(#[case] text: &str, #[case] want: Vec<(String, String, String)>) {
         assert_eq!(kv(&parse_ini(text)), want);
+    }
+
+    /// The name of a section is repeated in each of its properties: past [`MAX_NAME_BYTES`],
+    /// its keys are left out, and those of the other sections kept.
+    #[test]
+    fn keys_of_long_sections_are_left_out() {
+        let read = |n: usize| {
+            let long = "s".repeat(n);
+            kv(&parse_ini(&format!("[{long}]\nA=1\nB=2\n[G]\nC=3"))).len()
+        };
+        assert_eq!(read(MAX_NAME_BYTES - 1), 3);
+        assert_eq!(read(MAX_NAME_BYTES), 1);
+        assert_eq!(read(500_000), 1);
     }
 
     fn view(v: &str) -> Ini {

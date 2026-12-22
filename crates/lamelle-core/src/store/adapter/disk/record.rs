@@ -5,7 +5,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
-    io::{Read as _, Write as _},
+    io::{self, Read as _, Write as _},
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -19,7 +19,7 @@ use super::{
     files::{open_cache_file, open_local, options, own_files},
     mirror::{Mirror, read_lock},
     spans::Spans,
-    tier::warn,
+    tier::{Disk, warn},
 };
 use crate::core::sync::lock;
 
@@ -46,8 +46,11 @@ const MAX_SPANS_FILE: u64 = 64 << 20;
 pub(super) struct Kept {
     pub(super) file: PathBuf,
     pub(super) spans: Spans,
-    /// Its last use: an object of an earlier process comes before every object of this one.
+    /// Its last use: an object of an earlier process comes before every object of this one. No
+    /// two uses are the same, so it also tells one closing of an object from the next.
     pub(super) used: u64,
+    /// Bytes were written since its spans were last recorded (`keep`).
+    pub(super) unrecorded: bool,
 }
 
 /// The objects recorded in `dir`: every spans file whose object file is there with the size of
@@ -72,6 +75,7 @@ pub(super) fn load_kept(dir: &Path, clock: &AtomicU64) -> HashMap<String, Kept> 
                 file,
                 spans,
                 used: 0,
+                unrecorded: false,
             };
             kept.push((key, k, mtime));
         }
@@ -159,6 +163,81 @@ fn key_len(key: &str) -> Option<u64> {
     rest.split_once('#')?.0.parse().ok()
 }
 
+/// Writes the record of `spans`, the bytes on disk of the object `key`, to `tmp`: the caller
+/// renames it to its place, whole.
+fn write_record(tmp: &Path, key: &str, spans: &Spans) -> io::Result<()> {
+    let mut text = format!("{SPANS_HEADER}\n{key}\n");
+    for (a, b) in &spans.0 {
+        // writing to a String cannot fail
+        let _ = writeln!(text, "{a} {b}");
+    }
+    open_cache_file(options().create(true).truncate(true), tmp)?.write_all(text.as_bytes())
+}
+
+impl Disk {
+    /// Records the spans of the closed objects (`keep`) written to since they were last
+    /// recorded, the bytes first; begins no object past `deadline`, or without one once the tier
+    /// is stopped. An object whose bytes cannot be put on the disk is dropped. On the flush
+    /// thread, or once it has ended.
+    pub(super) fn record_closed(&self, deadline: Option<Instant>) {
+        if !self.owns_dir() {
+            return;
+        }
+        let closed: Vec<(String, PathBuf, Spans, u64)> = lock(&self.kept)
+            .iter()
+            .filter(|(_, k)| k.unrecorded)
+            .map(|(key, k)| (key.clone(), k.file.clone(), k.spans.clone(), k.used))
+            .collect();
+        for (key, file, spans, used) in closed {
+            if deadline.map_or_else(|| self.is_stopped(), |d| Instant::now() >= d) {
+                return;
+            }
+            let path = file.with_extension("spans");
+            let tmp = path.with_extension("spans.tmp");
+            let synced = open_cache_file(&options(), &file).and_then(|f| f.sync_data());
+            #[cfg(test)]
+            let synced = if self.faults.sync_fails.swap(false, Ordering::Relaxed) {
+                Err(io::Error::other("told to fail"))
+            } else {
+                synced
+            };
+            let lost = synced.is_err();
+            let written = synced.and_then(|()| write_record(&tmp, &key, &spans));
+            #[cfg(test)]
+            if let Some(hook) = lock(&self.faults.before_closed_lock).take() {
+                hook();
+            }
+            // An eviction, and an object opened again, take it off the objects kept first, and
+            // only then empty its file: while it is still there, closed that same time, its
+            // spans are the file's. The lock is held across the rename to keep it so.
+            let mut kept = lock(&self.kept);
+            let Some(k) = kept.get_mut(&key).filter(|k| k.used == used) else {
+                drop(kept);
+                let _ = std::fs::remove_file(&tmp);
+                continue;
+            };
+            // a failure is not tried again every second: the next process fetches the bytes again
+            k.unrecorded = false;
+            let recorded = written.and_then(|()| std::fs::rename(&tmp, &path));
+            if lost {
+                // A failed sync may leave bytes that never reach the disk, and the next one
+                // would not tell: the object goes, with its earlier record.
+                self.total.fetch_sub(k.spans.bytes(), Ordering::Relaxed);
+                kept.remove(&key);
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(&file);
+            }
+            drop(kept);
+            if let Err(e) = recorded {
+                warn(format_args!(
+                    "disk cache: cannot record {}: {e}",
+                    path.display()
+                ));
+            }
+        }
+    }
+}
+
 impl Mirror {
     /// The spans whose bytes are on disk, and whether some listed spans are not (still with the
     /// disk writer). One snapshot under one lock: the spans and the bytes not written yet are
@@ -175,17 +254,20 @@ impl Mirror {
     }
 
     /// Records the spans on disk (`keep`), when some are not recorded yet and the last record is
-    /// older than [`FLUSH`]. The bytes reach the disk first: a span recorded is never one whose
+    /// `age` old or older. The bytes reach the disk first: a span recorded is never one whose
     /// bytes a crash could lose.
-    pub(super) fn flush(&self) {
+    pub(super) fn flush(&self, age: Duration) {
         let Some(r) = &self.record else {
             return;
         };
+        if !self.disk.owns_dir() {
+            return;
+        }
         // one thread records; the others go on
         let Ok(mut written) = r.written.try_lock() else {
             return;
         };
-        if !r.dirty.load(Ordering::Relaxed) || written.elapsed() < FLUSH {
+        if !r.dirty.load(Ordering::Relaxed) || written.elapsed() < age {
             return;
         }
         r.dirty.store(false, Ordering::Relaxed);
@@ -202,24 +284,22 @@ impl Mirror {
         if let Some(hook) = lock(&self.disk.faults.after_snapshot).take() {
             hook();
         }
-        if let Err(e) = self.file.sync_data() {
-            warn(format_args!("disk cache: sync failed: {e}"));
+        if let Err(e) = self.sync_file() {
+            warn(format_args!(
+                "disk cache: sync failed: {e}: the object is dropped"
+            ));
+            // The bytes may never reach the disk, and the next sync would not tell: none of
+            // them is kept, nor recorded later.
+            self.clear();
+            *written = Instant::now();
             return;
         }
-        let mut text = format!("{SPANS_HEADER}\n{}\n", r.key);
-        for (a, b) in &spans.0 {
-            // writing to a String cannot fail
-            let _ = writeln!(text, "{a} {b}");
-        }
         let tmp = r.path.with_extension("spans.tmp");
-        let write = |text: &str| -> std::io::Result<()> {
-            open_cache_file(options().create(true).truncate(true), &tmp)?.write_all(text.as_bytes())
-        };
         if self.generation.load(Ordering::Acquire) != generation {
             let _ = std::fs::remove_file(&tmp);
             return;
         }
-        let recorded = write(&text).and_then(|()| {
+        let recorded = write_record(&tmp, &r.key, &spans).and_then(|()| {
             // `clear` bumps the generation and removes the record under `file_io`. Held across
             // the last check and the rename, it keeps a cleared object's record from coming
             // back with spans of the truncated file. An eviction and a fetch writing bytes
@@ -251,14 +331,20 @@ impl Mirror {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::File, sync::Arc};
+    use std::{
+        fs::File,
+        sync::{Arc, mpsc},
+    };
 
     use bytes::Bytes;
     use lamelle_testkit::slides::symlink_file;
     use rstest::rstest;
 
     use super::{
-        super::tier::{Disk, DiskOptions},
+        super::{
+            store::OnRuntime,
+            tier::{Disk, DiskOptions},
+        },
         *,
     };
 
@@ -523,7 +609,7 @@ mod tests {
     fn flush_now(m: &Mirror) {
         let r = m.record.as_ref().unwrap();
         *lock(&r.written) = Instant::now().checked_sub(FLUSH).unwrap();
-        m.flush();
+        m.flush(FLUSH);
     }
 
     /// A crash between the snapshot of the spans and the record written from it:
@@ -611,10 +697,10 @@ mod tests {
         let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
         m.write(0, &Bytes::from(vec![5u8; 100]));
         wait_until(|| disk.unwritten.load(Ordering::Relaxed) == 0 && lock(&m.unwritten).is_empty());
-        let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+        let (thread_tx, thread_rx) = mpsc::channel();
         let evicted = Arc::clone(&m);
         let hook: Box<dyn FnOnce() + Send> = Box::new(move || {
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = mpsc::channel();
             let evictor = std::thread::spawn(move || {
                 evicted.clear();
                 let _ = done_tx.send(());
@@ -647,6 +733,205 @@ mod tests {
         );
         assert_eq!(m.read(&(0..100)), None);
         drop(m);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn kept_in(base: &Path) -> DiskOptions {
+        DiskOptions {
+            dir: base.to_path_buf(),
+            max_bytes: 1 << 30,
+            keep: true,
+        }
+    }
+
+    /// An object whose file cannot be opened again is made anew, empty: the record of the old
+    /// file goes with it. The next tier would list its spans over the holes of the new file.
+    #[test]
+    fn a_file_made_anew_leaves_no_older_record() {
+        let base = scratch("anew");
+        let disk = Disk::with_faults(kept_in(&base), |f| {
+            f.no_flusher.store(true, Ordering::Relaxed);
+        });
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        m.write(0, &Bytes::from(vec![5u8; 100]));
+        wait_until(|| Arc::strong_count(&m) == 1);
+        flush_now(&m);
+        let (file, record) = (m.path.clone(), m.path.with_extension("spans"));
+        assert!(record.exists(), "recorded");
+        drop(m);
+        std::fs::remove_file(&file).unwrap();
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        assert!(!m.has(&(0..1)), "its file made anew");
+        assert!(!record.exists(), "the record of the old file is left");
+        // the process dies: nothing more is recorded
+        drop(m);
+        drop(disk);
+        let disk = Disk::new(kept_in(&base));
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        assert_eq!(m.read(&(0..100)), None, "holes served as bytes");
+        drop(m);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The bytes written just before an object is closed and the tier dropped, well within the
+    /// two seconds between two records, serve the next tier. The object is closed first, or
+    /// opened again and closed without a write.
+    #[rstest]
+    #[case::closed_once(1)]
+    #[case::closed_again(2)]
+    fn the_last_bytes_are_recorded_when_the_tier_is_dropped(#[case] opens: usize) {
+        let base = scratch(&format!("last-{opens}"));
+        let disk = Disk::new(kept_in(&base));
+        let started = Instant::now();
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        m.write(0, &Bytes::from(vec![5u8; 100]));
+        wait_until(|| Arc::strong_count(&m) == 1);
+        drop(m);
+        for _ in 1..opens {
+            drop(disk.object("s3://b", "slide", 1000, "E").unwrap());
+        }
+        drop(disk);
+        assert!(started.elapsed() < FLUSH, "too slow to tell");
+        let disk = Disk::new(kept_in(&base));
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        assert_eq!(m.read(&(0..100)).as_deref(), Some(&[5u8; 100][..]));
+        drop(m);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The engine dropped while the flush thread records: the record is written once the drop
+    /// returns, even if that thread held the last reference to the tier.
+    #[test]
+    fn the_drop_of_the_engine_waits_for_the_record_being_written() {
+        let base = scratch("recording");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let disk = Disk::new(kept_in(&base));
+        let (began, recording) = mpsc::channel();
+        *lock(&disk.faults.after_snapshot) = Some(Box::new(move || {
+            began.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }));
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        let record = m.path.with_extension("spans");
+        let tier = OnRuntime::new(disk, rt.handle().clone());
+        m.write(0, &Bytes::from(vec![5u8; 100]));
+        recording.recv().unwrap();
+        drop(m);
+        drop(tier);
+        assert!(record.exists(), "the drop returned before the record");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The engine dropped while its last bytes wait for the disk writer, which then holds the
+    /// last reference to the tier: they are recorded once the drop returns.
+    #[test]
+    fn the_drop_of_the_engine_waits_for_the_last_bytes() {
+        let base = scratch("last-bytes");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let disk = Disk::new(kept_in(&base));
+        *lock(&disk.faults.during_pwrite) = Some(Box::new(|| {
+            std::thread::sleep(Duration::from_millis(300));
+        }));
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        let (file, record) = (m.path.clone(), m.path.with_extension("spans"));
+        let tier = OnRuntime::new(disk, rt.handle().clone());
+        m.write(0, &Bytes::from(vec![5u8; 100]));
+        drop(m);
+        drop(tier);
+        let (_, spans, _) = read_spans(&record, &file).expect("recorded");
+        assert_eq!(listed(&spans), [(0, 100)]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Bytes whose sync failed may never reach the disk, and the next sync of the file does not
+    /// tell: they are not recorded by it, for an object still open or closed.
+    #[rstest]
+    #[case::open(false)]
+    #[case::closed(true)]
+    fn bytes_whose_sync_failed_are_never_recorded(#[case] closed: bool) {
+        let base = scratch(&format!("sync-{closed}"));
+        let disk = Disk::with_faults(kept_in(&base), |f| {
+            f.no_flusher.store(true, Ordering::Relaxed);
+        });
+        let written = |m: &Arc<Mirror>| wait_until(|| Arc::strong_count(m) == 1);
+        let record_now = |m: Arc<Mirror>| {
+            if closed {
+                drop(m);
+                disk.record_closed(None);
+            } else {
+                m.flush(Duration::ZERO);
+            }
+        };
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        m.write(0, &Bytes::from(vec![5u8; 100]));
+        written(&m);
+        disk.faults.sync_fails.store(true, Ordering::Relaxed);
+        record_now(m);
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        m.write(500, &Bytes::from(vec![6u8; 100]));
+        written(&m);
+        let (file, record) = (m.path.clone(), m.path.with_extension("spans"));
+        record_now(m);
+        let (_, spans, _) = read_spans(&record, &file).unwrap();
+        assert_eq!(listed(&spans), [(500, 600)]);
+        assert_eq!(disk.stats().bytes_on_disk, 100);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The flush thread records a closed object while the tier lives: a process killed later
+    /// leaves its bytes to the next one.
+    #[test]
+    fn a_closed_object_is_recorded_while_the_tier_lives() {
+        let base = scratch("closed");
+        let disk = Disk::new(kept_in(&base));
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        m.write(0, &Bytes::from(vec![5u8; 100]));
+        wait_until(|| Arc::strong_count(&m) == 1);
+        let (file, record) = (m.path.clone(), m.path.with_extension("spans"));
+        drop(m);
+        wait_until(|| record.exists());
+        let (_, spans, _) = read_spans(&record, &file).unwrap();
+        assert_eq!(listed(&spans), [(0, 100)]);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A closed object opened again and emptied while its record is being written: the record,
+    /// of the spans it had, does not take its place, even once the object is closed again.
+    #[test]
+    fn a_closed_object_emptied_while_recorded_keeps_no_record() {
+        let base = scratch("closed-race");
+        let disk = Disk::with_faults(kept_in(&base), |f| {
+            f.no_flusher.store(true, Ordering::Relaxed);
+        });
+        let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+        m.write(0, &Bytes::from(vec![5u8; 100]));
+        wait_until(|| Arc::strong_count(&m) == 1);
+        let record = m.path.with_extension("spans");
+        drop(m);
+        let again = Arc::downgrade(&disk);
+        *lock(&disk.faults.before_closed_lock) = Some(Box::new(move || {
+            let disk = again.upgrade().unwrap();
+            let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
+            m.clear();
+        }));
+        disk.record_closed(None);
+        assert!(
+            lock(&disk.faults.before_closed_lock).is_none(),
+            "the hook ran"
+        );
+        assert!(!record.exists(), "a record lists spans of the emptied file");
+        assert!(!record.with_extension("spans.tmp").exists());
         drop(disk);
         std::fs::remove_dir_all(&base).unwrap();
     }

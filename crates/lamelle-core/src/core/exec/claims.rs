@@ -34,7 +34,7 @@ use super::{
 };
 use crate::core::{
     chunk::{Chunk, ChunkKey, ChunkKind, SlideId},
-    error::{ChunkAt, CodecName, Result},
+    error::{ChunkAt, CodecName, ErrorKind, Result},
     geom::{Extent, Rect, Size},
     io::{Access, Blob, BoxFut, Version},
     limits::Limits,
@@ -463,6 +463,12 @@ fn ended(rx: &Answer) -> Option<Result<Vec<u8>>> {
         .ok()
 }
 
+/// Fetches started once the owner holds its claims for good: a `Here` read whose first fetch
+/// waits gives its claims up, and the producer that takes them again fetches a second time.
+fn owner_fetches(mode: Mode) -> usize {
+    if mode == Mode::Here { 2 } else { 1 }
+}
+
 fn no_claims(core: &Core) {
     until(
         || {
@@ -486,7 +492,7 @@ fn a_panicking_decode_fails_its_claim_for_every_waiter() {
         let core = core(dec.clone(), Arc::new(Threads), 2);
         let s = slide(1, Arc::clone(&blob), None);
         let owner = read_on_thread(&core, &s, 0, Rect::new(0, 0, 4, 4), owner_mode);
-        blob.wait_entered(1);
+        blob.wait_entered(owner_fetches(owner_mode));
         let waiter = read_on_thread(&core, &s, 0, Rect::new(0, 0, 4, 4), Mode::Caller);
         wait_listener(&core, CacheClass::Chunks, &pixels(0));
         blob.open(0);
@@ -503,7 +509,8 @@ fn a_panicking_decode_fails_its_claim_for_every_waiter() {
 
 /// A panic that unwinds a read while it holds claims (here, in its fetch) drops them on the
 /// way: the `Caller` read waiting on one of them takes it over. The owner reads on its own
-/// thread (`Caller`) or through a producer task (`Pool`), whose thread the panic ends.
+/// thread (`Caller`), which the panic unwinds, or through a producer task (`Pool`), which gives
+/// the read the panic as an error.
 #[test]
 fn a_read_unwound_by_a_panic_abandons_its_claims() {
     for owner_mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
@@ -514,16 +521,18 @@ fn a_read_unwound_by_a_panic_abandons_its_claims() {
         let s = slide(2, Arc::clone(&blob), None);
         // the owner claims chunks 0 and 1 and fetches both in one batch, held at the gate
         let owner = read_on_thread(&core, &s, 0, Rect::new(0, 0, 8, 4), owner_mode);
-        blob.wait_entered(1);
+        blob.wait_entered(owner_fetches(owner_mode));
         let waiter = read_on_thread(&core, &s, 0, Rect::new(4, 0, 4, 4), Mode::Caller);
         wait_listener(&core, CacheClass::Chunks, &pixels(1));
         // the owner's fetch resumes and panics
         blob.open(0);
         match (owner_mode, ended(&owner)) {
-            // a `Lane` or `Here` read runs where it is polled, here the owner's thread, as a
-            // `Caller` read
-            (Mode::Caller | Mode::Lane | Mode::Here, None) => {}
-            (Mode::Pool, Some(Err(_))) => {}
+            // a `Lane` read runs where it is polled, here the owner's thread, as a `Caller` read
+            (Mode::Caller | Mode::Lane, None) => {}
+            // a producer's panic is the read's error; a `Here` read whose fetch waits has one
+            (Mode::Pool | Mode::Here, Some(Err(e))) => {
+                assert_eq!(e.kind(), ErrorKind::Internal, "{owner_mode:?}: {e}");
+            }
             (mode, other) => panic!("{mode:?}: the owner ended with {other:?}"),
         }
         let got = ended(&waiter)
@@ -822,12 +831,12 @@ pub(super) fn decode_job(index: u64) -> DecodeJob {
 /// Oldest read first, end to end. Read A starts, then read B; B's decodes are queued
 /// before A's (A's fetch waits at a gate), while the pool's one thread is busy. Once it is free
 /// it runs A's decode first: A's jobs carry A's read number. A read that queued its jobs
-/// without its number (`submit_for(job, None)`) would see them run after B's. A reads in both
-/// modes: as a `Pool` producer, and as a `Caller` read whose decodes queue on the pool because
-/// more reads run than the pool has threads.
+/// without its number (`submit_for(job, None)`) would see them run after B's. A reads as a
+/// `Pool` producer, and as a `Caller` and a `Lane` read whose decodes queue on the pool because
+/// more reads run than the pool has threads (a `Here` read queues none).
 #[test]
 fn the_oldest_reads_decodes_run_first() {
-    for a_mode in [Mode::Pool, Mode::Caller, Mode::Lane, Mode::Here] {
+    for a_mode in [Mode::Pool, Mode::Caller, Mode::Lane] {
         let blob = Ctl::new(64);
         blob.gate(0);
         let dec = Dec::with(BTreeSet::from([99]), u64::MAX);

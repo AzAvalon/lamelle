@@ -10,7 +10,7 @@ use crate::config::Limits;
 /// assert_eq!(options.mmap(), Some(false));
 /// assert_eq!(OpenOptions::default().limits(), None);
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[must_use]
 pub struct OpenOptions(pub(crate) lamelle_core::OpenOptions);
 
@@ -38,13 +38,13 @@ impl OpenOptions {
 
     /// The limits given to this open; `None` keeps the engine's.
     #[must_use]
-    pub fn limits(self) -> Option<Limits> {
+    pub fn limits(&self) -> Option<Limits> {
         self.0.limits()
     }
 
     /// Whether this open maps local files; `None` keeps the engine's local options.
     #[must_use]
-    pub fn mmap(self) -> Option<bool> {
+    pub fn mmap(&self) -> Option<bool> {
         self.0.mmap()
     }
 }

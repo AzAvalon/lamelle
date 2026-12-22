@@ -388,9 +388,11 @@ fn aperio_broken_level_0_table_leaves_level_1_readable() {
 }
 
 /// The MPP of the description gives `openslide.mpp-*` as written; the typed mpp only when it
-/// is a positive finite number.
+/// is a positive finite number, its decimal separator a point or a comma.
 #[rstest]
 #[case::plain("0.2525", Some(0.2525))]
+#[case::decimal_comma("0,4990", Some(0.499))]
+#[case::two_commas("0,4,9", None)]
 #[case::nan("NaN", None)]
 #[case::inf("inf", None)]
 #[case::negative("-0.5", None)]
@@ -544,12 +546,16 @@ fn aperio_damaged_label_is_left_out() {
 /// Each awaited step of the open fails in turn: every open either fails or has both images.
 #[test]
 fn a_storage_fault_on_an_aperio_associated_image_fails_the_open() {
-    use crate::{core::error::ErrorKind, formats::restart_damage::open_each_step_failing};
+    use crate::{
+        core::error::ErrorKind,
+        formats::restart_damage::{faults_leave_nothing_out, open_each_step_failing},
+    };
     let bytes = with_thumbnail_and_label(1);
     let (p, _dir) = write("assoc-clean.svs", &bytes);
     let clean = engine().open(&p).unwrap();
     let names: Vec<&str> = clean.associated().iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["thumbnail", "label"]);
+    faults_leave_nothing_out("assoc.svs", bytes.clone());
     let opens = open_each_step_failing(&[("assoc.svs", bytes)], "assoc.svs");
     assert!(opens.iter().any(Result::is_err));
     assert!(opens.len() > 3, "{} steps", opens.len());
@@ -834,11 +840,59 @@ fn a_cold_read_of_a_deep_aperio_level_fits_plan_rounds(#[case] levels: u32) {
     }
 }
 
+/// Twelve levels of one size whose tiles are all stored empty: each tile is drawn from the four
+/// it meets of the level before, and without a cache each of those is made again for every tile
+/// that needs it, 4^11 in all. The read ends at 256 times `decode_pixels`; a level near the
+/// finest reads.
+#[test]
+fn chained_rebuilds_are_bounded() {
+    let mut w = W::classic();
+    let mut ifds = Vec::new();
+    for k in 0..12 {
+        let mut e = with_empty(
+            w.rgb_tiled(64, 64, 16, px),
+            16,
+            &(0..16).collect::<Vec<_>>(),
+        );
+        if k == 0 {
+            e = with(e, w.ascii(270, APERIO));
+        }
+        ifds.push(w.ifd(&e));
+    }
+    w.chain(&ifds);
+    let (p, _dir) = write("chained.svs", &w.finish());
+    let slide = Engine::builder()
+        .threads(2)
+        .tile_cache(0)
+        .build()
+        .unwrap()
+        .open_with(&p, tight())
+        .unwrap();
+    assert_eq!(slide.levels().len(), 12);
+    assert!(
+        slide
+            .read(crate::ReadRequest::at_level(2, 0, 0, 16, 16))
+            .is_ok()
+    );
+    let e = slide
+        .read(crate::ReadRequest::at_level(11, 0, 0, 16, 16))
+        .unwrap_err();
+    assert!(
+        matches!(
+            e.root(),
+            crate::core::error::Error::LimitExceeded {
+                limit: crate::core::error::Limit::DecodePixels,
+                ..
+            }
+        ),
+        "{e}"
+    );
+}
+
 /// Two JPEG levels of the test kit's 64-pixel JPEG tiles (`data/codec/jpeg444.bin`): level 0 a
 /// 128 x 128 image of four, level 1 a 64 x 64 image of the fifth; tile `overwrite` (level,
 /// tile) starts with `head` instead of its JPEG marker.
-/// Photometric of [`jpeg_levels`]: YCbCr, as the JFIF streams say (RGB would contradict them,
-/// and the JPEG back-ends read contradictory streams differently).
+/// Photometric of [`jpeg_levels`]: YCbCr, as the streams are coded.
 const PHOTOMETRIC: u16 = 6;
 
 fn jpeg_levels(overwrite: (usize, usize), head: [u8; 2]) -> Vec<u8> {
