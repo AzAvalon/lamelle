@@ -305,20 +305,22 @@ pub enum Mode {
     Here,
 }
 
-/// The pixels the reads nested in one read may cover to rebuild chunks a level does not store, in
-/// [`Limits::decode_pixels`]: 2^35 by default, more than the whole level 0 of a slide. Each level
-/// may miss all its chunks, and a chunk too large for the cache is rebuilt for every chunk that
-/// needs it: a few KiB could otherwise ask for 4^15 of them.
-const REBUILT: u64 = 256;
+/// The pixels one read may paint and decode in the reads nested in it to rebuild chunks a level
+/// does not store, in [`Limits::decode_pixels`]: 2^36 by default, twice the whole level 0 of a
+/// large slide. Each level may miss all its chunks, and a chunk too large for the cache is made
+/// again for every chunk that needs it: a few KiB could otherwise ask for 4^15 of them.
+const REBUILT: u64 = 512;
 
 /// How deep a read is nested in another, and how deep it may go.
 #[derive(Clone, Debug)]
 struct Depth {
     at: u32,
     max: u64,
-    /// The pixels covered by the nested reads that rebuild chunks, counted over all the reads
-    /// nested in one: made with the first of them.
+    /// The pixels painted and decoded to rebuild chunks, counted over all the bands of a read
+    /// and all the reads nested in it. `None`: a read that nests none.
     rebuilt: Option<Arc<AtomicU64>>,
+    /// This read, or one it is nested in, rebuilds a chunk: its pixels count.
+    rebuilds: bool,
 }
 
 impl Depth {
@@ -328,6 +330,7 @@ impl Depth {
             at: 0,
             max: limits(core, slide).derive_depth,
             rebuilt: None,
+            rebuilds: false,
         }
     }
 
@@ -336,8 +339,17 @@ impl Depth {
     /// the ceiling; a `derive_depth` the caller set, lower or higher, is the bound.
     fn top(core: &Core, job: &ReadJob<'_>) -> Depth {
         let mut d = Depth::stored(core, job.slide);
+        let extra = extra_depth(job.slide, job.image, job.level);
+        if extra.is_some()
+            || level_src(job, job.level).is_some_and(|src| {
+                matches!(src.missing, Missing::Derive(_))
+                    || matches!(src.layout, Layout::Derived(_))
+            })
+        {
+            d.rebuilt = Some(Arc::default());
+        }
         if d.max == Limits::DEFAULT.derive_depth
-            && let Some(extra) = extra_depth(job.slide, job.image, job.level)
+            && let Some(extra) = extra
         {
             d.max = d
                 .max
@@ -352,6 +364,21 @@ impl Depth {
             at: self.at.saturating_add(1),
             ..self
         }
+    }
+
+    /// Counts `pixels` more of a read that rebuilds chunks.
+    fn charge(&self, limits: &Limits, pixels: u64) -> Result<()> {
+        let Some(rebuilt) = self.rebuilt.as_ref().filter(|_| self.rebuilds) else {
+            return Ok(());
+        };
+        let most = limits.decode_pixels.saturating_mul(REBUILT);
+        let sum = rebuilt
+            .fetch_add(pixels, Ordering::Relaxed)
+            .saturating_add(pixels);
+        if sum > most {
+            return Err(exceeded(Limit::DecodePixels, sum, most));
+        }
+        Ok(())
     }
 
     fn check(&self) -> Result<()> {
@@ -1837,7 +1864,7 @@ async fn produce_in(
         if fetch(job, access, items).await? {
             progress = true;
         }
-        if decode(core, job, mode, planned, items, active).await? {
+        if decode(core, job, mode, &depth, planned, items, active).await? {
             progress = true;
         }
         if compose(core, job, mode, items, active).await? {
@@ -3263,6 +3290,7 @@ async fn decode(
     core: &Core,
     job: &ReadJob<'_>,
     mode: Mode,
+    depth: &Depth,
     planned: &Plan,
     items: &mut [Item],
     active: Option<&ActiveRead>,
@@ -3299,6 +3327,10 @@ async fn decode(
             .map(|s| kind_reduce(s.key.kind))
             .unwrap_or(job.reduce);
         item.decode_started = true;
+        depth.charge(
+            limits(core, job.slide),
+            item.part.map_or(loc.size, |part| part.size()).pixels(),
+        )?;
         jobs.push(stored_job(
             job, job.level, index, &loc, parts, reduce, item.part,
         )?);
@@ -3332,6 +3364,7 @@ async fn decode(
             let level = inp.key.level;
             let reduce = kind_reduce(inp.key.kind);
             inp.decode_started = true;
+            depth.charge(limits(core, job.slide), loc.size.pixels())?;
             jobs.push(stored_job(job, level, index, &loc, parts, reduce, None)?);
             work.push(Work {
                 item: i,
@@ -3507,8 +3540,8 @@ async fn fill_reads(
     // piece are read in order, so a fallback sees the input before it done.
     let mut ran = false;
     let mut depth = depth.deeper();
-    let rebuilt = Arc::clone(depth.rebuilt.get_or_insert_default());
-    let rebuilds = derive_missing(job).is_some();
+    depth.rebuilt.get_or_insert_default();
+    depth.rebuilds |= derive_missing(job).is_some();
     for (i, j) in pending {
         // a dropped Pool read stops between nested reads, not after all of them
         if cancel.load(Ordering::Acquire) && listeners(&items[i]) == 0 {
@@ -3532,20 +3565,8 @@ async fn fill_reads(
             || j.checked_sub(1)
                 .and_then(|before| inputs.and_then(|l| l.get(before)))
                 .is_some_and(|inp| inp.refused);
-        if read_it && rebuilds {
-            let pixels = u64::from(rect.w).saturating_mul(u64::from(rect.h));
-            let most = limits(core, job.slide)
-                .decode_pixels
-                .saturating_mul(REBUILT);
-            let sum = rebuilt
-                .fetch_add(pixels, Ordering::Relaxed)
-                .saturating_add(pixels);
-            if sum > most {
-                return Err(fail_piece(
-                    &mut items[i],
-                    exceeded(Limit::DecodePixels, sum, most),
-                ));
-            }
+        if read_it && let Err(e) = depth.charge(limits(core, job.slide), rect.size().pixels()) {
+            return Err(fail_piece(&mut items[i], e));
         }
         let (chunk, refused) = if read_it {
             let nested = ReadJob {

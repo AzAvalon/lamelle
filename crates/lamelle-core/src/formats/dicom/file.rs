@@ -1053,21 +1053,12 @@ impl DcmFile {
             .map_err(PlanError::Fail)
     }
 
-    /// The local frame holding tile `idx` of the level, if this file has it.
-    pub(super) fn frame_for(
-        &self,
-        idx: u64,
-        t: &Tables<'_>,
-        ids: Ids,
-    ) -> std::result::Result<Option<u32>, PlanError> {
-        if self.sparse {
-            return Ok(self.positions(t, ids)?.get(&idx).copied());
-        }
-        Ok(idx
-            .checked_sub(self.frame_offset)
+    /// The local frame holding tile `idx` of the level, if this file, not a sparse one, has it.
+    pub(super) fn full_frame(&self, idx: u64) -> Option<u32> {
+        idx.checked_sub(self.frame_offset)
             .filter(|&f| f < self.frames)
             // fewer than 2^24 frames
-            .map(|f| f as u32))
+            .map(|f| f as u32)
     }
 
     /// File range of a frame (item headers included for encapsulated data), at most `max`

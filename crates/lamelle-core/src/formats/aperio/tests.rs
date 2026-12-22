@@ -842,7 +842,7 @@ fn a_cold_read_of_a_deep_aperio_level_fits_plan_rounds(#[case] levels: u32) {
 
 /// Twelve levels of one size whose tiles are all stored empty: each tile is drawn from the four
 /// it meets of the level before, and without a cache each of those is made again for every tile
-/// that needs it, 4^11 in all. The read ends at 256 times `decode_pixels`; a level near the
+/// that needs it, 4^11 in all. The read ends at 512 times `decode_pixels`; a level near the
 /// finest reads.
 #[test]
 fn chained_rebuilds_are_bounded() {
@@ -876,6 +876,62 @@ fn chained_rebuilds_are_bounded() {
     );
     let e = slide
         .read(crate::ReadRequest::at_level(11, 0, 0, 16, 16))
+        .unwrap_err();
+    assert!(
+        matches!(
+            e.root(),
+            crate::core::error::Error::LimitExceeded {
+                limit: crate::core::error::Limit::DecodePixels,
+                ..
+            }
+        ),
+        "{e}"
+    );
+}
+
+/// The tiles of level 1 are all stored empty, and level 0 is one deflate tile, decoded whole for
+/// each of them when no cache holds it: 1024 times 2^18 pixels to paint 324 each. Those decoded
+/// count too, over all the bands of the read.
+#[test]
+fn the_pixels_decoded_to_rebuild_tiles_are_bounded() {
+    let mut w = W::classic();
+    let tile = w.blob(&lamelle_testkit::damage::zlib_stored(&[7; 512 * 512 * 3]));
+    let len = lamelle_testkit::damage::zlib_stored(&[7; 512 * 512 * 3]).len() as u64;
+    let mut e0 = with(w.rgb_tags(512, 512), w.short(259, 8));
+    e0.extend([
+        w.long(322, 512),
+        w.long(323, 512),
+        w.offsets(324, &[tile]),
+        w.offsets(325, &[len]),
+    ]);
+    let e0 = with(e0, w.ascii(270, APERIO));
+    let e1 = with_empty(
+        w.rgb_tiled(512, 512, 16, px),
+        1024,
+        &(0..1024).collect::<Vec<_>>(),
+    );
+    let ifds = [w.ifd(&e0), w.ifd(&e1)];
+    w.chain(&ifds);
+    let (p, _dir) = write("decoded.svs", &w.finish());
+    let slide = Engine::builder()
+        .threads(2)
+        .tile_cache(0)
+        .build()
+        .unwrap()
+        .open_with(
+            &p,
+            crate::OpenOptions::default().with_limits(Limits {
+                decode_pixels: 512 * 512,
+                ..Limits::default()
+            }),
+        )
+        .unwrap();
+    let few = slide
+        .read(crate::ReadRequest::at_level(1, 0, 0, 64, 64))
+        .unwrap();
+    assert!(few.as_bytes().iter().all(|&v| v == 7));
+    let e = slide
+        .read(crate::ReadRequest::at_level(1, 0, 0, 512, 512))
         .unwrap_err();
     assert!(
         matches!(
