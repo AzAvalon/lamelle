@@ -846,12 +846,6 @@ fn images_past_the_last_whole_photo_are_not_placed() {
     Some("2147483647"),
     "CONCAT"
 )]
-#[case::concat_i64_max(
-    "LAYER_0_LEVEL_1_SECTION",
-    "IMAGE_CONCAT_FACTOR",
-    Some("9223372036854775807"),
-    "CONCAT"
-)]
 #[case::second_level_concat_zero(
     "LAYER_0_LEVEL_1_SECTION",
     "IMAGE_CONCAT_FACTOR",
@@ -898,6 +892,22 @@ fn slidedat_values_are_checked(
     let e = open_err(b.write(&dir));
     assert_corrupt(&e);
     assert!(e.to_string().contains(what), "{e}");
+}
+
+/// Concatenation factors whose sum passes an `i64` are refused as too large.
+#[test]
+fn concatenation_factors_do_not_overflow() {
+    let mut b = build(&Opts::default());
+    b.set("LAYER_0_LEVEL_0_SECTION", "IMAGE_CONCAT_FACTOR", Some("1"));
+    b.set(
+        "LAYER_0_LEVEL_1_SECTION",
+        "IMAGE_CONCAT_FACTOR",
+        Some("9223372036854775807"),
+    );
+    let dir = TempDir::new("mrxs-concat");
+    let e = open_err(b.write(&dir));
+    assert_corrupt(&e);
+    assert!(e.to_string().contains("CONCAT"), "{e}");
 }
 
 /// A layer of u32::MAX values: refused before a value is looked up.
