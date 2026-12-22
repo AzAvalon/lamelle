@@ -23,11 +23,6 @@ pub enum Location {
 }
 
 impl Location {
-    /// A local path: reading it may block the thread.
-    pub(crate) fn is_local(&self) -> bool {
-        matches!(self, Location::Path(_))
-    }
-
     /// The location as a log line names it: a URL without its query or credentials.
     pub(crate) fn shown(&self) -> String {
         match self {
@@ -116,6 +111,6 @@ mod tests {
     fn urls_and_paths(#[case] s: &str, #[case] url: bool) {
         let got = Location::from(s);
         assert_eq!(matches!(got, Location::Url(_)), url, "{s}");
-        assert_eq!(got.is_local(), !url, "{s}");
+        assert_eq!(matches!(got, Location::Path(_)), !url, "{s}");
     }
 }

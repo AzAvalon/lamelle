@@ -125,7 +125,7 @@ mod calls {
         ///
         /// # Errors
         ///
-        /// As [`Slide::data_regions`], and a request of another image than the main one.
+        /// As [`Slide::data_regions`], and an image the slide does not have.
         pub fn has_data_of(&self, r: impl Into<ReadRequest>) -> Result<bool> {
             block_on(self.has_data_in(r.into()))
         }

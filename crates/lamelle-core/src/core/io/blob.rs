@@ -28,6 +28,9 @@ pub trait Blob: MaybeSend + MaybeSync + 'static {
     /// Every range of a batch, fetched together, in the order asked. Ranges are within `len`.
     /// An empty batch answers an empty vector without I/O. Each answer has exactly the length
     /// asked; a short one is [`Error::Storage`].
+    ///
+    /// The engine's own threads may poll the future, outside any async runtime of the
+    /// application: one that needs its runtime enters it, or hands the work to a task there.
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>>;
     /// A hint. Sources may ignore it.
     fn advise(&self, _advice: Advice) {}

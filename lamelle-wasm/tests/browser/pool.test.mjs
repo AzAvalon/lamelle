@@ -214,6 +214,35 @@ test("reads routed to a restarting worker wait until it opened its slides again"
   p.dispose();
 });
 
+test("a slide closed while a restarted worker opens it again is closed there too", async () => {
+  const p = await pool(2);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.openDelay = 40;
+  made[0].trap();
+  await sleep(10); // the new worker is opening the slide
+  p.close(id);
+  await sleep(80);
+  assert.deepEqual([...made[2].slides], []);
+  p.dispose();
+});
+
+test("a read cancelled while its worker restarts rejects at once with the signal's reason", async () => {
+  const p = await pool(1);
+  const { id } = await p.open({ url: "u" }, {});
+  FakeWorker.holdReads = true;
+  const ac = new AbortController();
+  const r = p.request({ type: "read", slide: id }, ac.signal, 0);
+  r.catch(() => {});
+  await sleep(10);
+  FakeWorker.openDelay = 5000;
+  made[0].trap();
+  await sleep(10);
+  const why = new Error("gone");
+  ac.abort(why);
+  assert.equal((await within(r, 200)).err, why);
+  p.dispose();
+});
+
 test("a trap in another worker during an open: the open settles", async () => {
   const p = await pool(2);
   await p.open({ url: "u1" }, {});
@@ -451,10 +480,11 @@ test("read, readAssociated and thumbnail take the Rust and Python API's argument
     await assert.rejects(p, { kind: "InvalidArgument", message });
   }
   // one origin given but not [x, y] of safe integers: named, not "supply exactly one"
-  for (const bad of [[1.5, 0], [NaN, 0], [2 ** 53, 0], [0], [0, 0, 0], [1n, 2n], null, { x: 1, y: 2 }]) {
+  for (const bad of [[1.5, 0], [NaN, 0], [2 ** 53, 0], [0], [0, 0, 0], [1n, 2n], { x: 1, y: 2 }]) {
     await assert.rejects(slide.read({ level: 0, location: bad, size: 8 }), { kind: "InvalidArgument", message: "location must be two safe integers [x, y]" });
     await assert.rejects(slide.read({ level: 0, locationLevel0: bad, size: 8 }), { kind: "InvalidArgument", message: "locationLevel0 must be two safe integers [x, y]" });
   }
+  await assert.rejects(slide.read({ level: 0, location: null, locationLevel0: null, size: 8 }), { message: "supply exactly one of location or locationLevel0 as [x, y]" });
   await assert.rejects(slide.read({ level: 0, size: 8 }), { message: "supply exactly one of location or locationLevel0 as [x, y]" });
   await assert.rejects(slide.read({ level: 0, location: [0, 0], locationLevel0: [0, 0], size: 8 }), { message: "supply exactly one of location or locationLevel0 as [x, y]" });
   const { msg } = await slide.read({ level: 0, location: [-3, 5], size: [8, 4] });
@@ -904,6 +934,8 @@ test("null is the default of the optional arguments of read, hasData, tiles and 
   for (const { msg } of [await slide.read(window), await slide.hasData(window)]) {
     assert.deepEqual([msg.reduce, msg.image], [0, 0]);
   }
+  const level0 = { level: 0, location: null, locationLevel0: [4, 8], size: 8 };
+  for (const { msg } of [await slide.read(level0), await slide.hasData(level0)]) assert.deepEqual([msg.x, msg.y], [4, 8]);
   assert.equal(slide.tiles(0, { image: null }), null);
   const nulls = {
     overlap: null, limitBounds: null, composedLevels: null, reducedDecode: null,
@@ -1184,6 +1216,16 @@ test("a source with a key its form does not have is refused before a worker sees
     { files: [file], path: undefined },
     { blob: file, name: "t.svs" },
   ]);
+  engine.dispose();
+});
+
+test("a File with properties of the page's own opens", async () => {
+  made = [];
+  FakeWorker.openDelay = 5;
+  const engine = await createEngine({ workers: 1, workerUrl: "x" });
+  // as a drop zone gives it
+  const file = Object.assign(new File(["x"], "s.svs"), { path: "./s.svs", preview: "blob:1" });
+  assert.ok(await engine.open({ files: [file] }));
   engine.dispose();
 });
 

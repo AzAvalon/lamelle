@@ -245,6 +245,16 @@ def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) 
     assert st["retries"] == st["throttled"] == st["server_errors"] == st["transport_errors"] == 0
 
 
+def test_repr_shows_no_password(server: tuple[str, list[str]]) -> None:
+    url, _ = server
+    location = url.replace("http://", "http://user:hunter2@")
+    s = lamelle.open(location)
+    assert repr(s).startswith(f"Slide({url!r}, ")
+    assert s.location == location
+    s.close()
+    assert repr(s) == f"Slide({url!r}, closed)"
+
+
 def test_a_replaced_file_raises_slide_changed_error(server: tuple[str, list[str]], grid: Path) -> None:
     url, _ = server
     replaced = grid.with_name("replaced.tif")

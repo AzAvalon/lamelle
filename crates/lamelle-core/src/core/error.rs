@@ -170,14 +170,18 @@ impl Error {
 }
 
 /// Local I/O: a missing file, a refused one, an interrupted or timed-out read (worth trying
-/// again), a file that ends early (damaged), anything else the system reports (worth trying
-/// again).
+/// again), a file that ends early (damaged), a path that names no regular file, anything else
+/// the system reports (worth trying again).
 fn io_kind(e: &std::io::Error) -> ErrorKind {
     use std::io::ErrorKind as Io;
     match e.kind() {
         Io::NotFound => ErrorKind::NotFound,
         Io::PermissionDenied => ErrorKind::Caller,
-        Io::UnexpectedEof | Io::InvalidData => ErrorKind::BadInput,
+        Io::UnexpectedEof
+        | Io::InvalidData
+        | Io::InvalidInput
+        | Io::IsADirectory
+        | Io::NotADirectory => ErrorKind::BadInput,
         _ => ErrorKind::Retryable,
     }
 }
@@ -942,6 +946,8 @@ mod tests {
     #[case::io_denied(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into(), ErrorKind::Caller)]
     #[case::io_eof(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into(), ErrorKind::BadInput)]
     #[case::io_other(std::io::Error::other("disk on fire").into(), ErrorKind::Retryable)]
+    #[case::io_not_a_file(std::io::Error::from(std::io::ErrorKind::InvalidInput).into(), ErrorKind::BadInput)]
+    #[case::io_not_a_directory(std::io::Error::from(std::io::ErrorKind::NotADirectory).into(), ErrorKind::BadInput)]
     #[case::io_interrupted(std::io::Error::from(std::io::ErrorKind::Interrupted).into(), ErrorKind::Retryable)]
     #[case::storage_not_found(StorageError::of(StorageClass::NotFound, "s3://b/k").into(), ErrorKind::NotFound)]
     #[case::storage_denied(StorageError::of(StorageClass::Denied, "s3://b/k").into(), ErrorKind::Caller)]

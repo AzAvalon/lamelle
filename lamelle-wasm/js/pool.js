@@ -371,8 +371,14 @@ export class Pool {
     this.#releaseBytes(w);
     console.error("lamelle worker stopped:", error.message);
     const pending = [failed, ...w.busy.values()].filter(Boolean);
-    // their cancellation went to this worker; sent again, they get a new one
-    for (const p of pending) p.signal?.removeEventListener("abort", p.onAbort);
+    // their cancellation went to this worker; sent again, they get a new one. Cancelled in
+    // between, they do not wait for the slides to be open again
+    for (const p of pending) {
+      p.signal?.removeEventListener("abort", p.onAbort);
+      if (p.signal?.aborted) p.reject(p.signal.reason);
+      p.onAbort = () => p.reject(p.signal.reason);
+      p.signal?.addEventListener("abort", p.onAbort, { once: true });
+    }
     w.busy.clear();
     w.worker.terminate();
     const restarts = (w.restarts ?? 0) + 1;
@@ -393,6 +399,8 @@ export class Pool {
         for (const [id, msg] of this.slides) {
           try {
             await this.#send(fresh, msg);
+            // closed meanwhile: that message came before the slide was open there
+            if (!this.slides.has(id)) this.#send(fresh, { type: "close", slide: id }).catch(() => {});
           } catch (err) {
             if (fresh.stopped) throw err;
             // an expired URL, a file that is gone: the worker still serves the other slides
@@ -412,6 +420,9 @@ export class Pool {
     }
     fresh.opening = false;
     for (const p of pending) {
+      p.signal?.removeEventListener("abort", p.onAbort);
+      // rejected when it was cancelled
+      if (p.signal?.aborted) continue;
       if (p.replayed && fresh.unopened.has(p.msg.slide)) {
         p.reject(fresh.unopened.get(p.msg.slide));
       } else if (p.replayed && this.slides.has(p.msg.slide)) {

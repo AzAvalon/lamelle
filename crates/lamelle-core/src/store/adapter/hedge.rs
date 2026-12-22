@@ -167,7 +167,11 @@ impl Hedger {
                                 Either::Right((Err(_), first)) => first.await,
                             }
                         }
-                        _ => first.await,
+                        refused => {
+                            // the place of the second request is another one's meanwhile
+                            drop(refused);
+                            first.await
+                        }
                     }
                 }
             },

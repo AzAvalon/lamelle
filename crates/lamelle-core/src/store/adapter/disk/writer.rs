@@ -78,23 +78,30 @@ impl Mirror {
                 .total
                 .fetch_sub(have.bytes() - left.bytes(), Ordering::Relaxed);
             *have = left;
+            // with its span: a write of these bytes in between would take this run for one still
+            // to be written
+            self.forget(offset, seq);
         }
         #[cfg(test)]
         if let Some(hook) = lock(&self.disk.faults.after_pwrite).take() {
             hook(self);
         }
-        // only this write's piece: one listed at the offset since (after an eviction) is not on
-        // disk yet, even when it holds the same bytes, at the same address
-        let mut unwritten = lock(&self.unwritten);
-        if unwritten.get(&offset).is_some_and(|&(s, _)| s == seq) {
-            unwritten.remove(&offset);
-        }
-        drop(unwritten);
+        self.forget(offset, seq);
         self.disk
             .unwritten
             .fetch_sub(data.len() as u64, Ordering::Relaxed);
         if let Err(e) = wrote {
             self.disk.write_failed(&e);
+        }
+    }
+
+    /// Drops the bytes write `seq` kept in memory for the reads. Only that write's: a run listed
+    /// at the offset since (after an eviction) is not on disk yet, even when it holds the same
+    /// bytes, at the same address.
+    fn forget(&self, offset: u64, seq: u64) {
+        let mut unwritten = lock(&self.unwritten);
+        if unwritten.get(&offset).is_some_and(|&(s, _)| s == seq) {
+            unwritten.remove(&offset);
         }
     }
 }

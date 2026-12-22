@@ -291,6 +291,13 @@ mod files {
 
         fn path(&self, rel: &str) -> Result<PathBuf> {
             let rel = jail(rel)?;
+            // on Windows `D:x` is a file of another drive, and `x:y` another stream of `x`
+            if cfg!(windows) && rel.contains(':') {
+                return Err(corrupt(
+                    CorruptKind::PathOutside,
+                    format!("path {rel:?} leaves its directory"),
+                ));
+            }
             Ok(if rel.is_empty() {
                 self.base.clone()
             } else {
@@ -421,7 +428,14 @@ mod files {
         }
         #[cfg(not(any(unix, windows)))]
         let _ = follow;
-        let f = o.open(path)?;
+        let f = match o.open(path) {
+            // a link that is not followed: another try finds it again
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e));
+            }
+            opened => opened?,
+        };
         if !f.metadata()?.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,

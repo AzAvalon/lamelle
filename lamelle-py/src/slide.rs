@@ -2,6 +2,7 @@
 //! calling thread to its end; a read of a slide in object storage waits interruptibly (Ctrl-C).
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     sync::{Arc, PoisonError, RwLock},
 };
@@ -785,14 +786,20 @@ impl Slide {
             let dimensions = levels.first().map_or((0, 0), |l| (l.width, l.height));
             (open.slide.info().flavor, dimensions, levels.len())
         });
+        // without the credentials and the query of a URL: a `repr` ends in logs
+        let location = self.location.as_deref().map(|l| {
+            if self.local {
+                Cow::Borrowed(l)
+            } else {
+                lamelle::redact(l)
+            }
+        });
         // each value as Python shows it: `'slide.svs'`, `None`
         match shown {
-            Err(_) => {
-                PyString::new(py, "Slide({!r}, closed)").call_method1("format", (&self.location,))
-            }
+            Err(_) => PyString::new(py, "Slide({!r}, closed)").call_method1("format", (location,)),
             Ok((flavor, dimensions, levels)) => {
                 PyString::new(py, "Slide({!r}, flavor={!r}, dimensions={!r}, levels={!r})")
-                    .call_method1("format", (&self.location, flavor, dimensions, levels))
+                    .call_method1("format", (location, flavor, dimensions, levels))
             }
         }
     }

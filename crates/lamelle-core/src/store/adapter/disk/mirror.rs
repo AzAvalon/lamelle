@@ -384,6 +384,8 @@ impl Mirror {
         // pwrites later with no lock, and an eviction that wins first leaves those bytes
         // unlisted. The spans lock is not held across the write.
         let seq = self.writes.fetch_add(1, Ordering::Relaxed);
+        // whether a longer run that is still to be written holds these bytes
+        let mut held = false;
         let added = if queued {
             let _io = lock(&self.file_io);
             let mut have = write_lock(&self.have);
@@ -394,10 +396,20 @@ impl Mirror {
                 disk.unwritten.fetch_sub(n, Ordering::Relaxed);
                 return;
             }
-            // listed in `have` and in `unwritten` at once: a read sees both or neither
-            lock(&self.unwritten).insert(offset, (seq, data.clone()));
             let added = have.add(offset..end);
             disk.total.fetch_add(added, Ordering::Relaxed);
+            // listed in `have` and in `unwritten` at once: a read sees both or neither
+            let mut unwritten = lock(&self.unwritten);
+            held = unwritten
+                .get(&offset)
+                .is_some_and(|(_, run)| run.len() >= data.len());
+            if held {
+                // Its start was unlisted when another write of it failed. It is written still,
+                // and the reads of its rest find their bytes nowhere else.
+                disk.unwritten.fetch_sub(n, Ordering::Relaxed);
+            } else {
+                unwritten.insert(offset, (seq, data.clone()));
+            }
             added
         } else {
             let io = lock(&self.file_io);
@@ -414,7 +426,7 @@ impl Mirror {
             disk.total.fetch_add(added, Ordering::Relaxed);
             added
         };
-        if let Some(tx) = writer.filter(|_| queued)
+        if let Some(tx) = writer.filter(|_| queued && !held)
             && let Err(e) = tx.try_send((Arc::clone(self), offset, seq, data))
         {
             // the writer is behind by thousands of writes, or gone: this one here
@@ -564,6 +576,43 @@ mod tests {
         );
         // the dead writer dropped the second write, which held the mirror
         wait_until(|| Arc::strong_count(&m) == 1);
+        drop(m);
+        drop(disk);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A longer run replaced a short one still in memory, whose own write then fails and takes
+    /// the start of both off the disk's spans. The short run fetched and written again leaves the
+    /// longer one in memory: the reads of its rest would get the holes of the file.
+    #[test]
+    fn a_run_written_again_after_a_failed_write_leaves_a_longer_one_in_memory() {
+        let base = scratch("again-over-long");
+        let disk = Disk::new(DiskOptions::new(&base));
+        let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+        *lock(&disk.faults.during_pwrite) = Some(Box::new({
+            let m = Arc::clone(&m);
+            move || {
+                m.write(0, &Bytes::from(vec![7u8; 400]));
+                m.disk.faults.disk_full.store(true, Ordering::Relaxed);
+            }
+        }));
+        let rest = Arc::new(Mutex::new(None));
+        *lock(&disk.faults.after_pwrite) = Some(Box::new({
+            let rest = Arc::clone(&rest);
+            move |m: &Mirror| {
+                assert!(!m.has(&(0..100)), "the failed write is off the spans");
+                m.disk.faults.disk_full.store(false, Ordering::Relaxed);
+                m.disk.faults.writer_dead.store(true, Ordering::Relaxed);
+                let m = m.disk.object("s3://b", "a", 1_000, "E").unwrap();
+                m.write(0, &Bytes::from(vec![7u8; 100]));
+                *lock(&rest) = Some((m.read(&(0..100)), m.read(&(100..400))));
+            }
+        }));
+        m.write(0, &Bytes::from(vec![7u8; 100]));
+        wait_until(|| lock(&rest).is_some());
+        let (start, end) = lock(&rest).take().unwrap();
+        assert_eq!(start.as_deref(), Some(&[7u8; 100][..]));
+        assert_eq!(end.as_deref(), Some(&[7u8; 300][..]), "holes");
         drop(m);
         drop(disk);
         std::fs::remove_dir_all(&base).unwrap();

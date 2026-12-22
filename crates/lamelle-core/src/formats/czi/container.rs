@@ -65,7 +65,7 @@ pub(super) struct Subblock {
     /// Stored size in pixels.
     pub(super) w: u32,
     pub(super) h: u32,
-    /// Level-0 size / stored size along X, rounded to the closest integer, as OpenSlide.
+    /// Level-0 size / stored size along the longer stored side, rounded to the closest integer, as OpenSlide.
     pub(super) downsample: u32,
     /// Scene (`S`), 0 without one.
     pub(super) scene: i32,

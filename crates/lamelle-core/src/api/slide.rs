@@ -289,7 +289,8 @@ impl Slide {
         level: usize,
     ) -> Result<Vec<Region>> {
         let s = self.clone();
-        self.on_lane(async move { s.regions_in(image, level).await })
+        self.engine
+            .run(async move { s.regions_in(image, level).await })
             .await
     }
 
@@ -301,7 +302,7 @@ impl Slide {
     #[doc(hidden)]
     pub async fn icc_profile_async(&self) -> Result<Option<Bytes>> {
         let s = self.clone();
-        self.on_lane(async move { s.icc_in().await }).await
+        self.engine.run(async move { s.icc_in().await }).await
     }
 
     /// [`Slide::read_associated`] for an async caller.
@@ -312,24 +313,9 @@ impl Slide {
     #[doc(hidden)]
     pub async fn read_associated_async(&self, name: &str) -> Result<Image> {
         let (s, name) = (self.clone(), name.to_string());
-        self.on_lane(async move { s.associated_in(&name, Mode::Pool).await })
-            .await
-    }
-
-    /// Runs `fut` off the caller's executor when the slide's reads may block their thread (a
-    /// local file: the engine's local-I/O lane); here otherwise, where it only awaits.
-    async fn on_lane<T: MaybeSend + 'static>(
-        &self,
-        fut: impl Future<Output = Result<T>> + MaybeSend + 'static,
-    ) -> Result<T> {
-        if !self.shared.state.blocking_io {
-            return fut.await;
-        }
-        let (tx, rx) = oneshot();
         self.engine
-            .core()
-            .spawn_on(true, Box::pin(async move { tx.send(fut.await) }));
-        rx.await.ok_or(Error::Cancelled)?
+            .run(async move { s.associated_in(&name, Mode::Pool).await })
+            .await
     }
 
     /// A whole [`Mode::Lane`] read of a local slide as one task on a local-I/O lane. When the
@@ -802,7 +788,7 @@ impl Slide {
     /// As [`Slide::data_regions_async`], and an image the slide does not have.
     pub async fn has_data_of_async(&self, r: impl Into<ReadRequest>) -> Result<bool> {
         let (s, r) = (self.clone(), r.into());
-        self.on_lane(async move { s.has_data_in(r).await }).await
+        self.engine.run(async move { s.has_data_in(r).await }).await
     }
 
     /// Whether a window intersects any data at this level.

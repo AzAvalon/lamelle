@@ -172,8 +172,8 @@ function checkedSource(source) {
     refuseUnknownKeys(source, ["files", "path"], "source { files, path }");
     const files = Array.from(source.files);
     for (const item of files) {
-      // a `File` keeps its name in properties of its class, none of its own
-      if (item && typeof item === "object") refuseUnknownKeys(item, ["file", "path"], "files");
+      // a `File` may carry properties of the page's own (a drop zone adds the file's path)
+      if (item && typeof item === "object" && !(item instanceof Blob)) refuseUnknownKeys(item, ["file", "path"], "files");
     }
     return { files, path: source.path };
   }
@@ -621,6 +621,8 @@ export class Slide {
       throw new LamelleError({ kind: "InvalidArgument", message });
     }
     refuseUnknown(rest);
+    location ??= undefined;
+    locationLevel0 ??= undefined;
     if ((location === undefined) === (locationLevel0 === undefined)) {
       throw new LamelleError({ kind: "InvalidArgument", message: "supply exactly one of location or locationLevel0 as [x, y]" });
     }

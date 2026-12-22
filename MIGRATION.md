@@ -309,8 +309,8 @@ index out of range raises `IndexError`.
 | Input | 0.2 | 0.3 |
 |---|---|---|
 | `size` of the wrong type or shape (`8.0`, `(8,)`) | `ValueError` | `TypeError` |
-| negative `level`, `image`, Deep Zoom `level`/`col`/`row` | `OverflowError` | `IndexError` |
-| negative `size`, `tile_size`, `overlap`, `threads`, thumbnail sizes, store counts | `OverflowError` | `ValueError` |
+| negative `level`, Deep Zoom `level`/`col`/`row` | `OverflowError` | `IndexError` |
+| negative `tile_size`, `overlap`, `threads`, thumbnail sizes, store counts | `OverflowError` | `ValueError` |
 | a read coordinate past 64 bits | `OverflowError` | `ValueError` |
 | negative byte size (`tile_cache=-1`, `limits`, `max_size`, ...) | `TypeError` | `ValueError` |
 | `DeepZoom.composed(level)` past the last level | `False` | `IndexError` |
@@ -386,7 +386,7 @@ await createEngine({ store: { diskCacheMiB: 2048, maxRequests: 32, blockCacheMiB
   `store: { diskCacheMiB: "2048" }`, `NaN` or a negative number. Sizes in MiB and KiB, counts and
   times are whole numbers, except `memoryMiB`.
 - `null` and `undefined` keep the default of every optional setting and option.
-- `slide.thumbnail` takes positive integers only; 0.2 truncated fractions.
+- `slide.thumbnail` takes positive integers only.
 - `deepZoom.tile(..., { as })` accepts `"bitmap"` and the pyramid's `pixelFormat` only; 0.2
   returned RGBA for any other value.
 - Calls after `engine.dispose()`, and those still running when it is called, reject with an

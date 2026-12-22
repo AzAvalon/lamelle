@@ -300,7 +300,9 @@ ahead (`MADV_WILLNEED`) in 128 KiB windows, following readers that go forward, b
 stride through the file. A slide opened from a path is marked `blocking_io`, so its async reads
 run on a local-I/O lane, not on the caller's async runtime. Two cheap cases stay on the caller's
 executor: a small window whose chunks are all cached, and a small window of small uncompressed
-chunks of a mapped file (`Mode::Here`).
+chunks of a mapped file (`Mode::Here`). Async opens and the async calls that read a slide's
+tables (data regions, the ICC profile, associated images) run on that lane for every slide, on a
+store too: they claim tables that other calls wait for, so the engine must drive them.
 
 ### The store
 

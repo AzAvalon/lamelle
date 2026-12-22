@@ -2,18 +2,22 @@
 //! and the ids of the slides it opened.
 
 use std::{
+    panic::AssertUnwindSafe,
     path::PathBuf,
+    pin::pin,
     sync::{Arc, Mutex, RwLock},
 };
+
+use futures_util::future::{Either, FutureExt, select};
 
 use crate::{
     codecs::CodecSet,
     core::{
         Core, CoreParts,
         cache::CacheStats,
-        error::{CorruptKind, Error, Result, corrupt},
+        error::{CorruptKind, Error, Result, corrupt, panicked},
         exec::{PoolStats, SlideState},
-        io::{Dir, MemDir, Version},
+        io::{Dir, MaybeSend, MemDir, Version},
         limits::Limits,
         log,
         plan::SharedTables,
@@ -280,8 +284,8 @@ impl Engine {
         EngineBuilder::default()
     }
 
-    /// Opens the slide at `loc` without blocking the caller's executor: a local slide is
-    /// opened on the engine's local-I/O threads.
+    /// Opens the slide at `loc` without blocking the caller's executor: it is
+    /// opened on the engine's own threads.
     ///
     /// # Errors
     ///
@@ -301,14 +305,33 @@ impl Engine {
         opts: OpenOptions,
     ) -> Result<Slide> {
         let loc = loc.into();
-        if !loc.is_local() {
-            return self.open_here(loc, opts).await;
-        }
-        let (tx, rx) = oneshot();
         let engine = self.clone();
+        self.run(async move { engine.open_here(loc, opts).await })
+            .await
+    }
+
+    /// Runs `fut`, which opens a slide or reads its tables, as a task of the engine. It claims
+    /// tables and ranges that other calls wait for: driven by the caller, one that keeps the
+    /// future without polling it would block them all. On a local-I/O lane, for a slide on a
+    /// store too: parsing takes its time, and the lane of the futures that only await drives the
+    /// reads of every slide. The task ends when the future returned is dropped.
+    pub(super) async fn run<T: MaybeSend + 'static>(
+        &self,
+        fut: impl Future<Output = Result<T>> + MaybeSend + 'static,
+    ) -> Result<T> {
+        let (tx, rx) = oneshot();
         self.core().spawn_on(
             true,
-            Box::pin(async move { tx.send(engine.open_here(loc, opts).await) }),
+            Box::pin(async move {
+                let got = {
+                    let fut = pin!(AssertUnwindSafe(fut).catch_unwind());
+                    match select(fut, pin!(tx.receiver_gone())).await {
+                        Either::Left((got, _)) => got.unwrap_or_else(|p| Err(panicked(p))),
+                        Either::Right(_) => return,
+                    }
+                };
+                tx.send(got);
+            }),
         );
         rx.await.ok_or(Error::Cancelled)?
     }

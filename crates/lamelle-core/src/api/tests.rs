@@ -956,6 +956,8 @@ struct Gate {
     bytes: MemBlob,
     armed: std::sync::atomic::AtomicBool,
     open: Arc<std::sync::Mutex<(bool, Vec<std::task::Waker>)>>,
+    /// The threads that asked for bytes.
+    asked_on: std::sync::Mutex<Vec<std::thread::ThreadId>>,
 }
 
 impl Gate {
@@ -964,6 +966,7 @@ impl Gate {
             bytes: MemBlob::new(bytes),
             armed: std::sync::atomic::AtomicBool::new(false),
             open: Arc::new(std::sync::Mutex::new((false, Vec::new()))),
+            asked_on: std::sync::Mutex::default(),
         })
     }
 
@@ -997,6 +1000,10 @@ impl Blob for Gate {
     ) -> crate::core::io::BoxFut<'a, crate::core::error::Result<Vec<bytes::Bytes>>> {
         let armed = self.armed.load(std::sync::atomic::Ordering::SeqCst);
         let open = Arc::clone(&self.open);
+        self.asked_on
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
         Box::pin(async move {
             if armed {
                 std::future::poll_fn(|cx| {
@@ -1059,6 +1066,76 @@ fn the_last_reference_released_by_a_producer_task() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("the core outlived its producer");
+}
+
+/// A call of a slide whose reads only await, polled once and then kept: the engine drives it, so
+/// the read that needs the table it asked for does not wait for its caller.
+#[test]
+fn a_call_that_is_not_polled_blocks_no_read() {
+    let gate = Gate::new(slide_bytes(false));
+    let slide = engine()
+        .open(Location::Blob(Arc::clone(&gate) as Arc<dyn Blob>))
+        .unwrap();
+    gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut kept = Box::pin(slide.data_regions_async(0));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(kept.as_mut().poll(&mut cx).is_pending());
+    gate.release();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = slide.clone();
+    std::thread::spawn(move || {
+        let r = crate::ReadRequest::at_level(0, 0, 0, 40, 24);
+        tx.send(block_on(reader.read_async(r))).ok();
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the read waits for a call nobody polls")
+        .unwrap();
+    assert!(!block_on(kept).unwrap().is_empty());
+}
+
+/// An open whose reads only await runs on the engine's threads, not in its caller's polls, and
+/// stops when the caller drops it.
+#[test]
+fn an_open_is_driven_by_the_engine_and_ends_with_its_caller() {
+    let engine = engine();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut started = |gate: &Arc<Gate>| {
+        gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let blob = Location::Blob(Arc::clone(gate) as Arc<dyn Blob>);
+        let engine = engine.clone();
+        let mut open = Box::pin(async move { engine.open_async(blob).await });
+        assert!(open.as_mut().poll(&mut cx).is_pending());
+        open
+    };
+    let until = |done: &mut dyn FnMut() -> bool| {
+        for _ in 0..2000 {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+
+    let gate = Gate::new(slide_bytes(false));
+    let mut open = started(&gate);
+    gate.release();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let ready = until(&mut || open.as_mut().poll(&mut cx).is_ready());
+    assert!(ready, "the open ends");
+    let asked_on = gate.asked_on.lock().unwrap();
+    assert!(!asked_on.is_empty());
+    assert!(!asked_on.contains(&std::thread::current().id()));
+    drop(asked_on);
+
+    let gate = Gate::new(slide_bytes(false));
+    let open = started(&gate);
+    drop(open);
+    // the task held the blob
+    assert!(
+        until(&mut || Arc::strong_count(&gate) == 1),
+        "the open goes on without its caller"
+    );
 }
 
 #[cfg(feature = "object-store")]

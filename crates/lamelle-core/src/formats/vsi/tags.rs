@@ -30,6 +30,10 @@ const MAX_FIELDS: usize = 1 << 20;
 /// revisited walks its empty volumes again.
 const MAX_VOLUMES: usize = 1 << 20;
 
+/// The longest device name read, in bytes, and the most fields looked at for one.
+const MAX_DEVICE_BYTES: usize = 4096;
+const MAX_DEVICE_FIELDS: usize = 64;
+
 /// Walks a volume of the tag tree at `pos`, its fields into `out`; returns where it ended.
 /// `volumes` counts down the volumes the walk may still visit.
 fn collect(d: &[u8], pos: usize, depth: u32, volumes: &mut usize, out: &mut Vec<Field>) -> usize {
@@ -159,6 +163,9 @@ pub(super) fn parse_tree(d: &[u8]) -> (Vec<VsiImage>, Option<String>) {
         .iter()
         .filter(|f| f.tag == 34 && !f.container && !f.payload.is_empty())
         .filter(|f| f.kind == 13 || f.kind == 8192)
+        // many fields may share one large payload: a name is short, and among the first
+        .filter(|f| f.payload.len() <= MAX_DEVICE_BYTES)
+        .take(MAX_DEVICE_FIELDS)
         .map(|f| text(d, f))
         .find(|s| !s.is_empty());
     let mut spans: Vec<(usize, usize)> = Vec::new();
@@ -232,6 +239,28 @@ mod tests {
         collect(&d, 8, 0, &mut { MAX_VOLUMES }, &mut out);
         assert!(out.len() <= MAX_FIELDS);
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// Fields of the device name that all point at one large payload of zeros: the search for a
+    /// name ends without converting it for each of them.
+    #[test]
+    fn device_names_sharing_a_payload_end() {
+        let mut d = vec![0u8; 1 << 20];
+        d[8 + 8..8 + 16].copy_from_slice(&24i64.to_le_bytes());
+        d[8 + 16..8 + 20].copy_from_slice(&100_000u32.to_le_bytes());
+        // one field: a text of tag 34 holding the rest of the data, next pointing at itself
+        let len = u32::try_from(d.len() - 48).unwrap();
+        d[32..36].copy_from_slice(&13u32.to_le_bytes());
+        d[36..40].copy_from_slice(&34u32.to_le_bytes());
+        d[40..44].copy_from_slice(&24u32.to_le_bytes());
+        d[44..48].copy_from_slice(&len.to_le_bytes());
+        let t = std::time::Instant::now();
+        assert_eq!(parse_tree(&d).1, None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        // the same field with a short text is the name
+        d[44..48].copy_from_slice(&8u32.to_le_bytes());
+        d[48..52].copy_from_slice(b"VS20");
+        assert_eq!(parse_tree(&d).1.as_deref(), Some("VS20"));
     }
 
     /// A container of empty volumes, which yield no field, walked again by each field that
