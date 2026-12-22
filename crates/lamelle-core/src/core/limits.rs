@@ -36,7 +36,8 @@ pub struct Limits {
     /// bytes must not ask for gigabytes. Uncompressed TIFF samples of 16 bits take 6 bytes a
     /// pixel of it. A read of a level of placed chunks (CZI, MIRAX, BIF) decodes at most four times
     /// the area of its window and four times this limit, its default at least: chunks piled on
-    /// one another are all decoded.
+    /// one another are all decoded. A read that rebuilds tiles a level does not store (Aperio)
+    /// paints and decodes at most 512 times this limit to do so.
     pub decode_pixels: u64,
     /// Most bytes the JPEG 2000 decoder's planes of one codestream take, 4 a sample at full
     /// resolution (default 512 MiB, 3 components of 6688 x 6688; ceiling 2 GiB). Slide tiles and

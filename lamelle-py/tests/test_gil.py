@@ -10,7 +10,7 @@ import pytest
 # A thread hands a record to `logging` while it holds a lock of the library, and `call` waits for
 # that lock. The handler sleeps, so the GIL is free and `call` starts while the lock is held.
 SCRIPT = """
-import faulthandler, http.server, logging, pathlib, re, sys, threading, time
+import faulthandler, http.server, logging, pathlib, re, socketserver, sys, threading, time
 import lamelle
 
 # a process that hangs says where each of its threads waits
@@ -32,6 +32,10 @@ class Ranges(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if body: self.wfile.write(data[first:last + 1])
 
+class Server(http.server.ThreadingHTTPServer):
+    # not HTTPServer's, which looks up the name of the host: half a minute on some Macs
+    server_bind = socketserver.TCPServer.server_bind
+
 class Slow(logging.Handler):
     def emit(self, record):
         if WAITED in record.getMessage():
@@ -42,7 +46,7 @@ root, cache, WAITED, before, call = pathlib.Path(sys.argv[1]), pathlib.Path(sys.
 logged = threading.Event()
 logging.getLogger("lamelle").addHandler(Slow())
 logging.getLogger("lamelle").setLevel(logging.DEBUG)
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ranges)
+server = Server(("127.0.0.1", 0), Ranges)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = f"http://127.0.0.1:{server.server_address[1]}/"
 engine = lamelle.Engine(store=lamelle.StoreOptions(disk_cache=lamelle.DiskCache(directory=cache)))

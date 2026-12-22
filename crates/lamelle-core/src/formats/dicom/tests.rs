@@ -812,6 +812,68 @@ fn a_cold_read_of_many_sparse_parts_fits_plan_rounds() {
     assert_eq!(opened().data_regions(0).unwrap().len(), 2);
 }
 
+/// A read of 65,536 tiles of a level in 600 sparse parts of one frame, files that are not
+/// mapped: each part is asked for once, not once a tile (39 million times, a GiB).
+#[cfg(all(target_os = "linux", not(lamelle_asan)))]
+#[test]
+fn the_parts_of_a_read_are_asked_for_once() {
+    let names: Vec<String> = (0..600).map(|i| format!("{i:03}.dcm")).collect();
+    let files: Vec<_> = (0..600u16)
+        .map(|i| {
+            let d = Dcm {
+                total: (1024, 1024),
+                positions: Some(vec![(
+                    1 + 4 * i32::from(i % 256),
+                    1 + 4 * i32::from(i / 256),
+                )]),
+                ..part_of(i + 1, 600, u32::from(i), 1)
+            };
+            (names[usize::from(i)].as_str(), d.bytes())
+        })
+        .collect();
+    let s = series("concat-parts", &files);
+    let slide = Slide(
+        engine()
+            .open_with(
+                s.first.as_path(),
+                crate::OpenOptions::default().with_mmap(false),
+            )
+            .unwrap(),
+    );
+    let before = peak_mib();
+    let img = slide.read_region(0, 0, 0, 1024, 1024).unwrap();
+    let grew = peak_mib().saturating_sub(before);
+    assert_eq!(at(&img, 1023, 1023), BG);
+    assert_eq!(at(&img, 4, 0), px(1, 0, 0));
+    assert!(grew < 300, "{grew} MiB");
+}
+
+/// A tile that a full part and a sparse part hold, and one that only the sparse part holds, in
+/// a read of more tiles than either has frames and in reads of one tile: the first part's.
+#[test]
+fn a_tile_of_several_parts_is_the_first_ones() {
+    let a = part_of(1, 2, 0, 2);
+    let b = Dcm {
+        positions: Some(vec![(5, 1), (1, 5)]),
+        ..part_of(2, 2, 2, 2)
+    };
+    let s = series(
+        "concat-mixed",
+        &[("a.dcm", a.bytes()), ("b.dcm", b.bytes())],
+    );
+    let slide = Slide::open(s.first.as_path()).unwrap();
+    let want = |x: i64, y: i64| match (x / 4, y / 4) {
+        (0, 0) => px(0, x as u32, y as u32),
+        (1, 0) => px(1, (x - 4) as u32, y as u32),
+        (0, 1) => px(3, x as u32, (y - 4) as u32),
+        _ => BG,
+    };
+    check(&slide.read_region(0, 0, 0, 8, 8).unwrap(), 0, 0, want);
+    for (x, y) in [(0, 0), (4, 0), (0, 4), (4, 4)] {
+        check(&slide.read_region(0, x, y, 4, 4).unwrap(), x, y, want);
+    }
+}
+
 /// Two concatenations of one size are two images, never mixed: the level is the one of the file
 /// opened, or, by the directory, the first listed.
 #[rstest]
