@@ -17,10 +17,6 @@ use super::{
     rules::failure,
 };
 
-/// Bytes a seed keeps at most: an open reads its headers, a
-/// few MiB, but an iSyntax open reads tens.
-pub(crate) const SEED_BYTES: u64 = 128 << 20;
-
 /// Where one file's bytes come from.
 pub(crate) enum Origin {
     /// A file on an HTTP server answering ranges.
@@ -45,12 +41,13 @@ pub(crate) struct Fetched {
 }
 
 /// The seed of an open: planted pieces answer requests; recorded ones are what this open
-/// fetched, their bytes within [`SEED_BYTES`].
+/// fetched, their bytes within `recorded_most`.
 #[derive(Default)]
 struct Seed {
     planted: Fetched,
     recorded: Option<Fetched>,
     recorded_bytes: u64,
+    recorded_most: u64,
 }
 
 /// The files of one slide, by path.
@@ -249,11 +246,13 @@ impl Sources {
         self.seed.borrow_mut().planted = Fetched::default();
     }
 
-    /// Keeps what is fetched from now on, for [`Sources::recorded`].
-    pub(crate) fn record(&self) {
+    /// Keeps what is fetched from now on, `most` bytes of it at most, for [`Sources::recorded`]: an
+    /// open reads its headers, a few MiB, but an iSyntax open reads tens.
+    pub(crate) fn record(&self, most: u64) {
         let mut s = self.seed.borrow_mut();
         s.recorded = Some(Fetched::default());
         s.recorded_bytes = 0;
+        s.recorded_most = most;
     }
 
     /// What was fetched since [`Sources::record`]; recording stops.
@@ -293,7 +292,7 @@ impl Sources {
     fn keep(&self, key: &str, start: u64, bytes: &Bytes) {
         let mut s = self.seed.borrow_mut();
         let n = bytes.len() as u64;
-        if n == 0 || s.recorded.is_none() || s.recorded_bytes.saturating_add(n) > SEED_BYTES {
+        if n == 0 || s.recorded.is_none() || s.recorded_bytes.saturating_add(n) > s.recorded_most {
             return;
         }
         s.recorded_bytes += n;

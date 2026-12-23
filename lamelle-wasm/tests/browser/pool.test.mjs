@@ -421,6 +421,18 @@ test("every worker is told how many share the requests", async () => {
   }
 });
 
+test("what an open hands to the other workers is a part of the memory", async () => {
+  for (const [workers, memoryMiB, seedMiB] of [[1, 4, 1], [2, 512, 64], [4, 4096, 128]]) {
+    made = [];
+    const engine = await createEngine({ workers, memoryMiB, workerUrl: "x" });
+    for (const { options } of made) {
+      assert.equal(options.seedMiB, seedMiB);
+      assert.equal(options.requestTimeoutMs, 30000);
+    }
+    engine.dispose();
+  }
+});
+
 test("Deep Zoom requires tile size and defaults to no overlap", async () => {
   made = [];
   FakeWorker.openDelay = 5;
@@ -650,14 +662,17 @@ test("a range with a gap between the pieces kept is not covered: the asker fetch
   p.dispose();
 });
 
-test("an ask waits for another worker's fetch BYTES_WAIT_MS at most, then fetches itself", async () => {
-  const p = await pool(2);
+test("an ask waits for another worker's fetch as long as a request may take, then fetches itself", async () => {
+  made = [];
+  const p = new Pool({ workers: 2, workerUrl: "x", requestTimeoutMs: 7000 });
+  await p.ready();
   const [a, b] = made;
+  assert.equal(a.options.requestTimeoutMs, 7000, "the wait is the workers' own deadline");
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     a.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 100 });
     b.say({ type: "bytes-ask", req: 1, file: F, start: 0, end: 100 });
-    mock.timers.tick(4999);
+    mock.timers.tick(6999);
     assert.equal(b.answer(1), undefined, "still waiting for a");
     mock.timers.tick(1);
     assert.equal(b.answer(1), null, "a never gave it: b fetches it");
@@ -691,7 +706,7 @@ test("two workers each asking a batch of the same two ranges do not wait for eac
     }
   }
   // no timer ran: everything above is synchronous
-  assert.deepEqual([...given].sort(), ["a", "b"], "both batches answered at once, without the 5 s wait");
+  assert.deepEqual([...given].sort(), ["a", "b"], "both batches answered at once, without waiting for a timer");
   for (const [w, [req, start, end]] of [[a, batch.a[0]], [a, batch.a[1]], [b, batch.b[0]], [b, batch.b[1]]]) {
     const got = w.answer(req);
     assert.ok(got === null || got.length === end - start, `${req}: ${got}`);
