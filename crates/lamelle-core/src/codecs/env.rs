@@ -81,6 +81,15 @@ impl Tile {
     }
 }
 
+/// A decoded image of one sample a pixel, rows packed: a plane of a [`Codec::Planes`] tile.
+///
+/// [`Codec::Planes`]: crate::core::source::Codec::Planes
+pub(crate) struct Grey {
+    pub width: u32,
+    pub height: u32,
+    pub data: PoolBuf<u8>,
+}
+
 /// The part of a `width` x `height` picture that `region` covers, as its left column, top row,
 /// width and height: the region cut to the picture, of no width or height when it misses it.
 pub(crate) fn clip(region: Rect, width: u32, height: u32) -> (u32, u32, u32, u32) {

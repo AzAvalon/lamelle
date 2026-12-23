@@ -10,13 +10,14 @@ use crate::core::{
     geom::Size,
     log,
     pixel::SampleLayout,
+    simd::planes8_to_rgb8,
     source::{Codec, DecodeCx, DecodeReq, Decoders, FrameInfo, FrameRule, J2kColor, SampleSpec},
 };
 
 use super::{
     bmp::decode_bmp,
     check::check_size,
-    env::{Env, Tile},
+    env::{Env, Grey, Tile},
     fields::{le_i32, le_u16, le_u32},
     j2k, jpeg, jpegxr,
     png::decode_png,
@@ -155,8 +156,8 @@ impl CodecSet {
         Ok(t)
     }
 
-    /// Red, green and blue stored apart ([`Codec::Planes`]): each part decoded by `inner` as a
-    /// grey image (R = G = B), the first sample of each pixel interleaved.
+    /// Red, green and blue stored apart ([`Codec::Planes`]): each part decoded by `inner` as grey
+    /// samples, then interleaved.
     fn decode_planes(
         &self,
         inner: &Codec,
@@ -171,35 +172,76 @@ impl CodecSet {
                 format!("a tile of {} of 3 planes", parts.len()),
             ));
         };
-        let (w, h) = (req.expect.w, req.expect.h);
-        check_size(name, u64::from(w), u64::from(h), env.limits)?;
-        let plane = |p: &Bytes| self.decode_tile(inner, p, std::slice::from_ref(p), req, env);
-        let (r, g, b) = (plane(r)?, plane(g)?, plane(b)?);
-        if [&r, &g, &b].iter().any(|t| t.width < w || t.height < h) {
-            return Err(decode_err(name, format!("a plane smaller than {w}x{h}")));
-        }
+        check_size(
+            name,
+            u64::from(req.expect.w),
+            u64::from(req.expect.h),
+            env.limits,
+        )?;
+        let r = self.decode_plane(inner, r, req, env)?;
+        let g = self.decode_plane(inner, g, req, env)?;
+        let b = self.decode_plane(inner, b, req, env)?;
         // within `decode_pixels` (above)
-        let (w3, n) = (w as usize * 3, w as usize * h as usize * 3);
-        let mut data = env.bufs.empty::<u8>(n);
-        fn row(t: &Tile, y: usize, w3: usize) -> std::slice::Iter<'_, [u8; 3]> {
-            t.data[y * t.width as usize * 3..][..w3]
-                .as_chunks()
-                .0
-                .iter()
-        }
-        // a row at a time: filled, then each pixel written in place
-        for y in 0..h as usize {
+        let (w, h) = (req.expect.w as usize, req.expect.h as usize);
+        let mut data = env.bufs.empty::<u8>(w * h * 3);
+        // a row at a time, so that a page is filled and written while it is in the cache
+        for y in 0..h {
             let at = data.len();
-            data.resize(at + w3, 0);
-            let out = data[at..].as_chunks_mut::<3>().0;
-            for (o, ((r, g), b)) in out
-                .iter_mut()
-                .zip(row(&r, y, w3).zip(row(&g, y, w3)).zip(row(&b, y, w3)))
-            {
-                *o = [r[0], g[0], b[0]];
+            data.resize(at + w * 3, 0);
+            planes8_to_rgb8(
+                &r.data[y * r.width as usize..][..w],
+                &g.data[y * g.width as usize..][..w],
+                &b.data[y * b.width as usize..][..w],
+                &mut data[at..],
+            );
+        }
+        Ok(Tile::new(req.expect.w, req.expect.h, data))
+    }
+
+    /// One plane of a tile, at least as large as the tile. A JPEG stream of one component is
+    /// decoded as its samples; anything else as RGB, of which a grey image holds each sample
+    /// three times: the first is kept.
+    fn decode_plane(
+        &self,
+        inner: &Codec,
+        data: &Bytes,
+        req: &DecodeReq,
+        env: Env<'_>,
+    ) -> Result<Grey> {
+        let mut plane = None;
+        if let Codec::Jpeg {
+            tables,
+            invert,
+            frame,
+            ..
+        } = inner
+        {
+            let declared = Some(declared(*frame, (req.expect.w, req.expect.h)));
+            plane = jpeg::decode_grey(env, data, tables.as_deref(), declared)?;
+            if let Some(plane) = plane.as_mut().filter(|_| *invert) {
+                plane.data.iter_mut().for_each(|v| *v = 255 - *v);
             }
         }
-        Ok(Tile::new(w, h, data))
+        let plane = match plane {
+            Some(plane) => plane,
+            None => {
+                let t = self.decode_tile(inner, data, std::slice::from_ref(data), req, env)?;
+                let mut samples = env.bufs.empty::<u8>(t.data.len() / 3);
+                samples.extend(t.data.as_chunks::<3>().0.iter().map(|p| p[0]));
+                Grey {
+                    width: t.width,
+                    height: t.height,
+                    data: samples,
+                }
+            }
+        };
+        if plane.width < req.expect.w || plane.height < req.expect.h {
+            return Err(decode_err(
+                self.name(inner),
+                format!("a plane smaller than {}x{}", req.expect.w, req.expect.h),
+            ));
+        }
+        Ok(plane)
     }
 }
 
@@ -681,6 +723,57 @@ mod tests {
         let set = CodecSet::new();
         let info = set.probe(&planes, &[j.clone(), j.clone(), j]).unwrap();
         assert_eq!((info.size.w, info.size.h), (64, 64));
+    }
+
+    /// Each colour of a tile of JPEG planes is the first sample its plane has when decoded alone:
+    /// for planes of one component larger than the tile, inverted or not, and beside a plane of
+    /// three components.
+    /// A plane smaller than the tile is refused.
+    #[rstest::rstest]
+    fn jpeg_planes_hold_the_samples_of_their_streams(
+        #[values(false, true)] invert: bool,
+        #[values(false, true)] with_colour: bool,
+    ) {
+        use lamelle_testkit::restart::one_component_jpeg;
+
+        let codec = Codec::Jpeg {
+            tables: None,
+            color: JpegColor::Auto,
+            invert,
+            frame: FrameRule::Within(Size { w: 72, h: 80 }),
+            overwritten_absent: false,
+        };
+        let grey =
+            |w, h, k: u32| Bytes::from(one_component_jpeg(w, h, |x, y| (x * 9 + y * 5 + k) as u8));
+        let last = if with_colour {
+            jpeg444()
+        } else {
+            grey(64, 64, 90)
+        };
+        let planes = [grey(72, 61, 1), grey(65, 80, 40), last];
+        let (w, h) = (63, 61);
+        let of_tile = |c: Chunk| {
+            let Chunk::U8 { size, data, .. } = c else {
+                panic!("an RGB8 chunk");
+            };
+            let row = size.w as usize * 3;
+            let rows = data.chunks_exact(row).take(h as usize);
+            rows.flat_map(|r| r[..w as usize * 3].to_vec())
+                .collect::<Vec<u8>>()
+        };
+        let tile = Codec::Planes(Arc::new(codec.clone()));
+        let got = of_tile(decode(&tile, &planes, &req(w, h, 0)).unwrap());
+        assert_eq!(got.len(), w as usize * h as usize * 3);
+        for (k, plane) in planes.iter().enumerate() {
+            let alone = decode(&codec, std::slice::from_ref(plane), &req(w, h, 0)).unwrap();
+            let alone = of_tile(alone);
+            assert!(
+                got.iter().skip(k).step_by(3).eq(alone.iter().step_by(3)),
+                "plane {k}"
+            );
+        }
+        let e = decode(&tile, &planes, &req(66, 61, 0)).err().unwrap();
+        assert_eq!(e.kind(), ErrorKind::BadInput, "{e}");
     }
 
     /// A decode error names the chunk it comes from.

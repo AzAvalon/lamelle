@@ -19,7 +19,7 @@ use crate::core::{
 use super::{
     super::{
         check::check_frame,
-        env::{Env, Tile},
+        env::{Env, Grey, Tile},
         expand::{gray_to_rgb, wide_gray_to_rgb8},
     },
     decode::box_downscale,
@@ -150,6 +150,28 @@ pub(super) fn decode_scaled_region(
             out.truncate(row * ch as usize);
         }
         Ok(Some((Tile::new(cw, ch, out), (fw, fh))))
+    })
+}
+
+/// A stream of one component of 8 bits as its samples: `None` for any other stream, of which
+/// only the header was read.
+pub(super) fn decode_grey(
+    env: Env<'_>,
+    stream: &[u8],
+    declared: Option<(u32, u32)>,
+) -> Result<Option<Grey>> {
+    DECODER.with_borrow_mut(|d| {
+        let h = header(env, d, stream, declared)?;
+        if h.color != ColorCoding::Gray || h.is_wide() {
+            return Ok(None);
+        }
+        let opts = options(env, PixelFormat::Gray, JpegColor::Auto);
+        let data = decode8(env, d, stream, &opts, h.width, h.height, 1)?;
+        Ok(Some(Grey {
+            width: h.width,
+            height: h.height,
+            data,
+        }))
     })
 }
 
