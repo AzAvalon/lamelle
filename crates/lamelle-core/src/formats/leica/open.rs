@@ -20,7 +20,7 @@ use crate::formats::{
     properties::{Properties, set_bounds, set_region, tiff_resolution_mpp, tiff_scanner},
     regions::union,
     tiff::{Tiff, TiffImage, tag, tiff_image},
-    xml::{MAX_XML_NESTING, parse_xml},
+    xml::parse_xml,
 };
 
 use super::reader::{Area, AreaIndex, TILE_BITS, items};
@@ -92,7 +92,7 @@ impl Format for Leica {
         let main = cx.main();
         let main_blob = cx.blob(main)?;
         let blob = main_blob.as_ref();
-        let doc = parse_xml(&desc, "SCN XML", MAX_XML_NESTING, Default::default())?;
+        let doc = parse_xml(&desc, "SCN XML")?;
         let collection =
             child(doc.root_element(), "collection").ok_or_else(|| damaged("SCN: no collection"))?;
         let (nm_across, nm_down) = (attr(collection, "sizeX")?, attr(collection, "sizeY")?);
@@ -349,7 +349,7 @@ fn same_resolution(a: (f64, i64), b: (f64, i64)) -> bool {
 /// A Leica XML description in the first directory.
 fn detect(desc: &str) -> bool {
     XMLNS.iter().any(|ns| desc.contains(ns))
-        && parse_xml(desc, "SCN XML", MAX_XML_NESTING, Default::default())
+        && parse_xml(desc, "SCN XML")
             .is_ok_and(|d| XMLNS.contains(&d.root_element().tag_name().namespace().unwrap_or("")))
 }
 

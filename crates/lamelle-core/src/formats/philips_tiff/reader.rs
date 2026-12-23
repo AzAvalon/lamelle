@@ -16,7 +16,7 @@ use crate::{
         OpenCtx,
         associated::{Made, failed, jpeg_size, made_image, no_scan},
         tiff::{Tiff, tag},
-        xml::{MAX_XML_NESTING, parse_xml},
+        xml::parse_xml,
     },
 };
 
@@ -50,7 +50,7 @@ async fn jpeg_of(tiff: &Tiff, file: &dyn Blob, typ: &str, name: &str) -> Result<
         .string_after_open(file, first, tag::IMAGE_DESCRIPTION)
         .await?
         .unwrap_or_default();
-    let doc = parse_xml(&xml, "Philips XML", MAX_XML_NESTING, Default::default())?;
+    let doc = parse_xml(&xml, "Philips XML")?;
     let b64 = image_of_type(doc.root_element(), typ)
         .and_then(|o| attr(o, "PIM_DP_IMAGE_DATA"))
         .and_then(|a| a.text())

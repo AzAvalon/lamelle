@@ -12,9 +12,9 @@ use crate::core::{
 
 use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, mean_downsample,
-    properties::{Properties, set_mpp},
+    properties::{Nested, Properties, set_mpp},
     tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
-    xml::{MAX_XML_NESTING, parse_xml},
+    xml::parse_xml,
 };
 
 use super::{
@@ -65,14 +65,15 @@ impl Format for Philips {
             return Ok(None);
         }
         // a description naming the Philips XML: one that does not parse is the slide's error
-        let doc = parse_xml(&desc, "Philips XML", MAX_XML_NESTING, Default::default())?;
+        let doc = parse_xml(&desc, "Philips XML")?;
         let root = doc.root_element();
         if !(root.has_tag_name("DataObject") && root.attribute("ObjectType") == Some("DPUfsImport"))
         {
             return Ok(None);
         }
-        let mut props = Properties::new();
-        add_attrs(root, "philips", &mut props);
+        let mut props = Nested::new(p.limits());
+        add_attrs(root, "philips", &mut props)?;
+        let props = props.into_properties();
         // the pixel spacing of each level, in order: level 0 divided by the downsample they
         // give is the level's true size
         let spacings = image_of_type(root, "WSI")

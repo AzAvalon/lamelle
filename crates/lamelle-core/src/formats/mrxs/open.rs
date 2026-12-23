@@ -21,7 +21,7 @@ use crate::{
     formats::{
         Format, FormatInfo, MAX_METADATA, OpenCtx, Paths, Probe, SlideParts,
         associated::{WholeFormat, broken, failed, sized_on_read},
-        properties::{self, Properties, set_mpp_each},
+        properties::{self, Nested, Properties, set_mpp_each},
     },
 };
 
@@ -700,12 +700,14 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
         });
     }
 
-    let mut props = Properties::new();
-    for (g, kv) in &ini {
-        for (k, val) in kv {
-            props.insert(format!("mirax.{g}.{k}"), val.clone());
+    let mut props = Nested::new(cx.limits());
+    for (section, values) in &ini {
+        let prefix = format!("mirax.{section}");
+        for (k, v) in values {
+            props.insert(&prefix, k, v)?;
         }
     }
+    let mut props = props.into_properties();
     set_mpp_each(&mut props, p0.mpp);
     props.insert(
         "openslide.background-color".into(),

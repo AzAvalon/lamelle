@@ -2,7 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::core::{error::Result, geom::Region, io::Blob};
+use crate::core::{
+    cursor::wide,
+    error::{Limit, Result},
+    geom::Region,
+    io::Blob,
+    limits::Limits,
+};
 
 use super::{
     OpenCtx,
@@ -12,11 +18,49 @@ use super::{
 /// Properties of a slide, by name (`openslide.mpp-x`, `aperio.AppMag`...).
 pub(crate) type Properties = BTreeMap<String, String>;
 
-/// Longest name, in bytes, of a property made of names the file nests or groups (elements of an
-/// XML document, sections of an INI file); one longer is left out, with those under it. The
-/// samples' longest have about a hundred bytes. Each property repeats the names above it: without
-/// a bound, one long name over many short ones makes a file of a few megabytes hold gigabytes.
+/// Longest name, in bytes, of a property made of names the file nests or groups: the samples'
+/// longest have about a hundred.
 pub(crate) const MAX_NAME_BYTES: usize = 1024;
+
+/// Properties named `prefix.name` after their place in metadata the file nests or groups (the
+/// elements of an XML document, the sections of an INI file). Each repeats the names above it, so
+/// one long name over many short ones would make a file of a few megabytes hold gigabytes: a
+/// property named past [`MAX_NAME_BYTES`] is left out, and the names and values made take at most
+/// [`Limits::tag_bytes`], a value set twice counted twice.
+pub(crate) struct Nested<'l> {
+    props: Properties,
+    bytes: u64,
+    limits: &'l Limits,
+}
+
+impl<'l> Nested<'l> {
+    pub fn new(limits: &'l Limits) -> Nested<'l> {
+        Nested {
+            props: Properties::new(),
+            bytes: 0,
+            limits,
+        }
+    }
+
+    /// # Errors
+    ///
+    /// The properties would take more than [`Limits::tag_bytes`].
+    pub fn insert(&mut self, prefix: &str, name: &str, value: &str) -> Result<()> {
+        let len = prefix.len() + 1 + name.len();
+        if len > MAX_NAME_BYTES {
+            return Ok(());
+        }
+        self.bytes += wide(len + value.len());
+        self.limits.within(Limit::TagBytes, self.bytes)?;
+        self.props
+            .insert(format!("{prefix}.{name}"), value.to_string());
+        Ok(())
+    }
+
+    pub fn into_properties(self) -> Properties {
+        self.props
+    }
+}
 
 /// `openslide.mpp-*` and friends from TIFF resolution tags (centimetre or inch units).
 pub(crate) async fn tiff_resolution_mpp(
@@ -126,9 +170,32 @@ pub(crate) fn fmt_f64(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::block_on;
+    use crate::core::{size::ByteSize, task::block_on};
     use crate::formats::tiff::testutil::{self, V};
     use rstest::rstest;
+
+    /// A name past the limit is left out; past `tag_bytes`, all names and values together, none
+    /// more is made.
+    #[test]
+    fn nested_names_are_bounded() {
+        let limits = Limits {
+            tag_bytes: ByteSize::kib(4),
+            ..Limits::DEFAULT
+        };
+        let mut nested = Nested::new(&limits);
+        let longest = "p".repeat(MAX_NAME_BYTES - 2);
+        nested.insert(&longest, "ab", "left out").unwrap();
+        for v in ["", "again", "last"] {
+            nested.insert(&longest, "a", v).unwrap();
+        }
+        // three names of 1024 bytes and 9 of values: 1015 left
+        nested.insert("q", "a", &"v".repeat(1012)).unwrap();
+        let e = nested.insert("q", "", "").unwrap_err();
+        assert!(e.to_string().contains("tag_bytes"), "{e}");
+        let props = nested.into_properties();
+        assert_eq!(props.len(), 2);
+        assert_eq!(props[&format!("{longest}.a")], "last");
+    }
 
     /// The two axes together, or each apart.
     #[rstest]

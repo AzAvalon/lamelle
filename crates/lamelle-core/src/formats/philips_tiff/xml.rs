@@ -1,6 +1,6 @@
 //! The XML description of a Philips TIFF (DICOM-like attributes): lookups and properties.
 
-use crate::formats::properties::Properties;
+use crate::{core::error::Result, formats::properties::Nested};
 
 pub(super) fn attr<'a>(n: roxmltree::Node<'a, 'a>, name: &str) -> Option<roxmltree::Node<'a, 'a>> {
     n.children()
@@ -24,17 +24,13 @@ pub(super) fn image_of_type<'a>(
     array_items(scanned).find(|o| attr(*o, "PIM_DP_IMAGE_TYPE").and_then(|a| a.text()) == Some(typ))
 }
 
-pub(super) fn add_attrs(node: roxmltree::Node, prefix: &str, props: &mut Properties) {
-    add_attrs_at(node, prefix, props, 0);
-}
-
-/// Real headers nest two or three levels; a crafted one could recurse until the stack ends.
-const MAX_NESTING: u32 = 8;
-
-fn add_attrs_at(node: roxmltree::Node, prefix: &str, props: &mut Properties, depth: u32) {
-    if depth > MAX_NESTING {
-        return;
-    }
+/// `prefix.Name` for each attribute of `node` that holds text, those of the scan and of each of
+/// its pixel data representations included.
+///
+/// # Errors
+///
+/// The properties would take more than [`Limits::tag_bytes`](crate::Limits::tag_bytes).
+pub(super) fn add_attrs(node: roxmltree::Node, prefix: &str, props: &mut Nested) -> Result<()> {
     for a in node.children().filter(|c| c.has_tag_name("Attribute")) {
         let Some(name) = a.attribute("Name") else {
             continue;
@@ -43,19 +39,17 @@ fn add_attrs_at(node: roxmltree::Node, prefix: &str, props: &mut Properties, dep
             if let Some(wsi) = array_items(a)
                 .find(|o| attr(*o, "PIM_DP_IMAGE_TYPE").and_then(|t| t.text()) == Some("WSI"))
             {
-                add_attrs_at(wsi, prefix, props, depth + 1);
+                add_attrs(wsi, prefix, props)?;
             }
         } else if name == "PIIM_PIXEL_DATA_REPRESENTATION_SEQUENCE" {
             for (i, o) in array_items(a).enumerate() {
-                add_attrs_at(o, &format!("{prefix}.{name}[{i}]"), props, depth + 1);
+                add_attrs(o, &format!("{prefix}.{name}[{i}]"), props)?;
             }
         } else if !a.children().any(|c| c.is_element()) {
-            props.insert(
-                format!("{prefix}.{name}"),
-                a.text().unwrap_or("").to_string(),
-            );
+            props.insert(prefix, name, a.text().unwrap_or(""))?;
         }
     }
+    Ok(())
 }
 
 /// "row column" spacing in mm, quoted or not: exactly two words, each a finite positive number
@@ -97,6 +91,7 @@ pub(super) fn objective(d: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Limits;
     use rstest::rstest;
 
     /// "row column" in mm: (column, row) back, exactly two words, each a finite positive
@@ -192,8 +187,9 @@ mod tests {
         assert_eq!(array_items(seq).count(), 2);
         assert_eq!(array_items(root).count(), 0);
 
-        let mut props = Properties::new();
-        add_attrs(root, "philips", &mut props);
+        let mut props = Nested::new(&Limits::DEFAULT);
+        add_attrs(root, "philips", &mut props).unwrap();
+        let props = props.into_properties();
         let got: Vec<(&str, &str)> = props
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -215,28 +211,5 @@ mod tests {
                 ("philips.PIM_DP_IMAGE_TYPE", "WSI"),
             ]
         );
-    }
-
-    /// Sequences nested in sequences: properties down to `MAX_NESTING` levels only.
-    #[test]
-    fn nested_sequences_stop() {
-        let mut xml = String::from("<DataObject>");
-        for _ in 0..12 {
-            xml.push_str(
-                "<Attribute Name=\"X\">v</Attribute>\
-                 <Attribute Name=\"PIIM_PIXEL_DATA_REPRESENTATION_SEQUENCE\"><Array><DataObject>",
-            );
-        }
-        for _ in 0..12 {
-            xml.push_str("</DataObject></Array></Attribute>");
-        }
-        xml.push_str("</DataObject>");
-        let doc = roxmltree::Document::parse(&xml).unwrap();
-        let mut props = Properties::new();
-        add_attrs(doc.root_element(), "p", &mut props);
-        // depths 0 to 8
-        assert_eq!(props.len(), 9);
-        let deepest = props.keys().max_by_key(|k| k.len()).unwrap();
-        assert_eq!(deepest.matches("[0]").count(), 8);
     }
 }

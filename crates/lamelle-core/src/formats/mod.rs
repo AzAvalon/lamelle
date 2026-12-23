@@ -134,4 +134,4 @@ pub(crate) use registry::{
 #[cfg(test)]
 pub(crate) use registry::{open, test_cx};
 #[cfg(feature = "fuzzing")]
-pub(crate) use xml::{MAX_XML_NESTING, parse_xml};
+pub(crate) use xml::parse_xml;

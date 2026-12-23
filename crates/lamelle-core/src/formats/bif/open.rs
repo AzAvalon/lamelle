@@ -15,7 +15,7 @@ use crate::formats::{
     placed::Regions,
     properties::{Properties, set_mpp, set_region, tiff_description},
     tiff::{Tiff, TiffImage, tag, tiff_image},
-    xml::{MAX_XML_NESTING, parse_xml},
+    xml::parse_xml,
 };
 
 use super::{
@@ -146,7 +146,7 @@ impl Format for Bif {
         let mut props = Properties::new();
         if let Some(x) = tiff.bytes(blob, &tiff.ifds[0], tag::XMP).await? {
             let x = xml_text(&x);
-            if let Ok(doc) = parse_xml(&x, "BIF XMP", MAX_XML_NESTING, Default::default()) {
+            if let Ok(doc) = parse_xml(&x, "BIF XMP") {
                 let r = doc.root_element();
                 let iscan = if r.has_tag_name("iScan") {
                     Some(r)
