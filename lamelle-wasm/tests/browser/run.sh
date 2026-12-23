@@ -5,7 +5,7 @@
 # the golden corpus (synthetic slides) and against stored answers (one real slide of each format
 # from LAMELLE_TEST_DATA), and two slides read at once in one pool (the page checks their pixels
 # itself), and Deep Zoom tiles against stored ones. Fails when the real slides are missing, unless SLIDES=0
-# (the golden corpus only). HTTP=0 skips the HTTP behaviour tests: their timings (hedging) need a
+# (the golden corpus only). HTTP=0 skips the HTTP behaviour tests: some of their timings need a
 # quiet machine, which a run after the real-slide tests is not (CI runs them in the wasm job).
 #   LAMELLE_TEST_DATA=<dir> lamelle-wasm/tests/browser/run.sh [query]
 #     (`make wasm-build` first; Firefox, node, the module in examples/wasm/pkg)

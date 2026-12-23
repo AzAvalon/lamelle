@@ -4,11 +4,10 @@
 //   /data/ -> the fixtures (fixtures.py)
 // The page reads the requests under /data/ (`GET /log`, one line each: method, path, range)
 // and empties that list (`POST /log/clear`), to count them.
-// Test files: /data/hedge.tif answers 1.5 s late every 25th request of a size class (a power of
-// two of the range's length, one class from 1 MiB to 4 MiB, as the binding's hedging counts
-// them) once that class had SAMPLES + 6 requests: hedging needs SAMPLES latencies of a class
-// (SAMPLES, LARGE and LARGE_END are read from src/binding/hedge.rs, so the two cannot drift
-// apart); /data/flaky.tif
+// Test files: /data/hedge.tif holds the next large request after `GET /hedge?hold`: a held one is
+// never answered, the second request of its range is. `/hedge` says how many were held, and how
+// many of those got that second request while they still waited; `POST /hedge` starts again.
+// /data/flaky.tif
 // answers 503 to the first request of each range (retries); /data/endless.tif answers its
 // first byte, then any range with a body that does not end (a hostile server); /data/silent.tif
 // never answers; /data/noetag.tif has no ETag; /data/q/s.tif?f=a|b is data/q/a|b.tif (two files
@@ -29,8 +28,14 @@ const constant = (name) => {
 const SAMPLES = constant("SAMPLES");
 const LARGE = constant("LARGE");
 const LARGE_END = constant("LARGE_END");
-/** Requests of hedge.tif by size class. */
-const hedgeClasses = new Map();
+const BUDGET = constant("BUDGET");
+/** The answers of the first requests of a range from 1 to 4 MiB, ms: far above those of the next
+ *  ones on a slow machine too, so that the binding sends few second requests but for held ones. */
+const WARM_UP_MS = 250;
+/** What happened to hedge.tif: its large requests, those held, those of them that got a second
+ *  request; whether the next one is to be held; the open requests by range. */
+const noHedge = () => ({ large: 0, held: 0, twinned: 0, holdNext: false, open: new Map() });
+let hedge = noHedge();
 const log = [];
 const flakyRanges = new Set();
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
@@ -43,6 +48,12 @@ http
       if (req.method === "POST") log.length = 0;
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       return res.end(JSON.stringify(log));
+    }
+    if (u === "/hedge") {
+      if (req.method === "POST") hedge = noHedge();
+      if (url.searchParams.has("hold")) hedge.holdNext = true;
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ held: hedge.held, twinned: hedge.twinned, budget: BUDGET }));
     }
     // files named by a query: /data/q/s.tif?f=a is data/q/a.tif
     const named = u === "/data/q/s.tif" ? url.searchParams.get("f") : null;
@@ -69,20 +80,36 @@ http
     if (u === "/data/endless.tif" && req.headers.range && req.headers.range !== "bytes=0-0") {
       return endless(req, res);
     }
-    const late = u === "/data/hedge.tif" && lateHedge(req.headers.range);
-    setTimeout(() => serve(req, res, file), late ? 1500 : 0);
+    if (u !== "/data/hedge.tif") return serve(req, res, file);
+    const wait = hedgeWait(req.headers.range, res);
+    if (wait !== null) setTimeout(() => serve(req, res, file), wait);
   })
   .listen(Number(port), "127.0.0.1", () => console.log(`listening on ${port}`));
 
-/** Whether this request of hedge.tif (its `range` header) is answered late. */
-function lateHedge(range) {
+/** How long this request of hedge.tif (its `range` header) waits for its answer, ms; null: it is
+ *  held. The first large requests are answered after `WARM_UP_MS`, as hedging needs SAMPLES
+ *  latencies of their class; none is held before a few more were answered. */
+function hedgeWait(range, res) {
+  const h = hedge;
+  const first = h.open.get(range);
+  if (first) {
+    if (first.held) h.twinned += 1;
+    first.held = false;
+    return 0;
+  }
   const m = /^bytes=(\d+)-(\d+)$/.exec(range || "");
   const len = m ? Number(m[2]) - Number(m[1]) + 1 : 0;
-  const shared = len >= LARGE && len < LARGE_END;
-  const cls = shared ? "large" : len > 0 ? Math.floor(Math.log2(len)) + 1 : 0;
-  const n = (hedgeClasses.get(cls) ?? 0) + 1;
-  hedgeClasses.set(cls, n);
-  return n > SAMPLES + 6 && n % 25 === 0;
+  if (len < LARGE || len >= LARGE_END) return 0;
+  h.large += 1;
+  const request = { held: h.holdNext && h.large > SAMPLES + 6 };
+  h.open.set(range, request);
+  res.on("close", () => h.open.delete(range));
+  if (request.held) {
+    h.held += 1;
+    h.holdNext = false;
+    return null;
+  }
+  return h.large > SAMPLES ? 0 : WARM_UP_MS;
 }
 
 function serve(req, res, file) {
