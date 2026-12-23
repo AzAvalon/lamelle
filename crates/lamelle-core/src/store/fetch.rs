@@ -6,19 +6,21 @@
 use std::{ops::Range, sync::Arc};
 
 use bytes::Bytes;
-use futures_util::future::{join_all, try_join, try_join_all};
+use futures_util::future::{join, join_all, ready, try_join, try_join_all};
 
 use super::{
     blob::RemoteBlob,
     blocks::{Blocks, MAX_RUN_BYTES, Spec, block_span, runs_of, uncached_blocks},
-    disk::OnDisk,
+    disk::{DiskObject, OnDisk},
     flights::{Flight, FlightKey, Missed, Part, assemble, error_of_one, flight},
+    policy::Policy,
+    readahead::Ahead,
     request::{Batch, reply_of, short, spread, within},
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
     error::{Error, Limit, Result},
-    io::{Access, METADATA_BLOCK_BYTES},
+    io::{Access, BoxFut, METADATA_BLOCK_BYTES},
 };
 
 /// In the key of a flight, what marks exact bytes: no block size has this many bits.
@@ -134,8 +136,88 @@ impl RemoteBlob {
         Ok(out)
     }
 
-    /// [`Self::fetch_ranges`] of checked ranges, in the file's mode (blocks for a metadata read).
+    /// [`Self::fetch_ranges`] of checked ranges. With the disk tier, the ranges of tiles that are
+    /// on disk are read there. Near ones are one read only when the bytes between them are on disk
+    /// too ([`Batch::of_held`]): else a read with all its bytes there would send a request.
     async fn fetch_batch(&self, ranges: &[Range<u64>], why: Access) -> Result<Vec<Bytes>> {
+        let disk = self.target.disk.as_deref();
+        let Some(disk) = disk.filter(|_| why != Access::Metadata) else {
+            return self.fetch_absent(ranges, why).await;
+        };
+        let policy = self.policy();
+        let batch = Batch::of_held(ranges, policy.merge_gap, |r| {
+            disk.has_if_free(r) == Some(true)
+        });
+        let asked: Vec<Range<u64>> = batch.merged.iter().map(|q| q.range.clone()).collect();
+        let ahead = self.ahead_of(Blocks::of(self.id, &policy));
+        let mut absent: Vec<usize> = Vec::new();
+        let mut kept = Vec::new();
+        for (q, got) in batch.merged.iter().zip(disk.read_nowait(&asked)) {
+            let read: BoxFut<'static, Option<Bytes>> = match got {
+                Ok(Some(b)) => Box::pin(ready(Some(b))),
+                Err(OnDisk) if !self.whole_on_disk(disk, &policy, &q.range) => {
+                    disk.read(q.range.clone())
+                }
+                Ok(None) | Err(OnDisk) => {
+                    absent.extend(&batch.order[q.members.clone()]);
+                    continue;
+                }
+            };
+            self.note_kept(ahead, &q.range, why);
+            kept.push(async move { (q, read.await) });
+        }
+        if kept.is_empty() {
+            return self.fetch_absent(ranges, why).await;
+        }
+        let rest: Vec<Range<u64>> = absent.iter().map(|&i| ranges[i].clone()).collect();
+        let (kept, rest) = join(join_all(kept), self.fetch_absent(&rest, why)).await;
+        let mut out = vec![Bytes::new(); ranges.len()];
+        for (i, b) in absent.into_iter().zip(rest?) {
+            out[i] = b;
+        }
+        for (q, got) in kept {
+            let b = match got {
+                Some(b) => b,
+                // evicted since: from the store
+                None => self.exact(q.range.clone()).await?,
+            };
+            for &i in &batch.order[q.members.clone()] {
+                out[i] = reply_of(&q.range, &b, &ranges[i], &self.target.key)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a read of `r` from disk takes the blocks holding it (`Policy::disk_blocks`): only
+    /// when they are there whole, or a read whose bytes are on disk would send a request.
+    fn whole_on_disk(&self, disk: &dyn DiskObject, policy: &Policy, r: &Range<u64>) -> bool {
+        let at = Blocks::of(self.id, policy);
+        policy.disk_blocks && disk.has_if_free(&at.whole(r, self.len)) == Some(true)
+    }
+
+    /// Notes a read of `r` that the disk tier answers. In chunks readahead brought there, it is a
+    /// scan going on. Bytes an earlier read kept say nothing of the bytes after them: a file read
+    /// at random before holds bytes near every read, and reading ahead of each would fetch the
+    /// file. That read is only remembered, and the first one near it that the disk misses reads
+    /// ahead.
+    fn note_kept(&self, ahead: Option<Ahead>, r: &Range<u64>, why: Access) {
+        let Some(a) = ahead.filter(|_| !r.is_empty()) else {
+            return;
+        };
+        let brought = self.prefetched(a, r);
+        if brought {
+            self.ra.served(r.end - r.start);
+        }
+        if brought || why == Access::Scan {
+            self.note(a, r, false, why == Access::Scan);
+        } else {
+            self.remember(r);
+        }
+    }
+
+    /// [`Self::fetch_batch`] of ranges that are not all on disk and in memory, in the file's mode
+    /// (blocks for a metadata read).
+    async fn fetch_absent(&self, ranges: &[Range<u64>], why: Access) -> Result<Vec<Bytes>> {
         if ranges.is_empty() {
             return Ok(Vec::new());
         }
@@ -219,7 +301,9 @@ impl RemoteBlob {
                         *ready = Some(got);
                         return false;
                     }
-                    Some(Err(OnDisk)) => b = policy.disk_blocks,
+                    Some(Err(OnDisk)) => {
+                        b = disk.is_some_and(|d| self.whole_on_disk(d, &policy, &q.range));
+                    }
                     Some(Ok(None)) | None => {}
                 }
                 b || self.cached(at, &q.range)

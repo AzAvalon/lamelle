@@ -413,6 +413,16 @@ impl Blocks {
             block,
         }
     }
+
+    /// The bytes of the blocks holding `r`, of an object of `len` bytes; none for an empty range.
+    pub(super) fn whole(&self, r: &Range<u64>, len: u64) -> Range<u64> {
+        if r.start >= r.end {
+            return 0..0;
+        }
+        let last = (r.end - 1) / self.block;
+        block_span(r.start / self.block, self.block, len).start
+            ..block_span(last, self.block, len).end
+    }
 }
 
 impl RemoteBlob {

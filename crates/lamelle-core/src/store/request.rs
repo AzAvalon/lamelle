@@ -51,6 +51,38 @@ impl Batch {
         Batch::merge(ranges, gap, blocks, MAX_MERGED)
     }
 
+    /// The reads of `ranges` from a copy of the object that may lack some of its bytes. Ranges that
+    /// touch or overlap are one read, and so are ranges at most `gap` bytes apart when the copy
+    /// `holds` them and the bytes between them: a read costs more than the few bytes it takes along.
+    /// A gap is never bridged for the size of the read alone, as it is for a request ([`joins`]).
+    /// Large reads stay apart, so that the tiles of one do not wait for, nor keep, the bytes of many.
+    pub(super) fn of_held(
+        ranges: &[Range<u64>],
+        gap: u64,
+        holds: impl Fn(&Range<u64>) -> bool,
+    ) -> Batch {
+        let mut order: Vec<usize> = (0..ranges.len()).collect();
+        order.sort_unstable_by_key(|&i| ranges[i].start);
+        let mut merged: Vec<Merged> = Vec::with_capacity(ranges.len());
+        for (k, &i) in order.iter().enumerate() {
+            let r = &ranges[i];
+            if let Some(m) = merged.last_mut() {
+                let both = m.range.start..m.range.end.max(r.end);
+                let near = r.start <= m.range.end || (r.start - m.range.end <= gap && holds(&both));
+                if near && both.end - both.start <= MAX_MERGED {
+                    m.range = both;
+                    m.members.end = k + 1;
+                    continue;
+                }
+            }
+            merged.push(Merged {
+                range: r.clone(),
+                members: k..k + 1,
+            });
+        }
+        Batch { order, merged }
+    }
+
     /// The runs of the exact ranges of a metadata read: ranges join as in [`Batch::of`], with
     /// no cap on a run's length; [`spread`] cuts a long run into the requests it is sent as.
     pub(super) fn runs(ranges: &[Range<u64>], gap: u64) -> Batch {
@@ -231,6 +263,38 @@ mod tests {
 
     const KIB: u64 = 1 << 10;
     const MIB: u64 = 1 << 20;
+
+    /// Ranges read from a copy: near ones together when the bytes between them are there too,
+    /// else each with the ranges that touch or overlap it; the order asked does not matter.
+    #[rstest]
+    #[case::all_there(0..10_000, &[(0..700, 0..4), (5_000..5_100, 4..5)])]
+    #[case::a_gap_is_not(0..300, &[(0..200, 0..2), (300..500, 2..3), (600..700, 3..4), (5_000..5_100, 4..5)])]
+    #[case::nothing_there(0..0, &[(0..200, 0..2), (300..500, 2..3), (600..700, 3..4), (5_000..5_100, 4..5)])]
+    fn held_ranges_are_read_together(
+        #[case] there: Range<u64>,
+        #[case] want: &[(Range<u64>, Range<usize>)],
+    ) {
+        let ranges = [300..500, 5_000..5_100, 100..200, 0..150, 600..700];
+        let batch = Batch::of_held(&ranges, 100, |r| {
+            there.start <= r.start && r.end <= there.end
+        });
+        let got: Vec<_> = batch
+            .merged
+            .iter()
+            .map(|m| (m.range.clone(), m.members.clone()))
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(batch.order, [3, 2, 0, 4, 1]);
+    }
+
+    /// Reads of a copy hold 8 MiB at most: longer runs of ranges are several reads.
+    #[test]
+    fn held_ranges_make_reads_of_8_mib_at_most() {
+        let ranges = [0..5 * MIB, 5 * MIB..8 * MIB, 8 * MIB..8 * MIB + 10];
+        let batch = Batch::of_held(&ranges, 100, |_| true);
+        let got: Vec<_> = batch.merged.into_iter().map(|m| m.range).collect();
+        assert_eq!(got, [0..8 * MIB, 8 * MIB..8 * MIB + 10]);
+    }
 
     /// Whether a range joins the merged request before it: within the coalescing gap, or
     /// within the request's useful bytes (1 MiB at most), and the merge within 8 MiB.
