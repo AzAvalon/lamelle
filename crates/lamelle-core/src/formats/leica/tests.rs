@@ -292,7 +292,6 @@ fn only_brightfield_z0_images_are_main_images() {
 #[case::dissimilar_objectives(|i: &mut Vec<Img>| i[2].objective = "40", "dissimilar main images")]
 #[case::dissimilar_levels(|i: &mut Vec<Img>| { i[2].dims.pop(); }, "dissimilar main images")]
 #[case::inconsistent_resolutions(|i: &mut Vec<Img>| i[2].view.2 = 8000, "inconsistent main image resolutions")]
-#[case::several_macros(|i: &mut Vec<Img>| { let m = bright((0, 0, 64000, 48000), vec![(0, 64, 48, 0)]); i.push(m); }, "several macro images")]
 #[case::no_dimension(|i: &mut Vec<Img>| i[1].dims.clear(), "image without dimensions")]
 #[case::width_zero(|i: &mut Vec<Img>| i[1].dims[0].1 = 0, "dimension of width 0")]
 #[case::negative_ifd(|i: &mut Vec<Img>| i[1].dims[0].0 = -1, "SCN: dimension of ifd -1")]
@@ -304,12 +303,41 @@ fn collections_refused(#[case] edit: fn(&mut Vec<Img>), #[case] want: &str) {
     assert!(e.to_string().contains(want), "{e}");
 }
 
+/// A second macro, or an image without a place, leaves the main images as they are: the macro is
+/// listed, and its reads give the reason.
+#[rstest]
+#[case::several_macros(true, "SCN: several macro images")]
+#[case::no_view(false, "SCN: image without view")]
+fn a_macro_that_is_not_known_fails_alone(#[case] second: bool, #[case] want: &str) {
+    let mut bytes = collection(|i| {
+        if second {
+            i.push(bright((0, 0, 64000, 48000), vec![(0, 64, 48, 0)]));
+        }
+    });
+    if !second {
+        // the first image of the description is the macro
+        let at = bytes.windows(5).position(|w| w == b"<view").unwrap();
+        bytes[at + 1] = b'w';
+    }
+    let (s, _dir) = open_ok("macro.scn", &bytes);
+    let (whole, _dir) = open_ok("whole.scn", &collection(|_| {}));
+    let read = |s: &crate::api::Slide| {
+        let r = crate::ReadRequest::at_level(0, 0, 0, 256, 192);
+        s.read(r).unwrap().as_bytes().to_vec()
+    };
+    assert_eq!(sizes(&s), sizes(&whole));
+    assert!(read(&s) == read(&whole));
+    assert_eq!(s.associated().len(), 1);
+    let e = s.read_associated("macro").unwrap_err();
+    assert!(e.to_string().contains(want), "{e}");
+}
+
 /// An SCN description that lacks an element the levels are built from.
 #[rstest]
 #[case::no_collection("", "SCN: no collection")]
 #[case::no_view(
     "<collection sizeX=\"64\" sizeY=\"48\"><image/></collection>",
-    "SCN: image without view"
+    "SCN: no main image"
 )]
 fn descriptions_without_their_elements_are_refused(#[case] inner: &str, #[case] want: &str) {
     let xml = format!("<scn xmlns=\"{NS}\">{inner}</scn>");

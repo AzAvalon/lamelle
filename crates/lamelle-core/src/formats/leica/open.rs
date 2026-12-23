@@ -15,8 +15,9 @@ use crate::{
         source::{Container, Layout, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, level_side,
-        mean_downsample,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::failed,
+        check_level_count, level_side, mean_downsample,
         placed::Regions,
         properties::{Properties, set_bounds, set_region, tiff_resolution_mpp, tiff_scanner},
         regions::union,
@@ -110,11 +111,20 @@ impl Format for Leica {
         };
 
         let mut images = Vec::new();
+        let mut placeless = false;
         for node in collection
             .children()
             .filter(|c| c.is_element() && c.tag_name().name() == "image")
         {
-            let view = child(node, "view").ok_or_else(|| damaged("SCN: image without view"))?;
+            let illumination = text(
+                node,
+                &["scanSettings", "illuminationSettings", "illuminationSource"],
+            );
+            let Some(view) = child(node, "view") else {
+                // it has no place among the main images: the macro at most
+                placeless |= illumination.as_deref() == Some(BRIGHTFIELD);
+                continue;
+            };
             let (across, down) = (attr(view, "sizeX")?, attr(view, "sizeY")?);
             let (ox, oy) = (attr(view, "offsetX")?, attr(view, "offsetY")?);
             let mut dimensions = Vec::new();
@@ -143,10 +153,7 @@ impl Format for Leica {
             dimensions.sort_by_key(|d| std::cmp::Reverse(d.1));
             images.push(Image {
                 macro_: ox == 0 && oy == 0 && across == nm_across && down == nm_down,
-                illumination: text(
-                    node,
-                    &["scanSettings", "illuminationSettings", "illuminationSource"],
-                ),
+                illumination,
                 objective: text(node, &["scanSettings", "objectiveSettings", "objective"]),
                 aperture: text(
                     node,
@@ -228,8 +235,11 @@ impl Format for Leica {
         }
 
         let mut macros = images.iter().filter(|i| i.macro_).filter(brightfield);
+        // which image is the macro is not known: listed, and its reads say why
+        let unknown = |why| Some(failed("macro", damaged(why)));
         let associated = match (macros.next(), macros.next()) {
-            (_, Some(_)) => return Err(damaged("SCN: several macro images")),
+            _ if placeless => unknown("SCN: image without view"),
+            (_, Some(_)) => unknown("SCN: several macro images"),
             (Some(m), None) => tiff_image("macro", main, blob, tiff, m.dimensions[0].0).await?,
             (None, None) => None,
         };
