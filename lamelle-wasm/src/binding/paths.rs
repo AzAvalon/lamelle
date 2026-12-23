@@ -1,5 +1,4 @@
-//! Paths of a slide's files: the name of a URL's file, paths as the store keys them, and the
-//! slide among them.
+//! Paths of a slide's files: the name of a URL's file, and the slide among them.
 
 use lamelle::redact;
 
@@ -13,21 +12,6 @@ pub(crate) fn file_name(url: &str) -> String {
         .filter(|n| !n.is_empty() && !n.contains("://"))
         .unwrap_or("slide")
         .to_string()
-}
-
-/// `path` as the store keys it: `/`-separated, relative.
-pub(crate) fn normalize(path: &str) -> String {
-    let p = path.replace('\\', "/");
-    let mut p = p.as_str();
-    loop {
-        if let Some(rest) = p.strip_prefix("./") {
-            p = rest;
-        } else if let Some(rest) = p.strip_prefix('/') {
-            p = rest;
-        } else {
-            return p.to_string();
-        }
-    }
 }
 
 /// The path of the slide among the paths of its files, when it can be told: the one `.mrxs`,
@@ -83,10 +67,8 @@ mod tests {
     }
 
     #[test]
-    fn names_of_urls_and_paths() {
+    fn names_of_urls() {
         assert_eq!(file_name("https://h/d/s.svs?X-Amz-Signature=x"), "s.svs");
         assert_eq!(file_name("https://h/"), "slide");
-        assert_eq!(normalize("./a\\b.tif"), "a/b.tif");
-        assert_eq!(normalize("/x/y"), "x/y");
     }
 }

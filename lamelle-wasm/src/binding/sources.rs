@@ -2,14 +2,10 @@
 //! which gives bytes as a `Blob`) as the files of the store, and the slide among them.
 
 use js_sys::{Array, Object, Reflect};
+use lamelle::normalize;
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::{
-    convert::string_field,
-    errors::invalid,
-    paths::{file_name, normalize},
-    source::Origin,
-};
+use super::{convert::string_field, errors::invalid, paths::file_name, source::Origin};
 
 /// The files of `source` by path, and the path of the slide among them when it names one.
 /// A slide's files by path.

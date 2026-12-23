@@ -17,8 +17,9 @@ pub(crate) fn jail(path: &str) -> Result<&str> {
     Ok(path)
 }
 
-/// `path` relative and `/`-separated: a leading `./` or `/` dropped, `\` read as `/`, for paths a caller gives.
-pub(crate) fn normalize(path: &str) -> String {
+/// `path` relative and `/`-separated: a leading `./` or `/` dropped, `\` read as `/`, for paths a
+/// caller gives.
+pub fn normalize(path: &str) -> String {
     let p = path.replace('\\', "/");
     let mut p = p.as_str();
     loop {
@@ -104,6 +105,13 @@ mod tests {
     #[case::unicode("d/é.dat")]
     fn paths_inside_their_directory_pass(#[case] path: &str) {
         assert_eq!(jail(path).unwrap(), path);
+    }
+
+    #[test]
+    fn a_path_of_a_caller_is_made_relative() {
+        assert_eq!(normalize("./a\\b.tif"), "a/b.tif");
+        assert_eq!(normalize("/x/y"), "x/y");
+        assert_eq!(normalize("/./x"), "x");
     }
 
     #[rstest]
