@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use super::{
     backend::{Backend, Remote},
-    blob::RemoteDir,
     blocks::BlockCache,
+    dir::RemoteDir,
     disk::DiskTier,
     flights::Flights,
     limiter::Limiter,

@@ -3,13 +3,21 @@
 //! refused with the feature it needs.
 
 mod browser;
+#[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
+mod disk;
 #[cfg(all(test, feature = "object-store"))]
 pub(crate) mod faulty;
+#[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
+mod hedge;
 mod lazy;
 mod native;
 mod noclients;
+#[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
+mod remotes;
 #[cfg(all(test, feature = "object-store"))]
 mod tests;
+#[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
+mod trace_files;
 mod url;
 
 #[allow(

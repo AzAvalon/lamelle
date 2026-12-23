@@ -326,13 +326,14 @@ one row per format profile) says how it is read: whole aligned blocks kept in th
 MIRAX and VMS when the disk tier is on).
 Metadata reads up to 64 KiB always go through blocks.
 
-`flights.rs` shares fetches in the air, `limiter.rs` holds the request slots and merges queued
-requests for nearby bytes, `blocks.rs` is the block cache, `readahead.rs` fetches ahead of reads
-that walk a file, and `trace.rs` records what an open read so the next open fetches it at once.
+`dir/` opens and lists the objects of a slide, `blob.rs` is one of them, and `fetch/` answers its
+reads. `flights.rs` shares fetches in the air, `limiter/` holds the request slots and merges queued
+requests for nearby bytes, `blocks/` is the block cache, `readahead/` fetches ahead of reads that
+walk a file, and `trace.rs` records what an open read so the next open fetches it at once.
 Every GET of a versioned object carries `If-Match`.
 
 The adapter (`store/adapter/`, feature `object-store`) builds `object_store` clients from URLs
-and runs their requests on a private tokio runtime. Its futures can be polled by any executor,
+and runs their requests on a private tokio runtime (`adapter/remotes/`). Its futures can be polled by any executor,
 so a caller never has to be inside tokio. Every request has a deadline. Slow GETs are hedged
 (`hedge.rs`). The optional disk tier (`adapter/disk/`) keeps fetched bytes in sparse local
 files. The runtime drops with its engine, with `shutdown_background`, so dropping the last slide
