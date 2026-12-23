@@ -11,7 +11,7 @@
 use std::{
     ops::Range,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use bytes::Bytes;
@@ -23,8 +23,9 @@ use crate::{
     api::Engine,
     core::{
         geom::Region,
-        io::{Access, Blob, BoxFut, Dir, Entry, MemDir, Version},
+        io::{Access, Blob, BoxFut, Dir, Entry, MemBlob, MemDir, Version},
     },
+    formats::watched::Watched,
 };
 
 /// An image as the adapter returns it.
@@ -1022,66 +1023,6 @@ fn a_concatenation_part_of_another_frame_size_stays_in_its_cells() {
     check(&img, 0, 0, |x, y| full_px(x, y, 8, 8));
 }
 
-/// A directory whose files answer nothing at hand, and whose reads fail after the open (`on`
-/// set): a broken network.
-struct Broken {
-    inner: MemDir,
-    on: Arc<std::sync::atomic::AtomicBool>,
-}
-
-struct BrokenBlob {
-    inner: Arc<dyn Blob>,
-    on: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl Dir for Broken {
-    fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<Arc<dyn Blob>>> {
-        Box::pin(async move {
-            let inner = self.inner.open(path).await?;
-            let b: Arc<dyn Blob> = Arc::new(BrokenBlob {
-                inner,
-                on: Arc::clone(&self.on),
-            });
-            Ok(b)
-        })
-    }
-
-    fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, crate::Result<Vec<Entry>>> {
-        self.inner.list(path, max)
-    }
-
-    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<bool>> {
-        self.inner.is_dir(path)
-    }
-}
-
-impl Blob for BrokenBlob {
-    fn len(&self) -> u64 {
-        self.inner.len()
-    }
-
-    fn version(&self) -> Option<Version> {
-        self.inner.version()
-    }
-
-    fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-        None
-    }
-
-    fn get<'a>(
-        &'a self,
-        ranges: &'a [Range<u64>],
-        why: Access,
-    ) -> BoxFut<'a, crate::Result<Vec<Bytes>>> {
-        Box::pin(async move {
-            if self.on.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(Error::Io(std::io::Error::other("the network is down")));
-            }
-            self.inner.get(ranges, why).await
-        })
-    }
-}
-
 /// A frame walk (no offset table) whose reads fail: the read fails with the storage's error,
 /// not as a corrupt file (a broken network says nothing of the file).
 #[test]
@@ -1093,13 +1034,9 @@ fn a_frame_walk_that_cannot_read_fails_as_storage() {
         bot: Bot::Empty,
         ..Dcm::new(RLE)
     };
-    let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let dir = Broken {
-        inner: MemDir::new().with("a.dcm", d.bytes()).unwrap(),
-        on: Arc::clone(&on),
-    };
-    let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
-    on.store(true, std::sync::atomic::Ordering::SeqCst);
+    let file = Watched::store(d.bytes());
+    let s = Slide::open(Location::Blob(file.clone())).unwrap();
+    file.break_down();
     let e = s
         .read_region(0, 256 * 3 + 10, 256 * 3 + 10, 100, 100)
         .unwrap_err();
@@ -1664,61 +1601,6 @@ fn a_long_walk_is_read_in_bounded_pieces() {
     }
 }
 
-/// A directory whose files note each view they hand out at once (`try_get`).
-struct Counted {
-    inner: MemDir,
-    views: Arc<Mutex<Vec<Range<u64>>>>,
-}
-
-struct CountedBlob {
-    inner: Arc<dyn Blob>,
-    views: Arc<Mutex<Vec<Range<u64>>>>,
-}
-
-impl Dir for Counted {
-    fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<Arc<dyn Blob>>> {
-        Box::pin(async move {
-            let inner = self.inner.open(path).await?;
-            let b: Arc<dyn Blob> = Arc::new(CountedBlob {
-                inner,
-                views: Arc::clone(&self.views),
-            });
-            Ok(b)
-        })
-    }
-
-    fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, crate::Result<Vec<Entry>>> {
-        self.inner.list(path, max)
-    }
-
-    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<bool>> {
-        self.inner.is_dir(path)
-    }
-}
-
-impl Blob for CountedBlob {
-    fn len(&self) -> u64 {
-        self.inner.len()
-    }
-
-    fn version(&self) -> Option<Version> {
-        self.inner.version()
-    }
-
-    fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-        self.views.lock().unwrap().push(r.clone());
-        self.inner.try_get(r)
-    }
-
-    fn get<'a>(
-        &'a self,
-        ranges: &'a [Range<u64>],
-        why: Access,
-    ) -> BoxFut<'a, crate::Result<Vec<Bytes>>> {
-        self.inner.get(ranges, why)
-    }
-}
-
 /// The walk over the fragments of a file without an offset table, from a blob that has its
 /// bytes at hand (a map): the headers are read through windows of 64 KiB that follow one
 /// another, about one view per 64 KiB of pixel data (not two per fragment: 8 000 views for
@@ -1750,22 +1632,17 @@ fn a_walk_views_its_headers_through_windows(#[case] len: u32, #[case] items: usi
     }
     let walked = b.len() as u64 - first;
     b.extend_from_slice(&[0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0]);
-    let views = Arc::new(Mutex::new(Vec::new()));
-    let dir = Counted {
-        inner: MemDir::new().with("a.dcm", b).unwrap(),
-        views: Arc::clone(&views),
-    };
-    let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
-    views.lock().unwrap().clear();
+    let file = Arc::new(Watched::new(MemBlob::new(b), true));
+    let s = Slide::open(Location::Blob(file.clone())).unwrap();
+    file.reads(Access::Metadata);
     // the frame is no RLE stream: the read fails once the walk found it
     assert!(s.read_region(0, 0, 0, 4, 4).is_err());
     // the views of the walk, not the frame's (all the fragments)
-    let v: Vec<Range<u64>> = views
-        .lock()
-        .unwrap()
-        .iter()
+    let v: Vec<Range<u64>> = file
+        .reads(Access::Metadata)
+        .into_iter()
+        .flatten()
         .filter(|r| r.end - r.start <= 2 * WINDOW)
-        .cloned()
         .collect();
     let bytes: u64 = v.iter().map(|r| r.end - r.start).sum();
     assert_eq!(
@@ -1961,52 +1838,20 @@ fn tiles_a_walk_went_past_read_from_its_blocks() {
 /// of 64 KiB at most, which a store reads through its blocks and keeps.
 #[rstest]
 fn walk_pieces_are_cut_for_a_store_only(#[values(true, false)] local: bool) {
-    struct Pread {
-        mem: crate::core::io::MemBlob,
-        local: bool,
-        asked: Mutex<Vec<Range<u64>>>,
-    }
-    impl Blob for Pread {
-        fn len(&self) -> u64 {
-            self.mem.len()
-        }
-
-        fn version(&self) -> Option<Version> {
-            self.local.then(|| Version::Local {
-                dev: 1,
-                ino: 2,
-                len: self.mem.len(),
-                mtime: 0,
-                ctime: 0,
-            })
-        }
-
-        fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-            None
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> BoxFut<'a, crate::Result<Vec<Bytes>>> {
-            // the walk's pieces are metadata reads; the frames are tile reads
-            if why == Access::Metadata {
-                self.asked.lock().unwrap().extend(ranges.iter().cloned());
-            }
-            self.mem.get(ranges, why)
-        }
-    }
     let d = walked_level((256, 256), 10, 10);
-    let blob = Arc::new(Pread {
-        mem: crate::core::io::MemBlob::new(d.bytes()),
-        local,
-        asked: Mutex::default(),
-    });
-    let s = engine()
-        .open(Location::Blob(Arc::clone(&blob) as Arc<dyn Blob>))
-        .unwrap();
-    blob.asked.lock().unwrap().clear();
+    let mut bytes = MemBlob::new(d.bytes());
+    if local {
+        bytes = bytes.with_version(Version::Local {
+            dev: 1,
+            ino: 2,
+            len: d.bytes().len() as u64,
+            mtime: 0,
+            ctime: 0,
+        });
+    }
+    let blob = Arc::new(Watched::new(bytes, false));
+    let s = engine().open(Location::Blob(blob.clone())).unwrap();
+    blob.reads(Access::Metadata);
     let far = s
         .read(crate::ReadRequest::at_level(
             0,
@@ -2017,9 +1862,7 @@ fn walk_pieces_are_cut_for_a_store_only(#[values(true, false)] local: bool) {
         ))
         .unwrap();
     let mapped = engine()
-        .open(Location::Blob(Arc::new(crate::core::io::MemBlob::new(
-            d.bytes(),
-        ))))
+        .open(Location::Blob(Arc::new(MemBlob::new(d.bytes()))))
         .unwrap();
     let want = mapped
         .read(crate::ReadRequest::at_level(
@@ -2031,7 +1874,8 @@ fn walk_pieces_are_cut_for_a_store_only(#[values(true, false)] local: bool) {
         ))
         .unwrap();
     assert!(far.as_bytes() == want.as_bytes());
-    let asked = blob.asked.lock().unwrap().clone();
+    // the walk's pieces are metadata reads; the frames are tile reads
+    let asked = blob.reads(Access::Metadata).concat();
     let long = asked.iter().filter(|r| r.end - r.start > 64 << 10).count();
     assert_eq!(long > 0, local, "{asked:?}");
 }
@@ -2334,20 +2178,16 @@ fn extended_lengths_of_another_count_are_not_used() {
 fn a_frame_index_over_the_table_bytes_is_refused_before_its_walk() {
     // 4096 frames: an index of 65,600 bytes
     let d = walked_level((4, 4), 64, 64);
-    let views = Arc::new(Mutex::new(Vec::new()));
-    let dir = Counted {
-        inner: MemDir::new().with("a.dcm", d.bytes()).unwrap(),
-        views: Arc::clone(&views),
-    };
+    let file = Arc::new(Watched::new(MemBlob::new(d.bytes()), true));
     let limits = crate::Limits {
         tile_table_bytes: ByteSize::kib(64),
         ..Default::default()
     };
     let opts = crate::OpenOptions::default().with_limits(limits);
     let s = engine()
-        .open_with(Location::Dir(Arc::new(dir), "a.dcm".into()), opts)
+        .open_with(Location::Blob(file.clone()), opts)
         .unwrap();
-    views.lock().unwrap().clear();
+    file.reads(Access::Metadata);
     let e = s
         .read(crate::ReadRequest::at_level(0, 0, 0, 4, 4))
         .unwrap_err();
@@ -2361,7 +2201,7 @@ fn a_frame_index_over_the_table_bytes_is_refused_before_its_walk() {
         ),
         "{e}"
     );
-    assert_eq!(views.lock().unwrap().len(), 0, "bytes viewed by the walk");
+    assert!(file.reads(Access::Metadata).is_empty(), "the walk");
 }
 
 /// A read of the open past `read_bytes` (a window of 64 KiB of a local

@@ -13,13 +13,16 @@ use crate::{
     core::{
         chunk::{Chunk, SlideId},
         geom::{Grid, Rect},
-        io::{Blob, MemBlob},
+        io::{Access, Blob, MemBlob, MemDir},
         limits::Limits,
         plan::{MetaCache, Tables},
         source::{BlobId, ChunkIndex, Container, Input, Layout, Synthesize, Vendor},
         task::block_on,
     },
-    formats::tiff::{TiffImage, testutil},
+    formats::{
+        tiff::{TiffImage, testutil},
+        watched::Watched,
+    },
 };
 
 /// Two Aperio levels: 2560 x 256 in 10 x 1 tiles of 256, and 640 x 64 (downsample 4) in 3 x 1
@@ -1056,88 +1059,20 @@ fn overwritten_jpeg_tiles_are_drawn_as_recorded(
     }
 }
 
-/// A file with nothing at hand, as on a store, that records the ranges of every `get` asked
-/// with [`Access::Metadata`](crate::core::io::Access::Metadata), one entry a call.
-#[cfg(feature = "object-store")]
-struct Recorded {
-    bytes: MemBlob,
-    metadata: std::sync::Mutex<Vec<Vec<std::ops::Range<u64>>>>,
-}
-
-#[cfg(feature = "object-store")]
-impl Blob for Recorded {
-    fn len(&self) -> u64 {
-        self.bytes.len()
-    }
-
-    fn version(&self) -> Option<crate::Version> {
-        Some(crate::Version::Tag("v1".into()))
-    }
-
-    fn try_get(&self, _: std::ops::Range<u64>) -> Option<bytes::Bytes> {
-        None
-    }
-
-    fn get<'a>(
-        &'a self,
-        ranges: &'a [std::ops::Range<u64>],
-        why: crate::core::io::Access,
-    ) -> crate::core::io::BoxFut<'a, crate::Result<Vec<bytes::Bytes>>> {
-        if why == crate::core::io::Access::Metadata {
-            self.metadata.lock().unwrap().push(ranges.to_vec());
-        }
-        self.bytes.get(ranges, why)
-    }
-}
-
-/// A directory of one [`Recorded`] file, `slide.svs`.
-#[cfg(feature = "object-store")]
-struct RecordedDir(Arc<Recorded>);
-
-#[cfg(feature = "object-store")]
-impl crate::core::io::Dir for RecordedDir {
-    fn open<'a>(
-        &'a self,
-        path: &'a str,
-    ) -> crate::core::io::BoxFut<'a, crate::Result<Arc<dyn Blob>>> {
-        let got: crate::Result<Arc<dyn Blob>> = if path == "slide.svs" {
-            Ok(Arc::clone(&self.0) as Arc<dyn Blob>)
-        } else {
-            Err(crate::Error::not_found(path))
-        };
-        Box::pin(std::future::ready(got))
-    }
-
-    fn list<'a>(
-        &'a self,
-        _: &'a str,
-        _: usize,
-    ) -> crate::core::io::BoxFut<'a, crate::Result<Vec<crate::Entry>>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
-    }
-
-    fn is_dir<'a>(&'a self, _: &'a str) -> crate::core::io::BoxFut<'a, crate::Result<bool>> {
-        Box::pin(std::future::ready(Ok(false)))
-    }
-}
-
 /// A cold read of an Aperio JPEG level reads its tables and no tile byte
 /// while planning. The tables of both levels come in one metadata round; a peek at each
 /// tile's first two bytes would be one more.
-#[cfg(feature = "object-store")]
 #[test]
 fn a_cold_read_of_an_aperio_jpeg_level_peeks_at_no_tile() {
-    let file = Arc::new(Recorded {
-        bytes: MemBlob::new(jpeg_levels((1, 0), [0xff, 0x11])),
-        metadata: std::sync::Mutex::new(Vec::new()),
-    });
+    let file = Watched::store(jpeg_levels((1, 0), [0xff, 0x11]));
+    let mut dir = MemDir::new();
+    dir.insert("slide.svs", file.clone()).unwrap();
     let engine = golden_engine();
-    let s = block_on(engine.open_as_local(Arc::new(RecordedDir(Arc::clone(&file))), "slide.svs"))
-        .unwrap();
-    file.metadata.lock().unwrap().clear();
+    let s = block_on(engine.open_as_local(Arc::new(dir), "slide.svs")).unwrap();
+    file.reads(Access::Metadata);
     s.read(crate::ReadRequest::at_level(1, 0, 0, 64, 64))
         .unwrap();
-    let rounds = file.metadata.lock().unwrap().clone();
+    let rounds = file.reads(Access::Metadata);
     assert!(
         rounds.iter().flatten().all(|r| r.end - r.start > 2),
         "a tile's first bytes read while planning: {rounds:?}"

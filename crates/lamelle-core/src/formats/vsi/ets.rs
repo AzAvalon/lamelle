@@ -167,21 +167,20 @@ pub(super) fn stack_number(dir: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::{ops::Range, sync::Arc};
+    use std::sync::Arc;
 
-    use bytes::Bytes;
     use rstest::rstest;
 
     use super::*;
     use crate::{
         core::{
             error::{Error, Limit},
-            io::{Access, Blob, BoxFut, MemBlob, MemDir, Version},
+            io::{Blob, MemBlob, MemDir},
             limits::Limits,
             size::ByteSize,
             task::block_on,
         },
-        formats::test_cx,
+        formats::{test_cx, watched::Sparse},
     };
 
     /// Parses `blob` as the ETS file of a slide, within `limits`.
@@ -197,42 +196,6 @@ mod tests {
 
     fn parse(bytes: Vec<u8>) -> Result<Ets> {
         parse_with(Arc::new(MemBlob::new(bytes)), Limits::DEFAULT)
-    }
-
-    /// A file of `len` bytes, `head` then zeros, whose bytes past 1 MiB are never read: a
-    /// sparse file of a terabyte.
-    struct Sparse {
-        head: Vec<u8>,
-        len: u64,
-    }
-
-    impl Blob for Sparse {
-        fn len(&self) -> u64 {
-            self.len
-        }
-
-        fn version(&self) -> Option<Version> {
-            None
-        }
-
-        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-            if r.end > 1 << 20 {
-                return None;
-            }
-            let mut v = vec![0; usize::try_from(r.end - r.start).ok()?];
-            for (i, b) in v.iter_mut().enumerate() {
-                let at = usize::try_from(r.start).ok()? + i;
-                *b = self.head.get(at).copied().unwrap_or(0);
-            }
-            Some(Bytes::from(v))
-        }
-
-        fn get<'a>(&'a self, _: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            Box::pin(std::future::ready(Err(corrupt(
-                CorruptKind::Other,
-                "a read past the first MiB of a sparse file",
-            ))))
-        }
     }
 
     #[test]
@@ -296,16 +259,10 @@ mod tests {
             e[o..o + 4].copy_from_slice(&v.to_le_bytes());
         }
         f.extend_from_slice(&e);
-        let e = parse_with(
-            Arc::new(Sparse {
-                head: f,
-                len: 1 << 40,
-            }),
-            Limits::DEFAULT,
-        )
-        .err()
-        .unwrap()
-        .to_string();
+        let e = parse_with(Sparse::new(f, 1 << 40, true), Limits::DEFAULT)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(e.contains("tile_table_bytes"), "{e}");
     }
 

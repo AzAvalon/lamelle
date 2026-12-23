@@ -26,7 +26,7 @@ use crate::{
     StorageError, Version,
     api::Engine,
     core::io::{MemBlob, MemDir},
-    formats::properties::Properties,
+    formats::{properties::Properties, watched::WatchedDir},
 };
 
 /// An image as the adapter returns it.
@@ -1127,80 +1127,28 @@ fn a_data_file_changed_after_open_is_refused() {
     check(&s.read_region(1, 0, 0, 4, 4).unwrap(), 0, 0, l1);
 }
 
-/// A directory in memory counting the opens of each file.
-struct Opens {
-    dir: MemDir,
-    opened: std::sync::Mutex<Vec<String>>,
-}
-
-impl Opens {
-    fn new(b: &Built) -> Arc<Opens> {
-        let mut dir = MemDir::new();
-        for (n, bytes) in b.files() {
-            dir = dir.with(&n, bytes).unwrap();
-        }
-        Arc::new(Opens {
-            dir,
-            opened: std::sync::Mutex::new(Vec::new()),
-        })
-    }
-
-    /// The data files opened so far, sorted, each once per open.
-    fn data(&self) -> Vec<String> {
-        let mut d: Vec<String> = self
-            .opened
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| p.contains("/Data"))
-            .cloned()
-            .collect();
-        d.sort();
-        d
-    }
-}
-
-impl crate::Dir for Opens {
-    fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<Arc<dyn Blob>>> {
-        self.opened.lock().unwrap().push(path.to_string());
-        self.dir.open(path)
-    }
-
-    fn list<'a>(
-        &'a self,
-        path: &'a str,
-        max: usize,
-    ) -> BoxFut<'a, crate::Result<Vec<crate::Entry>>> {
-        self.dir.list(path, max)
-    }
-
-    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<bool>> {
-        self.dir.is_dir(path)
-    }
-}
-
 /// The open opens no data file but the one holding the camera positions:
 /// a data file is opened by the first read that needs it, once, then read as any file.
 #[test]
 fn data_files_are_opened_by_their_first_read() {
     let b = build(&grid_positions());
-    let dir = Opens::new(&b);
+    let dir = Arc::new(WatchedDir::new(b.files()));
     let s = Slide::open(Location::Dir(dir.clone(), "s.mrxs".into())).unwrap();
     // the position buffer is in Data0000
-    assert_eq!(dir.data(), ["s/Data0000.dat"]);
+    assert_eq!(dir.opened("/Data"), ["s/Data0000.dat"]);
     // images 2 and 3 of level 0, the image of level 1: Data0001
     for _ in 0..2 {
         check(&s.read_region(0, 0, 4, 8, 4).unwrap(), 0, 4, l0);
         check(&s.read_region(1, 0, 0, 4, 4).unwrap(), 0, 0, l1);
     }
-    assert_eq!(dir.data(), ["s/Data0000.dat", "s/Data0001.dat"]);
+    assert_eq!(dir.opened("/Data"), ["s/Data0000.dat", "s/Data0001.dat"]);
 
     let b = build(&Opts::default());
-    let dir = Opens::new(&b);
+    let dir = Arc::new(WatchedDir::new(b.files()));
     let s = Slide::open(Location::Dir(dir.clone(), "s.mrxs".into())).unwrap();
-    assert!(dir.data().is_empty(), "{:?}", dir.data());
+    assert!(dir.opened("/Data").is_empty(), "{:?}", dir.opened("/Data"));
     check(&s.read_region(0, 0, 0, 8, 4).unwrap(), 0, 0, l0);
-    assert_eq!(dir.data(), ["s/Data0000.dat"]);
+    assert_eq!(dir.opened("/Data"), ["s/Data0000.dat"]);
 }
 
 /// A data file missing or cut, opened later than the open: the open succeeds, the reads of
@@ -2032,42 +1980,6 @@ fn a_position_buffer_past_tile_bytes_is_refused(#[case] tile_bytes: u64, #[case]
     }
 }
 
-/// A directory in memory whose opens of `s/Data0001.dat` are counted, the first `fail` of them
-/// failing with `how`.
-struct Flaky {
-    dir: MemDir,
-    fail: AtomicUsize,
-    how: fn() -> Error,
-    opens: AtomicUsize,
-}
-
-impl crate::Dir for Flaky {
-    fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<Arc<dyn Blob>>> {
-        if path == "s/Data0001.dat" {
-            self.opens.fetch_add(1, Ordering::SeqCst);
-            let left = self.fail.load(Ordering::SeqCst);
-            if left > 0 {
-                self.fail.store(left - 1, Ordering::SeqCst);
-                let e = (self.how)();
-                return Box::pin(async move { Err(e) });
-            }
-        }
-        self.dir.open(path)
-    }
-
-    fn list<'a>(
-        &'a self,
-        path: &'a str,
-        max: usize,
-    ) -> BoxFut<'a, crate::Result<Vec<crate::Entry>>> {
-        self.dir.list(path, max)
-    }
-
-    fn is_dir<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<bool>> {
-        self.dir.is_dir(path)
-    }
-}
-
 /// No file descriptor left (EMFILE): a passing failure.
 fn no_descriptor() -> Error {
     Error::Io(std::io::Error::from_raw_os_error(24))
@@ -2098,19 +2010,14 @@ fn a_local_data_file_that_did_not_open_is_tried_again(
     use crate::core::task::block_on;
 
     let b = build(&Opts::default());
-    let mut dir = MemDir::new();
-    for (n, bytes) in b.files() {
-        dir = dir.with(&n, bytes).unwrap();
-    }
-    let flaky = Arc::new(Flaky {
-        dir,
-        fail: AtomicUsize::new(fail),
-        how,
-        opens: AtomicUsize::new(0),
-    });
+    let data = "s/Data0001.dat";
+    let flaky = Arc::new(
+        WatchedDir::new(b.files())
+            .refusing(move |path, before| (path == data && before < fail).then(how)),
+    );
     let s = Slide(block_on(engine().open_as_local(flaky.clone(), "s.mrxs")).unwrap());
     // local data files are opened at the open
-    assert_eq!(flaky.opens.load(Ordering::SeqCst), 1);
+    assert_eq!(flaky.opened(data).len(), 1);
     match kept {
         None => {
             for _ in 1..fail {
@@ -2120,14 +2027,14 @@ fn a_local_data_file_that_did_not_open_is_tried_again(
             }
             check(&s.read_region(0, 0, 4, 8, 4).unwrap(), 0, 4, l0);
             check(&s.read_region(1, 0, 0, 4, 4).unwrap(), 0, 0, l1);
-            assert_eq!(flaky.opens.load(Ordering::SeqCst), fail + 1);
+            assert_eq!(flaky.opened(data).len(), fail + 1);
         }
         Some(kind) => {
             for _ in 0..3 {
                 let e = s.read_region(0, 0, 4, 8, 4).unwrap_err();
                 assert_eq!(e.kind(), kind, "{e}");
             }
-            assert_eq!(flaky.opens.load(Ordering::SeqCst), 1);
+            assert_eq!(flaky.opened(data).len(), 1);
         }
     }
     check(&s.read_region(0, 0, 0, 8, 4).unwrap(), 0, 0, l0);

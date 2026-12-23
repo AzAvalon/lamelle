@@ -16,6 +16,7 @@ use crate::{
         limits::Limits,
         source::Vendor,
     },
+    formats::watched::WatchedDir,
 };
 
 const SOFTWARE: u16 = 305;
@@ -235,37 +236,6 @@ fn macro_beside_the_slide(
     assert_eq!(&img.as_bytes()[(43 * 40 + 39) * 3..][..3], [39, 43, 8]);
 }
 
-/// A directory in memory whose `.Full` files fail to open with `fault`.
-struct FullFails {
-    dir: crate::core::io::MemDir,
-    fault: fn() -> Error,
-}
-
-impl crate::Dir for FullFails {
-    fn open<'a>(
-        &'a self,
-        path: &'a str,
-    ) -> crate::BoxFut<'a, crate::Result<std::sync::Arc<dyn crate::Blob>>> {
-        if path.ends_with(".Full") {
-            let e = (self.fault)();
-            return Box::pin(async move { Err(e) });
-        }
-        self.dir.open(path)
-    }
-
-    fn list<'a>(
-        &'a self,
-        path: &'a str,
-        max: usize,
-    ) -> crate::BoxFut<'a, crate::Result<Vec<crate::Entry>>> {
-        self.dir.list(path, max)
-    }
-
-    fn is_dir<'a>(&'a self, path: &'a str) -> crate::BoxFut<'a, crate::Result<bool>> {
-        self.dir.is_dir(path)
-    }
-}
-
 /// The macro file failing to open: a fault of the storage fails the open (it may read next
 /// time); a file that is not there, or refused, is no macro.
 #[rstest]
@@ -280,12 +250,12 @@ fn a_storage_fault_on_the_macro_fails_the_open(
     #[case] fault: fn() -> Error,
     #[case] fails: Option<ErrorKind>,
 ) {
-    let dir = crate::core::io::MemDir::new()
-        .with("slide.tif", trestle("MedScan", "OverlapsXY=0 0", 0, 0))
-        .unwrap()
-        .with("slide.Full", MACRO_JPEG.to_vec())
-        .unwrap();
-    let dir = std::sync::Arc::new(FullFails { dir, fault });
+    let dir = WatchedDir::new([
+        ("slide.tif", trestle("MedScan", "OverlapsXY=0 0", 0, 0)),
+        ("slide.Full", MACRO_JPEG.to_vec()),
+    ])
+    .refusing(move |path, _| path.ends_with(".Full").then(fault));
+    let dir = std::sync::Arc::new(dir);
     let got = engine().open(crate::Location::Dir(dir, "slide.tif".into()));
     match fails {
         Some(kind) => {

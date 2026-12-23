@@ -718,18 +718,16 @@ impl ChunkIndex for TiffIndex {
 mod tests {
     use std::{ops::Range, sync::Arc};
 
-    use bytes::Bytes;
     use rstest::rstest;
 
     use super::super::testutil::{self, Dir, V};
     use super::*;
-    use crate::core::{
-        chunk::SlideId,
-        io::{BoxFut, MemBlob, Version},
-        limits::Limits,
-        plan::MetaCache,
-        size::ByteSize,
-        task::block_on,
+    use crate::{
+        core::{
+            chunk::SlideId, io::MemBlob, limits::Limits, plan::MetaCache, size::ByteSize,
+            task::block_on,
+        },
+        formats::watched::Watched,
     };
 
     /// An uncompressed 8-bit RGB image of one strip of `rps` rows (all rows when `None`).
@@ -1156,31 +1154,6 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// The bytes of a [`MemBlob`], never at hand: every table read is a need, as on a store.
-    struct Remote(MemBlob);
-
-    impl Blob for Remote {
-        fn len(&self) -> u64 {
-            self.0.len()
-        }
-
-        fn version(&self) -> Option<Version> {
-            None
-        }
-
-        fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-            None
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            self.0.get(ranges, why)
-        }
-    }
-
     /// A tiled 32 x 32 image of four 16-pixel tiles whose table is out of line, at `counts`
     /// bytes each; tile 2 has offset 0.
     fn tiled(counts: Vec<u32>) -> (MemBlob, TiffImage) {
@@ -1235,7 +1208,7 @@ mod tests {
             ]
         );
         assert_eq!(got[0].as_ref().unwrap().size, Size { w: 16, h: 16 });
-        let remote: Vec<Arc<dyn Blob>> = vec![Arc::new(Remote(f))];
+        let remote: Vec<Arc<dyn Blob>> = vec![Arc::new(Watched::new(f, false))];
         match locate(&img, &remote, &MetaCache::new(1 << 20), &[0]) {
             Err(PlanError::Need(n)) => assert_eq!(n.wants.len(), 2, "{n:?}"),
             other => panic!("{other:?}"),
@@ -1278,7 +1251,7 @@ mod tests {
     #[test]
     fn a_table_past_the_budget_is_refused_before_it_is_read() {
         let (f, img) = tiled(vec![10, 20, 30, 40]);
-        let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Remote(f))];
+        let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Watched::new(f, false))];
         let cache = MetaCache::new(1 << 20);
         let level = img.level(BlobId(0), 0, 0, 1.0);
         let Layout::Grid { index, .. } = &level.layout else {

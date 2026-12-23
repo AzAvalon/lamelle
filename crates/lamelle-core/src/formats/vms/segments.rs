@@ -379,58 +379,12 @@ impl Jpeg {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        ops::Range,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
     use super::*;
     use crate::{
         codecs::jpeg_header,
-        core::{
-            chunk::SlideId,
-            cursor::saturating_usize,
-            io::{Access, Blob, BoxFut, Version},
-            limits::Limits,
-            plan::MetaCache,
-        },
+        core::{chunk::SlideId, io::Blob, limits::Limits, plan::MetaCache},
+        formats::watched::Sparse,
     };
-
-    /// A file of `len` zero bytes that holds nothing (a sparse file, or with `at_hand` false,
-    /// one on a store), counting the bytes it hands out.
-    struct Holes {
-        len: u64,
-        at_hand: bool,
-        read: AtomicU64,
-    }
-
-    impl Blob for Holes {
-        fn len(&self) -> u64 {
-            self.len
-        }
-
-        fn version(&self) -> Option<Version> {
-            None
-        }
-
-        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-            // past 128 MiB handed out, nothing more: a scan that does not stop asks for more
-            // instead of reading the terabyte
-            let n = r.end - r.start;
-            if !self.at_hand || self.read.load(Ordering::Relaxed) + n > 128 << 20 {
-                return None;
-            }
-            self.read.fetch_add(n, Ordering::Relaxed);
-            Some(Bytes::from(vec![0; saturating_usize(n)]))
-        }
-
-        fn get<'a>(&'a self, _: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            Box::pin(std::future::ready(Err(corrupt(
-                CorruptKind::Other,
-                "no fetch in a plan",
-            ))))
-        }
-    }
 
     /// A test JPEG header: 32x16, 3 components 1x1, restart interval 2 MCUs
     /// (segments 16x8, two per row).
@@ -492,11 +446,7 @@ mod tests {
         let h = wide(header().len());
         for opt in [vec![], vec![h, (1 << 40) - 1]] {
             for at_hand in [true, false] {
-                let file = Arc::new(Holes {
-                    len: 1 << 40,
-                    at_hand,
-                    read: AtomicU64::new(0),
-                });
+                let file = Sparse::new(Vec::new(), 1 << 40, at_hand);
                 let blobs: Vec<Arc<dyn Blob>> = vec![file.clone()];
                 let cache = MetaCache::new(1 << 30);
                 let limits = Limits::default();
@@ -506,7 +456,7 @@ mod tests {
                     (Err(PlanError::Fail(e)), true) => {
                         let e = e.to_string();
                         assert!(e.contains("no restart marker"), "{e}");
-                        assert!(file.read.load(Ordering::Relaxed) <= 64 << 20);
+                        assert!(file.given() <= 64 << 20);
                     }
                     (Err(PlanError::Need(n)), false) => {
                         let asked: u64 = n.wants.iter().map(|(_, r)| r.end - r.start).sum();

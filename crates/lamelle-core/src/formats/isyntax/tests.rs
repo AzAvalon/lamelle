@@ -19,7 +19,7 @@ use crate::{
         source::{BlobId, Container, Layout, SlideDesc, Synthesize, Vendor},
         task::block_on,
     },
-    formats::{self, placed::least_table_budget},
+    formats::{self, placed::least_table_budget, watched::Watched},
 };
 
 use super::{
@@ -684,27 +684,6 @@ fn associated_images_absent() {
     assert!(s.read_associated("label").is_err());
 }
 
-/// A blob that holds nothing in memory, as a store's: every read is a fetch.
-pub(super) struct Fetched(pub(super) MemBlob);
-
-impl Blob for Fetched {
-    fn len(&self) -> u64 {
-        self.0.len()
-    }
-
-    fn version(&self) -> Option<Version> {
-        None
-    }
-
-    fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-        None
-    }
-
-    fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-        self.0.get(ranges, why)
-    }
-}
-
 /// The label and macro are read after the open from the file itself: their fetches are not
 /// charged to the open's request budget, however many times they are read. A budget too small
 /// for the label's own read at open fails the open (it does not leave a broken label).
@@ -712,7 +691,7 @@ impl Blob for Fetched {
 fn associated_reads_are_not_open_requests() {
     let bytes = tiny().bytes();
     let open = |n| {
-        let blob: Arc<dyn Blob> = Arc::new(Fetched(MemBlob::new(bytes.clone())));
+        let blob = Watched::store(bytes.clone());
         engine(Limits {
             open_requests: n,
             ..Limits::DEFAULT
@@ -734,42 +713,16 @@ fn associated_reads_are_not_open_requests() {
 /// them asks the file for nothing (a store keeps no long metadata read).
 #[test]
 fn associated_reads_ask_the_file_for_nothing() {
-    struct Counted(Fetched, std::sync::atomic::AtomicU64);
-    impl Blob for Counted {
-        fn len(&self) -> u64 {
-            self.0.len()
-        }
-
-        fn version(&self) -> Option<Version> {
-            None
-        }
-
-        fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-            None
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.0.get(ranges, why)
-        }
-    }
-    let blob = Arc::new(Counted(
-        Fetched(MemBlob::new(tiny().bytes())),
-        Default::default(),
-    ));
+    let blob = Watched::store(tiny().bytes());
     let s = engine(Limits::DEFAULT)
-        .open(Location::Blob(blob.clone() as Arc<dyn Blob>))
+        .open(Location::Blob(blob.clone()))
         .unwrap();
-    let gets = blob.1.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(!blob.reads(Access::Metadata).is_empty());
     for _ in 0..3 {
         assert_eq!(s.read_associated("label").unwrap().width(), 24);
         assert!(block_on(s.read_associated_async("macro")).is_ok());
     }
-    assert_eq!(blob.1.load(std::sync::atomic::Ordering::Relaxed), gets);
+    assert!(blob.reads(Access::Metadata).is_empty() && blob.reads(Access::Tiles).is_empty());
 }
 
 /// A job that holds one slot of a decode pool until released: it says when it runs, then waits.
