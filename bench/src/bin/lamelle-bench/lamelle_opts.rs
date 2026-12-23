@@ -48,7 +48,7 @@ impl LamelleSettings {
                 "block_cache_bytes" => s.store.block_cache_bytes = ByteSize::bytes(num()?),
                 "max_block_bytes" => s.store.max_block_bytes = ByteSize::bytes(num()?),
                 "hedge" => s.store.hedge = flag(kv, v)?,
-                "readahead" => s.store.readahead = flag(kv, v)?,
+                "readahead" => s.store.readahead = ByteSize::bytes(num()?),
                 "open_traces" => s.store.open_traces = Some(v.into()),
                 "disk_cache_bytes" => {
                     let Some(dc) = s.store.disk_cache.take() else {
@@ -132,7 +132,7 @@ mod tests {
             "max_listed=100",
             "block_cache_bytes=1048576",
             "hedge=off",
-            "readahead=false",
+            "readahead=36700160",
             "open_traces=/x/traces",
             "disk_cache_bytes=4096",
             "local_mmap=off",
@@ -160,7 +160,8 @@ mod tests {
             (4, ByteSize::mib(1))
         );
         assert_eq!(st.max_listed, 100);
-        assert!(!st.hedge && !st.readahead);
+        assert!(!st.hedge);
+        assert_eq!(st.readahead, ByteSize::mib(35));
         assert_eq!(st.open_traces.as_deref(), Some(Path::new("/x/traces")));
         assert_eq!(
             st.disk_cache,

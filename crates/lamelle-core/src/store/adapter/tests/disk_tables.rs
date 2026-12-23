@@ -17,9 +17,12 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
-use crate::store::{
-    DiskCache,
-    adapter::faulty::{Faulty, counted, engine_over, engine_over_unprefetched},
+use crate::{
+    ByteSize,
+    store::{
+        DiskCache,
+        adapter::faulty::{Faulty, counted, engine_over, engine_over_unprefetched},
+    },
 };
 
 const SIDE: u32 = 1024;
@@ -72,7 +75,7 @@ struct Opened {
 fn open(store: &Arc<Faulty>, dir: &Path) -> Opened {
     let before = store.ranges().len();
     let cache = DiskCache::new(dir).keep(true);
-    let opts = counted().readahead(false).disk_cache(Some(cache));
+    let opts = counted().readahead(ByteSize::ZERO).disk_cache(Some(cache));
     let engine = engine_over_unprefetched("b", Arc::clone(store), opts);
     let s = engine.open("mem://b/a.dcm").unwrap();
     let pixels = [0, i64::from(SIDE) - 128]

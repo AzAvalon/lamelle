@@ -82,10 +82,10 @@ pub(super) enum Found {
 
 impl RemoteBlob {
     /// How this file reads ahead now, cut as `at` (its blocks): `None` when it does not (the
-    /// store's readahead is off, its policy has no lookahead, or there is no block cache to
-    /// keep chunks in).
+    /// store's readahead is less than a chunk, its policy has no lookahead, or there is no block
+    /// cache to keep chunks in).
     pub(super) fn ahead_of(&self, at: Blocks) -> Option<Ahead> {
-        if !self.store.readahead || !self.store.blocks.enabled() {
+        if self.store.readahead == 0 || !self.store.blocks.enabled() {
             return None;
         }
         let p = self.policy();
@@ -114,7 +114,12 @@ impl RemoteBlob {
                 block: c,
             }
         };
-        Some(Ahead { chunks, max, least })
+        let most = self.store.readahead;
+        (chunks.block <= most).then(|| Ahead {
+            chunks,
+            max: max.min(most),
+            least: least.min(most),
+        })
     }
 
     /// With the disk tier: every chunk of `r` was fetched by readahead.

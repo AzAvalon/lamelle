@@ -9,6 +9,7 @@ use lamelle_testkit::slides::{hash, tiff_bytes, write_tiff};
 use rstest::rstest;
 
 use crate::{
+    ByteSize,
     api::{Engine, Slide},
     core::error::{Error, Result},
     store::adapter::faulty::{Fault, Faulty, counted, engine_over},
@@ -60,7 +61,7 @@ fn queued_requests_merge_and_reads_stay_exact(#[case] fault: Option<Fault>, #[ca
     store.put(&name, tiff_bytes(2000, 1500, 64));
     // readahead would serve this small file from a few chunks: no requests left to queue; the
     // requests are what is tested: no hedges
-    let opts = counted().max_requests(2).readahead(false);
+    let opts = counted().max_requests(2).readahead(ByteSize::ZERO);
     let engine: Engine = engine_over("b", store.clone(), opts);
     let (p, _dir) = write_tiff("merge-queued", 2000, 1500, 64);
     let local = engine.open(p.as_path()).unwrap();

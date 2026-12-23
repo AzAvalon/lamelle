@@ -9,6 +9,9 @@ use crate::core::{
     size::ByteSize,
 };
 
+/// The default of [`StoreOptions::readahead`], and the most the readahead of one file uses.
+const DEFAULT_READAHEAD: u64 = 8 << 20;
+
 /// How an engine reads slides in object stores: its requests, its caches of object bytes, and
 /// the work it does ahead of the reads.
 ///
@@ -80,11 +83,17 @@ pub struct StoreOptions {
     /// first answer wins; when one of the two fails, the other is waited for. Only with a free
     /// request slot, at most one request in twenty.
     pub hedge: bool,
-    /// Readahead (default on): a read that continues one of the last reads of its file fetches
-    /// the next bytes of the file in the background, and the reads after it wait for those
-    /// instead of sending their own. Random reads do not start it, and it backs off on files
-    /// where the bytes it fetched go unused.
-    pub readahead: bool,
+    /// The most bytes one slide asks for ahead of its reads (default 8 MiB). 0: none, and no
+    /// request is sent for bytes no read asked for.
+    ///
+    /// Up to 8 MiB, a read that continues one of the last reads of its file fetches up to this many
+    /// of the next bytes of the file in the background, and the reads after it wait for those
+    /// instead of sending their own. Less than a block of the file (1 MiB or less, 2 MiB with a
+    /// disk cache) is none.
+    ///
+    /// More than 8 MiB changes nothing. Random reads do not start it, and it backs off on files where
+    /// the bytes it fetched go unused.
+    pub readahead: ByteSize,
     /// A cache of the bytes fetched on local disk (default `None`: off). Not in a browser.
     pub disk_cache: Option<DiskCache>,
     /// A directory where the opens of slides are traced (default `None`: traces kept in memory
@@ -169,7 +178,7 @@ impl Default for StoreOptions {
             },
             max_block_bytes: ByteSize::ZERO,
             hedge: true,
-            readahead: true,
+            readahead: ByteSize::bytes(DEFAULT_READAHEAD),
             disk_cache: None,
             open_traces: None,
         }
@@ -307,10 +316,10 @@ impl StoreOptions {
         self
     }
 
-    /// Readahead on or off.
+    /// The most bytes one slide asks for ahead of its reads; 0 for none.
     #[must_use]
-    pub fn readahead(mut self, on: bool) -> StoreOptions {
-        self.readahead = on;
+    pub fn readahead(mut self, bytes: ByteSize) -> StoreOptions {
+        self.readahead = bytes;
         self
     }
 
@@ -423,7 +432,8 @@ mod tests {
             (3, Duration::from_secs(60))
         );
         assert_eq!((o.max_clients, o.max_listed), (256, 10_000));
-        assert!(o.hedge && o.readahead);
+        assert!(o.hedge);
+        assert_eq!(o.readahead, ByteSize::mib(8));
         assert!(o.check().is_ok());
         assert_eq!((o.disk_cache, o.open_traces), (None, None));
         let d = DiskCache::new("d");
@@ -445,7 +455,7 @@ mod tests {
             .block_cache_bytes(ByteSize::bytes(7))
             .max_block_bytes(ByteSize::kib(64))
             .hedge(false)
-            .readahead(false)
+            .readahead(ByteSize::ZERO)
             .disk_cache(Some(
                 DiskCache::new("c")
                     .max_bytes(ByteSize::bytes(9))
@@ -467,7 +477,7 @@ mod tests {
             (3, 50, ByteSize::bytes(7))
         );
         assert_eq!(o.max_block_bytes, ByteSize::kib(64));
-        assert!(!o.hedge && !o.readahead);
+        assert!(!o.hedge && o.readahead == ByteSize::ZERO);
         let d = o.disk_cache.clone().unwrap();
         assert_eq!(
             (d.dir, d.max_bytes, d.keep, d.whole_object_bytes),

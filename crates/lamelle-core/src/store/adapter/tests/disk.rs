@@ -792,10 +792,10 @@ fn kept_cache_serves_a_new_process() {
 /// warm pass of a small slide paid that in CPU). With readahead on or off, the reopen reads
 /// its tables and its tile's block from disk (1.06 of 9.4 MB), under a quarter of the object.
 #[rstest]
-#[case::readahead_off(false)]
-#[case::readahead_on(true)]
-fn a_reopen_does_not_read_the_object_back(#[case] readahead: bool) {
-    let t = Scratch::new(&format!("dc-whole-reopen-{readahead}"));
+#[case::readahead_off(ByteSize::ZERO)]
+#[case::readahead_on(ByteSize::mib(8))]
+fn a_reopen_does_not_read_the_object_back(#[case] readahead: ByteSize) {
+    let t = Scratch::new(&format!("dc-whole-reopen-{}", readahead.as_bytes()));
     let store = store_with(&["whole/slide.tif"]);
     let len = u64::try_from(tiff_bytes(W, H, 64).len()).unwrap();
     let opts = counted()
@@ -833,7 +833,7 @@ fn reads_repeated_from_disk_fetch_nothing() {
     let store = Faulty::new();
     store.put("slide.tif", tiff_bytes(8000, 4000, 64));
     let opts = counted()
-        .readahead(true)
+        .readahead(ByteSize::mib(8))
         .disk_cache(Some(DiskCache::new(t.0.join("cache"))));
     let engine = engine_over_unprefetched("b", Arc::clone(&store), opts);
     let pass = || {

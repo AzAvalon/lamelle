@@ -234,7 +234,7 @@ impl PyStore {
             store = store.hedge(on);
         }
         if let Some(on) = readahead {
-            store = store.readahead(on);
+            store = store.readahead(ByteSize::mib(if on { 8 } else { 0 }));
         }
         if let Some(cache) = disk_cache {
             store = store.disk_cache(Some(cache.0.clone()));
@@ -269,7 +269,7 @@ impl PyStore {
                 s.block_cache_bytes.as_bytes(),
                 s.max_block_bytes.as_bytes(),
                 s.hedge,
-                s.readahead,
+                s.readahead != ByteSize::ZERO,
                 disk_cache,
                 s.open_traces.as_ref().map(|dir| dir.as_os_str()),
             ),
@@ -482,7 +482,7 @@ impl Engine {
         d.set_item("block_cache", st.block_cache_bytes.as_bytes())?;
         d.set_item("max_block", st.max_block_bytes.as_bytes())?;
         d.set_item("hedge", st.hedge)?;
-        d.set_item("readahead", st.readahead)?;
+        d.set_item("readahead", st.readahead != ByteSize::ZERO)?;
         let dc = st.disk_cache.as_ref();
         d.set_item("disk_cache_dir", dc.map(|c| c.dir.clone()))?;
         d.set_item("disk_cache_max", dc.map(|c| c.max_bytes.as_bytes()))?;
