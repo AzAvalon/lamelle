@@ -2557,8 +2557,7 @@ fn charges_at_open(b: &Built) -> Vec<u64> {
     }
 }
 
-/// Each level charges two items a tile kept (the list made from the
-/// kept tiles and its `Arc<[Placed]>`), then its spatial index, each before it is made. The
+/// Each level charges three items a tile kept (the list as it grows and its `Arc<[Placed]>`), then its spatial index, each before it is made. The
 /// open's charges, read one check at a time, step by exactly those.
 #[test]
 fn each_level_charges_its_items_then_its_index() {
@@ -2579,7 +2578,7 @@ fn each_level_charges_its_items_then_its_index() {
         if items.is_empty() {
             continue;
         }
-        let want = [items.len() as u64 * 2 * 48, SpatialIndex::bytes_for(items)];
+        let want = [items.len() as u64 * 3 * 48, SpatialIndex::bytes_for(items)];
         assert!(
             steps.windows(2).any(|w| w == want),
             "{want:?} not in {steps:?}"

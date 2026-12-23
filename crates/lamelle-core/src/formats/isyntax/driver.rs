@@ -7,7 +7,7 @@ use bytes::Bytes;
 
 use crate::{
     core::{
-        error::{Limit, Result},
+        error::Result,
         geom::{Extent, Region, Size},
         io::{Access, Blob, BoxFut, ProfileId},
         plan::{PlanError, Tables},
@@ -90,7 +90,7 @@ impl Format for Isyntax {
             .associated
             .iter()
             .fold(0u64, |n, (_, text)| n.saturating_add(text.len() as u64));
-        cx.limits().within(Limit::TileTableBytes, kept)?;
+        cx.charge_table(kept)?;
         let associated = header
             .associated
             .iter()

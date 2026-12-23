@@ -18,7 +18,7 @@ use crate::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
         associated::{broken, jpeg_image},
         mean_downsample,
-        placed::{ITEM_BYTES, Items},
+        placed::ITEM_BYTES,
         restart::restart_codec,
     },
 };
@@ -226,9 +226,6 @@ async fn open_vms(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Opened> {
     let jpegs: Arc<[Jpeg]> = jpegs.into();
     let base = (by_width[0].0, by_width[0].1);
     let mut levels: Vec<LevelSource> = Vec::with_capacity(by_width.len());
-    // the items of each placed level, then its spatial index, charged before each is built
-    //
-    let mut placed = Items::default();
     for (w, h, l) in by_width {
         let ds = mean_downsample(base, (w, h));
         if levels.last().is_some_and(|p| ds < p.downsample) {
@@ -289,19 +286,15 @@ async fn open_vms(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Opened> {
             }
             None => {
                 let most = cx.limits().tile_table_bytes.as_bytes() / ITEM_BYTES;
-                placed.charge(cx.limits(), l.block_count(&jpegs, most))?;
-                let (items, spatial) = placed.index(cx.limits(), l.items(&jpegs)?)?;
+                cx.charge_items(l.block_count(&jpegs, most))?;
+                let items = l.items(&jpegs)?;
                 let index = VmsIndex {
                     jpegs: Arc::clone(&jpegs),
                     level: l,
                     codec,
                     grid_block: None,
                 };
-                Layout::Placed {
-                    items,
-                    spatial,
-                    index: Arc::new(index),
-                }
+                cx.placed(items, Arc::new(index))?
             }
         };
         levels.push(LevelSource {

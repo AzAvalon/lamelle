@@ -359,10 +359,28 @@ pub(crate) struct OpenCtx<'a> {
     strings: Mutex<Strings>,
     /// The companion files the probes opened, taken by the open's first `open` of each.
     found: Mutex<Found>,
+    /// Bytes of the tables the open holds.
+    tables: AtomicU64,
 }
 
 #[allow(dead_code, reason = "not every driver opens with each of these")]
 impl OpenCtx<'_> {
+    /// Charges `bytes` more of the tables the slide holds from its open, before they are
+    /// allocated: one budget for all its files and levels.
+    ///
+    /// # Errors
+    ///
+    /// They would take more than [`Limits::tile_table_bytes`].
+    pub fn charge_table(&self, bytes: u64) -> Result<()> {
+        let add = |held: u64| Some(held.saturating_add(bytes));
+        let held = self
+            .tables
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, add)
+            .unwrap_or(u64::MAX);
+        self.limits
+            .within(Limit::TileTableBytes, held.saturating_add(bytes))
+    }
+
     pub fn limits(&self) -> &Limits {
         self.limits
     }
@@ -736,6 +754,7 @@ impl<'a> Opening<'a> {
             held: Mutex::new(held.collect()),
             strings: Mutex::new(std::mem::take(&mut *lock(strings))),
             found: Mutex::new(std::mem::take(&mut *lock(found))),
+            tables: AtomicU64::new(0),
         }
     }
 
@@ -790,6 +809,7 @@ pub(crate) fn test_cx<'a>(dir: &'a dyn Dir, path: &'a str, limits: &'a Limits) -
         held: Mutex::new(Vec::new()),
         strings: Mutex::new(HashMap::new()),
         found: Mutex::new(HashMap::new()),
+        tables: AtomicU64::new(0),
     }
 }
 
@@ -1047,20 +1067,7 @@ mod tests {
         dir.insert("s/a.bin", Arc::new(Placed(MemBlob::new(b"abc".to_vec()))))
             .unwrap();
         let limits = Limits::default();
-        let cx = OpenCtx {
-            limits: &limits,
-            dir: &dir,
-            path: "s/slide.tif",
-            requests: Arc::new(Requests {
-                made: AtomicU64::new(0),
-                max: limits,
-            }),
-            profile: ProfileId::GENERIC_TIFF,
-            lazy: LazyFiles::Now,
-            held: Mutex::new(Vec::new()),
-            strings: Mutex::new(HashMap::new()),
-            found: Mutex::new(HashMap::new()),
-        };
+        let cx = test_cx(&dir, "s/slide.tif", &limits);
         let id = block_on(cx.open("a.bin")).unwrap();
         assert_eq!(
             cx.blob(id).unwrap().place().as_deref(),
@@ -1094,6 +1101,7 @@ mod tests {
             held: Mutex::new(Vec::new()),
             strings: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
+            tables: AtomicU64::new(0),
         };
         let ids =
             block_on(cx.open_many(&["slow.bin".to_string(), "fast.bin".to_string()])).unwrap();
@@ -1134,6 +1142,7 @@ mod tests {
             held: Mutex::new(Vec::new()),
             strings: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
+            tables: AtomicU64::new(0),
         };
         static DEFAULT: Limits = Limits::DEFAULT;
         let cx = cx_with(&DEFAULT);

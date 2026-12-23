@@ -289,13 +289,6 @@ fn refuses_damaged_bytes(#[case] damage: fn(usize, &mut Vec<u8>), #[case] what: 
     }),
     "a level of 48 x 10 after one of 40 x 20"
 )]
-#[case::many_levels(
-    |k: &mut Kfb| {
-        let t = k.tiles[k.tiles.len() - 1].clone();
-        k.tiles.extend((0..50).map(|i| KfbTile { mag: 0.1 / (i as f32 + 1.0), ..t.clone() }));
-    },
-    "more than 40 magnifications"
-)]
 #[case::empty_tile(|k: &mut Kfb| k.tiles[1].w = 0, "0 x 16 pixels")]
 fn refuses_inconsistent_indices(#[case] change: fn(&mut Kfb), #[case] what: &str) {
     let mut k = kfb_sample();

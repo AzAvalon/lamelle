@@ -12,7 +12,7 @@ use crate::core::{
 
 use crate::formats::{
     Format, FormatInfo, MAX_LEVEL_SIDE, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    placed::{Items, Regions},
+    placed::Regions,
     properties::Properties,
     tiff::{Tiff, TiffImage, tag, tiff_image},
     xml::{MAX_XML_NESTING, parse_xml},
@@ -195,7 +195,6 @@ impl Format for Bif {
             }
         }
 
-        let mut items_made = Items::default();
         let mut sources = Vec::with_capacity(levels.len());
         for (i, l) in levels.iter().enumerate() {
             let level = u16::try_from(i).map_err(|_| {
@@ -210,19 +209,12 @@ impl Format for Bif {
                 sources.push(src);
                 continue;
             }
-            // every tile of every area at each level, charged before the list is made; its index
-            // by `index`
-            items_made.charge(cx.limits(), tiles)?;
-            let (placed, spatial) =
-                items_made.index(cx.limits(), items(l, &areas, adv, (tw, th)))?;
+            // every tile of every area at each level, charged before the list is made
+            cx.charge_items(tiles)?;
             let Layout::Grid { index, .. } = src.layout else {
                 return Err(damaged("BIF: a TIFF level without a grid"));
             };
-            src.layout = Layout::Placed {
-                spatial,
-                items: placed,
-                index,
-            };
+            src.layout = cx.placed(items(l, &areas, adv, (tw, th)), index)?;
             src.extent = Extent {
                 w: l.width,
                 h: l.height,

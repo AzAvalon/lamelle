@@ -4,18 +4,19 @@
 use std::{mem::size_of, sync::Arc};
 
 use crate::core::{
-    error::{Limit, Result},
+    error::Result,
     geom::Region,
-    limits::Limits,
     plan::{PlanError, Tables},
-    source::{DataRegions, Placed, SpatialIndex},
+    source::{ChunkIndex, DataRegions, Layout, Placed, SpatialIndex},
 };
+
+use super::OpenCtx;
 
 /// Bytes one item takes before its level's spatial index: three items, for the list a driver
 /// builds (grown by doubling: at most twice the items, the previous buffer alive while it grows)
 /// and the level's `Arc<[Placed]>` it is copied to. BIF's list of 32-byte places, sorted
 /// before its items are made, fits in the same (at most 64 and 48 bytes an item at once). The
-/// index is charged apart, by [`Items::index`], from what it will hold.
+/// index is charged apart, by [`OpenCtx::placed`], from what it will hold.
 pub(crate) const ITEM_BYTES: u64 = 3 * size_of::<Placed>() as u64;
 
 /// Bytes the spatial indices of `n` items over `levels` placed levels take when each item sits
@@ -41,7 +42,7 @@ pub(crate) fn index_roof(n: u64, levels: u64) -> u64 {
 pub(crate) fn least_table_budget(
     open: impl Fn(u64) -> Result<crate::api::Slide>,
 ) -> (u64, crate::api::Slide) {
-    use crate::core::error::Error;
+    use crate::core::error::{Error, Limit};
     // a budget of 0 is refused as a setting
     let (mut lo, mut hi) = (1u64, 1u64 << 30);
     let mut opened = open(hi).unwrap_or_else(|e| panic!("under {hi}: {e}"));
@@ -63,7 +64,6 @@ pub(crate) fn least_table_budget(
 /// indices ([`SpatialIndex::bytes_for`]); and how many levels are placed (tests).
 #[cfg(test)]
 pub(crate) fn placed_charge(s: &crate::api::Slide) -> (u64, usize) {
-    use crate::core::source::Layout;
     let mut placed = 0;
     let charge = s
         .state()
@@ -82,49 +82,32 @@ pub(crate) fn placed_charge(s: &crate::api::Slide) -> (u64, usize) {
     (charge, placed)
 }
 
-/// The items of one slide's placed levels, counted as they are built.
-#[derive(Debug, Default)]
-pub(crate) struct Items {
-    bytes: u64,
-}
-
-impl Items {
-    /// Charges `n` more items, before they are allocated.
+impl OpenCtx<'_> {
+    /// Charges the items of a placed level, before the list of its `n` items is made.
     ///
     /// # Errors
     ///
-    /// The items of the slide would take more than [`Limits::tile_table_bytes`].
-    pub fn charge(&mut self, limits: &Limits, n: u64) -> Result<()> {
-        self.charge_bytes(limits, n.saturating_mul(ITEM_BYTES))
+    /// The tables of the slide would take more than [`Limits::tile_table_bytes`].
+    pub(crate) fn charge_items(&self, n: u64) -> Result<()> {
+        self.charge_table(n.saturating_mul(ITEM_BYTES))
     }
 
-    /// Charges `bytes` more, before they are allocated.
+    /// The layout of a level of `items`, charged by [`OpenCtx::charge_items`]. Their spatial
+    /// index is charged here, before it is built: an item sits in up to 64 of its buckets, its
+    /// sides read from the file.
     ///
     /// # Errors
     ///
-    /// The slide's items would take more than [`Limits::tile_table_bytes`].
-    pub fn charge_bytes(&mut self, limits: &Limits, bytes: u64) -> Result<()> {
-        let total = self.bytes.saturating_add(bytes);
-        limits.within(Limit::TileTableBytes, total)?;
-        self.bytes = total;
-        Ok(())
-    }
-
-    /// The level's items and their spatial index, the index charged first: an item sits in up
-    /// to 64 of the index's buckets, its sides read from the file.
-    ///
-    /// # Errors
-    ///
-    /// The slide's items and indices would take more than [`Limits::tile_table_bytes`].
-    pub fn index(
-        &mut self,
-        limits: &Limits,
-        items: Vec<Placed>,
-    ) -> Result<(Arc<[Placed]>, SpatialIndex)> {
-        self.charge_bytes(limits, SpatialIndex::bytes_for(&items))?;
+    /// The tables of the slide would take more than [`Limits::tile_table_bytes`].
+    pub(crate) fn placed(&self, items: Vec<Placed>, index: Arc<dyn ChunkIndex>) -> Result<Layout> {
+        self.charge_table(SpatialIndex::bytes_for(&items))?;
         let items: Arc<[Placed]> = items.into();
         let spatial = SpatialIndex::new(Arc::clone(&items));
-        Ok((items, spatial))
+        Ok(Layout::Placed {
+            items,
+            spatial,
+            index,
+        })
     }
 }
 
@@ -140,35 +123,43 @@ impl DataRegions for Regions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{
-        error::Error,
-        geom::{Point, Rect},
-        size::ByteSize,
+    use crate::{
+        core::{
+            error::{Error, Limit},
+            geom::{Point, Rect},
+            io::MemDir,
+            limits::Limits,
+            size::ByteSize,
+            source::Loc,
+        },
+        formats::test_cx,
     };
 
-    /// Items add up across levels; the call past the limit fails and charges nothing.
+    /// Whether the budget of the tables refused.
+    fn refused<T>(r: Result<T>) -> bool {
+        matches!(
+            r,
+            Err(Error::LimitExceeded {
+                limit: Limit::TileTableBytes,
+                ..
+            })
+        )
+    }
+
+    /// Everything an open holds adds up, whatever charges it, and no charge wraps.
     #[test]
     fn items_are_charged_against_the_table_budget() {
+        let dir = MemDir::new();
         let limits = Limits {
             tile_table_bytes: ByteSize::bytes(10 * ITEM_BYTES),
             ..Limits::DEFAULT
         };
-        let mut items = Items::default();
-        items.charge(&limits, 6).unwrap();
-        let e = items.charge(&limits, 5).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                Error::LimitExceeded {
-                    limit: Limit::TileTableBytes,
-                    ..
-                }
-            ),
-            "{e}"
-        );
-        items.charge(&limits, 4).unwrap();
-        assert!(items.charge(&limits, 1).is_err());
-        assert!(items.charge(&limits, u64::MAX).is_err(), "no overflow");
+        let cx = test_cx(&dir, "s", &limits);
+        cx.charge_items(6).unwrap();
+        cx.charge_table(4 * ITEM_BYTES).unwrap();
+        assert!(refused(cx.charge_items(1)));
+        assert!(refused(cx.charge_items(u64::MAX)));
+        assert!(refused(cx.charge_items(1)), "wrapped");
     }
 
     /// The index is charged from what it will hold, before it is built: 100 tiles of 4,096
@@ -176,8 +167,8 @@ mod tests {
     /// their index refuses the level; one that holds both builds it.
     #[test]
     fn an_index_is_charged_before_it_is_built() {
-        let tiles = |n: i64| -> Vec<Placed> {
-            (0..n)
+        let tiles = || -> Vec<Placed> {
+            (0..100)
                 .map(|i| Placed {
                     dst: Rect::new(4096 * i, 0, 4096, 4096),
                     src: Point::default(),
@@ -185,39 +176,42 @@ mod tests {
                 })
                 .collect()
         };
-        let index = SpatialIndex::bytes_for(&tiles(100));
+        let index = SpatialIndex::bytes_for(&tiles());
         assert!(index >= 100 * 64 * 8, "{index}");
-        let items = 100 * ITEM_BYTES;
-        let limits = |max: u64| Limits {
-            tile_table_bytes: ByteSize::bytes(max),
-            ..Limits::DEFAULT
-        };
-        let mut made = Items::default();
-        made.charge(&limits(items + index - 1), 100).unwrap();
-        let Err(e) = made.index(&limits(items + index - 1), tiles(100)) else {
-            panic!("built past the budget");
-        };
-        assert!(
-            matches!(
-                e,
-                Error::LimitExceeded {
-                    limit: Limit::TileTableBytes,
-                    ..
-                }
-            ),
-            "{e}"
-        );
-        let mut made = Items::default();
-        made.charge(&limits(items + index), 100).unwrap();
-        let (placed, spatial) = made.index(&limits(items + index), tiles(100)).unwrap();
-        assert_eq!(placed.len(), 100);
-        assert_eq!(
-            spatial
-                .query(Rect::new(0, 0, 200, 200), u64::MAX)
-                .unwrap()
-                .collect::<Vec<_>>(),
-            [0]
-        );
+        let dir = MemDir::new();
+        for missing in [1, 0] {
+            let limits = Limits {
+                tile_table_bytes: ByteSize::bytes(100 * ITEM_BYTES + index - missing),
+                ..Limits::DEFAULT
+            };
+            let cx = test_cx(&dir, "s", &limits);
+            cx.charge_items(100).unwrap();
+            let layout = cx.placed(tiles(), Arc::new(NoTiles));
+            if missing > 0 {
+                assert!(refused(layout), "built past the budget");
+                continue;
+            }
+            let Ok(Layout::Placed { items, spatial, .. }) = layout else {
+                panic!("not placed");
+            };
+            assert_eq!(items.len(), 100);
+            let first = spatial.query(Rect::new(0, 0, 200, 200), u64::MAX).unwrap();
+            assert_eq!(first.collect::<Vec<_>>(), [0]);
+        }
+    }
+
+    /// The index of a level whose tiles are never read.
+    struct NoTiles;
+
+    impl ChunkIndex for NoTiles {
+        fn locate_many(
+            &self,
+            _: &[u64],
+            _: &Tables<'_>,
+            _: &mut Vec<Option<Loc>>,
+        ) -> std::result::Result<(), PlanError> {
+            Ok(())
+        }
     }
 
     /// The local slides of the placed formats (`LAMELLE_TEST_DATA`; the local VMS is a grid).
@@ -265,7 +259,7 @@ mod tests {
                 )
                 .unwrap();
             for (i, l) in s.state().desc.images[0].levels.iter().enumerate() {
-                let crate::core::source::Layout::Placed { spatial, .. } = &l.layout else {
+                let Layout::Placed { spatial, .. } = &l.layout else {
                     continue;
                 };
                 let whole = Rect::new(
