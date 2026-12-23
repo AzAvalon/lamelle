@@ -1,0 +1,197 @@
+//! The state of one file's readahead, and whether it pays.
+
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+
+use super::{MAX_METADATA, NEAR, recent::Recent};
+use crate::{
+    core::{log, sync::lock},
+    store::blocks::Blocks,
+};
+
+/// The readahead of one file.
+#[derive(Default)]
+pub(in crate::store) struct Readahead {
+    pub(super) recent: Mutex<Recent>,
+    /// Bytes prefetched and bytes served from prefetched chunks (decaying): readahead
+    /// evicted before use (scans wider than the cache, strided reads) turns it off.
+    pub(super) fetched: AtomicU64,
+    pub(super) used: AtomicU64,
+    /// Prefetch requests sent, and reads served from chunks instead of the store (decaying):
+    /// readahead must save requests, not only move bytes early.
+    pub(super) prefetches: AtomicU64,
+    pub(super) hits: AtomicU64,
+    probes: AtomicU64,
+    /// Readahead is backing off on this file (logged on changes only).
+    pub(super) off: AtomicBool,
+    /// Reads sent to the store that continued one below them, or one above (decaying): files
+    /// read downwards (BIF levels, rows stored right to left and bottom to top) prefetch the
+    /// chunks before a read.
+    pub(super) up: AtomicU64,
+    pub(super) down: AtomicU64,
+    /// The file was advised `Sequential`: every read continues.
+    pub(super) sequential: AtomicBool,
+    /// A prefetch was started on this file: from then on, the reads `try_get` answers are
+    /// noted too. Before it, they are the open's metadata reads (headers, tables), never
+    /// noted.
+    pub(super) started: AtomicBool,
+    /// With the disk tier: the chunks readahead fetched, one bit each (made on the first
+    /// prefetch). Their bytes stay on disk after the memory cache drops them, and a read of
+    /// them from there was served by readahead all the same: a scan across hundreds of
+    /// streams (the columns of an SVS level) comes back to a chunk long after it left memory.
+    pub(super) on_disk: OnceLock<Box<[AtomicU64]>>,
+    /// The ranges of the file read as metadata (start -> end, apart and not touching): its
+    /// first block, which its open fetched, and the reads of `Access::Metadata` that reach the
+    /// fetch path (one `try_get` answers is not marked: a table in a block already in memory is
+    /// then noted as a read of tiles when read again). Whole ranges: tile reads inside one are
+    /// not noted either. `try_get`
+    /// cannot tell a table from a tile, and notes no read inside them: only the
+    /// reads of tiles are noted. Past [`MAX_METADATA`] ranges, new ones are not kept (their reads
+    /// are then noted, as reads of tiles).
+    pub(super) metadata: Mutex<BTreeMap<u64, u64>>,
+}
+
+/// How a file reads ahead: its chunks, the most bytes ahead of a read, and the least.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::store) struct Ahead {
+    /// The chunks: where they are cached, and their size.
+    pub chunks: Blocks,
+    pub max: u64,
+    pub least: u64,
+}
+
+impl Readahead {
+    /// Every read of the file continues the one before it (`Advice::Sequential`).
+    pub(in crate::store) fn set_sequential(&self) {
+        self.sequential.store(true, Ordering::Relaxed);
+    }
+
+    /// A prefetch was started on this file.
+    pub(in crate::store) fn started(&self) -> bool {
+        self.started.load(Ordering::Relaxed)
+    }
+
+    /// Prefetch requests sent.
+    #[cfg(test)]
+    pub(in crate::store) fn prefetches(&self) -> u64 {
+        self.prefetches.load(Ordering::Relaxed)
+    }
+
+    /// Reads served from prefetched chunks.
+    #[cfg(test)]
+    pub(in crate::store) fn hits(&self) -> u64 {
+        self.hits.load(Ordering::Relaxed)
+    }
+
+    /// Bytes prefetched.
+    #[cfg(test)]
+    pub(in crate::store) fn fetched(&self) -> u64 {
+        self.fetched.load(Ordering::Relaxed)
+    }
+
+    /// The file read `r` as metadata: `try_get` notes no read inside it.
+    pub(in crate::store) fn read_as_metadata(&self, r: &Range<u64>) {
+        if r.is_empty() {
+            return;
+        }
+        let mut m = lock(&self.metadata);
+        // the ranges `r` touches: the one starting at or below it, and those starting in it
+        let below = m
+            .range(..=r.start)
+            .next_back()
+            .filter(|(_, e)| **e >= r.start)
+            .map(|(s, e)| (*s, *e));
+        let inside: Vec<(u64, u64)> = m.range(r.start..=r.end).map(|(s, e)| (*s, *e)).collect();
+        if below.is_none() && inside.is_empty() && m.len() >= MAX_METADATA {
+            return;
+        }
+        let (mut start, mut end) = (r.start, r.end);
+        for (s, e) in below.into_iter().chain(inside) {
+            m.remove(&s);
+            start = start.min(s);
+            end = end.max(e);
+        }
+        m.insert(start, end);
+    }
+
+    /// `r` lies inside what the file read as metadata.
+    pub(super) fn is_metadata(&self, r: &Range<u64>) -> bool {
+        lock(&self.metadata)
+            .range(..=r.start)
+            .next_back()
+            .is_some_and(|(_, e)| *e >= r.end)
+    }
+
+    /// `r` starts after a range the file read as metadata, within `NEAR` of its end.
+    pub(super) fn follows_metadata(&self, r: &Range<u64>) -> bool {
+        lock(&self.metadata)
+            .range(..=r.start)
+            .next_back()
+            .is_some_and(|(_, e)| *e <= r.start && r.start - *e <= NEAR)
+    }
+
+    /// A read was served from prefetched chunks, `bytes` of them useful.
+    pub(in crate::store) fn served(&self, bytes: u64) {
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.used.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// How many bytes to prefetch after a sequential read of `len` bytes: twice its length (at
+    /// least `least`, at most `max`) while readahead pays off: a quarter of the bytes it fetched
+    /// were used, and each prefetch request saved at least two requests (files whose requests
+    /// already merge well, like MRXS, gain nothing but extra bytes to receive). When it does
+    /// not, one sequential read in 512 still prefetches a chunk, so a change of access pattern
+    /// is seen.
+    pub(super) fn ahead(&self, judged: u64, a: Ahead, len: u64, location: &str) -> u64 {
+        let chunk = a.chunks.block;
+        let full = (2 * len).clamp(a.least.max(chunk), a.max.max(a.least).max(chunk));
+        let (f, u) = (
+            self.fetched.load(Ordering::Relaxed),
+            self.used.load(Ordering::Relaxed),
+        );
+        // judged once more than the scale's worth was fetched: before that, a scan has not
+        // come back to what it prefetched
+        if f > 4 * judged {
+            self.fetched.store(f / 2, Ordering::Relaxed);
+            self.used.store(u / 2, Ordering::Relaxed);
+        }
+        let (p, h) = (
+            self.prefetches.load(Ordering::Relaxed),
+            self.hits.load(Ordering::Relaxed),
+        );
+        if p > 4096 {
+            self.prefetches.store(p / 2, Ordering::Relaxed);
+            self.hits.store(h / 2, Ordering::Relaxed);
+        }
+        let saves_requests = p < 64 || h >= 2 * p;
+        let pays = (f < judged || u * 4 >= f) && saves_requests;
+        if self.off.swap(!pays, Ordering::Relaxed) == pays {
+            if pays {
+                log::debug!("{location}: readahead back on");
+            } else {
+                log::debug!(
+                    "{location}: readahead off, prefetched data goes unused ({f} bytes \
+                     fetched, {u} used, {p} prefetches, {h} requests saved)"
+                );
+            }
+        }
+        if pays {
+            return full;
+        }
+        if self
+            .probes
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(512)
+        {
+            chunk
+        } else {
+            0
+        }
+    }
+}

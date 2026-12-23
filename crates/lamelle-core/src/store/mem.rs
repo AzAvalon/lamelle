@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use super::{
     backend::{Backend, ObjectMeta, Opened, Remote},
-    blob::{RemoteBlob, RemoteDir},
+    blob::RemoteBlob,
+    dir::RemoteDir,
     disk::{Claimed, DiskObject, DiskStats, DiskTier, OnDisk},
     options::StoreOptions,
     state::Store,

@@ -23,6 +23,7 @@ mod adapter;
 mod backend;
 mod blob;
 mod blocks;
+mod dir;
 mod disk;
 mod fetch;
 mod flights;
