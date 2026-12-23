@@ -98,6 +98,8 @@ mod leica;
 mod mrxs;
 mod ndpi;
 mod ome_tiff;
+#[cfg(test)]
+mod opened;
 mod paths;
 mod philips_tiff;
 mod placed;

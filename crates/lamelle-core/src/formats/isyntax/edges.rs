@@ -4,7 +4,6 @@
 //! and the tiles without codeblocks still read as background. Each file is also checked against
 //! the golden tables.
 
-use crate::formats::stored::{Stored, StoredError};
 use std::{path::PathBuf, sync::Arc};
 
 use base64::Engine as _;
@@ -22,7 +21,11 @@ use crate::{
         io::{Blob, MemBlob},
         task::block_on,
     },
-    formats::watched::Watched,
+    formats::{
+        stored::{Stored, StoredError},
+        watched::Watched,
+    },
+    test_support::engine,
 };
 
 /// A codeblock entry of the block header table: (x, y, colour, scale, coefficient), offset in
@@ -161,7 +164,7 @@ fn write(name: &str, bytes: &[u8]) -> (PathBuf, TempDir) {
 /// `bytes` opened by an engine of its own (each test wants its reads cold).
 fn open(bytes: &[u8]) -> crate::core::error::Result<Slide> {
     let blob: Arc<dyn Blob> = Arc::new(MemBlob::new(bytes.to_vec()));
-    let engine = Engine::builder().threads(2).build().unwrap();
+    let engine = engine();
     engine.open(Location::Blob(blob))
 }
 
@@ -758,7 +761,7 @@ fn a_header_past_256_mib(#[case] len: u64, #[case] what: &str) {
     // the rest zeros: no 0x04 byte
     f.set_len(len).unwrap();
     drop(f);
-    let engine = Engine::builder().threads(2).build().unwrap();
+    let engine = engine();
     let e = engine
         .open(&path)
         .err()

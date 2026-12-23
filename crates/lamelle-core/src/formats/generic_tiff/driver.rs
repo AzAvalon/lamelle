@@ -2,17 +2,18 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    error::{CorruptKind, Feature, Result, corrupt, unsupported},
-    io::{Blob, ProfileId},
-    limits::Limits,
-    source::Container,
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, optional,
-    properties::{Properties, tiff_description, tiff_resolution_mpp},
-    tiff::{Tiff, TiffImage, tag, tiff_levels},
+use crate::{
+    core::{
+        error::{CorruptKind, Feature, Result, corrupt, unsupported},
+        io::{Blob, ProfileId},
+        limits::Limits,
+        source::Container,
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, optional,
+        properties::{Properties, tiff_description, tiff_resolution_mpp},
+        tiff::{Tiff, TiffImage, tag, tiff_levels},
+    },
 };
 
 /// Uncompressed strips are read in parts of at most this many pixels (about 3 MiB of RGB);

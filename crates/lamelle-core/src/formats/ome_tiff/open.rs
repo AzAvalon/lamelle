@@ -3,20 +3,20 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    cursor::saturating_usize,
-    error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
-    io::ProfileId,
-    source::{AssociatedDesc, Container},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, optional,
-    properties::Properties,
-    tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
-};
-
 use super::xml::{Ome, OmeImage, add_openslide_properties, parse};
+use crate::{
+    core::{
+        cursor::saturating_usize,
+        error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
+        io::ProfileId,
+        source::{AssociatedDesc, Container},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, optional,
+        properties::Properties,
+        tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
+    },
+};
 
 /// OME-TIFF: the first directory's description is OME-XML.
 pub(crate) struct OmeTiff;

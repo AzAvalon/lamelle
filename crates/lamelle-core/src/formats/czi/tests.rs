@@ -2,7 +2,6 @@
 //! per-call methods), hostile files, I/O faults at open, and slides read against the golden
 //! tables, from files, an in-memory directory and a store.
 
-use crate::formats::stored::Stored;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,9 +11,10 @@ use std::{
 use lamelle_testkit::slides::{CziBlock, MACRO_JPEG, TempDir, czi_bytes, czi_xml};
 use rstest::rstest;
 
+#[cfg(feature = "object-store")]
+use crate::formats::opened::{files_below, in_store};
 use crate::{
-    ByteSize, Error, ErrorKind, Level, Location, OpenOptions,
-    api::Engine,
+    ByteSize, Error, ErrorKind, Location, OpenOptions,
     core::{
         error::{Limit, Result},
         geom::Region,
@@ -22,80 +22,9 @@ use crate::{
         limits::Limits,
         source::Container,
     },
+    formats::opened::{Slide, around, check, refused_at, same_regions, same_slide, unshared},
+    test_support::engine,
 };
-
-/// An image as the adapter returns it.
-#[derive(Debug)]
-struct Image {
-    width: u32,
-    height: u32,
-    data: Vec<u8>,
-}
-
-/// A slide with per-call methods.
-struct Slide(crate::api::Slide);
-
-impl Slide {
-    fn open(p: &Path) -> Result<Slide> {
-        engine().open(p).map(Slide)
-    }
-
-    fn container(&self) -> Container {
-        self.0.info().container
-    }
-
-    fn levels(&self) -> &[Level] {
-        self.0.levels()
-    }
-
-    fn dimensions(&self) -> (u64, u64) {
-        let l = &self.0.levels()[0];
-        (l.width, l.height)
-    }
-
-    fn properties(&self) -> &std::collections::BTreeMap<String, String> {
-        self.0.properties()
-    }
-
-    fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> Result<Image> {
-        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn data_regions(&self, l: usize) -> Result<Vec<Region>> {
-        self.0.data_regions(l)
-    }
-
-    fn associated_images(&self) -> Vec<String> {
-        self.0.associated().iter().map(|a| a.name.clone()).collect()
-    }
-
-    fn read_associated_image(&self, name: &str) -> Result<Image> {
-        let i = self.0.read_associated(name)?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-}
-
-/// An engine of two decode threads.
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
-
-/// The error under the [`Error::Shared`] of a read.
-fn unshared(e: &Error) -> &Error {
-    match e {
-        Error::Shared(inner) => unshared(inner),
-        e => e,
-    }
-}
 
 /// `bytes` opened as a blob of the caller's, on an engine of its own, under `limits`.
 fn open_bytes(bytes: Vec<u8>, limits: Limits) -> Result<crate::api::Slide> {
@@ -166,7 +95,7 @@ fn two_scenes() -> Vec<u8> {
 fn scenes_levels_and_overlaps() {
     let (p, d) = write("scenes", two_scenes());
     let s = Slide::open(&p).unwrap();
-    assert_eq!(s.container(), Container::Czi);
+    assert_eq!(s.0.info().container, Container::Czi);
     // an in-memory directory reads as the file (and the store and the recorded answers
     // too)
     same_as_recorded(&p, &d, "slide.czi");
@@ -408,7 +337,10 @@ fn object_store_reads_like_a_file() {
     let (p, d) = write("store", two_scenes());
     let a = Slide::open(&p).unwrap();
     let e = engine();
-    let b = Slide(e.open(in_store(&e, &d, "slide.czi")).unwrap());
+    let b = Slide(
+        e.open(in_store(&e, files_below(&d.0, ""), "slide.czi"))
+            .unwrap(),
+    );
     assert_eq!(a.levels(), b.levels());
     assert_eq!(a.properties(), b.properties());
     for level in 0..a.levels().len() {
@@ -475,28 +407,6 @@ fn quad_px(x: i64, y: i64) -> [u8; 3] {
     }
 }
 
-fn check(img: &Image, x: i64, y: i64, want: impl Fn(i64, i64) -> [u8; 3]) {
-    for yy in 0..i64::from(img.height) {
-        for xx in 0..i64::from(img.width) {
-            let i = ((yy * i64::from(img.width) + xx) * 3) as usize;
-            assert_eq!(
-                img.data[i..i + 3],
-                want(x + xx, y + yy),
-                "pixel ({}, {})",
-                x + xx,
-                y + yy
-            );
-        }
-    }
-}
-
-fn open_err(p: &Path) -> Error {
-    match Slide::open(p) {
-        Ok(_) => panic!("{} opened", p.display()),
-        Err(e) => e,
-    }
-}
-
 /// Segment positions of the file header that lead nowhere: outside the file, overflowing,
 /// zero, or on a segment of another kind.
 #[rstest]
@@ -522,7 +432,7 @@ fn header_positions_leading_nowhere(
     };
     set_u64(&mut f, field, v);
     let (p, _d) = write("header", f);
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(matches!(e, Error::Corrupt(_)), "{e}");
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -539,7 +449,7 @@ fn directory_counts(#[case] count: i32, #[case] what: &str) {
     let dir = u64_at(&f, DIRECTORY) as usize;
     set_i32(&mut f, dir + 32, count);
     let (p, _d) = write("count", f);
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(matches!(e, Error::Corrupt(_)), "{e}");
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -547,7 +457,7 @@ fn directory_counts(#[case] count: i32, #[case] what: &str) {
 #[test]
 fn no_subblocks() {
     let (p, _d) = write("none", czi_bytes(&[], &czi_xml(8, 8, None), &[]));
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(e.to_string().contains("no subblocks"), "{e}");
 }
 
@@ -572,7 +482,7 @@ fn bad_directory_entries(#[case] at: usize, #[case] v: i32, #[case] what: &str) 
         _ => set_i32(&mut f, e0 + at, v),
     }
     let (p, _d) = write("entry", f);
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(
         matches!(e, Error::Corrupt(_) | Error::Unsupported { .. }),
         "{e}"
@@ -590,7 +500,7 @@ fn bad_directory_entries(#[case] at: usize, #[case] v: i32, #[case] what: &str) 
 #[timeout(Duration::from_secs(30))]
 fn bad_metadata(#[case] xml: String, #[case] what: &str) {
     let (p, _d) = write("meta", czi_bytes(&quad(|_, b| b), &xml, &[]));
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(matches!(e, Error::Corrupt(_)), "{e}");
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -605,7 +515,7 @@ fn bad_metadata_segments(#[case] patch: fn(&mut Vec<u8>, usize), #[case] what: &
     let m = u64_at(&f, METADATA) as usize;
     patch(&mut f, m);
     let (p, _d) = write("metaseg", f);
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(e.to_string().contains(what), "{e}");
 }
 
@@ -1249,7 +1159,7 @@ fn a_large_subblock_reads_without_a_map() {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, &d, "slide.czi");
+        let loc = in_store(&e, files_below(&d.0, ""), "slide.czi");
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
@@ -1282,7 +1192,13 @@ fn real_slides_read_as_recorded() {
         let p = lamelle_testkit::slides::slide(rel);
         let gold = golden!("czi", &p).unwrap();
         let s = engine().open(&p).unwrap();
-        compare(&gold, &s, rel, false);
+        same_slide(&gold, &s, rel, |l| {
+            let (w, h) = (l.width as i64, l.height as i64);
+            let mut windows = around(l);
+            windows.extend([(0, 0, 512, 512), (w / 3, h / 3, 512, 512)]);
+            windows
+        });
+        same_regions(&gold, &s, rel);
         eprintln!("{rel}: identical");
     }
 }
@@ -1304,100 +1220,20 @@ fn same_as_recorded(p: &Path, d: &TempDir, key: &str) {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, d, key);
+        let loc = in_store(&e, files_below(&d.0, ""), key);
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
     #[cfg(not(feature = "object-store"))]
     let _ = d;
     for (how, s) in opened {
-        compare(&gold, &s, how, true);
+        same_slide(&gold, &s, how, |l| {
+            let mut windows = around(l);
+            windows.push((0, 0, l.width as u32, l.height as u32));
+            windows
+        });
+        same_regions(&gold, &s, how);
     }
-}
-
-/// `s` against the recorded answers `gold`: whole levels when `whole`, windows otherwise.
-fn compare(gold: &Stored, s: &crate::api::Slide, how: &str, whole: bool) {
-    let geo = |l: &[Level]| -> Vec<_> {
-        l.iter()
-            .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-            .collect()
-    };
-    let want: Vec<_> = gold
-        .levels()
-        .iter()
-        .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-        .collect();
-    assert_eq!(geo(s.levels()), want, "{how}");
-    assert_eq!(s.properties(), gold.properties(), "{how}");
-    let names: Vec<String> = s.associated().iter().map(|a| a.name.clone()).collect();
-    assert_eq!(names, gold.associated_images(), "{how}");
-    for n in &names {
-        assert!(
-            s.read_associated(n).unwrap().as_bytes() == gold.read_associated_image(n).unwrap().data,
-            "{how} {n}"
-        );
-    }
-    for l in 0..want.len() {
-        let got: Vec<_> = s
-            .data_regions(l)
-            .unwrap()
-            .iter()
-            .map(|r| (r.x, r.y, r.width, r.height))
-            .collect();
-        let regions: Vec<_> = gold
-            .data_regions(l)
-            .unwrap()
-            .iter()
-            .map(|r| (r.x, r.y, r.width, r.height))
-            .collect();
-        assert_eq!(got, regions, "{how} level {l}");
-    }
-    for pass in ["cold", "warm"] {
-        for (l, &(w, h, ..)) in want.iter().enumerate() {
-            let (w, h) = (w as i64, h as i64);
-            let mut windows = vec![
-                (-3, -5, 20, 30),
-                (w / 2 - 3, h / 2 - 7, 9, 17),
-                (w - 2, h - 2, 5, 5),
-            ];
-            if whole {
-                windows.push((0, 0, w as u32, h as u32));
-            } else {
-                windows.extend([(0, 0, 512, 512), (w / 3, h / 3, 512, 512)]);
-            }
-            for (x, y, rw, rh) in windows {
-                let got = s
-                    .read(crate::ReadRequest::at_level(l, x, y, rw, rh))
-                    .unwrap();
-                let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
-                assert!(
-                    got.as_bytes() == want,
-                    "{how} {pass} level {l} window {x},{y} {rw}x{rh}"
-                );
-            }
-        }
-    }
-}
-
-/// The files of `d` in a new store in memory on `engine`; the location of `key`.
-#[cfg(feature = "object-store")]
-fn in_store(engine: &Engine, d: &TempDir, key: &str) -> Location {
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
-
-    use crate::core::task::block_on;
-
-    let mem = Arc::new(InMemory::new());
-    for f in std::fs::read_dir(&d.0).unwrap() {
-        let f = f.unwrap();
-        let name = f.file_name().into_string().unwrap();
-        let bytes = std::fs::read(f.path()).unwrap();
-        block_on(mem.put(&ObjPath::from(name.as_str()), bytes.into())).unwrap();
-    }
-    let store: Arc<dyn ObjectStore> = mem;
-    let host = format!("mem://czi-{}", d.0.file_name().unwrap().to_str().unwrap());
-    let host = host.replace(['_', '.'], "-").to_lowercase();
-    engine.remotes().with_client(&host, store).unwrap();
-    Location::Url(format!("{host}/{key}"))
 }
 
 /// A JPEG attachment whose frame declares a side of 0 (a DNL height, or damaged) has no size

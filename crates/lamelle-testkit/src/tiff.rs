@@ -349,6 +349,46 @@ pub fn px(x: u32, y: u32) -> [u8; 3] {
     [x as u8, y as u8, (x ^ y) as u8]
 }
 
+/// `s` as the text entry `tag`.
+pub fn ascii(tag: u16, s: &str) -> Ent {
+    W::classic().ascii(tag, s)
+}
+
+/// One uncompressed RGB strip of `width` x `height` pixels of [`px`], appended; its entries.
+pub fn stripped(w: &mut W, width: u32, height: u32) -> Vec<Ent> {
+    let mut data = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            data.extend_from_slice(&px(x, y));
+        }
+    }
+    let at = w.blob(&data);
+    let mut e = w.rgb_tags(width, height);
+    e.extend([w.long(273, at as u32), w.long(279, data.len() as u32)]);
+    e
+}
+
+/// A 64 x 48 level of 16-pixel tiles of [`px`] with `tags`, and its 32 x 24 half.
+pub fn pyramid(tags: Vec<Ent>) -> Vec<u8> {
+    pyramid_and([tags, vec![]], |_| vec![])
+}
+
+/// The levels of [`pyramid`], each with its tags, then the directories `more` writes.
+pub fn pyramid_and(tags: [Vec<Ent>; 2], more: impl FnOnce(&mut W) -> Vec<Vec<Ent>>) -> Vec<u8> {
+    let mut w = W::classic();
+    let [tags0, tags1] = tags;
+    let e0 = tags0.into_iter().fold(w.rgb_tiled(64, 48, 16, px), with);
+    let half = w.rgb_tiled(32, 24, 16, |x, y| px(2 * x, 2 * y));
+    let e1 = tags1.into_iter().fold(half, with);
+    let more = more(&mut w);
+    let mut dirs = vec![w.ifd(&e0), w.ifd(&e1)];
+    for e in more {
+        dirs.push(w.ifd(&e));
+    }
+    w.chain(&dirs);
+    w.finish()
+}
+
 /// `bytes` written to `name` in a fresh directory.
 pub fn write(name: &str, bytes: &[u8]) -> (PathBuf, TempDir) {
     let dir = TempDir::new(&format!("tiff-{name}"));

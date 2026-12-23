@@ -8,16 +8,17 @@ use std::{collections::HashSet, sync::Arc};
 
 use smallvec::SmallVec;
 
-use crate::core::{
-    chunk::Chunk,
-    error::{Error, InvalidRequest, Result},
-    geom::{Grid, Rect, Size},
-    pixel::SampleLayout,
-    plan::{Need, PlanError, TableId, Tables},
-    source::{BlobId, ChunkIndex, DecodeCx, DerivedKey, Input, Loc, Synthesize},
+use crate::{
+    core::{
+        chunk::Chunk,
+        error::{Error, InvalidRequest, Result},
+        geom::{Grid, Rect, Size},
+        pixel::SampleLayout,
+        plan::{Need, PlanError, TableId, Tables},
+        source::{BlobId, ChunkIndex, DecodeCx, DerivedKey, Input, Loc, Synthesize},
+    },
+    formats::tiff::TiffImage,
 };
-
-use crate::formats::tiff::TiffImage;
 
 /// The table under which a level's missing tiles are kept: no TIFF tag is this large.
 const MISSING: u32 = 0x1_0000;

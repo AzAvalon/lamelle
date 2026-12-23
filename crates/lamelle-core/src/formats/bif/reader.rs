@@ -1,14 +1,14 @@
 //! The BIF levels: plain tile grids, or level-0 tiles placed on the stitching lattice, each
 //! the part of a TIFF tile of the level that holds it.
 
-use crate::core::{
-    geom::{Point, Rect},
-    source::Placed,
-};
-
-use crate::formats::tiff::TiffImage;
-
 use super::stitching::Area;
+use crate::{
+    core::{
+        geom::{Point, Rect},
+        source::Placed,
+    },
+    formats::tiff::TiffImage,
+};
 
 pub(super) struct BifLevel {
     pub(super) img: TiffImage,

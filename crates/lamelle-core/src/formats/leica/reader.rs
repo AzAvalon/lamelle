@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
-use crate::core::{
-    error::{CorruptKind, corrupt},
-    geom::{Point, Rect, Region, Size},
-    plan::{Need, PlanError, Tables},
-    source::{ChunkIndex, Loc, Placed},
+use crate::{
+    core::{
+        error::{CorruptKind, corrupt},
+        geom::{Point, Rect, Region, Size},
+        plan::{Need, PlanError, Tables},
+        source::{ChunkIndex, Loc, Placed},
+    },
+    formats::tiff::TiffImage,
 };
-
-use crate::formats::tiff::TiffImage;
 
 /// A main image's directory within a level, `x`/`y` its top-left in level pixels.
 pub(super) struct Area {

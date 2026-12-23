@@ -8,17 +8,17 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 use crate::{
-    api::{Engine, Slide},
+    api::Slide,
     core::{
         error::{Error, ErrorKind},
         source::Container,
     },
-    formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
+    formats::{
+        opened::{check_region, check_window, names, pattern, sizes},
+        tiff::testutil::{check_two_tile_slide, two_tile_file},
+    },
+    test_support::engine,
 };
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 /// OME-XML with one `<Image>` per (name, type, SizeX, SizeY, SizeC, SizeZ, IFD).
 fn ome_xml(images: &[(&str, &str, u32, u32, u32, u32, u32)]) -> String {
@@ -65,33 +65,6 @@ fn pyramid(w: u32, h: u32, planar: bool) -> Dir {
         subs: vec![level(w / 2, h / 2, 2), level(w / 4, h / 4, 4)],
         ..level(w, h, 1)
     }
-}
-
-/// Every pixel of a level region against the pattern, sampled every `scale` level-0 pixels.
-fn check_region(s: &Slide, level: usize, scale: i64, (x, y, w, h): (i64, i64, u32, u32)) {
-    let img = s
-        .read(crate::ReadRequest::at_level(level, x, y, w, h))
-        .unwrap();
-    let data = img.as_bytes();
-    for yy in 0..i64::from(h) {
-        for xx in 0..i64::from(w) {
-            assert_eq!(
-                &data[((yy * i64::from(w) + xx) * 3) as usize..][..3],
-                &pixel((x + xx) * scale, (y + yy) * scale),
-                "level {level} pixel {},{}",
-                x + xx,
-                y + yy
-            );
-        }
-    }
-}
-
-fn names(s: &Slide) -> Vec<&str> {
-    s.associated().iter().map(|a| a.name.as_str()).collect()
-}
-
-fn sizes(s: &Slide) -> Vec<(u64, u64)> {
-    s.levels().iter().map(|l| (l.width, l.height)).collect()
 }
 
 // --- tests/ome_tiff.rs ---
@@ -286,17 +259,6 @@ fn ome_at(xml: &str, subs: &[Option<u64>], main_at: u64) -> (Vec<u8>, u64) {
     (w.finish(), d)
 }
 
-/// Every pixel of a window of `level`: the pattern sampled every `scale` pixels.
-fn check_window(s: &Slide, level: usize, (w, h): (u32, u32), scale: u32) {
-    let img = s
-        .read(crate::ReadRequest::at_level(level, 0, 0, w, h))
-        .unwrap();
-    for (i, got) in img.as_bytes().chunks(3).enumerate() {
-        let (x, y) = (i as u32 % w, i as u32 / w);
-        assert_eq!(got, px(x * scale, y * scale), "level {level} pixel {x},{y}");
-    }
-}
-
 /// SubIFDs listing the main directory itself, the same level twice, or a level larger than the
 /// one before: only the levels that get smaller are kept.
 #[rstest]
@@ -311,9 +273,9 @@ fn ome_sub_ifds_that_do_not_shrink_are_skipped(
     let (s, _dir) = open_ok("o", &ome(&one_image_xml((64, 48), "0"), &subs));
     assert_eq!(s.info().flavor, "ome-tiff");
     assert_eq!(s.levels().len(), levels);
-    check_window(&s, 0, (64, 48), 1);
+    check_window(&s, 0, (0, 0, 64, 48), pattern(64, 48, 1));
     if levels == 2 {
-        check_window(&s, 1, (32, 24), 2);
+        check_window(&s, 1, (0, 0, 32, 24), pattern(32, 24, 2));
     }
 }
 

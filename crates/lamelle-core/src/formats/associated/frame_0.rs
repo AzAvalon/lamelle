@@ -1,9 +1,9 @@
 //! Associated JPEGs whose frame declares a side of 0, for the drivers' tests.
 
-use crate::formats::stored::Stored;
 use crate::{
     api::Slide,
     core::error::{CodecName, Error, ErrorKind},
+    formats::stored::Stored,
 };
 
 /// The frames tried: height 0 (a DNL height, or damaged), width 0, both.

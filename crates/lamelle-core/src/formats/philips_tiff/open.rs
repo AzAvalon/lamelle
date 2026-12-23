@@ -3,23 +3,23 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    error::{CorruptKind, Result, corrupt},
-    geom::Extent,
-    io::ProfileId,
-    source::{Container, Vendor},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, mean_downsample,
-    properties::{Nested, Properties, set_mpp},
-    tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
-    xml::parse_xml,
-};
-
 use super::{
     reader::{XmlImage, xml_image},
     xml::{add_attrs, array_items, attr, image_of_type, objective, spacing},
+};
+use crate::{
+    core::{
+        error::{CorruptKind, Result, corrupt},
+        geom::Extent,
+        io::ProfileId,
+        source::{Container, Vendor},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, mean_downsample,
+        properties::{Nested, Properties, set_mpp},
+        tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
+        xml::parse_xml,
+    },
 };
 
 /// Philips TIFF: Software `Philips...` and a `DPUfsImport` DataObject as the root of the first

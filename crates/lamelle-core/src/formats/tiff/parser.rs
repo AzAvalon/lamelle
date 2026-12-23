@@ -15,13 +15,15 @@ use std::{
 
 use bytes::Bytes;
 
-use crate::core::{
-    cursor::saturating_usize,
-    error::{CorruptKind, Error, Limit, Result, corrupt, exceeded},
-    io::{Access, Advice, Blob, read},
-    limits::Limits,
+use crate::{
+    core::{
+        cursor::saturating_usize,
+        error::{CorruptKind, Error, Limit, Result, corrupt, exceeded},
+        io::{Access, Advice, Blob, read},
+        limits::Limits,
+    },
+    formats::main_file_fails_the_open,
 };
-use crate::formats::main_file_fails_the_open;
 
 /// A damaged TIFF structure, described by `detail`.
 #[cold]

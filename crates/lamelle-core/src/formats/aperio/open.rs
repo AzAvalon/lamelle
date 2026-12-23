@@ -2,19 +2,19 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    error::Result,
-    io::ProfileId,
-    source::{Codec, Container, Layout, Missing, Vendor},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    properties::Properties,
-    tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
-};
-
 use super::reader::{AperioIndex, Chain, Rebuild};
+use crate::{
+    core::{
+        error::Result,
+        io::ProfileId,
+        source::{Codec, Container, Layout, Missing, Vendor},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
+        properties::Properties,
+        tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
+    },
+};
 
 /// Aperio SVS: a TIFF whose first directory's description starts with `Aperio`.
 pub(crate) struct Aperio;

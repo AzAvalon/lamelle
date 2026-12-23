@@ -10,19 +10,19 @@ use rstest::rstest;
 
 use crate::{
     ByteSize,
-    api::{Engine, Slide},
+    api::Engine,
     core::{
         error::{Error, ErrorKind, Limit},
         geom::Region,
         limits::Limits,
         source::Vendor,
     },
-    formats::tiff::testutil::{ICC, two_tile_file},
+    formats::{
+        opened::{open_err, open_ok, sizes},
+        tiff::testutil::{ICC, two_tile_file},
+    },
+    test_support::engine,
 };
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 const NS: &str = "http://www.leica-microsystems.com/scn/2010/10/01";
 
@@ -113,20 +113,6 @@ fn collection(edit: impl FnOnce(&mut Vec<Img>)) -> Vec<u8> {
     w.finish()
 }
 
-fn open_ok(name: &str, bytes: &[u8]) -> (Slide, lamelle_testkit::slides::TempDir) {
-    let (p, dir) = write(name, bytes);
-    let s = engine().open(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
-    (s, dir)
-}
-
-fn open_err(bytes: &[u8]) -> Error {
-    let (p, _dir) = write("e.scn", bytes);
-    match engine().open(&p) {
-        Ok(s) => panic!("opened as {}", s.info().flavor),
-        Err(e) => e,
-    }
-}
-
 /// An objective of 0 or below is no objective power; the properties keep it.
 #[rstest]
 #[case::zero("0")]
@@ -140,10 +126,6 @@ fn an_objective_that_is_not_positive_is_no_objective_power(#[case] objective: &'
     let (s, _dir) = open_ok("objective.scn", &bytes);
     assert_eq!(s.properties()["openslide.objective-power"], objective);
     assert_eq!(s.info().objective_power, None);
-}
-
-fn sizes(s: &Slide) -> Vec<(u64, u64)> {
-    s.levels().iter().map(|l| (l.width, l.height)).collect()
 }
 
 /// Main images placed on two shared levels, nothing between them; regions, properties, the
@@ -294,11 +276,14 @@ fn only_brightfield_z0_images_are_main_images() {
     });
     let (s, _dir) = open_ok("z.scn", &bytes);
     assert_eq!(s.data_regions(0).unwrap().len(), 2);
-    let e = open_err(&collection(|i| {
-        for im in i.iter_mut().skip(1) {
-            im.light = "fluorescence";
-        }
-    }));
+    let e = open_err(
+        "e.scn",
+        &collection(|i| {
+            for im in i.iter_mut().skip(1) {
+                im.light = "fluorescence";
+            }
+        }),
+    );
     assert!(e.to_string().contains("SCN: no main image"), "{e}");
 }
 
@@ -315,7 +300,7 @@ fn only_brightfield_z0_images_are_main_images() {
 // 1/32 nm a pixel: the offset saturates `i64`, the image's far edge past it
 #[case::offset_past_i64(|i: &mut Vec<Img>| { i.truncate(2); i[1].view = (i64::MAX, 2000, 1, 1); }, "SCN: an image at")]
 fn collections_refused(#[case] edit: fn(&mut Vec<Img>), #[case] want: &str) {
-    let e = open_err(&collection(edit));
+    let e = open_err("e.scn", &collection(edit));
     assert!(e.to_string().contains(want), "{e}");
 }
 
@@ -329,7 +314,7 @@ fn collections_refused(#[case] edit: fn(&mut Vec<Img>), #[case] want: &str) {
 fn descriptions_without_their_elements_are_refused(#[case] inner: &str, #[case] want: &str) {
     let xml = format!("<scn xmlns=\"{NS}\">{inner}</scn>");
     let bytes = tiled_tiff_strings(64, 48, 16, &[(270, &xml)], |_, _| vec![0; 16 * 16 * 3]);
-    let e = open_err(&bytes);
+    let e = open_err("e.scn", &bytes);
     assert!(e.to_string().contains(want), "{e}");
 }
 
@@ -355,7 +340,7 @@ fn collection_sizes_are_bounded(#[case] w: i64, #[case] want: &str) {
     let e1 = wr.rgb_tiled(32, 24, 16, area_px(1));
     let d = [wr.ifd(&e0), wr.ifd(&e1)];
     wr.chain(&d);
-    let e = open_err(&wr.finish());
+    let e = open_err("e.scn", &wr.finish());
     assert!(
         matches!(&e, Error::Corrupt(_)) && e.to_string().contains(want),
         "{e}"
@@ -376,7 +361,7 @@ fn main_images_past_65535_are_refused() {
         "<scn xmlns=\"{NS}\"><collection sizeX=\"64\" sizeY=\"48\">{main}</collection></scn>"
     );
     let bytes = tiled_tiff_strings(64, 48, 16, &[(270, &xml)], |_, _| vec![0; 16 * 16 * 3]);
-    let e = open_err(&bytes);
+    let e = open_err("e.scn", &bytes);
     assert!(
         matches!(&e, Error::Unsupported { feature, .. } if feature.to_string().contains("65536 main images")),
         "{e}"
@@ -435,7 +420,7 @@ fn a_main_image_of_2_32_tiles_is_refused() {
     let e1 = tags(e1, vec![w.long(256, 1 << 20), w.long(257, 1 << 20)]);
     let d = [w.ifd(&e0), w.ifd(&e1)];
     w.chain(&d);
-    let e = open_err(&w.finish());
+    let e = open_err("e.scn", &w.finish());
     assert_eq!(e.kind(), ErrorKind::BadInput, "{e}");
     assert!(
         e.to_string()
