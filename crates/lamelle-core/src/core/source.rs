@@ -15,6 +15,7 @@ use bytes::Bytes;
 use smallvec::SmallVec;
 
 use super::{
+    ability::Ability,
     buf::BufPool,
     chunk::{Chunk, ChunkKind},
     error::{ChunkAt, CodecName, Result},
@@ -256,7 +257,7 @@ pub enum RawLayout {
 }
 
 /// Decodes chunks for the core. Implemented by `codecs::CodecSet`; the core holds it as
-/// `Arc<dyn Decoders>`.
+/// `Arc<dyn Decoders>`. What a codec can do is its [`Codec::ability`].
 pub trait Decoders: Send + Sync {
     /// Size and layout from the stream header. Allocates nothing proportional to the image.
     fn probe(&self, codec: &Codec, parts: &[Bytes]) -> Result<FrameInfo>;
@@ -268,23 +269,26 @@ pub trait Decoders: Send + Sync {
         cx: &DecodeCx<'_>,
     ) -> Result<Chunk>;
     /// True when the codec decodes at 1/2^shift natively (JPEG DCT scaling, JPEG 2000 levels).
-    fn can_reduce(&self, codec: &Codec, shift: u8) -> bool;
-    /// Pixel count from which one chunk is worth a pool hand-off: 256K, 64K for JPEG 2000.
-    fn heavy_pixels(&self, codec: &Codec) -> u64;
-    fn name(&self, codec: &Codec) -> CodecName;
+    fn can_reduce(&self, codec: &Codec, shift: u8) -> bool {
+        shift <= codec.ability().reduce
+    }
+    /// Pixel count from which one chunk is worth a pool hand-off.
+    fn heavy_pixels(&self, codec: &Codec) -> u64 {
+        codec.ability().heavy_pixels
+    }
+    fn name(&self, codec: &Codec) -> CodecName {
+        codec.ability().name
+    }
     /// True when the codec decodes a part of a chunk ([`DecodeReq::region`]) with the pixels of
-    /// the whole decode (JPEG 2000, JPEG XR, restart-marker JPEG blocks). No other codec is
-    /// given a region.
+    /// the whole decode. No other codec is given a region.
     fn decodes_regions(&self, codec: &Codec) -> bool {
-        let _ = codec;
-        false
+        codec.ability().regions.is_some()
     }
 
     /// What [`RegionDecode::Large`](super::tuning::RegionDecode::Large) takes as worth a part
     /// decode of a chunk of `codec` that [`Self::decodes_regions`].
     fn region_worth(&self, codec: &Codec) -> RegionWorth {
-        let _ = codec;
-        RegionWorth::LARGE
+        codec.ability().regions.unwrap_or(RegionWorth::LARGE)
     }
 }
 
@@ -308,27 +312,8 @@ impl RegionWorth {
 pub trait ChunkDecoder: Send + Sync {
     fn probe(&self, parts: &[Bytes]) -> Result<FrameInfo>;
     fn decode(&self, parts: &[Bytes], req: &DecodeReq, cx: &DecodeCx<'_>) -> Result<Chunk>;
-    /// Pixels from which one chunk is worth a pool hand-off ([`Decoders::heavy_pixels`]);
-    /// `None`: the codec set's default.
-    fn heavy_pixels(&self) -> Option<u64> {
-        None
-    }
-    /// How much a decoded chunk holds for a pixel of its size, in 8-bit RGB pixels (3 bytes),
-    /// at most.
-    fn held_per_pixel(&self) -> u64 {
-        1
-    }
-    /// The codec of its chunks, for errors and statistics ([`Decoders::name`]).
-    fn name(&self) -> CodecName;
-    /// [`Decoders::decodes_regions`] for its chunks.
-    fn decodes_regions(&self) -> bool {
-        false
-    }
-
-    /// [`Decoders::region_worth`] for its chunks.
-    fn region_worth(&self) -> RegionWorth {
-        RegionWorth::LARGE
-    }
+    /// What it can do with its chunks. The executor asks for no reduced decode of them.
+    fn ability(&self) -> Ability;
 }
 
 /// One decode: at 1/2^`reduce` of the resolution, of a chunk expected to be `expect` pixels at

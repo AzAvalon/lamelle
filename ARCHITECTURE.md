@@ -175,7 +175,8 @@ never blocks, never starts a thread and never tests the target.
 `Codec` (`core/source.rs`) is plain data: the codec and its parameters, for example JPEG with
 its shared tables, restart-marker JPEG for NDPI and VMS, TIFF sample codecs, DICOM items, or
 `Custom` for a decoder a format owns (the iSyntax Hulsken decoder). A level lists its codecs and
-each located chunk picks one.
+each located chunk picks one. What a codec can do (reduced sizes, parts of a chunk, the largest frame
+its stream may declare, what a chunk costs) is one table, `Codec::ability` (`core/ability.rs`).
 
 `codecs::CodecSet` implements the core's `Decoders` trait for every variant. It checks every
 size in a stream header before it allocates, and checks the decoded size against what the plan

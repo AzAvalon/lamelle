@@ -22,6 +22,7 @@ use bytes::Bytes;
 use smallvec::SmallVec;
 
 use crate::core::{
+    ability::Ability,
     buf::append_with,
     chunk::{Chunk, ChunkKind},
     cursor::saturating_usize,
@@ -312,9 +313,15 @@ fn coeffs(c: &Chunk) -> &[i16] {
 }
 
 impl ChunkDecoder for HulskenUnit {
-    /// A unit holds the coefficients of up to three subbands of three channels, 16 bits each.
-    fn held_per_pixel(&self) -> u64 {
-        6
+    fn ability(&self) -> Ability {
+        Ability {
+            // every unit is worth a hand-off: a read needs dozens of them, and the codeblocks a
+            // read missed decode over the idle cores
+            heavy_pixels: 1,
+            // the coefficients of up to three subbands of three channels, 16 bits each
+            held_per_pixel: 6,
+            ..Ability::whole(CodecName::Hulsken)
+        }
     }
 
     /// A unit holds the coefficients of a 128 x 128 cell; nothing in its codeblocks says more.
@@ -326,16 +333,6 @@ impl ChunkDecoder for HulskenUnit {
             },
             layout: SampleLayout::GRAY16,
         })
-    }
-
-    /// Every unit is worth a hand-off: a read needs dozens of them, and the codeblocks a read
-    /// missed decode over the idle cores.
-    fn heavy_pixels(&self) -> Option<u64> {
-        Some(1)
-    }
-
-    fn name(&self) -> CodecName {
-        CodecName::Hulsken
     }
 
     fn decode(&self, parts: &[Bytes], _req: &DecodeReq, _cx: &DecodeCx<'_>) -> Result<Chunk> {
@@ -726,7 +723,7 @@ mod tests {
             let Codec::Custom(d) = c else {
                 panic!("a unit decoder");
             };
-            assert_eq!(d.name(), CodecName::Hulsken);
+            assert_eq!(d.ability().name, CodecName::Hulsken);
         }
     }
 
