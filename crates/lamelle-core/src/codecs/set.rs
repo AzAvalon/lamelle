@@ -185,16 +185,13 @@ impl CodecSet {
         let b = self.decode_plane(inner, b, req, env)?;
         // within `decode_pixels` (above)
         let (w, h) = (req.expect.w as usize, req.expect.h as usize);
-        let mut data = env.bufs.empty::<u8>(w * h * 3);
-        // a row at a time, so that a page is filled and written while it is in the cache
+        let mut data = env.bufs.for_overwrite::<u8>(w * h * 3);
         for y in 0..h {
-            let at = data.len();
-            data.resize(at + w * 3, 0);
             planes8_to_rgb8(
                 &r.data[y * r.width as usize..][..w],
                 &g.data[y * g.width as usize..][..w],
                 &b.data[y * b.width as usize..][..w],
-                &mut data[at..],
+                &mut data[y * w * 3..][..w * 3],
             );
         }
         Ok(Tile::new(req.expect.w, req.expect.h, data))

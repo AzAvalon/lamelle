@@ -82,7 +82,7 @@ pub(super) fn decode(
             return Err(decode_err(CodecName::J2k, "JPEG 2000: empty image"));
         }
         let stride = rw as usize * channels;
-        let mut px = vec![0u8; stride * rh as usize];
+        let mut px = env.bufs.for_overwrite::<u8>(stride * rh as usize);
         let done = match region {
             None => dec.decode_into(data, reduce, &mut px, stride),
             Some(region) => dec.decode_region_into(data, reduce, region, &mut px, stride),
@@ -98,13 +98,12 @@ pub(super) fn decode(
             ));
         }
         if channels == 3 {
-            return Ok(Tile::vec(rw, rh, px));
+            return Ok(Tile::new(rw, rh, px));
         }
         let n = rw as usize * rh as usize * 3;
         // grey, and RGB with alpha or more, in the TIFF samples' loops
         if channels == 1 {
-            let mut out = env.bufs.empty::<u8>(n);
-            out.resize(n, 0);
+            let mut out = env.bufs.for_overwrite::<u8>(n);
             gray_to_rgb(&px, 0, &mut out);
             return Ok(Tile::new(rw, rh, out));
         }

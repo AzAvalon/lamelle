@@ -1,10 +1,10 @@
-//! What holds for every codec, on the streams of [`all_cases`] and on restart segments of JPEG
-//! images, sound and damaged.
+//! What holds for every codec, on the streams of [`all_cases`], on restart segments, planes and
+//! 12-bit versions of JPEG images and on 16-bit JPEG XR, sound and damaged.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
-use lamelle_testkit::restart::grey_jpeg;
+use lamelle_testkit::restart::{grey_jpeg, one_component_jpeg};
 
 use crate::core::{
     buf::BufPool,
@@ -12,7 +12,7 @@ use crate::core::{
     error::{ChunkAt, Error},
     geom::{Rect, Size},
     limits::Limits,
-    source::{Codec, DecodeCx, DecodeReq, Decoders, RestartJpeg},
+    source::{Codec, DecodeCx, DecodeReq, Decoders, FrameRule, JpegColor, RestartJpeg},
     test_rng::Rng,
 };
 
@@ -81,22 +81,80 @@ fn streams() -> Vec<Stream> {
     ] {
         out.extend((0..=3).map(|shift| restart(name, &image, shift)));
     }
+    out.extend(deep_and_planes());
+    let (w, h) = (56, 40);
+    out.push(Stream {
+        name: "JPEG XR of 16 bits".to_string(),
+        codec: Codec::JpegXr { wide: true },
+        data: Bytes::from_static(include_bytes!(
+            "../../../lamelle-testkit/data/codec/rgb48-56x40.jxr"
+        )),
+        expect: Size { w, h },
+    });
+    out
+}
+
+/// JPEG streams of one and of three components, of 8 and of 12 bits a sample, as deep JPEG; and
+/// those of 8 bits as the planes of a tile.
+fn deep_and_planes() -> Vec<Stream> {
+    let expect = Size { w: 72, h: 40 };
+    let grey = |x: u32, y: u32| (x * 29 + y * 53) as u8;
+    let mut out = Vec::new();
+    for (components, image) in [
+        (1, one_component_jpeg(expect.w, expect.h, grey)),
+        (3, grey_jpeg(expect.w, expect.h, grey)),
+    ] {
+        let mut wide = image.clone();
+        let sof = jpeg::parse_header(&image).unwrap().unwrap().sof;
+        // an extended frame (SOF1) of 12 bits a sample
+        wide[sof + 1] = 0xc1;
+        wide[sof + 4] = 12;
+        let frame = FrameRule::Exact;
+        let color = JpegColor::Auto;
+        let planes = Codec::Planes(Arc::new(Codec::Jpeg {
+            tables: None,
+            color,
+            invert: false,
+            frame,
+            overwritten_absent: false,
+        }));
+        let deep = |stored| Codec::JpegDeep {
+            color,
+            stored,
+            frame,
+        };
+        out.extend(
+            [
+                ("deep JPEG of 8 bits", deep(8), image.clone()),
+                ("deep JPEG of 12 bits", deep(12), wide),
+                ("JPEG planes", planes, image),
+            ]
+            .map(|(name, codec, data)| Stream {
+                name: format!("{name}, {components} components"),
+                codec,
+                data: data.into(),
+                expect,
+            }),
+        );
+    }
     out
 }
 
 type Pixels = (u32, u32, Vec<u8>);
 
-/// `data` decoded as `stream` is, at 1/2^`reduce`, all of it or `region`.
+/// `data` decoded as `stream` is, at 1/2^`reduce`, all of it or `region`, with buffers of `bufs`.
+/// The three planes of a tile are the same data.
 fn decode(
     set: &CodecSet,
+    bufs: &BufPool,
     stream: &Stream,
     data: &Bytes,
     reduce: u8,
     region: Option<Rect>,
 ) -> Result<Pixels, Error> {
-    let (bufs, limits) = (BufPool::new(0), Limits::DEFAULT);
+    let limits = Limits::DEFAULT;
     let cx = DecodeCx {
-        bufs: &bufs,
+        bufs,
         limits: &limits,
     };
     let req = DecodeReq {
@@ -109,7 +167,11 @@ fn decode(
             index: 0,
         },
     };
-    let chunk = set.decode(&stream.codec, std::slice::from_ref(data), &req, &cx)?;
+    let parts = match stream.codec {
+        Codec::Planes(_) => vec![data.clone(); 3],
+        _ => vec![data.clone()],
+    };
+    let chunk = set.decode(&stream.codec, &parts, &req, &cx)?;
     let Chunk::U8 { size, data, .. } = chunk else {
         panic!("{}: not an RGB8 chunk", stream.name);
     };
@@ -178,7 +240,7 @@ fn damaged(data: &Bytes, each: usize, rng: &mut Rng) -> Vec<Bytes> {
 #[test]
 #[cfg_attr(miri, ignore = "too slow under Miri (many decodes)")]
 fn a_part_is_the_whole_decode_cut() {
-    let set = CodecSet::new();
+    let (set, bufs) = (CodecSet::new(), BufPool::new(0));
     let mut rng = Rng::new(1);
     let mut names = std::collections::BTreeSet::new();
     for s in streams() {
@@ -188,9 +250,9 @@ fn a_part_is_the_whole_decode_cut() {
         }
         names.insert(ability.name.to_string());
         for reduce in 0..=ability.reduce {
-            let whole = decode(&set, &s, &s.data, reduce, None).unwrap();
+            let whole = decode(&set, &bufs, &s, &s.data, reduce, None).unwrap();
             for r in regions(whole.0, whole.1, &mut rng) {
-                let part = decode(&set, &s, &s.data, reduce, Some(r)).unwrap();
+                let part = decode(&set, &bufs, &s, &s.data, reduce, Some(r)).unwrap();
                 assert!(part == cut(&whole, r), "{} 1/2^{reduce} {r:?}", s.name);
             }
         }
@@ -203,7 +265,7 @@ fn a_part_is_the_whole_decode_cut() {
 #[test]
 #[cfg_attr(miri, ignore = "too slow under Miri (many decodes)")]
 fn a_damaged_stream_stays_within_its_bound() {
-    let set = CodecSet::new();
+    let (set, bufs) = (CodecSet::new(), BufPool::new(0));
     let mut rng = Rng::new(2);
     let (mut decoded, mut refused) = (0, 0);
     for s in streams() {
@@ -216,7 +278,7 @@ fn a_damaged_stream_stays_within_its_bound() {
                     .regions
                     .map(|_| window(s.expect.w, s.expect.h, &mut rng));
                 for region in std::iter::once(None).chain(part.map(Some)) {
-                    match decode(&set, &s, data, reduce, region) {
+                    match decode(&set, &bufs, &s, data, reduce, region) {
                         Err(_) => refused += 1,
                         Ok((w, h, px)) => {
                             decoded += 1;
@@ -233,4 +295,41 @@ fn a_damaged_stream_stays_within_its_bound() {
         }
     }
     assert!(decoded > 1000 && refused > 1000, "{decoded}, {refused}");
+}
+
+/// A decode that succeeds, whole, reduced or in part, writes every pixel it returns: whatever its
+/// buffer held before, the answer is the same.
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri (many decodes)")]
+fn no_pixel_is_left_from_the_buffer() {
+    let set = CodecSet::new();
+    let mut rng = Rng::new(3);
+    let mut decoded = 0;
+    for s in streams() {
+        // some samples of the table are cut short on purpose; these streams are all sound
+        if let Codec::JpegDeep { .. } | Codec::Planes(_) | Codec::JpegXr { .. } = s.codec {
+            let sound = decode(&set, &BufPool::new(0), &s, &s.data, 0, None);
+            assert!(sound.is_ok(), "{}: {:?}", s.name, sound.err());
+        }
+        let ability = s.codec.ability();
+        let part = ability
+            .regions
+            .map(|_| window(s.expect.w, s.expect.h, &mut rng));
+        for (k, data) in damaged(&s.data, 8, &mut rng).iter().enumerate() {
+            for region in std::iter::once(None).chain(part.map(Some)) {
+                for reduce in [0, ability.reduce] {
+                    let [clear, dirty] = [0, 0xaa].map(|byte| {
+                        decode(&set, &BufPool::holding(byte), &s, data, reduce, region).ok()
+                    });
+                    decoded += usize::from(clear.is_some());
+                    assert!(
+                        clear == dirty,
+                        "{} variant {k} 1/2^{reduce} {region:?}",
+                        s.name
+                    );
+                }
+            }
+        }
+    }
+    assert!(decoded > 1000, "{decoded} decoded");
 }
