@@ -39,9 +39,9 @@ pub(super) struct Case {
     pub(super) file: (&'static str, Vec<u8>),
     /// Left, top, width, height of the stream's area, cut to the level.
     pub(super) area: (u32, u32, u32, u32),
-    codec: Codec,
-    data: Vec<u8>,
-    expect: Size,
+    pub(super) codec: Codec,
+    pub(super) data: Vec<u8>,
+    pub(super) expect: Size,
 }
 
 /// What a side made of a case: the pixels of the area, or the error's text.
@@ -90,7 +90,7 @@ pub(super) fn new_side(set: &CodecSet, case: &Case) -> Outcome {
 
 /// The records of a codec tile file of the test kit: a 4-byte little-endian length, then the
 /// bytes.
-fn records(mut rest: &[u8]) -> Vec<Vec<u8>> {
+pub(in crate::codecs) fn records(mut rest: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     while let Some((len, tail)) = rest.split_first_chunk::<4>() {
         let (r, tail) = tail.split_at(u32::from_le_bytes(*len) as usize);
@@ -418,7 +418,7 @@ fn sample_cases() -> Vec<Case> {
 }
 
 /// `raw` compressed as TIFF compression `c` stores it.
-fn compress(c: u16, raw: &[u8]) -> Vec<u8> {
+pub(super) fn compress(c: u16, raw: &[u8]) -> Vec<u8> {
     use std::io::Write;
     match c {
         1 => raw.to_vec(),

@@ -227,18 +227,13 @@ fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples) -> PoolBuf<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::hint::black_box;
-
-    use crate::codecs::{
-        env::{TestEnv, TestTile},
-        expand::best_us,
-    };
+    use crate::codecs::env::{TestEnv, TestTile};
 
     fn bytes(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i as u32 * 131 + 17) as u8).collect()
     }
 
-    fn old_hilo(packed: &[u8]) -> Vec<u8> {
+    fn one_by_one_hilo(packed: &[u8]) -> Vec<u8> {
         let (lo, hi) = packed.split_at(packed.len() / 2);
         let mut out = Vec::with_capacity(packed.len());
         for (l, h) in lo.iter().zip(hi) {
@@ -247,7 +242,7 @@ mod tests {
         out
     }
 
-    fn old_interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
+    fn one_by_one_interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(r.len() * 3);
         for ((&r, &g), &b) in r.iter().zip(g).zip(b) {
             out.extend_from_slice(&[r, g, b]);
@@ -255,7 +250,7 @@ mod tests {
         out
     }
 
-    fn old_bgr48(samples: &[u8]) -> Vec<u8> {
+    fn one_by_one_bgr48(samples: &[u8]) -> Vec<u8> {
         samples
             .as_chunks::<6>()
             .0
@@ -264,67 +259,27 @@ mod tests {
             .collect()
     }
 
-    /// Every length up to 64, odd ones too, and unequal planes: the loops against the ones they
-    /// replace.
+    /// Every length up to 64, odd ones too, and unequal planes: the pixels written one by one.
     #[test]
-    fn loops_match_the_former_ones() {
+    fn loops_write_each_pixel() {
         let src = bytes(700);
         let pool = BufPool::new(1 << 20);
         for n in (0..=64).chain([127, 255, 301, 513]) {
             let s = &src[..n];
             if n % 2 == 0 {
-                assert_eq!(unpack_hilo(s).unwrap(), old_hilo(s), "hilo {n}");
+                assert_eq!(unpack_hilo(s).unwrap(), one_by_one_hilo(s), "hilo {n}");
             } else {
                 assert!(unpack_hilo(s).is_err());
             }
             let (a, b, c) = (&s[..n / 3], &s[..n / 3 + n % 2], &src[10..10 + n / 3]);
-            assert_eq!(interleave(a, b, c), old_interleave(a, b, c), "planes {n}");
-            let want = old_bgr48(s);
+            assert_eq!(
+                interleave(a, b, c),
+                one_by_one_interleave(a, b, c),
+                "planes {n}"
+            );
+            let want = one_by_one_bgr48(s);
             assert_eq!(&to_rgb(&pool, s, true)[..], &want[..], "bgr48 {n}");
         }
-    }
-
-    /// The old loops against the new on a 512 x 512 tile. Run, not asserted.
-    #[test]
-    #[ignore = "timing"]
-    fn timing() {
-        let n = 512 * 512;
-        let s = bytes(n * 6);
-        let pool = BufPool::new(64 << 20);
-        let t = best_us(|| {
-            black_box(old_hilo(black_box(&s)));
-        });
-        let u = best_us(|| {
-            black_box(unpack_hilo(black_box(&s)).unwrap());
-        });
-        println!("hilo old {t:.1} new {u:.1} us");
-        let t = best_us(|| {
-            black_box(old_bgr48(black_box(&s)));
-        });
-        let u = best_us(|| {
-            black_box(to_rgb(&pool, black_box(&s), true));
-        });
-        println!("bgr48 old {t:.1} new(to_rgb) {u:.1} us");
-        let (a, b, c) = (&s[..n], &s[n..2 * n], &s[2 * n..3 * n]);
-        let t = best_us(|| {
-            black_box(old_interleave(black_box(a), b, c));
-        });
-        let u = best_us(|| {
-            black_box(interleave(black_box(a), b, c));
-        });
-        println!("interleave old {t:.1} new {u:.1} us");
-        let t = best_us(|| {
-            black_box(
-                black_box(&s[..n])
-                    .iter()
-                    .flat_map(|&v| [v, v, v])
-                    .collect::<Vec<u8>>(),
-            );
-        });
-        let u = best_us(|| {
-            black_box(gray_pixels(black_box(&s[..n]), 0));
-        });
-        println!("gray old {t:.1} new {u:.1} us");
     }
 
     /// NGR samples keep their bits 4 to 11; a tile of another length is refused.

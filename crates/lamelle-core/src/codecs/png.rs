@@ -149,49 +149,4 @@ mod tests {
         let e = decode_png(&data, 4, 3).err().unwrap();
         assert!(matches!(e, crate::core::error::Error::Decode { .. }), "{e}");
     }
-
-    /// The former `flat_map` loops against the pre-sized ones on a 512 x 512 image. Run, not
-    /// asserted: `cargo test --release -p lamelle --lib png_timing -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "timing"]
-    fn png_timing() {
-        use std::hint::black_box;
-
-        use crate::codecs::expand::best_us;
-        let px: Vec<u8> = (0..512 * 512 * 4).map(|i: u32| (i * 7) as u8).collect();
-        let rgba = &px[..];
-        let grey = &px[..512 * 512];
-        let grey_alpha = &px[..512 * 512 * 2];
-        // a name, the colour type, its samples and the former loop
-        type Case<'a> = (&'a str, png::ColorType, &'a [u8], fn(&[u8]) -> Vec<u8>);
-        let old: [Case<'_>; 3] = [
-            ("rgba", Rgba, rgba, |p| {
-                p.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|&[r, g, b, _]| [r, g, b])
-                    .collect()
-            }),
-            ("grey", Grayscale, grey, |p| {
-                p.iter().flat_map(|&v| [v, v, v]).collect()
-            }),
-            ("grey alpha", GrayscaleAlpha, grey_alpha, |p| {
-                p.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .flat_map(|&[v, _]| [v, v, v])
-                    .collect()
-            }),
-        ];
-        for (name, color, p, former) in old {
-            assert_eq!(to_rgb(color, p).unwrap(), former(p), "{name}");
-            let t = best_us(|| {
-                black_box(former(black_box(p)));
-            });
-            let u = best_us(|| {
-                black_box(to_rgb(color, black_box(p)).unwrap());
-            });
-            println!("png {name}: former {t:.1} us, new {u:.1} us");
-        }
-    }
 }

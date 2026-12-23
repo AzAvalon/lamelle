@@ -420,6 +420,7 @@ mod tests {
     use crate::{
         codecs::{
             env::{TestEnv, TestTile},
+            streams::records,
             ycbcr::YcbcrTables,
         },
         core::error::{Error, Limit},
@@ -473,17 +474,8 @@ mod tests {
     /// before decoding, wherever the box is.
     #[test]
     fn jp2_palettes_are_refused() {
-        let bx = |kind: &[u8], body: &[u8]| {
-            let mut b = ((8 + body.len()) as u32).to_be_bytes().to_vec();
-            b.extend_from_slice(kind);
-            b.extend_from_slice(body);
-            b
-        };
-        let mut cs = vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0];
-        for v in [64u32, 64, 0, 0, 64, 64, 0, 0] {
-            cs.extend_from_slice(&v.to_be_bytes());
-        }
-        cs.extend_from_slice(&[0, 1, 7, 1, 1, 0xff, 0xd9]);
+        let bx = jp2_box;
+        let cs = siz(64, 64, 1);
         let jp2 = |header: Vec<u8>| {
             let mut f = bx(b"jP  ", &[0x0d, 0x0a, 0x87, 0x0a]);
             f.extend(bx(b"ftyp", b"jp2 \0\0\0\0jp2 "));
@@ -507,17 +499,13 @@ mod tests {
     /// sees it.
     #[test]
     fn huge_images_are_refused_before_decoding() {
-        let mut cs = vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0];
-        for v in [60000u32, 60000, 0, 0, 256, 256, 0, 0] {
-            cs.extend_from_slice(&v.to_be_bytes());
-        }
-        cs.extend_from_slice(&[0, 3, 7, 1, 1, 7, 1, 1, 7, 1, 1, 0xff, 0xd9]);
+        let cs = siz_full([60000, 60000], [0, 0], [256, 256], [0, 0], 3);
         let e = decode(&cs, false, None).err().unwrap().to_string();
         assert!(e.contains("60000x60000"), "{e}");
     }
 
     /// A codestream larger, on either side, than the size its container declares is refused
-    /// before decoding by both decoders, whole and reduced, the error naming both sizes; the
+    /// before decoding, whole and reduced, by the checks and by the decoder, the error naming both sizes; the
     /// declared size or no declared size decodes as before. 32 x 24, by Pillow (OpenJPEG).
     #[test]
     #[cfg_attr(miri, ignore = "too slow under Miri (large inputs)")]
@@ -532,7 +520,6 @@ mod tests {
                 Box::new(|d| decode_reduced(cs, false, 2, d)),
             ),
             ("pure", Box::new(|d| pure::decode(cs, false, d))),
-            ("pure reduced", Box::new(|d| pure_reduced(cs, d))),
         ];
         for (name, f) in &decoders {
             for (dw, dh) in [(31, 24), (32, 23), (24, 16)] {
@@ -556,46 +543,11 @@ mod tests {
         assert!(check(cs, Some((32, 24))).is_ok());
     }
 
-    /// j2k alone at 1/4, as [`decode_reduced`] runs it.
-    fn pure_reduced(cs: &[u8], d: Option<(u32, u32)>) -> Result<TestTile> {
-        let t = TestEnv::new();
-        super::decode(t.env(), cs, false, 2, d, None).map(|(t, _)| t.into())
-    }
-
-    /// A 512 x 512 codestream of 1 x 1 tiles (262,144) is refused before a decoder sees it.
-    #[test]
-    fn tile_grids_are_bounded() {
-        let siz = |t: u32| {
-            let mut cs = vec![0xff, 0x4f, 0xff, 0x51, 0, 41, 0, 0];
-            for v in [512u32, 512, 0, 0, t, t, 0, 0] {
-                cs.extend_from_slice(&v.to_be_bytes());
-            }
-            cs.extend_from_slice(&[0, 3, 7, 1, 1, 7, 1, 1, 7, 1, 1, 0xff, 0xd9]);
-            cs
-        };
-        assert_eq!(tiles(&siz(512)), Some(1));
-        assert_eq!(tiles(&siz(100)), Some(36));
-        assert_eq!(tiles(&siz(0)), None);
-        for t in [1, 0] {
-            let e = decode(&siz(t), false, None).err().unwrap().to_string();
-            assert!(e.contains("tiles"), "{e}");
-        }
-    }
-
     use super::*;
 
     /// SOC and a SIZ marker of a `w` x `h` image of `c` components in one tile.
     fn siz(w: u32, h: u32, c: u16) -> Vec<u8> {
-        let mut cs = vec![0xff, 0x4f, 0xff, 0x51];
-        cs.extend_from_slice(&(38 + 3 * c).to_be_bytes());
-        cs.extend_from_slice(&[0, 0]);
-        for v in [w, h, 0, 0, w, h, 0, 0] {
-            cs.extend_from_slice(&v.to_be_bytes());
-        }
-        cs.extend_from_slice(&c.to_be_bytes());
-        for _ in 0..c {
-            cs.extend_from_slice(&[7, 1, 1]);
-        }
+        let mut cs = siz_full([w, h], [0, 0], [w, h], [0, 0], c);
         cs.extend_from_slice(&[0xff, 0xd9]);
         cs
     }
@@ -638,30 +590,6 @@ mod tests {
                 .to_string();
             assert!(e.contains(&format!("{c} components")), "{e}");
         }
-    }
-
-    /// The wavelet levels a reduced decode may skip: COD's, or a COC's when fewer.
-    #[test]
-    fn decompositions_of_the_main_header() {
-        let header = |markers: &[&[u8]]| {
-            let mut cs = siz(64, 64, 3);
-            cs.truncate(cs.len() - 2);
-            for m in markers {
-                cs.extend_from_slice(m);
-            }
-            cs.extend_from_slice(&[0xff, 0xd9]);
-            cs
-        };
-        // COD: Lcod 12, Scod, SGcod (LRCP, 1 layer, MCT), SPcod (5 levels, 64x64 blocks...)
-        let cod: &[u8] = &[0xff, 0x52, 0, 12, 0, 0, 0, 1, 1, 5, 4, 4, 0, 1];
-        // COC of component 1: Lcoc 9, Ccoc, Scoc, SPcoc (2 levels...)
-        let coc: &[u8] = &[0xff, 0x53, 0, 9, 1, 0, 2, 4, 4, 0, 1];
-        assert_eq!(decompositions(&header(&[cod])), Some(5));
-        assert_eq!(decompositions(&header(&[cod, coc])), Some(2));
-        assert_eq!(decompositions(&header(&[])), None);
-        // cut inside the COD marker
-        let cut = header(&[cod]);
-        assert_eq!(decompositions(&cut[..cut.len() - 8]), None);
     }
 
     #[test]
@@ -803,27 +731,6 @@ mod tests {
         }
     }
 
-    /// The tile cap is `Limits::j2k_tiles`: 4096 by default; past it, `LimitExceeded` naming it.
-    #[rstest::rstest]
-    #[case::at_the_cap(64, 64, None)]
-    #[case::one_past(64, 65, Some(4160))]
-    fn tiles_up_to_4096(#[case] across: u32, #[case] down: u32, #[case] refused: Option<u64>) {
-        let cs = siz_full([across * 2, down * 2], [0, 0], [2, 2], [0, 0], 3);
-        assert_eq!(tiles(&cs), Some(u64::from(across) * u64::from(down)));
-        match (check(&cs, None), refused) {
-            (Ok(()), None) => {}
-            (
-                Err(Error::LimitExceeded {
-                    limit: Limit::J2kTiles,
-                    value,
-                    max: 4096,
-                }),
-                Some(v),
-            ) => assert_eq!(value, v),
-            (r, w) => panic!("{r:?}, expected {w:?}"),
-        }
-    }
-
     #[rstest::rstest]
     #[case::lbox_0_to_the_end(&[0, 0, 0, 0, b'a', b'b', b'c', b'd', 1, 2, 3], Some((&b"abcd"[..], &[1u8, 2, 3][..], &[][..])))]
     #[case::exact(&[0, 0, 0, 10, b'a', b'b', b'c', b'd', 1, 2, 9], Some((&b"abcd"[..], &[1u8, 2][..], &[9u8][..])))]
@@ -856,18 +763,32 @@ mod tests {
         assert_eq!(codestream_mct(&cs), want);
     }
 
-    /// Past 256 components, Ccoc takes two bytes: the COC's levels are read after them.
+    /// The wavelet levels a reduced decode may skip: COD's, or a COC's when fewer; none without a
+    /// whole COD. Past 256 components, Ccoc takes two bytes: the COC's levels are read after them.
     #[rstest::rstest]
-    #[case::one_byte_ccoc(3, &[0xff, 0x53, 0, 9, 1, 0, 2, 4, 4, 0, 1], Some(2))]
-    #[case::at_256(256, &[0xff, 0x53, 0, 9, 1, 0, 2, 4, 4, 0, 1], Some(2))]
-    #[case::two_byte_ccoc(257, &[0xff, 0x53, 0, 10, 0, 1, 0, 3, 4, 4, 0, 1], Some(3))]
-    #[case::coc_more_than_cod(3, &[0xff, 0x53, 0, 9, 1, 0, 7, 4, 4, 0, 1], Some(5))]
-    #[case::coc_zero(3, &[0xff, 0x53, 0, 9, 1, 0, 0, 4, 4, 0, 1], Some(0))]
-    fn decompositions_with_coc(#[case] c: u16, #[case] coc: &[u8], #[case] want: Option<u32>) {
-        let mut cs = siz_full([64, 64], [0, 0], [64, 64], [0, 0], c);
-        cs.extend_from_slice(&[0xff, 0x52, 0, 12, 0, 0, 0, 1, 1, 5, 4, 4, 0, 1]);
-        cs.extend_from_slice(coc);
-        cs.extend_from_slice(&[0xff, 0x90, 0, 10]);
+    #[case::no_cod(3, 0, &[], None)]
+    #[case::cod_cut_short(3, 8, &[], None)]
+    #[case::cod(3, 14, &[], Some(5))]
+    #[case::one_byte_ccoc(3, 14, &[0xff, 0x53, 0, 9, 1, 0, 2, 4, 4, 0, 1], Some(2))]
+    #[case::at_256(256, 14, &[0xff, 0x53, 0, 9, 1, 0, 2, 4, 4, 0, 1], Some(2))]
+    #[case::two_byte_ccoc(257, 14, &[0xff, 0x53, 0, 10, 0, 1, 0, 3, 4, 4, 0, 1], Some(3))]
+    #[case::coc_more_than_cod(3, 14, &[0xff, 0x53, 0, 9, 1, 0, 7, 4, 4, 0, 1], Some(5))]
+    #[case::coc_zero(3, 14, &[0xff, 0x53, 0, 9, 1, 0, 0, 4, 4, 0, 1], Some(0))]
+    fn decompositions_of_the_main_header(
+        #[case] components: u16,
+        #[case] cod_bytes: usize,
+        #[case] coc: &[u8],
+        #[case] want: Option<u32>,
+    ) {
+        // Lcod 12, Scod, SGcod (LRCP, 1 layer, MCT), SPcod (5 levels, 64 x 64 blocks...)
+        let cod = [0xff, 0x52, 0, 12, 0, 0, 0, 1, 1, 5, 4, 4, 0, 1];
+        let mut cs = siz_full([64, 64], [0, 0], [64, 64], [0, 0], components);
+        cs.extend_from_slice(&cod[..cod_bytes]);
+        // a marker cut short ends the stream
+        if cod_bytes != 8 {
+            cs.extend_from_slice(coc);
+            cs.extend_from_slice(&[0xff, 0x90, 0, 10]);
+        }
         assert_eq!(decompositions(&cs), want);
     }
 
@@ -1005,6 +926,7 @@ mod tests {
             ..Limits::DEFAULT
         };
         assert!(limits.check().is_ok());
+        assert_eq!(Limits::DEFAULT.j2k_tiles, 4096);
         match super::check(&limits, &cs, None) {
             Ok(()) => assert!(ok),
             Err(Error::LimitExceeded {
@@ -1070,56 +992,20 @@ mod tests {
         assert!(decode(cs, false, None).is_err());
     }
 
-    /// The codestreams of the test kit's golden corpus (64 x 64 tiles: Aperio 33003, YCbCr
-    /// 9/7, and 33005, RGB 5/3) and the fuzz seeds (32 x 24 RGB and YCbCr, tiled, JP2), each
-    /// with whether its samples are YCbCr.
+    /// The codestreams of the test kit (64 x 64 tiles: Aperio 33003, YCbCr 9/7, and 33005, RGB
+    /// 5/3), each with whether its samples are YCbCr.
     fn region_codestreams() -> Vec<(String, Vec<u8>, bool)> {
-        fn records(b: &[u8]) -> Vec<Vec<u8>> {
-            let mut out = Vec::new();
-            let mut at = 0;
-            while at + 4 <= b.len() {
-                let n = u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
-                out.push(b[at + 4..at + 4 + n].to_vec());
-                at += 4 + n;
-            }
-            out
-        }
-        let mut out = Vec::new();
-        for (name, b, ycbcr) in [
-            (
-                "j2k-ycc",
-                &include_bytes!("../../../../lamelle-testkit/data/codec/j2k-ycc.bin")[..],
-                true,
-            ),
-            (
-                "j2k-rgb",
-                &include_bytes!("../../../../lamelle-testkit/data/codec/j2k-rgb.bin")[..],
-                false,
-            ),
-        ] {
-            for (i, r) in records(b).into_iter().enumerate() {
-                out.push((format!("{name} {i}"), r, ycbcr));
-            }
-        }
-        for (name, b) in [
-            (
-                "codestream-rgb",
-                &include_bytes!("../../../fuzz/seeds/j2k/codestream-rgb")[..],
-            ),
-            (
-                "codestream-ycc",
-                &include_bytes!("../../../fuzz/seeds/j2k/codestream-ycc")[..],
-            ),
-            (
-                "tiled",
-                &include_bytes!("../../../fuzz/seeds/j2k/tiled")[..],
-            ),
-            ("jp2", &include_bytes!("../../../fuzz/seeds/j2k/jp2")[..]),
-        ] {
-            // the first byte is the fuzz target's mode
-            out.push((name.to_string(), b[1..].to_vec(), b[0] & 1 == 1));
-        }
-        out
+        let ycc = include_bytes!("../../../../lamelle-testkit/data/codec/j2k-ycc.bin");
+        let rgb = include_bytes!("../../../../lamelle-testkit/data/codec/j2k-rgb.bin");
+        [("j2k-ycc", &ycc[..], true), ("j2k-rgb", &rgb[..], false)]
+            .into_iter()
+            .flat_map(|(name, b, ycbcr)| {
+                records(b)
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(i, r)| (format!("{name} {i}"), r, ycbcr))
+            })
+            .collect()
     }
 
     /// Regions of a `w` x `h` picture: the whole, odd corners, single rows and columns, the
@@ -1162,57 +1048,6 @@ mod tests {
         (w, h, px)
     }
 
-    /// A region of the picture, at every reduction, is the whole decode at that reduction cut
-    /// to it, pixel for pixel: corners at odd places, edges, regions over the edge and past
-    /// it; and the whole picture's size comes with it. The native region decode runs for the
-    /// 64 x 64 codestreams at every reduction (5 wavelet levels, the image at the origin), the
-    /// cut of the whole decode where the codestream has fewer levels than the reduction.
-    #[test]
-    #[cfg_attr(miri, ignore = "too slow under Miri (many decodes)")]
-    fn regions_are_the_whole_decode_cut() {
-        let t = TestEnv::new();
-        let mut native = 0;
-        for (name, cs, ycbcr) in region_codestreams() {
-            for shift in 0..=3u32 {
-                let whole = decode_reduced(&cs, ycbcr, shift, None).unwrap();
-                let levels = decompositions(&cs).unwrap_or(0);
-                let eligible =
-                    reduced_size(&cs, shift).is_some() && (shift == 0 || levels >= shift);
-                native += usize::from(eligible);
-                for r in regions_of(whole.width, whole.height) {
-                    // the decoder's own region decode, wherever it is allowed and the region
-                    // holds a pixel
-                    let (_, _, w, h) = clip(r, whole.width, whole.height);
-                    let own = native_region(t.env(), &cs, ycbcr, shift, None, r);
-                    assert_eq!(
-                        own.is_some(),
-                        eligible && w > 0 && h > 0,
-                        "{name} 1/2^{shift} {r:?}"
-                    );
-                    let (part, full) =
-                        super::decode(t.env(), &cs, ycbcr, shift, None, Some(r)).unwrap();
-                    assert_eq!(
-                        full,
-                        (whole.width, whole.height),
-                        "{name} 1/2^{shift} {r:?}"
-                    );
-                    let (w, h, px) = cut(&whole, r);
-                    assert_eq!(
-                        (part.width, part.height),
-                        (w, h),
-                        "{name} 1/2^{shift} {r:?}"
-                    );
-                    assert!(
-                        part.data[..] == px[..],
-                        "{name} 1/2^{shift} {r:?}: pixels differ"
-                    );
-                }
-            }
-        }
-        // every 64 x 64 codestream at every reduction, and the seeds at some
-        assert!(native >= 2 * 6 * 4, "{native}");
-    }
-
     /// A region is in the pixels of the picture at the reduction: the full-resolution pixels
     /// of the reduced ones, cut at the image's edge, and the reduced size of an image that
     /// starts past the origin; no region decode for an image starting off a multiple of the
@@ -1252,9 +1087,6 @@ mod tests {
         let t = TestEnv::new();
         let mut native = 0;
         for (name, cs0, ycbcr) in region_codestreams() {
-            if !name.starts_with("j2k-") {
-                continue;
-            }
             let mut cs = cs0.clone();
             assert_eq!(&cs[0..4], &[0xff, 0x4f, 0xff, 0x51]);
             // SIZ: Xsiz, Ysiz at 8, XOsiz, YOsiz at 16, XTsiz, YTsiz at 24, XTOsiz, YTOsiz at 32

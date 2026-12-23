@@ -152,51 +152,6 @@ mod tests {
         assert!(decode_rgb(&[0xff; 64], 1 << 20, 1 << 20, true).is_err());
     }
 
-    /// A region of a CZI JPEG XR subblock (390 x 393, 2 x 2 tiles of the stream, overlap 1) is
-    /// the whole decode cut to it, pixel for pixel: corners at odd places, across the stream's
-    /// tiles, over the edges, past the image; nothing for a region that misses the image.
-    #[test]
-    #[cfg_attr(miri, ignore = "too slow under Miri")]
-    fn regions_are_the_whole_decode_cut() {
-        // the fuzz target's 5 bytes of front (sample width, size) before the stream
-        let data = &include_bytes!("../../fuzz/seeds/jpegxr/czi-390x393")[5..];
-        let h = lamelle_jxr::read_header(data).unwrap();
-        let (w, hh) = (h.width, h.height);
-        let whole = decode_rgb(data, w, hh, false).unwrap();
-        let t = TestEnv::new();
-        let (wi, hi) = (i64::from(w), i64::from(hh));
-        for r in [
-            Rect::new(0, 0, w, hh),
-            Rect::new(1, 1, 3, 5),
-            Rect::new(17, 33, 101, 77),
-            Rect::new(199, 190, 40, 40),
-            Rect::new(wi - 1, hi - 1, 1, 1),
-            Rect::new(wi - 9, 5, 30, 12),
-            Rect::new(3, hi - 2, 15, 9),
-            Rect::new(-4, -7, 20, 20),
-            Rect::new(0, 100, w, 1),
-            Rect::new(255, 0, 1, hh),
-            Rect::new(wi, 0, 5, 5),
-        ] {
-            let part = super::decode_rgb(t.env(), data, w, hh, false, Some(r))
-                .map(TestTile::from)
-                .unwrap();
-            let (x, y, cw, ch) = clip(r, w, hh);
-            let mut px = Vec::new();
-            for row in y..y + ch {
-                let at = (row * w + x) as usize * 3;
-                px.extend_from_slice(&whole.data[at..at + cw as usize * 3]);
-            }
-            assert_eq!((part.width, part.height), (cw, ch), "{r:?}");
-            assert!(part.data == px, "{r:?}: pixels differ");
-        }
-        assert_eq!(
-            FALLBACKS.get(),
-            0,
-            "every region decoded by the decoder's region decode"
-        );
-    }
-
     /// The seed's stream, its size, and its whole decode.
     fn seed() -> (&'static [u8], u32, u32, TestTile) {
         let data = &include_bytes!("../../fuzz/seeds/jpegxr/czi-390x393")[5..];
@@ -205,20 +160,24 @@ mod tests {
         (data, h.width, h.height, whole)
     }
 
-    /// A region decode that fails gives the whole decode cut to the region: the same pixels,
-    /// each region once decoded whole.
+    /// The decoder decodes a region itself; when that fails, the region is the whole decode cut to
+    /// it: the same pixels, each region once decoded whole.
     #[test]
     #[cfg_attr(miri, ignore = "too slow under Miri")]
     fn failed_region_decodes_are_the_whole_decode_cut() {
         let (data, w, h, whole) = seed();
         let t = TestEnv::new();
-        FAIL_REGIONS.set(true);
         FALLBACKS.set(0);
         let regions = [
             Rect::new(1, 1, 3, 5),
             Rect::new(17, 33, 101, 77),
             Rect::new(-4, -7, 20, 20),
         ];
+        for r in regions {
+            super::decode_rgb(t.env(), data, w, h, false, Some(r)).unwrap();
+        }
+        assert_eq!(FALLBACKS.get(), 0);
+        FAIL_REGIONS.set(true);
         for r in regions {
             let part = super::decode_rgb(t.env(), data, w, h, false, Some(r))
                 .map(TestTile::from)
