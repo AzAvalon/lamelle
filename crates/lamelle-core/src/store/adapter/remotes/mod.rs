@@ -29,6 +29,7 @@ use super::{
     disk::{Disk, DiskOptions, OnRuntime, max_unwritten},
     hedge::{Hedger, Latencies},
     noclients::{NoClients, refuse},
+    parts::{FreeSlots, OnTheWay},
     trace_files::TraceDir,
     url::{Url, feature_of, parent_and_name, split},
 };
@@ -63,6 +64,8 @@ struct Live {
     opts: StoreOptions,
     /// The latencies of the store's requests, which its hedges follow.
     latencies: Arc<Latencies>,
+    /// The bytes its requests asked for and still wait for.
+    on_the_way: Arc<OnTheWay>,
     clients: Mutex<HashMap<String, Arc<ObjectBackend>>>,
     /// The back-ends of the clients callers handed in ([`Remotes::store_dir`]), by the
     /// client's address: one back-end a client, so its opens share the block cache, the
@@ -209,6 +212,7 @@ impl Remotes {
             store,
             opts: self.opts.clone(),
             latencies: Arc::default(),
+            on_the_way: Arc::default(),
             clients: Mutex::new(HashMap::new()),
             callers: Mutex::new(HashMap::new()),
             runtime,
@@ -287,22 +291,21 @@ impl Live {
     /// A back-end over the client `store`, named `name` in errors: its requests run on the
     /// engine's runtime, hedged when the settings say so.
     fn backend(&self, store: Arc<dyn ObjectStore>, name: String) -> Arc<ObjectBackend> {
-        let hedge = self.opts.hedge.then(|| {
-            Arc::new(Hedger::new(
-                Arc::clone(&self.latencies),
-                self.store.downgrade(),
-            ))
-        });
+        let slots = Arc::new(FreeSlots::new(self.store.downgrade()));
+        let hedge = self
+            .opts
+            .hedge
+            .then(|| Arc::new(Hedger::new(Arc::clone(&self.latencies), Arc::clone(&slots))));
         let backend = Arc::new(ObjectBackend {
             store,
             runtime: self.runtime.handle(),
             name,
             listed: self.opts.max_listed,
-            hedge: hedge.clone(),
+            hedge,
+            slots: Arc::clone(&slots),
+            on_the_way: Arc::clone(&self.on_the_way),
         });
-        if let Some(h) = hedge {
-            h.set_slots(self.store.backend_slots(&Remote::Client(backend.clone())));
-        }
+        slots.set_own(self.store.backend_slots(&Remote::Client(backend.clone())));
         backend
     }
 }

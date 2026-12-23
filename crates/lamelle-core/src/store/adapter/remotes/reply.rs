@@ -3,13 +3,16 @@
 
 use std::ops::Range;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::stream::{Stream, TryStreamExt};
 use object_store::{GetResult, GetResultPayload};
 
 use super::errors::wrong;
 use crate::{
-    core::{cursor::saturating_usize, error::Result},
+    core::{
+        cursor::{saturating_usize, wide},
+        error::Result,
+    },
     store::{backend::in_blocks, request::MAX_REQUEST_BYTES},
 };
 
@@ -41,10 +44,7 @@ pub(super) async fn collect(
     while let Some(mut chunk) = s.try_next().await? {
         let len = chunk.len() as u64;
         if len > left {
-            return Err(object_store::Error::Generic {
-                store: "lamelle",
-                source: format!("a body longer than {max} bytes").into(),
-            });
+            return Err(too_long(max));
         }
         if len == max && chunk.len() <= block && !chunk.is_empty() {
             blocks.push(chunk);
@@ -69,6 +69,29 @@ pub(super) async fn collect(
         blocks.push(filling.into());
     }
     Ok(blocks)
+}
+
+/// The chunks of `s`, at most `max` bytes, added to `room`, which has the capacity for them.
+pub(super) async fn fill(
+    mut s: impl Stream<Item = object_store::Result<Bytes>> + Unpin,
+    max: u64,
+    mut room: BytesMut,
+) -> object_store::Result<BytesMut> {
+    let mut left = max;
+    while let Some(chunk) = s.try_next().await? {
+        left = left
+            .checked_sub(wide(chunk.len()))
+            .ok_or_else(|| too_long(max))?;
+        room.extend_from_slice(&chunk);
+    }
+    Ok(room)
+}
+
+fn too_long(max: u64) -> object_store::Error {
+    object_store::Error::Generic {
+        store: "lamelle",
+        source: format!("a body longer than {max} bytes").into(),
+    }
 }
 
 /// The range a server answered must be the one asked: another one is never cached nor

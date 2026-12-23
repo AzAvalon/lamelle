@@ -1,12 +1,13 @@
 use std::{
     ops::Range,
-    sync::Arc,
+    sync::{Arc, Weak},
     task::{Context, Waker},
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
+use rstest::rstest;
 
 use super::{
     IoRuntime, ObjectBackend,
@@ -17,13 +18,18 @@ use crate::{
     core::{
         error::{Error, InvalidRequest, Result, StorageClass},
         io::{Entry, Version},
+        limits::Limits,
         sync::lock,
         task::block_on,
     },
     store::{
-        Backend, Opened,
-        adapter::faulty::{Fault, Faulty},
-        backend::FillBlocks,
+        Backend, Opened, Store, StoreOptions,
+        adapter::{
+            faulty::{Fault, Faulty},
+            parts::FreeSlots,
+        },
+        backend::{FillBlocks, WHOLE},
+        mem::Inline,
     },
 };
 
@@ -53,6 +59,8 @@ fn backend(rt: &IoRuntime) -> (ObjectBackend, Arc<InMemory>) {
             name: "mem://b".into(),
             listed: LISTED_OBJECTS,
             hedge: None,
+            slots: Arc::new(FreeSlots::new(Weak::new())),
+            on_the_way: Arc::default(),
         },
         mem,
     )
@@ -406,6 +414,8 @@ fn over(rt: &IoRuntime, store: &Arc<Faulty>) -> ObjectBackend {
         name: "mem://faulty".into(),
         listed: LISTED_OBJECTS,
         hedge: None,
+        slots: Arc::new(FreeSlots::new(Weak::new())),
+        on_the_way: Arc::default(),
     }
 }
 
@@ -650,7 +660,7 @@ fn a_scheme_whose_feature_is_off_starts_no_runtime() {
 #[cfg(feature = "http")]
 #[test]
 fn idle_clients_are_dropped_past_256() {
-    let max_clients = crate::store::StoreOptions::default().max_clients;
+    let max_clients = StoreOptions::default().max_clients;
     let engine = engine();
     let remotes = engine.remotes();
     let (held, _, _) = remotes.dir_of("http://host-0.invalid/slide.tif").unwrap();
@@ -675,4 +685,102 @@ fn idle_clients_are_dropped_past_256() {
     assert!(clients.contains_key(&format!("http://host-{}.invalid", max_clients + 44)));
     drop(clients);
     drop(held);
+}
+
+/// A back-end over a store of 9 MiB at `long`, with four request slots: three for parts, one that
+/// stays free. The store is given too: its slots are taken while it lives.
+fn long(rt: &IoRuntime) -> (ObjectBackend, Arc<Faulty>, Store, Vec<u8>) {
+    let faulty = Faulty::new();
+    let data = pattern(9 << 20);
+    Faulty::put(&faulty, "long", data.clone());
+    let opts = StoreOptions::default().max_requests(4);
+    let store = Store::new(opts, Limits::default(), Arc::new(Inline)).unwrap();
+    let backend = ObjectBackend {
+        store: faulty.clone(),
+        runtime: rt.handle(),
+        name: "mem://b".into(),
+        listed: LISTED_OBJECTS,
+        hedge: None,
+        slots: Arc::new(FreeSlots::new(store.downgrade())),
+        on_the_way: Arc::default(),
+    };
+    (backend, faulty, store, data)
+}
+
+/// The 8 MiB from byte 1000 of `long`: exact, in blocks of `block` bytes, sent as four parts.
+fn assert_in_parts(b: &ObjectBackend, faulty: &Faulty, data: &[u8], block: usize) {
+    let before = faulty.gets();
+    let range = 1000..(8 << 20) + 1000;
+    let got = block_on(b.get_blocks("long", None, range, block)).unwrap();
+    let want: Vec<&[u8]> = data[1000..(8 << 20) + 1000].chunks(block).collect();
+    assert!(got.iter().map(|b| &b[..]).eq(want), "blocks of {block}");
+    assert_eq!(faulty.gets() - before, 4);
+}
+
+/// A long GET is sent as parts at once, whose replies make the range: in one buffer, or in the
+/// blocks asked.
+#[rstest]
+fn a_long_get_is_sent_in_parts(#[values(WHOLE, 1 << 20, 3 << 20)] block: usize) {
+    let rt = IoRuntime::new(2).unwrap();
+    let (b, faulty, store, data) = long(&rt);
+    faulty.sticky(Some(Fault::Slow(Duration::from_millis(50))));
+    let range = 1000..(8 << 20) + 1000;
+    let got = block_on(b.get_blocks("long", None, range, block)).unwrap();
+    let want: Vec<&[u8]> = data[1000..(8 << 20) + 1000].chunks(block).collect();
+    assert!(got.iter().map(|b| &b[..]).eq(want));
+    let parts = if block == 3 << 20 { 2 } else { 4 };
+    assert_eq!((faulty.gets(), faulty.most_flying()), (parts, parts));
+    assert_eq!(store.stats().requests, parts - 1, "the caller counts one");
+}
+
+/// A part whose reply fails, or is not what was asked, fails the GET; its slots are free
+/// after it, and nothing counts as on its way.
+#[rstest]
+#[case::error(Fault::Fail)]
+#[case::short(Fault::Short(1))]
+#[case::long(Fault::Long(1))]
+#[case::other_range(Fault::Shift(1))]
+fn a_failed_part_fails_the_get(#[case] fault: Fault, #[values(WHOLE, 1 << 20)] block: usize) {
+    let rt = IoRuntime::new(2).unwrap();
+    let (b, faulty, _store, data) = long(&rt);
+    faulty.arm(Fault::Slow(Duration::ZERO), 2);
+    faulty.arm(fault, 1);
+    let range = 1000..(8 << 20) + 1000;
+    assert!(block_on(b.get_blocks("long", None, range, block)).is_err());
+    faulty.disarm();
+    assert_in_parts(&b, &faulty, &data, block);
+}
+
+/// The request slots of `store` that are free now.
+fn free_slots(store: &Store) -> usize {
+    let limiter = &store.downgrade().upgrade().unwrap().limiter;
+    std::iter::from_fn(|| limiter.try_slot(None))
+        .collect::<Vec<_>>()
+        .len()
+}
+
+/// The parts of a long GET hold their slots, all but a quarter, and count its bytes as on their
+/// way until they end. Given up, it stops them all and gives both back.
+#[test]
+fn a_long_get_given_up_stops_its_parts() {
+    let rt = IoRuntime::new(2).unwrap();
+    let (b, faulty, store, data) = long(&rt);
+    faulty.sticky(Some(Fault::Hang));
+    let get = b.get_blocks("long", None, 1000..(8 << 20) + 1000, WHOLE);
+    let t = Instant::now();
+    while faulty.hanging() < 4 {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "the parts are not sent"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!((free_slots(&store), b.on_the_way.bytes()), (1, 8 << 20));
+    drop(get);
+    while faulty.flying() > 0 || (free_slots(&store), b.on_the_way.bytes()) != (4, 0) {
+        assert!(t.elapsed() < Duration::from_secs(20), "the parts go on");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    faulty.disarm();
+    assert_in_parts(&b, &faulty, &data, WHOLE);
 }

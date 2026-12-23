@@ -96,14 +96,14 @@ type BackendSlots = (Weak<dyn Backend>, Arc<Semaphore>);
 /// A request slot: one of the store's, and one of its back-end's when back-ends have a cap.
 /// Taken where a request is sent.
 pub(super) struct Slot {
-    /// Counted among the spare ones. Given back first: who is told that the slot is free finds the
-    /// count without it.
+    /// Counted among the spare ones (a spare fetch's, or a part's). Given back first: who is told
+    /// that the slot is free finds the count without it.
     spare: Option<Spare>,
     _backend: Option<Permit>,
     _store: Permit,
 }
 
-/// One of the slots spare fetches hold, given back when dropped.
+/// One of the slots spare fetches and parts hold, given back when dropped.
 struct Spare(Arc<AtomicUsize>);
 
 impl Drop for Spare {
@@ -125,7 +125,7 @@ pub(super) struct Limiter {
     /// The gap of the merge rule.
     gap: u64,
     queued: Mutex<HashMap<Key, Vec<Waiting>>>,
-    /// The slots spare fetches hold.
+    /// The slots spare fetches hold, and the parts of long requests past their first.
     spare: Arc<AtomicUsize>,
     /// What spare fetches wait for: a slot that becomes free, a request recorded as on its way.
     changes: Arc<Changes>,
@@ -263,32 +263,53 @@ impl Limiter {
         })
     }
 
-    /// The most request slots spare fetches hold at once, whatever the back-ends: three quarters
-    /// of those one back-end may use, rounded down, so that a read finds one that is not waiting
-    /// for speculation. None when there is only one.
+    /// The most request slots spare fetches and parts hold at once, whatever the back-ends: three
+    /// quarters of those one back-end may use, rounded down, so that a read finds one that is not
+    /// waiting for speculation. None when there is only one.
     pub(super) fn spare_slots(&self) -> usize {
         let slots = self.slots_of_one();
         slots - slots.div_ceil(4)
     }
 
     /// A request slot for a spare fetch: when one is free, which it is only while no read waits
-    /// for it, and spare fetches hold fewer than [`Limiter::spare_slots`].
+    /// for it, and spare fetches and parts hold fewer than [`Limiter::spare_slots`].
     pub(super) fn try_spare(&self, own: Option<&Arc<Semaphore>>) -> Option<Slot> {
         // looked at before one is taken: a slot taken and given back would tell the caller of a
         // change, and it would look again for ever
         if self.all.free() == 0 || own.is_some_and(|s| s.free() == 0) {
             return None;
         }
+        let spare = self.count_spare()?;
+        let mut slot = self.try_slot(own)?;
+        slot.spare = Some(spare);
+        Some(slot)
+    }
+
+    /// A request slot for a part of a long request, past its first: when one is free and a quarter
+    /// of the slots, rounded up, stay free after it, the store's and the back-end's. It counts as a
+    /// spare one, so a spare fetch sent in parts stays within [`Limiter::spare_slots`].
+    pub(super) fn try_part(&self, own: Option<&Arc<Semaphore>>) -> Option<Slot> {
+        let spare = self.count_spare()?;
+        let own = match own {
+            Some(s) => Some(s.try_acquire_leaving(self.per_backend.div_ceil(4))?),
+            None => None,
+        };
+        Some(Slot {
+            spare: Some(spare),
+            _backend: own,
+            _store: self.all.try_acquire_leaving(self.max.div_ceil(4))?,
+        })
+    }
+
+    /// One more slot among the spare ones, when there may be one more.
+    fn count_spare(&self) -> Option<Spare> {
         let most = self.spare_slots();
         self.spare
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                 (n < most).then_some(n + 1)
             })
             .ok()?;
-        let spare = Spare(self.spare.clone());
-        let mut slot = self.try_slot(own)?;
-        slot.spare = Some(spare);
-        Some(slot)
+        Some(Spare(self.spare.clone()))
     }
 
     /// The changes a spare fetch waits for.

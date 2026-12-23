@@ -12,6 +12,8 @@ mod hedge;
 mod native;
 mod noclients;
 #[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
+mod parts;
+#[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
 mod remotes;
 #[cfg(all(test, feature = "object-store"))]
 mod tests;

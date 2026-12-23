@@ -3,25 +3,29 @@
 
 use std::{collections::HashSet, future::ready, ops::Range, sync::Arc};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::{future::try_join_all, stream::TryStreamExt};
-use object_store::{GetOptions, ObjectStore, ObjectStoreExt, path::Path as ObjPath};
+use object_store::{GetOptions, GetResult, ObjectStore, ObjectStoreExt, path::Path as ObjPath};
 
 #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
 use super::attempts::Attempts;
 use super::{
     errors::{store_err, wrong},
-    reply::{body, check_first, check_len, check_range},
+    reply::{body, check_first, check_len, check_range, fill},
 };
 use crate::{
     core::{
+        cursor::saturating_usize,
         error::{Error, Result, StorageClass, StorageError},
         io::{BoxFut, Entry, Version, redact},
         log,
     },
     store::{
         Backend, ObjectMeta, Opened,
-        adapter::hedge::Hedger,
+        adapter::{
+            hedge::Hedger,
+            parts::{FreeSlots, OnTheWay, parts},
+        },
         backend::{FillBlocks, WHOLE, whole},
         object_version,
     },
@@ -38,6 +42,10 @@ pub(super) struct ObjectBackend {
     pub(super) listed: usize,
     /// The hedging of its GETs, when on.
     pub(super) hedge: Option<Arc<Hedger>>,
+    /// The request slots its long GETs are cut into parts on.
+    pub(super) slots: Arc<FreeSlots>,
+    /// The bytes the requests of its store wait for.
+    pub(super) on_the_way: Arc<OnTheWay>,
 }
 
 impl ObjectBackend {
@@ -92,36 +100,80 @@ fn etag(v: Option<&Version>) -> Option<String> {
     }
 }
 
-/// One ranged GET of `range`, conditional on `if_match`, in blocks of `block` bytes: the
-/// reply must be that range, that long.
-async fn get_range(
-    store: &dyn ObjectStore,
-    path: &ObjPath,
-    location: &str,
+/// The object the ranged GETs of one request read, and the version they require.
+struct Asked {
+    store: Arc<dyn ObjectStore>,
+    path: ObjPath,
+    /// The place, for errors.
+    location: String,
     if_match: Option<String>,
-    range: Range<u64>,
-    block: usize,
-) -> Result<Vec<Bytes>> {
-    #[cfg_attr(
-        not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")),
-        allow(unused_mut, reason = "no client of this build counts attempts")
-    )]
-    let mut opts = GetOptions {
-        range: Some(range.clone().into()),
-        if_match,
-        ..Default::default()
-    };
-    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
-    opts.extensions.insert(Attempts::default());
-    let got = store
-        .get_opts(path, opts)
-        .await
-        .map_err(store_err(location))?;
-    check_range(location, &range, &got.range)?;
-    let want = range.end - range.start;
-    let blocks = body(got, want, block).await.map_err(store_err(location))?;
-    check_len(location, blocks.iter().map(Bytes::len).sum(), want)?;
-    Ok(blocks)
+}
+
+impl Asked {
+    /// The answer to one ranged GET of `range`: of that range, its body not read yet.
+    async fn answer(&self, range: &Range<u64>) -> Result<GetResult> {
+        #[cfg_attr(
+            not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")),
+            allow(unused_mut, reason = "no client of this build counts attempts")
+        )]
+        let mut opts = GetOptions {
+            range: Some(range.clone().into()),
+            if_match: self.if_match.clone(),
+            ..Default::default()
+        };
+        #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+        opts.extensions.insert(Attempts::default());
+        let got = self
+            .store
+            .get_opts(&self.path, opts)
+            .await
+            .map_err(store_err(&self.location))?;
+        check_range(&self.location, range, &got.range)?;
+        Ok(got)
+    }
+
+    /// The bytes of `range` from one GET, in blocks of `block` bytes: the reply must be that
+    /// range, that long.
+    async fn get(&self, range: Range<u64>, block: usize) -> Result<Vec<Bytes>> {
+        let want = range.end - range.start;
+        let got = self.answer(&range).await?;
+        let blocks = body(got, want, block)
+            .await
+            .map_err(store_err(&self.location))?;
+        check_len(&self.location, blocks.iter().map(Bytes::len).sum(), want)?;
+        Ok(blocks)
+    }
+
+    /// The bytes of `range` from one GET, added to `room`, which has the capacity for them.
+    async fn get_into(&self, range: Range<u64>, room: BytesMut) -> Result<BytesMut> {
+        let want = range.end - range.start;
+        let got = self.answer(&range).await?;
+        let filled = fill(got.into_stream(), want, room)
+            .await
+            .map_err(store_err(&self.location))?;
+        check_len(&self.location, filled.len(), want)?;
+        Ok(filled)
+    }
+
+    /// The bytes of `parts`, consecutive ranges, from one GET each, all at once, in one buffer:
+    /// each is received at its place in it.
+    async fn get_joined(&self, parts: Vec<Range<u64>>) -> Result<Bytes> {
+        let len = |r: &Range<u64>| saturating_usize(r.end - r.start);
+        let mut room = BytesMut::with_capacity(parts.iter().map(len).sum());
+        let gets: Vec<_> = parts
+            .into_iter()
+            .map(|r| {
+                let after = room.split_off(len(&r));
+                self.get_into(r, std::mem::replace(&mut room, after))
+            })
+            .collect();
+        let mut whole = BytesMut::new();
+        for part in try_join_all(gets).await? {
+            // neighbours in one buffer: joined, not copied
+            whole.unsplit(part);
+        }
+        Ok(whole.freeze())
+    }
 }
 
 /// One ranged GET of the first `first` bytes, conditional on `unless` (`If-None-Match`):
@@ -304,25 +356,41 @@ impl FillBlocks for ObjectBackend {
         let Some(path) = object_path(key) else {
             return Box::pin(ready(Err(Error::not_found(&location))));
         };
-        let store = Arc::clone(&self.store);
-        let if_match = etag(version);
+        let asked = Asked {
+            store: Arc::clone(&self.store),
+            path,
+            location,
+            if_match: etag(version),
+        };
         let hedge = self.hedge.clone();
+        let (slots, on_the_way) = (Arc::clone(&self.slots), Arc::clone(&self.on_the_way));
         self.run(key, async move {
             let len = range.end - range.start;
-            log::trace!("get range {} {} {len}", redact(&location), range.start);
-            let once = || {
-                get_range(
-                    store.as_ref(),
-                    &path,
-                    &location,
-                    if_match.clone(),
-                    range.clone(),
-                    block,
-                )
+            log::trace!(
+                "get range {} {} {len}",
+                redact(&asked.location),
+                range.start
+            );
+            let get = |r: Range<u64>| {
+                let (asked, hedge) = (&asked, hedge.as_deref());
+                async move {
+                    match hedge {
+                        Some(h) => h.run(r.end - r.start, || asked.get(r.clone(), block)).await,
+                        None => asked.get(r, block).await,
+                    }
+                }
             };
-            match hedge {
-                Some(h) => h.run(len, once).await,
-                None => once().await,
+            let cut = parts(&range, block, &on_the_way, &slots);
+            let _counted = on_the_way.add(len);
+            match cut {
+                None => get(range).await,
+                // one buffer: a hedge could not fill the place of the request it doubles
+                Some((parts, _slots)) if block == WHOLE => {
+                    asked.get_joined(parts).await.map(|b| vec![b])
+                }
+                Some((parts, _slots)) => {
+                    Ok(try_join_all(parts.into_iter().map(get)).await?.concat())
+                }
             }
         })
     }

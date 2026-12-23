@@ -54,8 +54,13 @@ impl Semaphore {
     /// goes to the first waiter that has none, so while requests queue there is none to take.
     /// A waiter that was given its slot and has not taken it yet does not stand in the way.
     pub(super) fn try_acquire(self: &Arc<Self>) -> Option<Permit> {
+        self.try_acquire_leaving(0)
+    }
+
+    /// [`Semaphore::try_acquire`] when `left` slots stay free after it.
+    pub(super) fn try_acquire_leaving(self: &Arc<Self>, left: usize) -> Option<Permit> {
         let mut s = lock(&self.state);
-        if s.free == 0 {
+        if s.free <= left {
             return None;
         }
         s.free -= 1;

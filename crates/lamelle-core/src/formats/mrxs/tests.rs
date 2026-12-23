@@ -2475,15 +2475,16 @@ fn store_engine(store: Arc<crate::store::faulty::Faulty>, bucket: &str) -> Engin
 /// kept) costs the body no request more. A round past that block is a metadata read over
 /// 64 KiB: exact and not kept, so the body (a read of tiles, in blocks) fetches those bytes
 /// again (`again`). A round of over 4 MiB is spread over parallel requests of 2 MiB: the
-/// 17 MiB header's round from 4 to 16 MiB takes 6 of them. The second read costs none.
+/// 17 MiB header's round from 4 to 16 MiB takes 6 of them. A run of the body over 4 MiB is sent
+/// in parts of 2 MiB. The second read costs none.
 #[cfg(feature = "object-store")]
 #[rstest]
 #[case::small(MACRO_JPEG.to_vec(), 1, false)]
 #[case::app_200k(macro_after_app(200 << 10), 1, false)]
-// the data file's open, the rounds to 4 MiB and to the end, the body past the first block
-#[case::app_5m(macro_after_app(5 << 20), 4, true)]
-// the open, the rounds to 4 MiB (1), 16 MiB (6) and the end (1), the body in runs of 8 MiB (3)
-#[case::app_17m(macro_after_app(17 << 20), 12, true)]
+// the data file's open, the rounds to 4 MiB and to the end, the body past the first block (2)
+#[case::app_5m(macro_after_app(5 << 20), 5, true)]
+// the open, the rounds to 4 MiB (1), 16 MiB (6) and the end (1), the body in runs of 8 MiB (4, 4 and 1)
+#[case::app_17m(macro_after_app(17 << 20), 18, true)]
 fn requests_of_a_first_read(#[case] jpeg: Vec<u8>, #[case] want: u64, #[case] again: bool) {
     use crate::store::faulty::Faulty;
 
