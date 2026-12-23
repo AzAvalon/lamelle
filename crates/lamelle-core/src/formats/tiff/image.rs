@@ -19,10 +19,11 @@ use crate::core::{
         LevelSource, Loc, Missing, SampleSpec, Samples, Ycbcr,
     },
 };
-use crate::{codecs::SAMPLE_COMPRESSIONS, core::io::Blob, formats::regions::grid_regions};
-
-/// No level is wider or taller.
-pub(crate) const MAX_LEVEL_SIDE: u64 = 1 << 31;
+use crate::{
+    codecs::SAMPLE_COMPRESSIONS,
+    core::io::Blob,
+    formats::{MAX_LEVEL_SIDE, regions::grid_regions},
+};
 
 /// Most tiles (of every plane) one image may declare.
 const MAX_TILES: u64 = 1 << 26;

@@ -82,6 +82,7 @@ macro_rules! golden_summary_many {
 mod aperio;
 mod argos;
 mod bif;
+mod check;
 mod czi;
 mod dicom;
 mod fields;
@@ -112,14 +113,14 @@ mod vms;
 mod vsi;
 mod xml;
 
+pub(crate) use check::{MAX_LEVEL_SIDE, check_level_count};
 #[cfg(all(test, unix))]
 pub(crate) use registry::by_name_first;
 #[cfg(feature = "fuzzing")]
 pub(crate) use registry::fuzz_driver;
 pub(crate) use registry::{
-    Driver, Hit, LazyFiles, Loose, OpenCtx, Probe, SlideParts, background, bounds,
-    check_level_count, drivers, fails_the_open, main_file_fails_the_open, mean_downsample, mpp,
-    open_in,
+    Driver, Hit, LazyFiles, Loose, OpenCtx, Probe, SlideParts, background, bounds, drivers,
+    fails_the_open, main_file_fails_the_open, mean_downsample, mpp, open_in,
 };
 #[cfg(test)]
 pub(crate) use registry::{open, test_cx};

@@ -15,7 +15,7 @@ use crate::{
     core::{
         Core, CoreParts,
         cache::CacheStats,
-        error::{CorruptKind, Error, Result, corrupt, panicked},
+        error::{Error, Result, panicked},
         exec::{PoolStats, SlideState},
         io::{Dir, MaybeSend, MemDir, Version},
         limits::Limits,
@@ -269,13 +269,6 @@ impl EngineBuilder {
         })
     }
 }
-
-/// Levels a slide may have: pyramids have a dozen; some formats draw a level from the one
-/// before it, recursively.
-const MAX_LEVELS: usize = 64;
-
-/// The widest and tallest level.
-const MAX_LEVEL_SIDE: u64 = 1 << 31;
 
 impl Engine {
     /// The settings of a new engine, all at their defaults.
@@ -539,7 +532,7 @@ impl Engine {
         }
     }
 
-    /// The slide of `desc`, its levels checked and its identity given an id, pinned while the
+    /// The slide of `desc`, its identity given an id, pinned while the
     /// slide lives; `shared`: the identity names a place that other opens may share. A slide
     /// that names no place (a caller's blob or directory) or has a file of no version (a store
     /// object without a strong tag) cannot be told from another content: it gets an id of its
@@ -551,7 +544,20 @@ impl Engine {
         shared: bool,
         limits: Option<Limits>,
     ) -> Result<Slide> {
-        let levels = levels_of(&desc)?;
+        // the open checked that there is an image and its levels
+        let levels = desc.images.first().map_or_else(Vec::new, |image| {
+            image
+                .levels
+                .iter()
+                .map(|l| Level {
+                    width: l.extent.w,
+                    height: l.extent.h,
+                    downsample: l.downsample,
+                    tile_width: l.tile_hint.w,
+                    tile_height: l.tile_hint.h,
+                })
+                .collect()
+        });
         let (id, pinned) = pin(&self.inner.ids, &desc.identity, shared)?;
         let state = Arc::new(SlideState {
             limits: limits.map(Arc::new),
@@ -660,48 +666,4 @@ pub(super) fn local_place(versions: &[Option<Version>], path: PathBuf) -> String
             format!("file://{}", full.display())
         }
     }
-}
-
-/// The public levels of the main image, checked as the golden tables expect.
-fn levels_of(desc: &SlideDesc) -> Result<Vec<Level>> {
-    let levels: Vec<Level> = desc
-        .images
-        .first()
-        .map(|img| {
-            img.levels
-                .iter()
-                .map(|l| Level {
-                    width: l.extent.w,
-                    height: l.extent.h,
-                    downsample: l.downsample,
-                    tile_width: l.tile_hint.w,
-                    tile_height: l.tile_hint.h,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if levels.is_empty() || levels.len() > MAX_LEVELS {
-        return Err(corrupt(
-            CorruptKind::Other,
-            format!("{} levels", levels.len()),
-        ));
-    }
-    for (i, l) in levels.iter().enumerate() {
-        let side = 1..=MAX_LEVEL_SIDE;
-        if !side.contains(&l.width)
-            || !side.contains(&l.height)
-            || l.tile_width == 0
-            || l.tile_height == 0
-            || !(l.downsample.is_finite() && l.downsample > 0.0)
-        {
-            return Err(corrupt(
-                CorruptKind::Other,
-                format!(
-                    "level {i}: {}x{} pixels, tiles {}x{}, downsample {}",
-                    l.width, l.height, l.tile_width, l.tile_height, l.downsample
-                ),
-            ));
-        }
-    }
-    Ok(levels)
 }

@@ -30,7 +30,9 @@ use crate::core::{
 };
 
 use super::{
-    aperio, argos, bif, czi, dicom, generic_tiff, huron, isyntax, kfb,
+    aperio, argos, bif,
+    check::check_images,
+    czi, dicom, generic_tiff, huron, isyntax, kfb,
     lazy::{LazyBlob, lasting},
     leica, mrxs, ndpi, ome_tiff, philips_tiff,
     tiff::Tiff,
@@ -705,6 +707,7 @@ pub(crate) async fn open_in(
             found: Mutex::new(std::mem::take(&mut *lock(&probe.found))),
         };
         let parts = driver.open(&cx, hit).await?;
+        check_images(&parts.images)?;
         let blobs: Vec<Arc<dyn Blob>> = cx
             .held
             .into_inner()
@@ -750,22 +753,6 @@ pub(crate) fn test_cx<'a>(dir: &'a dyn Dir, path: &'a str, limits: &'a Limits) -
         strings: Mutex::new(HashMap::new()),
         found: Mutex::new(HashMap::new()),
     }
-}
-
-/// Most levels of a slide, as the engine checks it once a driver is done: a real pyramid has a
-/// dozen.
-const MAX_LEVELS: usize = 64;
-
-/// Fails past [`MAX_LEVELS`] levels: a TIFF driver asks as it finds them, for a file may list
-/// thousands of directories naming one image, and each level reads its tags and holds its tiles.
-pub(crate) fn check_level_count(n: usize) -> Result<()> {
-    if n > MAX_LEVELS {
-        return Err(corrupt(
-            CorruptKind::Other,
-            format!("more than {MAX_LEVELS} levels"),
-        ));
-    }
-    Ok(())
 }
 
 /// A level's downsample as OpenSlide computes it: the mean of its width and height ratios to
@@ -857,12 +844,18 @@ mod tests {
     use crate::{
         core::{
             error::{StorageClass, StorageError},
+            geom::{Extent, Size},
             io::{MemBlob, MemDir},
+            pixel::SampleLayout,
+            source::{LevelSource, Plane},
             task::block_on,
         },
-        formats::tiff::{
-            tag,
-            testutil::{self, V},
+        formats::{
+            restart::failed,
+            tiff::{
+                tag,
+                testutil::{self, V},
+            },
         },
     };
     use rstest::rstest;
@@ -907,6 +900,21 @@ mod tests {
         assert_eq!(slide.images[0].levels.len(), 64);
         let e = pyramid(65).err().expect("refused");
         assert!(e.to_string().contains("more than 64 levels"), "{e}");
+    }
+
+    /// An image of one pixel, which no test reads.
+    fn one_pixel() -> Vec<ImageDesc> {
+        let nothing = failed("level", corrupt(CorruptKind::Other, "not read")).source;
+        vec![ImageDesc {
+            plane: Plane::default(),
+            layout: SampleLayout::RGB8,
+            background: [255; 3],
+            levels: vec![LevelSource {
+                extent: Extent { w: 1, h: 1 },
+                tile_hint: Size { w: 1, h: 1 },
+                ..nothing
+            }],
+        }]
     }
 
     /// A driver that tries the companion calls: the probe asks for a TIFF string and whether
@@ -979,7 +987,7 @@ mod tests {
                         background: [255; 3],
                     },
                     properties: props,
-                    images: Vec::new(),
+                    images: one_pixel(),
                     associated: Vec::new(),
                     icc: None,
                 })
@@ -1263,7 +1271,7 @@ mod tests {
                         background: [255; 3],
                     },
                     properties: props,
-                    images: Vec::new(),
+                    images: one_pixel(),
                     associated: Vec::new(),
                     icc: None,
                 })
@@ -1379,7 +1387,7 @@ mod tests {
                         background: [255; 3],
                     },
                     properties: BTreeMap::new(),
-                    images: Vec::new(),
+                    images: one_pixel(),
                     associated: Vec::new(),
                     icc: None,
                 })
