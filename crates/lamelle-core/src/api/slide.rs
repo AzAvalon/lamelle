@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    panic::AssertUnwindSafe,
     pin::pin,
     sync::{
         Arc, OnceLock,
@@ -10,11 +11,14 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::future::{Either, select};
+use futures_util::{
+    FutureExt,
+    future::{Either, select},
+};
 
 use crate::core::{
     chunk::Chunk,
-    error::{Error, InvalidRequest, Limit, Result},
+    error::{Error, InvalidRequest, Limit, Result, panicked},
     exec::{
         Mode, ReadJob, Sink, SlideState, StopOnDrop, data_regions, read, read_owned_cached,
         read_owned_until, whole,
@@ -323,7 +327,7 @@ impl Slide {
     /// then does nothing. One that has goes on until `work` returns: it keeps producing the
     /// chunks other reads wait on and drops the others, so no waiter sees its claim abandoned by
     /// a drop.
-    async fn lane_read<T: MaybeSend + 'static, F>(
+    pub(super) async fn lane_read<T: MaybeSend + 'static, F>(
         &self,
         work: impl FnOnce(Arc<AtomicBool>) -> F,
     ) -> Result<T>
@@ -342,11 +346,13 @@ impl Slide {
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }
-                let mut fut = pin!(fut);
+                let mut fut = pin!(AssertUnwindSafe(fut).catch_unwind());
                 let got = {
                     let gone = pin!(tx.receiver_gone());
                     match select(fut.as_mut(), gone).await {
-                        Either::Left((got, _)) => Some(got),
+                        Either::Left((got, _)) => {
+                            Some(got.unwrap_or_else(|payload| Err(panicked(payload))))
+                        }
                         Either::Right(_) => None,
                     }
                 };

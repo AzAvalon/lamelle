@@ -12,7 +12,7 @@ use std::{
     pin::pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -27,6 +27,7 @@ use futures_util::{FutureExt, future::join_all};
 use super::{browser::*, native::*};
 use super::{
     canvas::{Append, Canvas, OutLayout, SampleView, Sink},
+    meter::{self, Budget, Hold, Meter, ReadKind},
     pool::{ActiveRead, DecodeJob, decode_on_pool, fan_out},
 };
 use crate::core::{
@@ -305,32 +306,23 @@ pub enum Mode {
     Here,
 }
 
-/// The pixels one read may paint and decode in the reads nested in it to rebuild chunks a level
-/// does not store, in [`Limits::decode_pixels`]: 2^36 by default, twice the whole level 0 of a
-/// large slide. Each level may miss all its chunks, and a chunk too large for the cache is made
-/// again for every chunk that needs it: a few KiB could otherwise ask for 4^15 of them.
-const REBUILT: u64 = 512;
-
-/// How deep a read is nested in another, and how deep it may go.
+/// How deep a read is nested in another, how deep it may go, and what it may cost.
 #[derive(Clone, Debug)]
 struct Depth {
     at: u32,
     max: u64,
-    /// The pixels painted and decoded to rebuild chunks, counted over all the bands of a read
-    /// and all the reads nested in it. `None`: a read that nests none.
-    rebuilt: Option<Arc<AtomicU64>>,
-    /// This read, or one it is nested in, rebuilds a chunk: its pixels count.
-    rebuilds: bool,
+    /// The pixels decoded and held, counted over all the bands of a read, all the reads nested
+    /// in it and the producer it may detach.
+    meter: Arc<Meter>,
 }
 
 impl Depth {
-    /// A read of a stored level of `slide`: its bound is the slide's `derive_depth`.
-    fn stored(core: &Core, slide: &SlideState) -> Depth {
+    /// A read of a stored level: its bound is the slide's `derive_depth`.
+    fn stored(core: &Core, job: &ReadJob<'_>) -> Depth {
         Depth {
             at: 0,
-            max: limits(core, slide).derive_depth,
-            rebuilt: None,
-            rebuilds: false,
+            max: limits(core, job.slide).derive_depth,
+            meter: Meter::new(budget(core, job)),
         }
     }
 
@@ -338,16 +330,8 @@ impl Depth {
     /// may nest as deep as its level says ([`ExtraLevel::depth`]) when that is more, never past
     /// the ceiling; a `derive_depth` the caller set, lower or higher, is the bound.
     fn top(core: &Core, job: &ReadJob<'_>) -> Depth {
-        let mut d = Depth::stored(core, job.slide);
+        let mut d = Depth::stored(core, job);
         let extra = extra_depth(job.slide, job.image, job.level);
-        if extra.is_some()
-            || level_src(job, job.level).is_some_and(|src| {
-                matches!(src.missing, Missing::Derive(_))
-                    || matches!(src.layout, Layout::Derived(_))
-            })
-        {
-            d.rebuilt = Some(Arc::default());
-        }
         if d.max == Limits::DEFAULT.derive_depth
             && let Some(extra) = extra
         {
@@ -366,27 +350,24 @@ impl Depth {
         }
     }
 
-    /// Counts `pixels` more of a read that rebuilds chunks.
-    fn charge(&self, limits: &Limits, pixels: u64) -> Result<()> {
-        let Some(rebuilt) = self.rebuilt.as_ref().filter(|_| self.rebuilds) else {
-            return Ok(());
-        };
-        let most = limits.decode_pixels.saturating_mul(REBUILT);
-        let sum = rebuilt
-            .fetch_add(pixels, Ordering::Relaxed)
-            .saturating_add(pixels);
-        if sum > most {
-            return Err(exceeded(Limit::DecodePixels, sum, most));
-        }
-        Ok(())
-    }
-
     fn check(&self) -> Result<()> {
         if u64::from(self.at) > self.max {
             return Err(exceeded(Limit::DeriveDepth, u64::from(self.at), self.max));
         }
         Ok(())
     }
+}
+
+/// What a read of `job` may cost, by the kind of its level.
+fn budget(core: &Core, job: &ReadJob<'_>) -> Budget {
+    let kind = match level_src(job, job.level) {
+        None => ReadKind::Composed,
+        Some(src) => match (&src.layout, &src.missing) {
+            (Layout::Derived(_), _) | (_, Missing::Derive(_)) => ReadKind::Rebuild,
+            _ => ReadKind::Plain,
+        },
+    };
+    Budget::of(kind, limits(core, job.slide), job.rect.size(), job.reduce)
 }
 
 /// The nesting extra level `level` of `image` adds; `None` for a stored level (no lock taken).
@@ -605,7 +586,7 @@ pub async fn chunk_until(
             &bands,
             src.access,
             grid,
-            Depth::stored(core, slide),
+            Depth::stored(core, &job),
             &cancel,
             &bands_out,
             &acks,
@@ -629,7 +610,7 @@ pub async fn chunk_until(
             &bands[0],
             src.access,
             grid,
-            Depth::stored(core, slide),
+            Depth::stored(core, &job),
             Some(&active),
             &tables,
             cancel,
@@ -1007,6 +988,14 @@ pub async fn whole(
             sum.saturating_add(r.end.saturating_sub(r.start))
         });
     limits(core, slide).within(Limit::ImageBytes, stored)?;
+    let decoded = out.iter().flatten().fold(0u64, |sum, loc| {
+        // a codec that is not on the level is refused with its chunk
+        let frame = src
+            .codecs
+            .get(usize::from(loc.codec))
+            .map_or(0, |c| meter::frame_most(c, loc.size, limits(core, slide)));
+        sum.saturating_add(frame)
+    });
     if sized_by_chunk {
         let [Some(loc)] = out.as_slice() else {
             return Err(corrupt(
@@ -1018,6 +1007,12 @@ pub async fn whole(
         bytes = checked(wh.0, wh.1)?;
     }
     let (w, h) = wh;
+    // the image is as large as a read's window, and its file says how many pixels it holds
+    let image = Size {
+        w: u32::try_from(w).unwrap_or(u32::MAX),
+        h: u32::try_from(h).unwrap_or(u32::MAX),
+    };
+    Meter::new(Budget::of(ReadKind::Whole, limits(core, slide), image, 0)).work(decoded)?;
     // one chunk the size of the image (an iSyntax label, a TIFF image in one strip): as decoded;
     // one chunk of another size is painted as several are
     let mut first = None;
@@ -1747,8 +1742,13 @@ fn fail_held(items: &mut [Item], err: &Arc<Error>) {
 }
 
 /// Ends the claim of the derived piece `item` with `err`, the error its inputs or its plan
-/// failed with, and gives the error back for the read.
-fn fail_piece(item: &mut Item, err: Error) -> Error {
+/// failed with, and gives the error back for the read. A refusal of this read's `meter` says
+/// nothing of the piece: its claim is abandoned, and its waiters claim it again, each under a
+/// meter of its own.
+fn fail_piece(meter: &Meter, item: &mut Item, err: Error) -> Error {
+    if meter.refused() {
+        return err;
+    }
     let Some(claim) = item.hold.take() else {
         return err;
     };
@@ -1859,12 +1859,23 @@ async fn produce_in(
             }
         }
         let mut progress = false;
-        progress |= expand(items, tables, core, job).await?;
+        progress |= expand(items, tables, core, job, &depth, &mut out.hold).await?;
         progress |= locate(core, job, planned, tables, items, grid, &mut refused).await?;
         if fetch(job, access, items).await? {
             progress = true;
         }
-        if decode(core, job, mode, &depth, planned, items, active).await? {
+        if decode(
+            core,
+            job,
+            mode,
+            &depth,
+            planned,
+            items,
+            &mut out.hold,
+            active,
+        )
+        .await?
+        {
             progress = true;
         }
         if compose(core, job, mode, items, active).await? {
@@ -1892,7 +1903,7 @@ async fn produce_in(
                 .unwrap();
             let outcome = wait_waiter(mode, active, waiter).await;
             if let Err(e) = apply_input_outcome(&mut items[item_i], input_i, outcome, core, job) {
-                return Err(fail_piece(&mut items[item_i], e));
+                return Err(fail_piece(&depth.meter, &mut items[item_i], e));
             }
             continue;
         }
@@ -2040,6 +2051,8 @@ struct Dv {
     /// derived at full size and shrunk by the box mean before it is published under the stored
     /// chunk's key. 0: published as composed.
     shrink: u8,
+    /// Its inputs, given back once it is composed.
+    hold: Hold,
 }
 
 struct Inp {
@@ -2415,6 +2428,7 @@ fn fresh_derived(step: u32, piece: Rect, synth: Arc<dyn Synthesize>, hold: Optio
             synth,
             inputs: None,
             shrink: 0,
+            hold: Hold::default(),
         }),
         part: None,
     }
@@ -2458,6 +2472,8 @@ async fn expand(
     tables: &Tables<'_>,
     core: &Core,
     job: &ReadJob<'_>,
+    depth: &Depth,
+    hold: &mut Hold,
 ) -> Result<bool> {
     let mut progress = false;
     let _claims = tables.need_loop();
@@ -2486,9 +2502,12 @@ async fn expand(
                                 limits(core, job.slide),
                             )
                         {
-                            return Err(fail_piece(item, e));
+                            return Err(fail_piece(&depth.meter, item, e));
                         }
                     }
+                    let pixels = dv.piece.size().pixels();
+                    depth.meter.work(pixels)?;
+                    hold.add(&depth.meter, pixels)?;
                     let inputs: Vec<Inp> = list
                         .into_iter()
                         .map(|input| claim_input(core, job, input))
@@ -2507,7 +2526,7 @@ async fn expand(
                 Err(PlanError::Wait(w)) => {
                     wait.get_or_insert(w);
                 }
-                Err(PlanError::Fail(e)) => return Err(fail_piece(item, e)),
+                Err(PlanError::Fail(e)) => return Err(fail_piece(&depth.meter, item, e)),
             }
         }
         if let Some(w) = wait {
@@ -2882,16 +2901,6 @@ fn fit_scans(
     }
 }
 
-/// How deep the chunks of a placed level may lie on one another, over a whole window: a read
-/// decodes the stored pixels of every chunk it meets, those another covers too, and holds them
-/// until it has painted. Neighbouring camera tiles overlap by a tenth of their side, and scenes
-/// seldom at all; the other focus planes of a slide are not read.
-const PILED: u64 = 4;
-
-/// What a read of a placed level may decode whatever its window, in [`Limits::decode_pixels`]
-/// (its default at least): 2^29 pixels, 128 camera tiles of 2048 x 2048 under one point.
-const PILED_LEAST: u64 = 4;
-
 async fn locate(
     core: &Core,
     job: &ReadJob<'_>,
@@ -2927,38 +2936,6 @@ async fn locate(
             limits(core, job.slide),
         ) {
             Ok(resolved) => {
-                if let Some(LevelSource {
-                    layout: Layout::Placed { .. },
-                    ..
-                }) = level_src(job, job.level)
-                {
-                    let (mut stored, mut largest) = (0u64, Size::default());
-                    for one in &resolved {
-                        if let Resolved::Stored { loc, .. } = one {
-                            stored = stored.saturating_add(loc.size.pixels());
-                            largest.w = largest.w.max(loc.size.w);
-                            largest.h = largest.h.max(loc.size.h);
-                        }
-                    }
-                    // chunks side by side fit the window and a chunk around it: its area, a
-                    // strip along each side, and four corners, which `PILED_LEAST` holds
-                    let (w, h) = (
-                        u64::from(job.rect.w) << job.reduce,
-                        u64::from(job.rect.h) << job.reduce,
-                    );
-                    let around = w
-                        .saturating_mul(h)
-                        .saturating_add(w.saturating_mul(2 * u64::from(largest.h)))
-                        .saturating_add(h.saturating_mul(2 * u64::from(largest.w)));
-                    let most = limits(core, job.slide)
-                        .decode_pixels
-                        .max(Limits::DEFAULT.decode_pixels)
-                        .saturating_mul(PILED_LEAST)
-                        .saturating_add(around.saturating_mul(PILED));
-                    if stored > most {
-                        return Err(exceeded(Limit::DecodePixels, stored, most));
-                    }
-                }
                 *refused |= apply_resolved(core, job, planned, items, &mine, resolved, grid)?;
                 return Ok(true);
             }
@@ -3054,6 +3031,7 @@ fn apply_resolved(
                         synth,
                         inputs: None,
                         shrink: 0,
+                        hold: Hold::default(),
                     });
                 } else {
                     publish_absent(&mut items[*i])?;
@@ -3286,6 +3264,7 @@ async fn fetch(job: &ReadJob<'_>, access: Access, items: &mut [Item]) -> Result<
     Ok(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn decode(
     core: &Core,
     job: &ReadJob<'_>,
@@ -3293,6 +3272,7 @@ async fn decode(
     depth: &Depth,
     planned: &Plan,
     items: &mut [Item],
+    hold: &mut Hold,
     active: Option<&ActiveRead>,
 ) -> Result<bool> {
     struct Work {
@@ -3327,9 +3307,12 @@ async fn decode(
             .map(|s| kind_reduce(s.key.kind))
             .unwrap_or(job.reduce);
         item.decode_started = true;
-        depth.charge(
+        meter::charge(
+            &depth.meter,
+            hold,
             limits(core, job.slide),
-            item.part.map_or(loc.size, |part| part.size()).pixels(),
+            codec_of(job, job.level, loc.codec)?,
+            (loc.size, item.part, reduce),
         )?;
         jobs.push(stored_job(
             job, job.level, index, &loc, parts, reduce, item.part,
@@ -3364,7 +3347,13 @@ async fn decode(
             let level = inp.key.level;
             let reduce = kind_reduce(inp.key.kind);
             inp.decode_started = true;
-            depth.charge(limits(core, job.slide), loc.size.pixels())?;
+            meter::charge(
+                &depth.meter,
+                &mut dv.hold,
+                limits(core, job.slide),
+                codec_of(job, level, loc.codec)?,
+                (loc.size, None, reduce),
+            )?;
             jobs.push(stored_job(job, level, index, &loc, parts, reduce, None)?);
             work.push(Work {
                 item: i,
@@ -3393,7 +3382,7 @@ async fn decode(
             match publish_held(&mut inp.hold, chunk) {
                 Ok(arc) => inp.ready = Some(arc),
                 Err(err) => {
-                    let err = fail_piece(&mut items[w.item], err);
+                    let err = fail_piece(&depth.meter, &mut items[w.item], err);
                     first_err.get_or_insert(err);
                 }
             }
@@ -3417,6 +3406,7 @@ async fn decode(
                 synth,
                 inputs: None,
                 shrink: job.reduce,
+                hold: Hold::default(),
             });
             continue;
         }
@@ -3452,12 +3442,7 @@ fn stored_job(
     reduce: u8,
     region: Option<Rect>,
 ) -> Result<DecodeJob> {
-    let codec = level_codec(job, level, loc.codec).cloned().ok_or_else(|| {
-        corrupt(
-            CorruptKind::Inconsistent,
-            format!("codec {} is not on level {level}", loc.codec),
-        )
-    })?;
+    let codec = codec_of(job, level, loc.codec)?.clone();
     Ok(DecodeJob::Stored {
         codec,
         parts,
@@ -3490,6 +3475,20 @@ fn level_codec<'a>(
     codec: u16,
 ) -> Option<&'a crate::core::source::Codec> {
     level_src(job, level)?.codecs.get(usize::from(codec))
+}
+
+/// [`level_codec`], of a chunk that was located: its codec is on the level.
+fn codec_of<'a>(
+    job: &'a ReadJob<'_>,
+    level: u16,
+    codec: u16,
+) -> Result<&'a crate::core::source::Codec> {
+    level_codec(job, level, codec).ok_or_else(|| {
+        corrupt(
+            CorruptKind::Inconsistent,
+            format!("codec {codec} is not on level {level}"),
+        )
+    })
 }
 
 fn publish_held(
@@ -3539,9 +3538,7 @@ async fn fill_reads(
     // next one starts, as that one may wait for another read (invariant I3). The inputs of a
     // piece are read in order, so a fallback sees the input before it done.
     let mut ran = false;
-    let mut depth = depth.deeper();
-    depth.rebuilt.get_or_insert_default();
-    depth.rebuilds |= derive_missing(job).is_some();
+    let depth = depth.deeper();
     for (i, j) in pending {
         // a dropped Pool read stops between nested reads, not after all of them
         if cancel.load(Ordering::Acquire) && listeners(&items[i]) == 0 {
@@ -3565,8 +3562,8 @@ async fn fill_reads(
             || j.checked_sub(1)
                 .and_then(|before| inputs.and_then(|l| l.get(before)))
                 .is_some_and(|inp| inp.refused);
-        if read_it && let Err(e) = depth.charge(limits(core, job.slide), rect.size().pixels()) {
-            return Err(fail_piece(&mut items[i], e));
+        if read_it {
+            depth.meter.work(rect.size().pixels())?;
         }
         let (chunk, refused) = if read_it {
             let nested = ReadJob {
@@ -3581,12 +3578,16 @@ async fn fill_reads(
             match boxed_buf(core, &nested, mode, depth.clone(), active, alpha).await {
                 Ok(chunk) => (chunk, false),
                 Err(e) if reduce > 0 && refuses_reduce(&e) => (Arc::new(Chunk::Absent), true),
-                Err(e) => return Err(fail_piece(&mut items[i], e)),
+                Err(e) => return Err(fail_piece(&depth.meter, &mut items[i], e)),
             }
         } else {
             (Arc::new(Chunk::Absent), false)
         };
-        let inp = &mut items[i].derived.as_mut().unwrap().inputs.as_mut().unwrap()[j];
+        let dv = items[i].derived.as_mut().unwrap();
+        if let Some(size) = chunk.size() {
+            dv.hold.add(&depth.meter, size.pixels())?;
+        }
+        let inp = &mut dv.inputs.as_mut().unwrap()[j];
         inp.ready = Some(chunk);
         inp.refused = refused;
         compose_some(core, job, mode, items, Some(i), active).await?;
@@ -3673,6 +3674,11 @@ async fn compose_some(
     let mut first_err = None;
     for (i, chunk) in at.into_iter().zip(decoded) {
         items[i].decode_started = true;
+        if let Some(dv) = items[i].derived.as_mut() {
+            // its inputs are held for it alone
+            dv.inputs = Some(Vec::new());
+            dv.hold = Hold::default();
+        }
         match publish_held(&mut items[i].hold, chunk) {
             Ok(arc) => items[i].ready = Some(arc),
             Err(err) => {
@@ -3784,6 +3790,8 @@ async fn run_many(
 struct Got {
     chunks: Vec<Option<Arc<Chunk>>>,
     parts: Vec<Option<Point>>,
+    /// The chunks this read made, given back once they are painted.
+    hold: Hold,
 }
 
 impl Got {
@@ -3791,6 +3799,7 @@ impl Got {
         Got {
             chunks: Vec::with_capacity(n),
             parts: Vec::new(),
+            hold: Hold::default(),
         }
     }
 
@@ -5103,6 +5112,7 @@ mod compose_job_tests {
                 synth: Arc::new(Ramp16),
                 inputs: None,
                 shrink,
+                hold: Hold::default(),
             };
             let got = block_on(pool.submit(compose_job(&dv, Vec::new(), None))).unwrap();
             assert_eq!(

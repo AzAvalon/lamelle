@@ -34,10 +34,15 @@ pub struct Limits {
     /// above any tile or associated image, and the largest NDPI JPEG without restart markers. A
     /// stream declaring more is refused before anything is allocated: a tile of a few hundred
     /// bytes must not ask for gigabytes. Uncompressed TIFF samples of 16 bits take 6 bytes a
-    /// pixel of it. A read of a level of placed chunks (CZI, MIRAX, BIF) decodes at most four times
-    /// the area of its window and four times this limit, its default at least: chunks piled on
-    /// one another are all decoded. A read that rebuilds tiles a level does not store (Aperio)
-    /// paints and decodes at most 512 times this limit to do so.
+    /// pixel of it.
+    ///
+    /// The chunks of one read are also bounded together, by this limit and the window asked for,
+    /// never by what the file declares: a read holds at most four times this limit and four
+    /// times the pixels of its window at once, and decodes at most 32 times this limit and 64
+    /// times its window in all. A read that rebuilds tiles a level does not store (Aperio)
+    /// decodes at most 512 times this limit, a composed Deep Zoom level 2048 times, an
+    /// associated image four times this limit and four times its own pixels. These sums count
+    /// the default when this limit is lower, except for rebuilt and composed levels.
     pub decode_pixels: u64,
     /// Most bytes the JPEG 2000 decoder's planes of one codestream take, 4 a sample at full
     /// resolution (default 512 MiB, 3 components of 6688 x 6688; ceiling 2 GiB). Slide tiles and

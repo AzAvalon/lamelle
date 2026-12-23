@@ -141,7 +141,7 @@ impl Engine {
     /// engine with [`Engine::builder`] and install it with [`Engine::set_global`].
     ///
     /// On `wasm32`, when no binding installed a default engine: a browser engine needs the
-    /// spawner of its binding, which this crate does not expose. Use `lamelle-wasm` there.
+    /// spawner of its binding, which this crate does not expose. Use the `lamelle` package of npm there.
     #[must_use]
     pub fn global() -> Self {
         Self(lamelle_core::Engine::global().clone())

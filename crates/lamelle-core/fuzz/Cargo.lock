@@ -229,9 +229,9 @@ dependencies = [
 
 [[package]]
 name = "lamelle-jpeg"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6810ae98da2385101fd97631c057ffb6e48adc222e0f0d424d0269726434ad8"
+checksum = "58b763eb1566900574006a30c5012f38880f3d756d3088159a41d2e8d78e591d"
 
 [[package]]
 name = "lamelle-jxr"
@@ -241,9 +241,9 @@ checksum = "c747bc4781200e65ece8e83fc86639adc71664f9a505e1ced573c8110a813bd5"
 
 [[package]]
 name = "lamelle-zstd"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfa42a9bc0e2120ff93e9d2f8793efb6c157cb1879fef3b4c989b7a0fbe959fb"
+checksum = "f0f4f9200febbbde9098ef9b29bae818632a6a4d182ffaf6e95c37a5fa5ee3bc"
 
 [[package]]
 name = "libc"

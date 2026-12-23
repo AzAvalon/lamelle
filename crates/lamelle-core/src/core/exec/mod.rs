@@ -2,6 +2,7 @@
 
 mod browser;
 mod canvas;
+mod meter;
 mod native;
 mod pool;
 mod read;

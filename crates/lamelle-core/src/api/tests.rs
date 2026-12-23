@@ -1526,6 +1526,20 @@ fn a_panicking_blob_does_not_wedge_the_engine() {
     assert_eq!(got, Ok(true), "the second read never finished");
 }
 
+/// A defect met by an async read on a lane is reported as one, not as a read the caller dropped.
+#[test]
+fn a_panic_on_a_lane_is_an_internal_error() {
+    let engine = engine();
+    let slide = engine
+        .open(Location::Blob(Arc::new(MemBlob::new(slide_bytes(false)))))
+        .unwrap();
+    let e = block_on(slide.lane_read::<(), _>(|_| async { panic!("boom") })).unwrap_err();
+    assert_eq!(e.kind(), crate::ErrorKind::Internal, "{e}");
+    assert!(e.to_string().contains("boom"), "{e}");
+    // the lane goes on
+    block_on(slide.read_async(crate::ReadRequest::at_level(0, 0, 0, 40, 24))).unwrap();
+}
+
 /// two different blobs of the caller's (no version) are two slides: the
 /// second must not read the first one's cached tiles.
 #[test]
