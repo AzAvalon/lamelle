@@ -140,6 +140,7 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | `store.hedge` | true | a second request for a slow one |
 | `maxRegionMiB` | 1024 | the largest read |
 | `store.maxBlockKiB` | 0: each format's own (1024 for most) | the largest block a read fetches, 4 to 65536, rounded down to a power of two; smaller blocks fetch less on a slow link, in more requests |
+| `store.readaheadMiB` | 8 | the most bytes asked for ahead of a slide's reads, once they continue each other; 0 for none, at most 256; more than 8 changes nothing |
 | `logLevel` | `"warn"` | lamelle's records on the console: `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"` |
 | `tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
 

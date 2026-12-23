@@ -556,3 +556,22 @@ has an engine of its own, shared by all its datasets, with the default caches an
 the number of workers (the caches by 8 at most). Outside a worker, a dataset still reads on
 `lamelle.default_engine()`. To read on the default engine in the workers too, pass
 `engine=lamelle.default_engine`.
+
+**`readahead` of a store is an amount.** It was a switch. It is now the most bytes one slide asks for ahead
+of its reads, 8 MiB by default.
+
+| | 0.3 | Now |
+|---|---|---|
+| Rust | `StoreOptions::default().readahead(false)` | `.readahead(ByteSize::ZERO)` |
+| Rust | `StoreOptions::default().readahead(true)` | leave it out, or `.readahead(ByteSize::mib(8))` |
+| Python | `StoreOptions(readahead=False)` | `StoreOptions(readahead=0)` |
+| Python | `StoreOptions(readahead=True)` | leave it out, or `StoreOptions(readahead="8MiB")` |
+| JavaScript | (new) | `store: { readaheadMiB: 0 }` |
+
+In Python, `True` and `False` raise a `TypeError`, and `Engine.config()["readahead"]` is a number of
+bytes.
+
+Scans are also read ahead by default, except in a browser: the tiles of the windows that reads in rows
+or columns come to next are fetched and decoded before they are asked for. A scan of a slide in a store
+is faster, and can send more requests than with 0.3. An amount of 0 turns that off too
+for slides in stores; local files are still read ahead.

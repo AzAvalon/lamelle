@@ -76,6 +76,10 @@ export interface StoreOptions {
   /** The largest block a read fetches, KiB, 4 to 65536, rounded down to a power of two (default
    *  0: each format's own, 1 MiB for most). Smaller blocks fetch less on a slow link, in more requests. */
   maxBlockKiB?: number | null;
+  /** The most bytes asked for ahead of a slide's reads, MiB (default 8; 0: none): a read that
+   *  continues the last ones fetches the next bytes of the file in the background. More than 8
+   *  changes nothing in a browser, and more than 256 is refused. */
+  readaheadMiB?: number | null;
   /** Fetched blocks kept in memory, per worker, MiB (default a share of `memoryMiB`). */
   blockCacheMiB?: number | null;
 }

@@ -8,7 +8,7 @@ use lamelle::{
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
-    types::{PyDict, PyMapping, PyString},
+    types::{PyBool, PyDict, PyMapping, PyString},
 };
 
 use crate::{
@@ -198,7 +198,7 @@ impl PyStore {
         block_cache: Option<Bound<'_, PyAny>>,
         max_block: Option<Bound<'_, PyAny>>,
         hedge: Option<bool>,
-        readahead: Option<bool>,
+        readahead: Option<Bound<'_, PyAny>>,
         disk_cache: Option<&PyDisk>,
         open_traces_dir: Option<PathBuf>,
     ) -> PyResult<Self> {
@@ -233,8 +233,14 @@ impl PyStore {
         if let Some(on) = hedge {
             store = store.hedge(on);
         }
-        if let Some(on) = readahead {
-            store = store.readahead(ByteSize::mib(if on { 8 } else { 0 }));
+        if let Some(v) = readahead {
+            if v.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err(
+                    "readahead is a number of bytes or a string like \"8MiB\" (the default): \
+                     use 0 instead of False, and leave it out instead of True",
+                ));
+            }
+            store = store.readahead(ByteSize::bytes(bytes(&v, "readahead")?));
         }
         if let Some(cache) = disk_cache {
             store = store.disk_cache(Some(cache.0.clone()));
@@ -269,7 +275,7 @@ impl PyStore {
                 s.block_cache_bytes.as_bytes(),
                 s.max_block_bytes.as_bytes(),
                 s.hedge,
-                s.readahead != ByteSize::ZERO,
+                s.readahead.as_bytes(),
                 disk_cache,
                 s.open_traces.as_ref().map(|dir| dir.as_os_str()),
             ),
@@ -482,7 +488,7 @@ impl Engine {
         d.set_item("block_cache", st.block_cache_bytes.as_bytes())?;
         d.set_item("max_block", st.max_block_bytes.as_bytes())?;
         d.set_item("hedge", st.hedge)?;
-        d.set_item("readahead", st.readahead != ByteSize::ZERO)?;
+        d.set_item("readahead", st.readahead.as_bytes())?;
         let dc = st.disk_cache.as_ref();
         d.set_item("disk_cache_dir", dc.map(|c| c.dir.clone()))?;
         d.set_item("disk_cache_max", dc.map(|c| c.max_bytes.as_bytes()))?;
