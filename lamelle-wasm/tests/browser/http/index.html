@@ -279,23 +279,28 @@
         const e = await createEngine({ workers: 1, tileCacheMiB: 1, store: { diskCacheMiB: 0, blockCacheMiB: 1 } });
         try {
           const s = await e.open({ url: "/data/hedge.tif" });
-          // tiles one at a time, far apart: one request each; once a size class had SAMPLES + 6
-          // requests (hedging needs SAMPLES latencies of it, 1 to 4 MiB one class; both
-          // read from hedge.rs by server.mjs), every 25th of it is answered 1.5 s late: each
-          // of those is hedged
-          const times = [];
-          for (let k = 0; k < 400; k++) {
-            const t = performance.now();
-            (await s.read({ level: 0, location: [(k % 32) * 256, ((k * 5 + Math.floor(k / 32)) % 32) * 256], size: 256 })).close();
-            times.push(performance.now() - t);
+          // tiles one at a time, far apart: one request each. The server holds five of them, once
+          // enough were answered for hedging to start: a held request is never answered, so its
+          // read ends only by a second request, which must come while the first still waits (a
+          // retry comes after the first was given up). No time is measured: a slow machine only
+          // makes the test longer.
+          const server = async (query, method = "GET") => (await fetch(`/hedge${query}`, { method })).json();
+          let seen = await server("", "POST");
+          let reads = 0;
+          for (; reads < 400 && seen.held < 5 && seen.twinned === seen.held; reads++) {
+            // one hedge in `budget` requests: a request is held when there is room for its hedge and
+            // for one more, which an answer late by itself may take
+            const { requests, store } = await e.stats();
+            const room = ((requests?.hedges ?? 0) + 2) * seen.budget <= store.requests + seen.budget;
+            if (room) await server("?hold");
+            (await s.read({ level: 0, location: [(reads % 32) * 256, ((reads * 5 + Math.floor(reads / 32)) % 32) * 256], size: 256 })).close();
+            seen = await server("");
           }
-          const st = await e.stats();
-          const slow = times.filter((t) => t > 1000).length;
-          assert(st.requests.hedges >= 2, `${st.requests.hedges} hedged (${st.store.requests} requests)`);
-          // a shared CI runner can stall a hedge too: at most one read in ten hedged ones may
-          // still wait (without hedging, every late answer is a read past a second)
-          assert(slow * 10 <= st.requests.hedges, `${slow} reads waited for a late answer (${st.requests.hedges} hedged, ${st.store.requests} requests)`);
-          return `${st.requests.hedges} hedged, ${st.store.requests} requests, slowest ${Math.round(Math.max(...times))} ms`;
+          const { requests, store } = await e.stats();
+          const said = `${seen.twinned} of ${seen.held} held requests hedged, ${reads} reads, ${store.requests} requests`;
+          assert(seen.held === 5 && seen.twinned === 5, said);
+          assert(requests.hedges >= 5, `${requests.hedges} hedges counted: ${said}`);
+          return said;
         } finally {
           e.dispose();
         }
