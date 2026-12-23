@@ -10,7 +10,6 @@ use crate::{
     core::{
         cursor::{saturating_usize, wide},
         error::{Error, Result},
-        io::Access,
     },
     store::{
         blob::RemoteBlob,
@@ -50,12 +49,7 @@ impl RemoteBlob {
                 if let Some(b) = self.store.blocks.range(at.id, at.block, self.len, r) {
                     return Run::Whole(Source::Held(b));
                 }
-                if self.held_or_flying(at, r)
-                    && let Some(parts) = self
-                        .blocks_of(at, std::slice::from_ref(r), Access::Metadata)
-                        .pop()
-                        .flatten()
-                {
+                if let Some(parts) = self.at_hand(at, r) {
                     return Run::Whole(Source::Parts(at, parts));
                 }
                 let (head, rest, tail) = self.cached_ends(at, r);

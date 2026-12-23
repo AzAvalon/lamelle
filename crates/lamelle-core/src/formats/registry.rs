@@ -194,6 +194,17 @@ impl Blob for Counted {
         })
     }
 
+    fn get_spare<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+        why: Access,
+    ) -> BoxFut<'a, Result<Vec<Bytes>>> {
+        Box::pin(async move {
+            self.requests.charge()?;
+            self.inner.get_spare(ranges, why).await
+        })
+    }
+
     fn advise(&self, advice: Advice) {
         self.inner.advise(advice);
     }
@@ -351,7 +362,7 @@ impl Loose {
 pub(crate) fn fails_the_open(e: &Error) -> bool {
     match e {
         Error::Shared(e) => fails_the_open(e),
-        Error::LimitExceeded { .. } | Error::Cancelled => true,
+        Error::LimitExceeded { .. } | Error::Cancelled | Error::NotAdmitted => true,
         e => e.storage_failed(),
     }
 }

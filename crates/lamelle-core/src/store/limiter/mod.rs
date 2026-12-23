@@ -14,7 +14,7 @@ use std::{
     pin::pin,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -27,7 +27,7 @@ use super::{
     flights::error_of_one,
     request::joins,
     stats::{Meter, Seen},
-    sync::{Permit, Semaphore, Sender, oneshot},
+    sync::{Changes, Permit, Semaphore, Sender, oneshot},
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
@@ -51,6 +51,26 @@ pub(super) struct Target {
     pub disk: Option<Arc<dyn DiskObject>>,
     /// What its open's GETs fetched, for the bytes fetched again.
     pub seen: Option<Arc<Seen>>,
+    /// The slot a spare fetch was given, for every request of this target.
+    pub reserved: Option<Arc<Reserved>>,
+}
+
+/// A request slot taken before a fetch knows what it must ask for. The requests of the fetch (the
+/// gaps of bytes that are partly on disk) go out on it one after the other. It is given back with
+/// the last target that holds it.
+pub(super) struct Reserved {
+    _slot: Slot,
+    /// One permit: the request that is using the slot has it.
+    turn: Arc<Semaphore>,
+}
+
+impl Reserved {
+    pub(super) fn new(slot: Slot) -> Reserved {
+        Reserved {
+            _slot: slot,
+            turn: Semaphore::new(1, Arc::default()),
+        }
+    }
 }
 
 /// A version of an object: its back-end (by address), key and version (only requests for the
@@ -76,8 +96,20 @@ type BackendSlots = (Weak<dyn Backend>, Arc<Semaphore>);
 /// A request slot: one of the store's, and one of its back-end's when back-ends have a cap.
 /// Taken where a request is sent.
 pub(super) struct Slot {
+    /// Counted among the spare ones. Given back first: who is told that the slot is free finds the
+    /// count without it.
+    spare: Option<Spare>,
     _backend: Option<Permit>,
     _store: Permit,
+}
+
+/// One of the slots spare fetches hold, given back when dropped.
+struct Spare(Arc<AtomicUsize>);
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The request slots of one store and the requests waiting for them.
@@ -93,6 +125,10 @@ pub(super) struct Limiter {
     /// The gap of the merge rule.
     gap: u64,
     queued: Mutex<HashMap<Key, Vec<Waiting>>>,
+    /// The slots spare fetches hold.
+    spare: Arc<AtomicUsize>,
+    /// What spare fetches wait for: a slot that becomes free, a request recorded as on its way.
+    changes: Arc<Changes>,
     next: AtomicU64,
     /// Ranged GETs sent, and the bytes they asked for.
     requests: AtomicU64,
@@ -130,8 +166,11 @@ impl Limiter {
     /// A limiter of `max` requests in flight, `per_backend` to one back-end (0, or `max` and
     /// more: no cap of their own), merging queued requests at most `gap` bytes apart.
     pub(super) fn new(max: usize, per_backend: usize, gap: u64) -> Limiter {
+        let changes = Arc::new(Changes::default());
         Limiter {
-            all: Semaphore::new(max),
+            all: Semaphore::new(max, changes.clone()),
+            spare: Arc::default(),
+            changes,
             max,
             per_backend,
             backends: Mutex::default(),
@@ -168,9 +207,12 @@ impl Limiter {
         }
         let mut all = lock(&self.backends);
         all.retain(|_, (b, _)| b.strong_count() > 0);
-        let (_, slots) = all
-            .entry(backend.address())
-            .or_insert_with(|| (backend.downgrade(), Semaphore::new(self.per_backend)));
+        let (_, slots) = all.entry(backend.address()).or_insert_with(|| {
+            (
+                backend.downgrade(),
+                Semaphore::new(self.per_backend, self.changes.clone()),
+            )
+        });
         Some(slots.clone())
     }
 
@@ -201,6 +243,7 @@ impl Limiter {
             None => None,
         };
         Slot {
+            spare: None,
             _backend: own,
             _store: self.all.acquire().await,
         }
@@ -214,9 +257,43 @@ impl Limiter {
             None => None,
         };
         Some(Slot {
+            spare: None,
             _backend: own,
             _store: self.all.try_acquire()?,
         })
+    }
+
+    /// The most request slots spare fetches hold at once, whatever the back-ends: three quarters
+    /// of those one back-end may use, rounded down, so that a read finds one that is not waiting
+    /// for speculation. None when there is only one.
+    pub(super) fn spare_slots(&self) -> usize {
+        let slots = self.slots_of_one();
+        slots - slots.div_ceil(4)
+    }
+
+    /// A request slot for a spare fetch: when one is free, which it is only while no read waits
+    /// for it, and spare fetches hold fewer than [`Limiter::spare_slots`].
+    pub(super) fn try_spare(&self, own: Option<&Arc<Semaphore>>) -> Option<Slot> {
+        // looked at before one is taken: a slot taken and given back would tell the caller of a
+        // change, and it would look again for ever
+        if self.all.free() == 0 || own.is_some_and(|s| s.free() == 0) {
+            return None;
+        }
+        let most = self.spare_slots();
+        self.spare
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < most).then_some(n + 1)
+            })
+            .ok()?;
+        let spare = Spare(self.spare.clone());
+        let mut slot = self.try_slot(own)?;
+        slot.spare = Some(spare);
+        Some(slot)
+    }
+
+    /// The changes a spare fetch waits for.
+    pub(super) fn changes(&self) -> &Arc<Changes> {
+        &self.changes
     }
 
     /// Counts one request of `bytes` bytes.
@@ -270,6 +347,10 @@ impl Limiter {
         r: Range<u64>,
         block: usize,
     ) -> Result<Vec<Bytes>> {
+        if let Some(reserved) = &t.reserved {
+            let _turn = reserved.turn.acquire().await;
+            return self.send(t, r, block).await;
+        }
         if let Some(_slot) = self.try_slot(t.slots.as_ref()) {
             return self.send(t, r, block).await;
         }

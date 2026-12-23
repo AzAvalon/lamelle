@@ -5,6 +5,7 @@
 mod metadata;
 mod prefetch;
 mod source;
+mod spare;
 #[cfg(test)]
 mod tests;
 
@@ -71,20 +72,7 @@ impl RemoteBlob {
         ranges: &[Range<u64>],
         why: Access,
     ) -> Result<Vec<Bytes>> {
-        let asked = ranges
-            .iter()
-            .fold(0u64, |n, r| n.saturating_add(r.end.saturating_sub(r.start)));
-        self.store.limiter.meter().asked(asked);
-        let key = &self.target.key;
-        // a range past the end of the object (offsets from a file's tables, not bounded by
-        // its reader) fails the fetch, as it fails a local read: nothing is fetched for it
-        within(ranges, self.len, key)?;
-        // the object's length comes from the server: within it is not a bound
-        for r in ranges {
-            self.store
-                .limits
-                .within(Limit::ReadBytes, r.end - r.start)?;
-        }
+        self.check(ranges)?;
         if ranges.is_empty() {
             return Ok(Vec::new());
         }
@@ -118,6 +106,25 @@ impl RemoteBlob {
             out[i] = b;
         }
         Ok(out)
+    }
+
+    /// Counts the bytes `ranges` ask for, and refuses a range past the end of the file or over the
+    /// most a read may ask for.
+    fn check(&self, ranges: &[Range<u64>]) -> Result<()> {
+        let asked = ranges
+            .iter()
+            .fold(0u64, |n, r| n.saturating_add(r.end.saturating_sub(r.start)));
+        self.store.limiter.meter().asked(asked);
+        // a range past the end of the object (offsets from a file's tables, not bounded by
+        // its reader) fails the fetch, as it fails a local read: nothing is fetched for it
+        within(ranges, self.len, &self.target.key)?;
+        // the object's length comes from the server: within it is not a bound
+        for r in ranges {
+            self.store
+                .limits
+                .within(Limit::ReadBytes, r.end - r.start)?;
+        }
+        Ok(())
     }
 
     /// [`Self::fetch_ranges`] of checked ranges, by the sources of its plan ([`Self::plan`]).

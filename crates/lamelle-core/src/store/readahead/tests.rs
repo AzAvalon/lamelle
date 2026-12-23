@@ -17,7 +17,8 @@ use crate::{
         backend::Remote,
         blocks::CHUNK_BYTES,
         dir::RemoteDir,
-        mem::{Inline, Parked, Rig, pattern},
+        mem::{Inline, MemDisk, Parked, Rig, pattern},
+        tuning::without_whole_prefetch,
     },
 };
 
@@ -807,6 +808,29 @@ impl DiskObject for GatedObject {
     }
 
     fn write(&self, _: u64, _: &Bytes) {}
+}
+
+/// Chunks fetched and not read yet turn readahead off once they are more than what is kept: on disk
+/// that is more than a small block cache holds.
+#[rstest]
+#[case::in_memory(false, 1)]
+#[case::on_disk(true, 3)]
+fn chunks_on_disk_are_waited_for(#[case] on_disk: bool, #[case] prefetches: u64) {
+    let opts = StoreOptions::default().block_cache_bytes(ByteSize::mib(8));
+    let rig =
+        without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Parked::default())));
+    if on_disk {
+        rig.store.set_disk(Arc::new(MemDisk::default()));
+    }
+    rig.mem.put("f", pattern((40 * MIB) as usize));
+    let f = rig.open("f");
+    f.advise(Advice::Profile(ProfileId::ISYNTAX));
+    f.ra.fetched.store(32 * MIB, Ordering::Relaxed);
+    // one read in 512 reads ahead all the same, the first is one
+    for at in [2 * MIB, 14 * MIB, 26 * MIB] {
+        block_on(read(&*f, at..at + 100, Access::Scan)).unwrap();
+    }
+    assert_eq!(rig.store.stats().prefetches, prefetches);
 }
 
 /// A prefetch that waits on the disk tier (its spans held by an eviction's file I/O) holds

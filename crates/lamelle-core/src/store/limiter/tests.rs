@@ -1,4 +1,4 @@
-use std::task::{Context, Waker};
+use std::task::{Context, Wake, Waker};
 
 use futures_util::future::join_all;
 use rstest::rstest;
@@ -21,6 +21,7 @@ fn target(mem: &Arc<MemBackend>, key: &str) -> Target {
         slots: None,
         disk: None,
         seen: None,
+        reserved: None,
     }
 }
 
@@ -400,4 +401,44 @@ fn requests_count() {
     block_on(l.get(&t, 0..10)).unwrap();
     block_on(l.get(&t, 100..400)).unwrap();
     assert_eq!(l.counts(), (2, 310, 0));
+}
+
+/// The slots spare fetches may hold: some always stay for the reads, and a limiter of one slot
+/// spares none.
+#[rstest]
+#[case::one(1, 0, 0)]
+#[case::two(2, 0, 1)]
+#[case::three(3, 0, 2)]
+#[case::eight(8, 0, 6)]
+#[case::the_default(64, 0, 48)]
+#[case::one_for_a_backend(64, 1, 0)]
+#[case::a_backend_with_a_cap(64, 6, 4)]
+fn slots_to_spare(#[case] max: usize, #[case] per_backend: usize, #[case] spare: usize) {
+    let l = Limiter::new(max, per_backend, 0);
+    assert_eq!(l.spare_slots(), spare);
+    let held: Vec<Slot> = std::iter::from_fn(|| l.try_spare(None)).collect();
+    assert_eq!(held.len(), spare);
+    drop(held);
+    assert_eq!(l.try_spare(None).is_some(), spare > 0);
+}
+
+/// Who is told that a slot is free finds it: a spare one is no longer counted then.
+#[test]
+fn a_free_slot_is_there_when_it_is_told() {
+    struct Looks(Limiter, Mutex<Option<Slot>>);
+    impl Wake for Looks {
+        fn wake(self: Arc<Self>) {
+            let mut found = lock(&self.1);
+            if found.is_none() {
+                *found = self.0.try_spare(None);
+            }
+        }
+    }
+    let looks = Arc::new(Looks(Limiter::new(2, 0, 0), Mutex::default()));
+    let held = looks.0.try_spare(None).unwrap();
+    assert!(looks.0.try_spare(None).is_none());
+    let mut listener = looks.0.changes().listener(0, 0..1);
+    listener.listen(&Context::from_waker(&Waker::from(looks.clone())));
+    drop(held);
+    assert!(lock(&looks.1).is_some());
 }

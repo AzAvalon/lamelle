@@ -21,10 +21,9 @@
 //! it reads them again. A prefetch runs on the store's spawner; nobody waits for it, and it
 //! ends with the file that started it.
 //!
-//! The rest of the store uses four things of it: [`RemoteBlob::ahead_of`] (does this file read
-//! ahead, and in which chunks), [`RemoteBlob::chunked`] (the chunks that hold a read),
-//! [`RemoteBlob::note`] (a read, and where it found its bytes) and [`Readahead`] (its state, told
-//! what the file read as metadata and that it is read in order).
+//! The rest of the store uses three things of it: [`RemoteBlob::ahead_of`] (does this file read
+//! ahead, and in which chunks), [`RemoteBlob::note`] (a read, and where it found its bytes) and
+//! [`Readahead`] (its state, told what the file read as metadata and that it is read in order).
 
 mod judge;
 mod recent;
@@ -42,7 +41,7 @@ pub(super) use self::judge::{Ahead, Readahead};
 use super::{
     blob::RemoteBlob,
     blocks::{Blocks, CHUNK_BYTES, Spec, block_size, block_span, chunk_key},
-    flights::{Flight, Part},
+    flights::Flight,
     request::MAX_REQUEST_BYTES,
 };
 use crate::core::{io::Access, sync::lock};
@@ -130,21 +129,6 @@ impl RemoteBlob {
                     .and_then(|i| bits.get(i))
                     .is_some_and(|w| w.load(Ordering::Relaxed) & (1 << (c % 64)) != 0)
             })
-    }
-
-    /// The chunks covering `r`, when every one is cached or being fetched.
-    pub(super) fn chunked(&self, a: Ahead, r: &Range<u64>) -> Option<Vec<Part>> {
-        let mut v = Vec::new();
-        let mut air = None;
-        for c in a.chunks.holding(r) {
-            if let Some(b) = self.store.blocks.get(a.chunks.id, c) {
-                v.push(Ok(b));
-                continue;
-            }
-            let air = air.get_or_insert_with(|| self.store.flights.table());
-            v.push(Err(air.get(&self.block_flight(a.chunks, c))?));
-        }
-        Some(v)
     }
 
     /// A read of `r`, and where it found its bytes (`found`). Everything readahead learns of the
@@ -328,10 +312,19 @@ impl RemoteBlob {
             }
             // the read's own blocks are a read's, not speculation's
             let spec = Spec::Ahead { but: &own };
-            let (requests, bytes) =
-                self.start_runs(at, &missing, max_run, &mut air, &mut started, spec);
+            let (requests, bytes) = self.start_runs(
+                &self.target,
+                at,
+                &missing,
+                max_run,
+                &mut air,
+                &mut started,
+                spec,
+            );
             (requests, bytes, missing)
         };
+        let asked = missing.iter().map(|&c| block_span(c, at.block, self.len));
+        store.limiter.changes().recorded(self.id, asked);
         let own_bytes: u64 = missing
             .iter()
             .filter(|&&c| own.contains(&c))

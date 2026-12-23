@@ -87,7 +87,7 @@ pub(crate) struct Rig {
     pub store: Store,
     /// The whole back-end, as the store hands it out.
     pub dir: Arc<dyn Dir>,
-    /// The same directory, with its own type.
+    /// The same directory, with its own type and a name: its files are kept on the store's disk.
     remote: RemoteDir,
 }
 
@@ -107,7 +107,8 @@ impl Rig {
     pub(crate) fn on(mem: Arc<MemBackend>, store: Store) -> Rig {
         Rig {
             dir: store.dir(mem.clone(), ""),
-            remote: RemoteDir::new(store.inner().clone(), Remote::Handed(mem.clone()), ""),
+            remote: RemoteDir::new(store.inner().clone(), Remote::Handed(mem.clone()), "")
+                .named("mem://rig"),
             mem,
             store,
         }

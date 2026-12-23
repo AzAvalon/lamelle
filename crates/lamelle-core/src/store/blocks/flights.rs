@@ -15,6 +15,7 @@ use crate::{
     store::{
         blob::RemoteBlob,
         flights::{Flight, FlightKey, InAir, Missed, Part, flight},
+        limiter::Target,
         request::{MAX_REQUEST_BYTES, piece},
     },
 };
@@ -58,18 +59,20 @@ impl RemoteBlob {
         self.blocks().id
     }
 
-    /// Every block of `r` (not empty, within the file), cut as `at`, is cached or on its way:
-    /// a read of `r` joins them and asks for nothing more. Stops at the first block that is
-    /// neither.
-    pub(in crate::store) fn held_or_flying(&self, at: Blocks, r: &Range<u64>) -> bool {
-        let store = &self.store;
-        if !store.blocks.enabled() || r.start >= r.end || r.end > self.len {
-            return false;
+    /// The blocks (or readahead chunks) holding `r`, cut as `at`, when each is in memory or on its
+    /// way: a read of `r` asks for nothing more. Stops at the first that is neither.
+    pub(in crate::store) fn at_hand(&self, at: Blocks, r: &Range<u64>) -> Option<Vec<Part>> {
+        let mut parts = Vec::new();
+        let mut air = None;
+        for k in at.holding(r) {
+            if let Some(b) = self.store.blocks.get(at.id, k) {
+                parts.push(Ok(b));
+                continue;
+            }
+            let air = air.get_or_insert_with(|| self.store.flights.table());
+            parts.push(Err(air.get(&self.block_flight(at, k))?));
         }
-        let air = store.flights.table();
-        at.holding(r).all(|k| {
-            store.blocks.peek(at.id, k).is_some() || air.get(&self.block_flight(at, k)).is_some()
-        })
+        Some(parts)
     }
 
     /// The part of `r` (not empty, within the file) left once the cached blocks at its start
@@ -112,13 +115,18 @@ impl RemoteBlob {
         (at.id, r.start, r.end)
     }
 
-    /// Starts a request for each run of consecutive `missing` blocks (sorted, cut as `at`),
-    /// each run up to `max_run` bytes (one block at least), and records its flights in `air`;
+    /// Starts a request to `target` for each run of consecutive `missing` blocks (sorted, cut as
+    /// `at`), each run up to `max_run` bytes (one block at least), and records its flights in `air`;
     /// the new flights go to `started`, which the caller holds until somebody waits for them.
     /// `spec` says which blocks are speculation's. Returns the requests and the bytes asked
     /// for.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the table is locked by the caller"
+    )]
     pub(in crate::store) fn start_runs(
         &self,
+        target: &Target,
         at: Blocks,
         missing: &[u64],
         max_run: u64,
@@ -149,7 +157,7 @@ impl RemoteBlob {
             let keys: Vec<FlightKey> = (first..=last).map(|k| self.block_flight(at, k)).collect();
             // weak: a flight that waits to be run (a prefetch in its spawner's queue) does not
             // keep the store alive; it holds the store only while its request is in the air
-            let (inner, t, landed) = (Arc::downgrade(store), self.target.clone(), keys.clone());
+            let (inner, t, landed) = (Arc::downgrade(store), target.clone(), keys.clone());
             let own = own.clone();
             let run: BoxFut<'static, Result<Arc<[Bytes]>, Missed>> = Box::pin(async move {
                 let inner = inner.upgrade().ok_or(Missed::Absent)?;
@@ -184,17 +192,19 @@ impl RemoteBlob {
     /// into requests of `MAX_REQUEST_BYTES`.
     pub(in crate::store) fn blocks_of(
         &self,
+        target: &Target,
         at: Blocks,
         ranges: &[Range<u64>],
         why: Access,
     ) -> Vec<Option<Vec<Part>>> {
-        self.blocks_started(at, ranges, why, Spec::Read).0
+        self.blocks_started(target, at, ranges, why, Spec::Read).0
     }
 
     /// [`blocks_of`](Self::blocks_of) for a read or for speculation (`spec`), and the
     /// requests it started.
     pub(in crate::store) fn blocks_started(
         &self,
+        target: &Target,
         at: Blocks,
         ranges: &[Range<u64>],
         why: Access,
@@ -244,13 +254,14 @@ impl RemoteBlob {
                 let bytes = wide(run.len()).saturating_mul(block);
                 let max_run = spread_run(bytes, block, slots);
                 requests += self
-                    .start_runs(at, run, max_run, &mut air, &mut started, spec)
+                    .start_runs(target, at, run, max_run, &mut air, &mut started, spec)
                     .0;
             }
         } else {
             // runs of consecutive blocks, each up to MAX_REQUEST_BYTES (one block at least)
             requests += self
                 .start_runs(
+                    target,
                     at,
                     &missing,
                     MAX_REQUEST_BYTES,
@@ -272,6 +283,10 @@ impl RemoteBlob {
             })
             .collect();
         drop(air);
+        if requests > 0 {
+            let asked = missing.iter().map(|&b| block_span(b, block, len));
+            store.limiter.changes().recorded(self.id, asked);
+        }
         drop(started);
         (out, requests)
     }

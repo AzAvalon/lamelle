@@ -89,8 +89,13 @@ impl RemoteBlob {
                     ..block_span(b.saturating_sub(1), block, self.len).end
             })
             .collect();
-        let (parts, requests) =
-            self.blocks_started(at, &wanted, Access::Tiles, Spec::Ahead { but: &(0..0) });
+        let (parts, requests) = self.blocks_started(
+            &self.target,
+            at,
+            &wanted,
+            Access::Tiles,
+            Spec::Ahead { but: &(0..0) },
+        );
         self.store.limiter.count_prefetches(requests);
         let flights: Vec<Flight> = parts
             .into_iter()

@@ -238,6 +238,14 @@ impl Blob for RemoteBlob {
         Box::pin(self.fetch_ranges(ranges, why))
     }
 
+    fn get_spare<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+        why: Access,
+    ) -> BoxFut<'a, Result<Vec<Bytes>>> {
+        Box::pin(self.fetch_spare(ranges, why))
+    }
+
     fn advise(&self, advice: Advice) {
         match advice {
             Advice::Profile(id) => self.set_policy(self.store.policy.get(id)),

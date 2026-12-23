@@ -78,6 +78,10 @@ pub enum Error {
     NoAssociatedImage(String),
     /// The read was cancelled.
     Cancelled,
+    /// A fetch nobody waits for ([`Blob::get_spare`](crate::core::io::Blob::get_spare)) was given up:
+    /// the store has no request slot to spare for it. Not a failure, and never the error of a read.
+    #[doc(hidden)]
+    NotAdmitted,
     /// An error several reads got, because they needed the same chunk or table. `kind()`,
     /// `source()` and `Display` forward to it, and [`Error::root`] gives it.
     Shared(Arc<Error>),
@@ -124,9 +128,10 @@ impl Error {
                 }
                 _ => ErrorKind::BadInput,
             },
-            Error::InvalidRequest(_) | Error::NoAssociatedImage(_) | Error::Cancelled => {
-                ErrorKind::Caller
-            }
+            Error::InvalidRequest(_)
+            | Error::NoAssociatedImage(_)
+            | Error::Cancelled
+            | Error::NotAdmitted => ErrorKind::Caller,
             Error::Shared(e) => e.kind(),
         }
     }
@@ -216,6 +221,7 @@ impl fmt::Display for Error {
             }
             Error::NoAssociatedImage(name) => write!(f, "no associated image {name:?}"),
             Error::Cancelled => f.write_str("the read was cancelled"),
+            Error::NotAdmitted => f.write_str("no request slot to spare"),
             Error::Shared(e) => e.fmt(f),
         }
     }
@@ -942,6 +948,7 @@ mod tests {
     )]
     #[case::associated(Error::NoAssociatedImage("label".into()), "no associated image \"label\"")]
     #[case::cancelled(Error::Cancelled, "the read was cancelled")]
+    #[case::not_admitted(Error::NotAdmitted, "no request slot to spare")]
     fn messages(#[case] e: Error, #[case] want: &str) {
         assert_eq!(e.to_string(), want);
         if !matches!(e, Error::Decode { .. }) {
@@ -982,6 +989,7 @@ mod tests {
     #[case::request(InvalidRequest::Reduce { shift: 1 }.into(), ErrorKind::Caller)]
     #[case::associated(Error::NoAssociatedImage("x".into()), ErrorKind::Caller)]
     #[case::cancelled(Error::Cancelled, ErrorKind::Caller)]
+    #[case::not_admitted(Error::NotAdmitted, ErrorKind::Caller)]
     fn kinds(#[case] e: Error, #[case] want: ErrorKind) {
         assert_eq!(e.kind(), want);
         assert_eq!(Error::Shared(Arc::new(e)).kind(), want);
