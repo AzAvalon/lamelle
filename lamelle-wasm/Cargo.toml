@@ -1,6 +1,6 @@
 [package]
 name = "lamelle-wasm"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "WebAssembly bindings of lamelle: whole-slide images read in the browser"
@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # the binding's library: pure-Rust codecs, every format; its store over this crate's sources;
 # `deepzoom` for the viewers' Deep Zoom tiles; `tracing` for its events on the console
-lamelle = { package = "lamelle-core", path = "../crates/lamelle-core", default-features = false, features = ["deepzoom", "tracing"], version = "0.2.0" }
+lamelle = { package = "lamelle-core", path = "../crates/lamelle-core", default-features = false, features = ["deepzoom", "tracing"], version = "0.3.0" }
 # the blobs of the store, as in lamelle (which needs 1.9)
 bytes = { version = "1", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }

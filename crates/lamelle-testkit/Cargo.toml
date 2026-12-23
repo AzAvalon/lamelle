@@ -1,6 +1,6 @@
 [package]
 name = "lamelle-testkit"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Test kit of lamelle: synthetic slide builders and the golden corpus"

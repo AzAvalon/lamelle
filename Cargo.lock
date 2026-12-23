@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bon",
  "fast_image_resize",
@@ -1192,7 +1192,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-bench"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lamelle-core",
  "lamelle-testkit",
@@ -1208,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "bytes",
@@ -1262,7 +1262,7 @@ checksum = "c747bc4781200e65ece8e83fc86639adc71664f9a505e1ced573c8110a813bd5"
 
 [[package]]
 name = "lamelle-py"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "lamelle-core",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-testkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "flate2",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-timer",

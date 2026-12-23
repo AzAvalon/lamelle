@@ -1,6 +1,6 @@
 {
   "name": "lamelle",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Whole-slide images for digital pathology, read in the browser: lamelle in WebAssembly",
   "license": "MIT OR Apache-2.0",
   "repository": {

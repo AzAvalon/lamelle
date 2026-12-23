@@ -1,6 +1,6 @@
 [package]
 name = "lamelle"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Fast, thread-safe whole-slide image reader for digital pathology, from local files or object storage"
@@ -30,7 +30,7 @@ testing = ["lamelle-core/testing"]
 
 [dependencies]
 bon = { version = "3.10", default-features = false }
-lamelle-core = { path = "../lamelle-core", version = "=0.2.0", default-features = false }
+lamelle-core = { path = "../lamelle-core", version = "=0.3.0", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 object_store = { version = "0.14", optional = true, default-features = false }

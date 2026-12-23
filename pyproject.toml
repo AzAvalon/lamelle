@@ -1,7 +1,7 @@
 [project]
 name = "lamelle"
 # set at each release with the crate's (.github/scripts/edit-version.sh)
-version = "0.2.0"
+version = "0.3.0"
 description = "Fast, thread-safe whole-slide image reader for digital pathology, from local files or object storage"
 readme = "lamelle-py/README.md"
 requires-python = ">=3.11,<4.0"
