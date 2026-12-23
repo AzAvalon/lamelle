@@ -8,14 +8,14 @@ use crate::core::{
     cursor::{to_usize, wide},
     error::{CodecName, CorruptKind, Result, bail, corrupt, decode_err},
     limits::Limits,
-    simd::{bgr8_to_rgb8, bgr48_to_rgb8, planes8_to_rgb8},
+    simd::{bgr8_to_rgb8, bgr48_to_rgb8},
     source::RawLayout,
 };
 
 use super::{
     check::check_size,
     env::{Env, Tile},
-    expand::gray_to_rgb,
+    expand::{gray_to_rgb, interleave},
     zstandard,
 };
 
@@ -235,14 +235,6 @@ fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples, planar: bool) -> Po
         }
         _ => bufs.pixels_from(&data[..n * 3]),
     }
-}
-
-/// Three planes of a component each into RGB.
-pub(super) fn interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
-    let n = r.len().min(g.len()).min(b.len());
-    let mut out = vec![0u8; n * 3];
-    planes8_to_rgb8(r, g, b, &mut out);
-    out
 }
 
 #[cfg(test)]

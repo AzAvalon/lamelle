@@ -22,6 +22,7 @@ Rust; there is one per codec, so no setting or Cargo feature changes the pixels.
 | `sniff.rs` | Olympus VSI tiles: JPEG 2000, JPEG or raw RGB by their first bytes | as JPEG and JPEG 2000 | |
 | `set.rs` | `CodecSet`, the `Decoders` implementation, `HEAVY_PIXELS` | | the frame size rules each format asks for (`FrameRule`) |
 | `check.rs`, `env.rs`, `fields.rs` | size checks before allocation, what one decode works with, header field readers | | |
+| `expand.rs` | grey, separate planes and extra samples to RGB, for every codec that decodes to them | | |
 
 JPEG 2000 and JPEG XR decode a part of a chunk (`DecodeReq::region`, in the chunk's pixels at
 the read's resolution) with the pixels of the whole decode cut to it: lamelle-j2k reads and

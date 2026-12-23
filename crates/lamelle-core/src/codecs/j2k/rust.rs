@@ -13,8 +13,7 @@ use super::{
     super::{
         check::check_frame,
         env::{Env, Tile},
-        expand::gray_to_rgb,
-        samples::drop_extra_samples,
+        expand::{drop_extra_samples, gray_to_rgb},
     },
     codestream::MAX_COMPONENTS,
 };

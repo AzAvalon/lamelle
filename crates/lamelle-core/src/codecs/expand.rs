@@ -1,6 +1,7 @@
-//! Grey to RGB, in plain loops over pre-sized output that the compiler vectorises.
+//! Grey, separate planes and extra samples to RGB, in plain loops over pre-sized output that the
+//! compiler vectorises.
 
-use crate::core::simd::gray8_to_rgb8;
+use crate::core::simd::{gray8_to_rgb8, planes8_to_rgb8, rgba8_to_rgb8};
 
 /// Writes each sample of `src`, xor `flip` (255 inverts, 0 keeps), three times into `out`: as
 /// many pixels as both hold ([`gray8_to_rgb8`], AVX2 on a baseline build when the CPU has it).
@@ -20,6 +21,32 @@ pub(super) fn wide_gray_to_rgb8(src: &[u16], shift: u32, out: &mut [u8]) {
         }
         gray_to_rgb(g, 0, o);
     }
+}
+
+/// The first three of every `n` (4 or more) samples: RGB of RGBA and of what follows it.
+pub(super) fn drop_extra_samples(raw: &[u8], n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; raw.len() / n * 3];
+    if n == 4 {
+        rgba8_to_rgb8(raw, &mut out);
+    } else {
+        for (o, p) in out
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(raw.chunks_exact(n))
+        {
+            o.copy_from_slice(&p[..3]);
+        }
+    }
+    out
+}
+
+/// Three planes of a component each into RGB.
+pub(super) fn interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
+    let n = r.len().min(g.len()).min(b.len());
+    let mut out = vec![0u8; n * 3];
+    planes8_to_rgb8(r, g, b, &mut out);
+    out
 }
 
 /// Best of 30 runs of `f`, in microseconds: the codec loops' A/B timing, `cargo test --release
@@ -42,6 +69,7 @@ mod tests {
     use std::hint::black_box;
 
     use super::*;
+    use crate::core::test_rng::Rng;
 
     fn wide_src(n: usize) -> Vec<u16> {
         // edges first, then a spread
@@ -90,6 +118,20 @@ mod tests {
                 let mut got = vec![0u8; n * 3];
                 wide_gray_to_rgb8(&src, shift, &mut got);
                 assert_eq!(got, want, "{n} samples, shift {shift}");
+            }
+        }
+    }
+
+    /// The alpha (or extra samples) dropped, for pixel counts 0 to 64.
+    #[test]
+    fn drop_extra_samples_matches_chunks() {
+        let mut rng = Rng::new(7);
+        let raw: Vec<u8> = (0..70 * 7).map(|_| rng.next_u64() as u8).collect();
+        for n in 4..=7 {
+            for px in (0..=64).chain([127, 255]) {
+                let r = &raw[..(px * n + 2).min(raw.len())];
+                let want: Vec<u8> = r.chunks_exact(n).flat_map(|p| p[..3].to_vec()).collect();
+                assert_eq!(drop_extra_samples(r, n), want, "{px} pixels of {n}");
             }
         }
     }

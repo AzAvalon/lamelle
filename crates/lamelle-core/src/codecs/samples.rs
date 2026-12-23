@@ -7,14 +7,14 @@ use crate::core::{
     cursor::to_usize,
     error::{CodecName, Feature, Result, decode_err, unsupported},
     limits::Limits,
-    simd::{rgba8_to_rgb8, undo_predictor2_u8, undo_predictor2_u16},
+    simd::{undo_predictor2_u8, undo_predictor2_u16},
     source::{Container, Samples, Ycbcr},
 };
 
 use super::{
     check::check_size,
     env::{Env, Tile},
-    expand::gray_to_rgb,
+    expand::{drop_extra_samples, gray_to_rgb},
     ycbcr::{TIFF_COEFFICIENTS, TIFF_REFERENCE, TiffYcbcr},
     zstandard,
 };
@@ -343,24 +343,6 @@ fn to_rgb(
     Ok(Tile::new(width, height, data))
 }
 
-/// The first three of every `n` (4 or more) samples: RGB of RGBA and of what follows it.
-pub(super) fn drop_extra_samples(raw: &[u8], n: usize) -> Vec<u8> {
-    let mut out = vec![0u8; raw.len() / n * 3];
-    if n == 4 {
-        rgba8_to_rgb8(raw, &mut out);
-    } else {
-        for (o, p) in out
-            .as_chunks_mut::<3>()
-            .0
-            .iter_mut()
-            .zip(raw.chunks_exact(n))
-        {
-            o.copy_from_slice(&p[..3]);
-        }
-    }
-    out
-}
-
 /// 16-bit samples (rows of `row_len` samples) to 8 bits as libtiff's `TIFFReadRGBATile`, which
 /// OpenSlide reads these images with: RGB rounds, `(v + 128) / 257`; grey keeps the high byte,
 /// `v >> 8`. Predictor 2 is undone on the 16-bit values first.
@@ -558,19 +540,6 @@ mod tests {
                 };
                 let n = edges.len();
                 assert_eq!(to_8_bits(&edge, n, s), old_to_8_bits(&edge, n, s));
-            }
-        }
-    }
-
-    /// Grey expanded, and the alpha (or extra samples) dropped, for pixel counts 0 to 64.
-    #[test]
-    fn drop_extra_samples_matches_chunks() {
-        let raw = noise(70 * 7);
-        for n in 4..=7 {
-            for px in (0..=64).chain([127, 255]) {
-                let r = &raw[..(px * n + 2).min(raw.len())];
-                let want: Vec<u8> = r.chunks_exact(n).flat_map(|p| p[..3].to_vec()).collect();
-                assert_eq!(drop_extra_samples(r, n), want, "{px} pixels of {n}");
             }
         }
     }
