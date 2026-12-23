@@ -3,16 +3,17 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    error::{Feature, Result, unsupported},
-    io::ProfileId,
-    source::{Container, Vendor},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    properties::{Properties, tiff_resolution_mpp, tiff_scanner},
-    tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
+use crate::{
+    core::{
+        error::{Feature, Result, unsupported},
+        io::ProfileId,
+        source::{Container, Vendor},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
+        properties::{Properties, tiff_resolution_mpp, tiff_scanner},
+        tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
+    },
 };
 
 /// Huron TissueScope: OpenSlide's rule, the first directory is tiled and its `Make` starts with

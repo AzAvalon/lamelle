@@ -8,9 +8,13 @@ use lamelle_testkit::{
 };
 use rstest::rstest;
 
+#[cfg(feature = "object-store")]
+use crate::formats::opened::in_store;
 use crate::{
     ByteSize,
-    api::{Engine, Slide},
+    api::Slide,
+    formats::opened::{open_err, open_ok},
+    test_support::engine,
 };
 
 const SOURCE_LENS: u16 = 65421;
@@ -19,11 +23,6 @@ const REFERENCE: u16 = 65427;
 const PROPERTY_MAP: u16 = 65449;
 const MCU_STARTS: u16 = 65426;
 const MCU_STARTS_HIGH: u16 = 65432;
-
-/// An engine of two decode threads.
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 /// An NDPI: a 24 x 16 level (the test JPEG, one strip, 20x lens) and a macro (the same JPEG,
 /// lens -1); `edit` changes the level's entries. Returns the bytes and the directories (offset,
@@ -51,16 +50,6 @@ fn ndpi_slide(edit: impl Fn(&mut Vec<NdpiEnt>)) -> (Vec<u8>, Vec<(u64, usize)>) 
             vec![l0, level(-1.0)]
         },
     )
-}
-
-fn open_ok(name: &str, bytes: &[u8]) -> (Slide, lamelle_testkit::slides::TempDir) {
-    let (p, dir) = write(name, bytes);
-    (engine().open(&p).unwrap(), dir)
-}
-
-fn open_err(bytes: &[u8]) -> crate::Error {
-    let (p, _dir) = write("bad.ndpi", bytes);
-    engine().open(&p).err().expect("refused")
 }
 
 #[test]
@@ -110,7 +99,7 @@ fn ndpi_short_reference(#[case] inline: Option<u32>, #[case] want: &str) {
 #[case::not_a_jpeg(|e: &mut Vec<NdpiEnt>| e.iter_mut().filter(|e| e.0 == 273).for_each(|e| e.3 += 100), "JPEG")]
 fn ndpi_damaged_levels_are_refused(#[case] edit: fn(&mut Vec<NdpiEnt>), #[case] want: &str) {
     let (b, _) = ndpi_slide(edit);
-    let e = open_err(&b);
+    let e = open_err("bad.ndpi", &b);
     assert!(e.to_string().contains(want), "{e}");
 }
 
@@ -121,7 +110,7 @@ fn ndpi_directory_loops_are_refused(#[case] from: usize) {
     let (mut b, dirs) = ndpi_slide(|_| {});
     let link = dirs[from].1;
     b[link..link + 8].copy_from_slice(&dirs[0].0.to_le_bytes());
-    let e = open_err(&b);
+    let e = open_err("bad.ndpi", &b);
     assert!(e.to_string().contains("TIFF directory loop"), "{e}");
 }
 
@@ -276,27 +265,11 @@ fn opens(
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, name, bytes);
+        let loc = in_store(&e, [(name.to_string(), bytes.to_vec())], name);
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
     (opened, dir)
-}
-
-/// `bytes` as `name` in a new store in memory on `engine`.
-#[cfg(feature = "object-store")]
-fn in_store(engine: &Engine, name: &str, bytes: &[u8]) -> crate::Location {
-    use std::sync::Arc;
-
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
-
-    use crate::core::task::block_on;
-    let mem = Arc::new(InMemory::new());
-    block_on(mem.put(&ObjPath::from(name), bytes.to_vec().into())).unwrap();
-    let store: Arc<dyn ObjectStore> = mem;
-    let key = format!("mem://{}", name.replace(['_', '.'], "-"));
-    engine.remotes().with_client(&key, store).unwrap();
-    crate::Location::Url(format!("{key}/{name}"))
 }
 
 /// Every level, its geometry, the properties, the macro and the reads of [`windows`], cold
@@ -407,7 +380,7 @@ fn a_long_strip_without_mcu_starts_is_scanned_in_bounded_pieces() {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, name, &bytes);
+        let loc = in_store(&e, [(name.to_string(), bytes.clone())], name);
         let s = e.open_with(loc, opts).unwrap();
         opened.push(("store", e, s));
         opened

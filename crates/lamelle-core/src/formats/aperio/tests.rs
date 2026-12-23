@@ -3,13 +3,17 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use lamelle_testkit::tiff::{Ent, LONG, Val, W, bytes_of, px, with, write};
+use lamelle_testkit::tiff::{
+    Ent, LONG, Val, W, ascii, bytes_of, px, pyramid, pyramid_and, stripped, with, write,
+};
 use rstest::rstest;
 
 use super::reader::{AperioIndex, Chain, Rebuild, carries_nothing, cover, mark_coarser};
+#[cfg(feature = "object-store")]
+use crate::formats::opened::in_store;
 use crate::{
     ByteSize,
-    api::{Engine, Slide},
+    api::Engine,
     core::{
         chunk::{Chunk, SlideId},
         geom::{Grid, Rect},
@@ -20,9 +24,11 @@ use crate::{
         task::block_on,
     },
     formats::{
+        opened::{check_window, pattern},
         tiff::{TiffImage, testutil},
         watched::Watched,
     },
+    test_support::engine,
 };
 
 /// Two Aperio levels: 2560 x 256 in 10 x 1 tiles of 256, and 640 x 64 (downsample 4) in 3 x 1
@@ -221,83 +227,12 @@ fn overwritten_jpeg_tiles_decode_as_absent(#[case] head: &[u8], #[case] absent: 
 const APERIO: &str =
     "Aperio Image Library v12.0.15\r\n64x48 [0,0 64x48] (16x16) RAW|AppMag = 20|MPP = 0.5";
 
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
-
-/// Every pixel of a window of `level`: `want(x, y)` (`None`: white).
-fn check_window(
-    s: &Slide,
-    level: usize,
-    (x, y, w, h): (i64, i64, u32, u32),
-    want: impl Fn(i64, i64) -> Option<[u8; 3]>,
-) {
-    let img = s
-        .read(crate::ReadRequest::at_level(level, x, y, w, h))
-        .unwrap();
-    let data = img.as_bytes();
-    for yy in 0..i64::from(h) {
-        for xx in 0..i64::from(w) {
-            let got = &data[((yy * i64::from(w) + xx) * 3) as usize..][..3];
-            let want = want(x + xx, y + yy).unwrap_or([255; 3]);
-            assert_eq!(got, want, "level {level} pixel {},{}", x + xx, y + yy);
-        }
-    }
-}
-
-/// The pattern sampled every `scale` pixels inside a `w`x`h` level.
-fn pattern(w: u32, h: u32, scale: u32) -> impl Fn(i64, i64) -> Option<[u8; 3]> {
-    move |x, y| {
-        (x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h))
-            .then(|| px(x as u32 * scale, y as u32 * scale))
-    }
-}
-
-/// One uncompressed RGB strip of `w`x`h` pixels of the pattern, appended; its entries.
-fn stripped(w: &mut W, width: u32, height: u32) -> Vec<Ent> {
-    let mut d = Vec::new();
-    for y in 0..height {
-        for x in 0..width {
-            d.extend_from_slice(&px(x, y));
-        }
-    }
-    let at = w.blob(&d);
-    let mut e = w.rgb_tags(width, height);
-    e.extend([w.long(273, at as u32), w.long(279, d.len() as u32)]);
-    e
-}
-
-/// A 64 x 48 level of 16-pixel tiles with `tags`, its 32 x 24 half, then the directories
-/// `extra` writes.
-fn two_levels(tags: Vec<Ent>, extra: impl FnOnce(&mut W) -> Vec<Vec<Ent>>) -> Vec<u8> {
-    let mut w = W::classic();
-    let mut e0 = w.rgb_tiled(64, 48, 16, px);
-    for t in tags {
-        e0 = with(e0, t);
-    }
-    let e1 = w.rgb_tiled(32, 24, 16, |x, y| px(2 * x, 2 * y));
-    let more = extra(&mut w);
-    let mut dirs = vec![w.ifd(&e0), w.ifd(&e1)];
-    for e in more {
-        dirs.push(w.ifd(&e));
-    }
-    w.chain(&dirs);
-    w.finish()
-}
-
-fn ascii(tag: u16, s: &str) -> Ent {
-    W::classic().ascii(tag, s)
-}
-
 /// An Aperio file is read by the Aperio driver; the description is case sensitive.
 #[rstest]
 #[case::aperio(APERIO, "aperio")]
 #[case::case_sensitive("aperio Image Library|MPP = 1", "generic-tiff")]
 fn aperio_is_detected_by_its_description(#[case] desc: &str, #[case] flavor: &str) {
-    let (p, _dir) = write(
-        "detect.tif",
-        &two_levels(vec![ascii(270, desc)], |_| vec![]),
-    );
+    let (p, _dir) = write("detect.tif", &pyramid(vec![ascii(270, desc)]));
     let s = engine().open(&p).unwrap();
     assert_eq!(s.info().flavor, flavor);
     assert_eq!(s.info().container, Container::Tiff);
@@ -404,7 +339,7 @@ fn aperio_broken_level_0_table_leaves_level_1_readable() {
 #[case::text("about 0.25", None)]
 fn aperio_mpp(#[case] mpp: &str, #[case] want: Option<f64>) {
     let desc = format!("Aperio Image Library v1|AppMag = 40|MPP = {mpp}|=empty key|no pair");
-    let (p, _dir) = write("mpp.svs", &two_levels(vec![ascii(270, &desc)], |_| vec![]));
+    let (p, _dir) = write("mpp.svs", &pyramid(vec![ascii(270, &desc)]));
     let s = engine().open(&p).unwrap();
     assert_eq!(s.properties()["aperio.MPP"], mpp);
     assert_eq!(s.properties()["openslide.mpp-x"], mpp);
@@ -488,7 +423,7 @@ fn aperio_associated_image_in_strips() {
 /// opens.
 #[test]
 fn aperio_unreadable_associated_directory_is_left_out() {
-    let bytes = two_levels(vec![ascii(270, APERIO)], |w| {
+    let bytes = pyramid_and([vec![ascii(270, APERIO)], vec![]], |w| {
         vec![with(stripped(w, 16, 12), w.short(259, 99))]
     });
     let (p, _dir) = write("assoc2.svs", &bytes);
@@ -758,18 +693,6 @@ fn deep(levels: u32) -> Vec<u8> {
     w.finish()
 }
 
-/// `bytes` as `name` in a new store in memory on `engine`.
-#[cfg(feature = "object-store")]
-fn in_store(engine: &Engine, name: &str, bytes: &[u8]) -> crate::Location {
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
-    let mem = Arc::new(InMemory::new());
-    block_on(mem.put(&ObjPath::from(name), bytes.to_vec().into())).unwrap();
-    let store: Arc<dyn ObjectStore> = mem;
-    let key = format!("mem://{}", name.replace(['_', '.'], "-"));
-    engine.remotes().with_client(&key, store).unwrap();
-    crate::Location::Url(format!("{key}/{name}"))
-}
-
 /// An Aperio level finds its missing tiles through every finer level's
 /// table. Read cold where the file is not mapped (pread, a store), the coarsest level of a deep
 /// pyramid must load them within `plan_rounds` (8) on the first read, and read what was
@@ -801,7 +724,7 @@ fn a_cold_read_of_a_deep_aperio_level_fits_plan_rounds(#[case] levels: u32) {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, &format!("deep-{levels}.svs"), &bytes);
+        let loc = in_store(&e, [("deep.svs".into(), bytes.clone())], "deep.svs");
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
@@ -966,11 +889,6 @@ fn jpeg_levels(overwrite: (usize, usize), head: [u8; 2]) -> Vec<u8> {
     w.finish()
 }
 
-/// An engine of two decode threads.
-fn golden_engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
-
 /// A JPEG tile whose marker the scanner overwrote is drawn from
 /// the finer level, with the check in the decode (no read of the
 /// tile's first bytes while planning). Cold and warm, mapped, read with pread and from a store:
@@ -999,10 +917,10 @@ fn overwritten_jpeg_tiles_are_drawn_as_recorded(
         assert!(want[1].iter().any(|&v| v != 255));
     }
     let opened = vec![
-        ("mapped", golden_engine().open(&p).unwrap()),
+        ("mapped", engine().open(&p).unwrap()),
         (
             "pread",
-            golden_engine()
+            engine()
                 .open_with(&p, crate::OpenOptions::default().with_mmap(false))
                 .unwrap(),
         ),
@@ -1010,8 +928,8 @@ fn overwritten_jpeg_tiles_are_drawn_as_recorded(
     #[cfg(feature = "object-store")]
     let opened = {
         let mut opened = opened;
-        let e = golden_engine();
-        let loc = in_store(&e, &name, &bytes);
+        let e = engine();
+        let loc = in_store(&e, [(name.clone(), bytes.clone())], &name);
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
@@ -1037,7 +955,7 @@ fn a_cold_read_of_an_aperio_jpeg_level_peeks_at_no_tile() {
     let file = Watched::store(jpeg_levels((1, 0), [0xff, 0x11]));
     let mut dir = MemDir::new();
     dir.insert("slide.svs", file.clone()).unwrap();
-    let engine = golden_engine();
+    let engine = engine();
     let s = block_on(engine.open_as_local(Arc::new(dir), "slide.svs")).unwrap();
     file.reads(Access::Metadata);
     s.read(crate::ReadRequest::at_level(1, 0, 0, 64, 64))

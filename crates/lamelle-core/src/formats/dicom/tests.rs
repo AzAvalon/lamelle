@@ -18,6 +18,8 @@ use bytes::Bytes;
 use lamelle_testkit::{dicom::*, slides::TempDir};
 use rstest::{fixture, rstest};
 
+#[cfg(feature = "object-store")]
+use crate::formats::opened::{files_below, in_store};
 use crate::{
     ByteSize, Error, Location,
     api::Engine,
@@ -25,64 +27,12 @@ use crate::{
         geom::Region,
         io::{Access, Blob, BoxFut, Dir, Entry, MemBlob, MemDir, Version},
     },
-    formats::watched::Watched,
+    formats::{
+        opened::{Slide, around, check, peak_bytes, refused_at, same_regions, same_slide},
+        watched::Watched,
+    },
+    test_support::engine,
 };
-
-/// An image as the adapter returns it.
-#[derive(Debug)]
-struct Image {
-    width: u32,
-    height: u32,
-    data: Vec<u8>,
-}
-
-/// A slide with per-call methods.
-struct Slide(crate::api::Slide);
-
-impl Slide {
-    fn open(p: impl Into<Location>) -> crate::Result<Slide> {
-        engine().open(p).map(Slide)
-    }
-
-    fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn levels(&self) -> &[crate::Level] {
-        self.0.levels()
-    }
-
-    fn dimensions(&self) -> (u64, u64) {
-        (self.levels()[0].width, self.levels()[0].height)
-    }
-
-    fn associated_images(&self) -> Vec<String> {
-        self.0.associated().iter().map(|a| a.name.clone()).collect()
-    }
-
-    fn read_associated_image(&self, name: &str) -> crate::Result<Image> {
-        let i = self.0.read_associated(name)?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn data_regions(&self, level: usize) -> crate::Result<Vec<Region>> {
-        self.0.data_regions(level)
-    }
-}
-
-/// An engine of two decode threads.
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 /// The error inside the errors other reads share.
 fn inner(e: &Error) -> &Error {
@@ -114,19 +64,6 @@ fn open_one(name: &str, d: &Dcm) -> (Slide, Series) {
     (Slide::open(s.first.as_path()).unwrap(), s)
 }
 
-/// The error opening `p`: it must not open.
-fn open_err(p: &Path) -> Error {
-    match Slide::open(p) {
-        Ok(_) => panic!("{} opened", p.display()),
-        Err(e) => e,
-    }
-}
-
-fn at(img: &Image, x: u32, y: u32) -> [u8; 3] {
-    let i = ((y * img.width + x) * 3) as usize;
-    img.data[i..i + 3].try_into().unwrap()
-}
-
 /// The level-0 pixel a full 2 x 2 grid of 4 x 4 frames shows at (x, y) of a `w` x `h` level:
 /// frame `row * 2 + col`, background outside the level.
 fn full_px(x: i64, y: i64, w: i64, h: i64) -> [u8; 3] {
@@ -135,16 +72,6 @@ fn full_px(x: i64, y: i64, w: i64, h: i64) -> [u8; 3] {
     }
     let f = (y / 4 * 2 + x / 4) as usize;
     px(f, (x % 4) as u32, (y % 4) as u32)
-}
-
-/// Every pixel of a region of level 0 against `want(level x, level y)`.
-fn check(img: &Image, x: i64, y: i64, want: impl Fn(i64, i64) -> [u8; 3]) {
-    for yy in 0..img.height {
-        for xx in 0..img.width {
-            let (lx, ly) = (x + i64::from(xx), y + i64::from(yy));
-            assert_eq!(at(img, xx, yy), want(lx, ly), "pixel ({lx}, {ly})");
-        }
-    }
 }
 
 /// The files of directory `dir`, given by the application (a directory of its own, as in
@@ -575,7 +502,7 @@ fn malformed_elements_are_refused(#[case] raw: &[u8], #[case] what: &str) {
         .unwrap();
     let bytes = [&bytes[..at], raw, &bytes[at..]].concat();
     let s = series("malformed", &[("a.dcm", bytes)]);
-    let e = open_err(&s.first);
+    let e = refused_at(&s.first);
     assert!(matches!(e, Error::Corrupt { .. }), "{e}");
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -588,7 +515,7 @@ fn malformed_elements_are_refused(#[case] raw: &[u8], #[case] what: &str) {
 #[case::matrix_too_large(Dcm { total: (u32::MAX, 8), ..native_dcm() }, "total pixel matrix")]
 fn header_sizes_are_checked_at_open(#[case] d: Dcm, #[case] what: &str) {
     let s = series("sizes", &[("a.dcm", d.bytes())]);
-    let e = open_err(&s.first);
+    let e = refused_at(&s.first);
     assert!(matches!(e, Error::Corrupt { .. }), "{e}");
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -598,7 +525,7 @@ fn header_sizes_are_checked_at_open(#[case] d: Dcm, #[case] what: &str) {
 fn no_preamble_is_not_dicom() {
     let bytes = native_dcm().bytes();
     let s = series("nopreamble", &[("a.dcm", bytes[128..].to_vec())]);
-    let e = open_err(&s.first);
+    let e = refused_at(&s.first);
     assert!(matches!(e, Error::UnknownFormat { .. }), "{e}");
 }
 
@@ -753,7 +680,7 @@ fn an_incomplete_concatenation_fails_the_open(#[case] parts: Vec<Dcm>, #[case] w
         .collect();
     let s = series("concat-cut", &files);
     for open in [&s.first, &s.dir.0] {
-        let e = open_err(open);
+        let e = refused_at(open);
         assert!(matches!(e, Error::Corrupt { .. }), "{e}");
         assert_eq!(
             e.to_string(),
@@ -841,11 +768,11 @@ fn the_parts_of_a_read_are_asked_for_once() {
             )
             .unwrap(),
     );
-    let before = peak_mib();
+    let before = peak_bytes();
     let img = slide.read_region(0, 0, 0, 1024, 1024).unwrap();
-    let grew = peak_mib().saturating_sub(before);
-    assert_eq!(at(&img, 1023, 1023), BG);
-    assert_eq!(at(&img, 4, 0), px(1, 0, 0));
+    let grew = peak_bytes().saturating_sub(before) >> 20;
+    assert_eq!(img.at(1023, 1023), BG);
+    assert_eq!(img.at(4, 0), px(1, 0, 0));
     assert!(grew < 300, "{grew} MiB");
 }
 
@@ -1398,30 +1325,6 @@ mod deep {
 
 // --- against the golden tables, from files and from a store ---
 
-/// The files of `d` in a new store in memory on `engine`; the location of `key`.
-#[cfg(feature = "object-store")]
-fn in_store(engine: &Engine, d: &Path, key: &str) -> Location {
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
-
-    use crate::core::task::block_on;
-
-    let mem = Arc::new(InMemory::new());
-    for f in std::fs::read_dir(d).unwrap() {
-        let f = f.unwrap();
-        let name = f.file_name().into_string().unwrap();
-        let bytes = std::fs::read(f.path()).unwrap();
-        block_on(mem.put(&ObjPath::from(format!("s/{name}").as_str()), bytes.into())).unwrap();
-    }
-    let store: Arc<dyn ObjectStore> = mem;
-    let host = format!("mem://dcm-{}", d.file_name().unwrap().to_str().unwrap());
-    let host = host.replace(['_', '.'], "-").to_lowercase();
-    engine.remotes().with_client(&host, store).unwrap();
-    if key.is_empty() {
-        return Location::Url(format!("{host}/s"));
-    }
-    Location::Url(format!("{host}/s/{key}"))
-}
-
 /// Every level, its geometry, the properties, the associated images, the data regions and
 /// windows of every level, cold and warm, equal to the recorded answers: opened at `open` (a
 /// file of `dir`, or `dir` itself, key `key` in a store), with `opts`.
@@ -1444,77 +1347,28 @@ fn same_as_recorded(dir: &Path, open: &Path, key: &str, opts: crate::OpenOptions
     #[cfg(feature = "object-store")]
     {
         let e = engine();
-        let loc = in_store(&e, dir, key);
+        let loc = in_store(
+            &e,
+            files_below(dir, "s/"),
+            format!("s/{key}").trim_end_matches('/'),
+        );
         opened.push(("store", e.open_with(loc, opts).unwrap()));
     }
     #[cfg(not(feature = "object-store"))]
     let _ = (dir, key);
     for (how, s) in opened {
-        let geo = |l: &[crate::Level]| -> Vec<_> {
-            l.iter()
-                .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-                .collect()
-        };
-        let want: Vec<_> = gold
-            .levels()
-            .iter()
-            .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-            .collect();
-        assert_eq!(geo(s.levels()), want, "{how} {}", open.display());
-        assert_eq!(s.properties(), gold.properties(), "{how}");
-        let names: Vec<String> = s.associated().iter().map(|a| a.name.clone()).collect();
-        assert_eq!(names, gold.associated_images(), "{how}");
-        for n in &names {
-            assert_eq!(
-                s.read_associated(n).unwrap().as_bytes(),
-                gold.read_associated_image(n).unwrap().data,
-                "{how} {n}"
-            );
-        }
+        same_slide(&gold, &s, how, |l| {
+            let mut windows = around(l);
+            let (w, h) = (l.width.min(2048), l.height.min(2048));
+            windows.push((0, 0, w as u32, h as u32));
+            windows
+        });
+        same_regions(&gold, &s, how);
         assert_eq!(
             s.icc_profile().unwrap().map(|b| b.to_vec()),
             gold.icc_profile().unwrap(),
             "{how} icc"
         );
-        for pass in ["cold", "warm"] {
-            for (l, &(w, h, ..)) in want.iter().enumerate() {
-                let got: Vec<_> = s
-                    .data_regions(l)
-                    .unwrap()
-                    .iter()
-                    .map(|r| (r.x, r.y, r.width, r.height))
-                    .collect();
-                let exp: Vec<_> = gold
-                    .data_regions(l)
-                    .unwrap()
-                    .iter()
-                    .map(|r| (r.x, r.y, r.width, r.height))
-                    .collect();
-                assert_eq!(got, exp, "{how} regions of level {l}");
-                let (w, h) = (w as i64, h as i64);
-                for (x, y, rw, rh) in [
-                    (w - 2, h - 2, 5, 5),
-                    (0, 0, w.min(2048) as u32, h.min(2048) as u32),
-                    (-3, -5, 20, 30),
-                    (w / 2 - 3, h / 2 - 7, 9, 17),
-                ] {
-                    let got = s.read(crate::ReadRequest::at_level(l, x, y, rw, rh));
-                    let want = gold.read_region(l, x, y, rw, rh);
-                    match (got, want) {
-                        (Ok(g), Ok(o)) => assert!(
-                            g.as_bytes() == o.data,
-                            "{how} {pass} level {l} window {x},{y} {rw}x{rh}"
-                        ),
-                        (Err(_), Err(_)) => {}
-                        (g, o) => panic!(
-                            "{how} {pass} level {l} window {x},{y}: {:?} against {:?}",
-                            g.err(),
-                            o.err()
-                        ),
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1584,7 +1438,7 @@ fn a_long_walk_is_read_in_bounded_pieces() {
     #[cfg(feature = "object-store")]
     {
         let e = engine();
-        let loc = in_store(&e, &dir.0, "a.dcm");
+        let loc = in_store(&e, files_below(&dir.0, "s/"), "s/a.dcm");
         let s = e.open_with(loc, opts).unwrap();
         opened.push(("store", e, s));
     }
@@ -1748,7 +1602,7 @@ fn tiles_a_walk_went_past_read_from_its_blocks() {
     golden_summary!("dicom", dir.0.join("a.dcm"));
     let gold = golden!("dicom", dir.0.join("a.dcm")).unwrap();
     let e = engine();
-    let loc = in_store(&e, &dir.0, "a.dcm");
+    let loc = in_store(&e, files_below(&dir.0, "s/"), "s/a.dcm");
     let s = e.open(loc).unwrap();
     let requests = || e.stats().store.unwrap().requests;
     // the last tile: the walk goes over the whole pixel data
@@ -2238,14 +2092,6 @@ fn a_per_frame_sequence_far_longer_than_the_frames_is_refused() {
     assert!(inner(&e).to_string().contains("too many elements"), "{e}");
 }
 
-/// The process's peak resident memory, MiB (Linux).
-#[cfg(all(target_os = "linux", not(lamelle_asan)))]
-fn peak_mib() -> u64 {
-    let s = std::fs::read_to_string("/proc/self/status").unwrap();
-    let l = s.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
-    l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024
-}
-
 /// 100,000 per-frame items, about 1 KiB each once parsed, are held one at a time: the read
 /// that finds the frames grows by little more than the file. Not under AddressSanitizer, which
 /// holds freed memory back.
@@ -2260,9 +2106,9 @@ fn per_frame_items_are_held_one_at_a_time() {
     };
     let dir = MemDir::new().with("a.dcm", d.bytes()).unwrap();
     let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
-    let before = peak_mib();
+    let before = peak_bytes();
     let img = s.read_region(0, 0, 0, 4, 4).unwrap();
-    let grew = peak_mib().saturating_sub(before);
+    let grew = peak_bytes().saturating_sub(before) >> 20;
     check(&img, 0, 0, |x, y| px(0, x as u32, y as u32));
     assert!(grew < 32, "{grew} MiB");
 }
@@ -2322,9 +2168,9 @@ fn the_elements_of_the_files_are_not_kept() {
         };
         dir = dir.with(&format!("{i}.dcm"), d.bytes()).unwrap();
     }
-    let before = peak_mib();
+    let before = peak_bytes();
     let s = Slide::open(Location::Dir(Arc::new(dir), "0.dcm".into())).unwrap();
-    let grew = peak_mib().saturating_sub(before);
+    let grew = peak_bytes().saturating_sub(before) >> 20;
     assert_eq!(s.levels().len(), 4);
     assert!(grew < 80, "{grew} MiB");
 }

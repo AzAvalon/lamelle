@@ -3,22 +3,22 @@
 //! machine.
 
 use lamelle_testkit::{
-    slides::{Dir, TempDir, pixel, slide, tiff_dirs},
+    slides::{Dir, TempDir, slide, tiff_dirs},
     tiff::{Ent, W, px, with, write},
 };
 use rstest::rstest;
 
 use crate::{
-    api::{Engine, Slide},
+    api::Slide,
     core::source::Vendor,
-    formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
+    formats::{
+        opened::check_region,
+        tiff::testutil::{check_two_tile_slide, two_tile_file},
+    },
+    test_support::engine,
 };
 
 const METADATA: u16 = 65000;
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 fn metadata(min_z: &str, max_z: &str) -> String {
     format!(
@@ -49,25 +49,6 @@ fn open(name: &str, bytes: &[u8]) -> (crate::Result<Slide>, TempDir) {
 fn open_ok(name: &str, bytes: &[u8]) -> (Slide, TempDir) {
     let (s, dir) = open(name, bytes);
     (s.unwrap_or_else(|e| panic!("{name}: {e}")), dir)
-}
-
-/// Every pixel of a level region against the pattern sampled every `scale` pixels.
-fn check_region(s: &Slide, level: usize, scale: i64, (x, y, w, h): (i64, i64, u32, u32)) {
-    let img = s
-        .read(crate::ReadRequest::at_level(level, x, y, w, h))
-        .unwrap();
-    let data = img.as_bytes();
-    for yy in 0..i64::from(h) {
-        for xx in 0..i64::from(w) {
-            assert_eq!(
-                &data[((yy * i64::from(w) + xx) * 3) as usize..][..3],
-                &pixel((x + xx) * scale, (y + yy) * scale),
-                "level {level} pixel {},{}",
-                x + xx,
-                y + yy
-            );
-        }
-    }
 }
 
 #[test]

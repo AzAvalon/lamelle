@@ -3,20 +3,20 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    error::{CorruptKind, Result, corrupt},
-    io::ProfileId,
-    source::{Container, Vendor},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    properties::{Properties, set_bounds, tiff_description, tiff_resolution_mpp, tiff_scanner},
-    regions::union,
-    tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
-};
-
 use super::xml::{parse_int, properties};
+use crate::{
+    core::{
+        error::{CorruptKind, Result, corrupt},
+        io::ProfileId,
+        source::{Container, Vendor},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
+        properties::{Properties, set_bounds, tiff_description, tiff_resolution_mpp, tiff_scanner},
+        regions::union,
+        tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
+    },
+};
 
 /// The tag holding the `Argos.Scan.Metadata` XML, in the first directory.
 const METADATA: u16 = 65000;

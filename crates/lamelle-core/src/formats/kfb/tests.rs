@@ -13,12 +13,8 @@ use rstest::rstest;
 
 use crate::{
     ByteSize, Container, Engine, Error, ErrorKind, Limit, Limits, Location, MemBlob, MemDir,
-    OpenOptions, Slide, Vendor,
+    OpenOptions, Slide, Vendor, test_support::engine,
 };
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 /// `bytes` opened from memory as `s.kfb`, on `engine`, under `limits` when given.
 fn open_in(engine: &Engine, bytes: Vec<u8>, limits: Option<Limits>) -> crate::Result<Slide> {

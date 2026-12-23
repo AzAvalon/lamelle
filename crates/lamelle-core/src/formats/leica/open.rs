@@ -6,24 +6,24 @@ use std::sync::Arc;
 use base64::Engine;
 use smallvec::SmallVec;
 
-use crate::core::{
-    error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
-    geom::{Extent, Size},
-    io::{Access, ProfileId},
-    source::{Container, Layout, LevelSource, Missing, Vendor},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, level_side,
-    mean_downsample,
-    placed::Regions,
-    properties::{Properties, set_bounds, set_region, tiff_resolution_mpp, tiff_scanner},
-    regions::union,
-    tiff::{Tiff, TiffImage, tag, tiff_image},
-    xml::parse_xml,
-};
-
 use super::reader::{Area, AreaIndex, TILE_BITS, items};
+use crate::{
+    core::{
+        error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
+        geom::{Extent, Size},
+        io::{Access, ProfileId},
+        source::{Container, Layout, LevelSource, Missing, Vendor},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, level_side,
+        mean_downsample,
+        placed::Regions,
+        properties::{Properties, set_bounds, set_region, tiff_resolution_mpp, tiff_scanner},
+        regions::union,
+        tiff::{Tiff, TiffImage, tag, tiff_image},
+        xml::parse_xml,
+    },
+};
 
 const XMLNS: [&str; 2] = [
     "http://www.leica-microsystems.com/scn/2010/03/10",

@@ -7,78 +7,30 @@
 //! images (every pixel known).
 
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-use lamelle_testkit::slides::{MACRO_JPEG, TempDir, symlink_file};
+use lamelle_testkit::slides::{MACRO_JPEG, TempDir, macro_after_app, symlink_file};
 use rstest::rstest;
 
 use super::open::{i32_at, set_bounds};
 use crate::{
-    ByteSize, Container, Error, ErrorKind, Level, Location,
-    api::Engine,
+    ByteSize, Container, Error, ErrorKind, Location,
     core::io::MemDir,
-    formats::{properties::Properties, watched::WatchedDir},
+    formats::{
+        opened::{Slide, check, peak_bytes, refused_at, same_slide, unshared},
+        properties::Properties,
+        watched::WatchedDir,
+    },
+    test_support::engine,
 };
-
-/// An image as the adapter returns it.
-#[derive(Debug)]
-struct Image {
-    width: u32,
-    height: u32,
-    data: Vec<u8>,
-}
-
-/// A slide with per-call methods.
-struct Slide(crate::api::Slide);
-
-impl Slide {
-    fn open(p: impl Into<Location>) -> crate::Result<Slide> {
-        engine().open(p).map(Slide)
-    }
-
-    fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn levels(&self) -> &[Level] {
-        self.0.levels()
-    }
-
-    fn properties(&self) -> &BTreeMap<String, String> {
-        self.0.properties()
-    }
-
-    fn associated_images(&self) -> Vec<String> {
-        self.0.associated().iter().map(|a| a.name.clone()).collect()
-    }
-
-    fn read_associated_image(&self, name: &str) -> crate::Result<Image> {
-        let i = self.0.read_associated(name)?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn container(&self) -> Container {
-        self.0.info().container
-    }
-}
-
-/// An engine of two decode threads.
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
+#[cfg(feature = "object-store")]
+use crate::{
+    api::Engine,
+    formats::opened::{files_below, in_store},
+};
 
 // --- edge cases of the layout ---
 
@@ -425,20 +377,6 @@ fn grid_positions() -> Opts {
     }
 }
 
-fn at(img: &Image, x: u32, y: u32) -> [u8; 3] {
-    let i = ((y * img.width + x) * 3) as usize;
-    img.data[i..i + 3].try_into().unwrap()
-}
-
-fn check(img: &Image, x: i64, y: i64, want: impl Fn(i64, i64) -> [u8; 3]) {
-    for yy in 0..img.height {
-        for xx in 0..img.width {
-            let (lx, ly) = (x + i64::from(xx), y + i64::from(yy));
-            assert_eq!(at(img, xx, yy), want(lx, ly), "pixel ({lx}, {ly})");
-        }
-    }
-}
-
 /// Level 0 of [`build`]: image `row * 2 + col` at (4 col, 4 row).
 fn l0(x: i64, y: i64) -> [u8; 3] {
     if !(0..8).contains(&x) || !(0..8).contains(&y) {
@@ -459,13 +397,6 @@ fn l1(x: i64, y: i64) -> [u8; 3] {
     mpx(1, 0, x as u32, y as u32)
 }
 
-fn open_err(p: impl Into<Location>) -> Error {
-    match Slide::open(p) {
-        Ok(_) => panic!("opened"),
-        Err(e) => e,
-    }
-}
-
 /// A damaged file (`Error::Corrupt`).
 fn assert_corrupt(e: &Error) {
     assert!(matches!(e, Error::Corrupt(_)), "{e}");
@@ -478,7 +409,7 @@ fn levels_pixels_and_properties() {
     let b = build(&Opts::default());
     let p = b.write(&dir);
     let s = Slide::open(&p).unwrap();
-    assert_eq!(s.container(), Container::Mirax);
+    assert_eq!(s.0.info().container, Container::Mirax);
     let l: Vec<_> = s
         .levels()
         .iter()
@@ -560,8 +491,8 @@ fn camera_positions_place_the_images() {
     check(&img, 0, 0, place);
     // level 1: the piece of camera 1 (source x 2..4, y 0..2) at (3, 0)
     let img = s.read_region(1, 0, 0, 4, 4).unwrap();
-    assert_eq!(at(&img, 3, 0), mpx(1, 0, 2, 0));
-    assert_eq!(at(&img, 0, 0), mpx(1, 0, 0, 0));
+    assert_eq!(img.at(3, 0), mpx(1, 0, 2, 0));
+    assert_eq!(img.at(0, 0), mpx(1, 0, 0, 0));
 }
 
 /// Position buffers that cannot be right fail the open cleanly.
@@ -578,7 +509,7 @@ fn bad_position_buffers_are_refused(#[case] pos: Vec<(u8, i32, i32)>, #[case] wh
         positions: Some(pos),
         ..Default::default()
     };
-    let e = open_err(build(&o).write(&dir));
+    let e = refused_at(build(&o).write(&dir));
     assert_corrupt(&e);
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -693,7 +624,7 @@ fn associated_images_decoded_as_their_type(
             assert_eq!((m.width, m.height), (3, 2));
             for y in 0..2 {
                 for x in 0..3 {
-                    assert_eq!(at(&m, x, y), mpx(7, 0, x, y), "({x}, {y})");
+                    assert_eq!(m.at(x, y), mpx(7, 0, x, y), "({x}, {y})");
                 }
             }
         }
@@ -732,7 +663,7 @@ fn negative_index_pointers_fail_cleanly(#[case] which: &str, #[case] v: i32) {
     b.patch(at, v);
     let dir = TempDir::new("mrxs-negative");
     let p = b.write(&dir);
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert_corrupt(&e);
 }
 
@@ -745,7 +676,7 @@ fn a_page_count_past_the_index_fails_cleanly() {
     let page = b.at.pages[0];
     b.patch(page, i32::MAX);
     let dir = TempDir::new("mrxs-count");
-    let e = open_err(b.write(&dir));
+    let e = refused_at(b.write(&dir));
     assert_corrupt(&e);
     assert!(e.to_string().contains("truncated"), "{e}");
 }
@@ -773,7 +704,7 @@ fn bad_records_are_refused(
     let rec = b.at.pages[page] + 8;
     b.patch(rec + 4 * field, v);
     let dir = TempDir::new("mrxs-badrec");
-    let e = open_err(b.write(&dir));
+    let e = refused_at(b.write(&dir));
     assert_corrupt(&e);
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -884,7 +815,7 @@ fn slidedat_values_are_checked(
     let mut b = build(&Opts::default());
     b.set(group, key, v);
     let dir = TempDir::new("mrxs-ini");
-    let e = open_err(b.write(&dir));
+    let e = refused_at(b.write(&dir));
     assert_corrupt(&e);
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -900,7 +831,7 @@ fn concatenation_factors_do_not_overflow() {
         Some("9223372036854775807"),
     );
     let dir = TempDir::new("mrxs-concat");
-    let e = open_err(b.write(&dir));
+    let e = refused_at(b.write(&dir));
     assert_corrupt(&e);
     assert!(e.to_string().contains("CONCAT"), "{e}");
 }
@@ -914,7 +845,7 @@ fn a_layer_of_u32_max_values_is_refused() {
     b.set("HIERARCHICAL", "NONHIER_0_NAME", Some("Scan data layer"));
     b.set("HIERARCHICAL", "NONHIER_0_COUNT", Some("4294967295"));
     let dir = TempDir::new("mrxs-layer");
-    let e = open_err(b.write(&dir));
+    let e = refused_at(b.write(&dir));
     assert_corrupt(&e);
     assert!(e.to_string().contains("NONHIER_0_COUNT"), "{e}");
 }
@@ -925,7 +856,7 @@ fn unknown_image_formats_are_unsupported() {
     let mut b = build(&Opts::default());
     b.set("LAYER_0_LEVEL_0_SECTION", "IMAGE_FORMAT", Some("JPEG2000"));
     let dir = TempDir::new("mrxs-format");
-    let e = open_err(b.write(&dir));
+    let e = refused_at(b.write(&dir));
     assert!(matches!(e, Error::Unsupported { .. }), "{e}");
 }
 
@@ -966,7 +897,7 @@ fn index_headers_are_checked(#[case] f: fn(&mut Vec<u8>)) {
     let mut b = build(&Opts::default());
     f(&mut b.index);
     let dir = TempDir::new("mrxs-index");
-    let e = open_err(b.write(&dir));
+    let e = refused_at(b.write(&dir));
     assert_corrupt(&e);
 }
 
@@ -980,7 +911,7 @@ fn slidedat_over_a_mebibyte_is_refused() {
     let mut text = b.ini_text();
     text.push_str(&format!("[PAD]\r\nX={}\r\n", "x".repeat(1 << 20)));
     std::fs::write(dir.0.join("s/Slidedat.ini"), text).unwrap();
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(e.to_string().contains("more than"), "{e}");
 }
 
@@ -1001,7 +932,7 @@ fn names_out_of_the_slide_are_refused(#[case] group: &str, #[case] key: &str, #[
     // what a traversal would reach, valid
     std::fs::write(dir.0.join("Data0000.dat"), &b.data[0]).unwrap();
     std::fs::write(dir.0.join("Index.dat"), &b.index).unwrap();
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert_corrupt(&e);
     assert!(e.to_string().contains("outside the slide"), "{e}");
 }
@@ -1441,7 +1372,7 @@ fn an_index_cut_in_an_optional_item_drops_it() {
 fn position_items_at_the_limits(#[case] field: usize, #[case] v: i32, #[case] what: &str) {
     let mut b = build(&grid_positions());
     b.patch(b.at.items[0] + field, v);
-    let e = open_err(b.in_memory());
+    let e = refused_at(b.in_memory());
     assert_corrupt(&e);
     assert!(e.to_string().contains(what), "{e}");
 }
@@ -1568,105 +1499,28 @@ fn same_as_recorded(p: &Path, d: &TempDir, b: &Built) {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, d);
+        let loc = in_store(&e, files_below(&d.0, ""), "s.mrxs");
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
     #[cfg(not(feature = "object-store"))]
     let _ = d;
     for (how, s) in opened {
-        let geo = |l: &[Level]| -> Vec<_> {
-            l.iter()
-                .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-                .collect()
-        };
-        let want: Vec<_> = gold
-            .levels()
-            .iter()
-            .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-            .collect();
-        assert_eq!(geo(s.levels()), want, "{how}");
-        assert_eq!(s.properties(), gold.properties(), "{how}");
-        let mut names: Vec<String> = s.associated().iter().map(|a| a.name.clone()).collect();
-        let mut gold_names = gold.associated_images().to_vec();
-        names.sort();
-        gold_names.sort();
-        assert_eq!(names, gold_names, "{how}");
         // listed with no size: sized by the read
         for a in s.associated() {
             assert_eq!((a.width, a.height), (0, 0), "{how} {}", a.name);
         }
-        for n in &names {
-            match (s.read_associated(n), gold.read_associated_image(n)) {
-                (Ok(a), Ok(b)) => {
-                    assert_eq!((a.width(), a.height()), (b.width, b.height), "{how} {n}");
-                    assert!(a.as_bytes() == b.data, "{how} {n}");
-                }
-                (Err(_), Err(_)) => {}
-                (a, b) => panic!("{how} {n}: {:?} vs {:?}", a.err(), b.err()),
-            }
-        }
-        for pass in ["cold", "warm"] {
-            for (l, &(w, h, ..)) in want.iter().enumerate() {
-                let (w, h) = (w as i64, h as i64);
-                for (x, y, rw, rh) in [
-                    (0, 0, w as u32, h as u32),
-                    (-3, -5, 20, 30),
-                    (w / 2 - 3, h / 2 - 1, 5, 3),
-                    (w - 2, h - 2, 5, 5),
-                    (0, 0, w as u32, (h / 2) as u32),
-                ] {
-                    let got = s.read(crate::ReadRequest::at_level(l, x, y, rw, rh));
-                    let want = gold.read_region(l, x, y, rw, rh);
-                    let what = format!("{how} {pass} level {l} window {x},{y} {rw}x{rh}");
-                    match (got, want) {
-                        (Ok(a), Ok(b)) => assert!(a.as_bytes() == b.data, "{what}"),
-                        (Err(_), Err(_)) => {}
-                        (a, b) => panic!("{what}: {:?} vs {:?}", a.err(), b.err()),
-                    }
-                }
-            }
-        }
+        same_slide(&gold, &s, how, |l| {
+            let (w, h) = (l.width as i64, l.height as i64);
+            vec![
+                (0, 0, w as u32, h as u32),
+                (-3, -5, 20, 30),
+                (w / 2 - 3, h / 2 - 1, 5, 3),
+                (w - 2, h - 2, 5, 5),
+                (0, 0, w as u32, (h / 2) as u32),
+            ]
+        });
     }
-}
-
-/// The files of `d` (its subdirectories too) in a new store in memory on `engine`; the
-/// location of `s.mrxs`.
-#[cfg(feature = "object-store")]
-fn in_store(engine: &Engine, d: &TempDir) -> Location {
-    in_store_under(engine, d, "")
-}
-
-/// [`in_store`], every name under `prefix` (empty, or ending with `/`).
-#[cfg(feature = "object-store")]
-fn in_store_under(engine: &Engine, d: &TempDir, prefix: &str) -> Location {
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
-
-    use crate::core::task::block_on;
-
-    fn walk(root: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-        for f in std::fs::read_dir(at).unwrap() {
-            let f = f.unwrap().path();
-            if f.is_dir() {
-                walk(root, &f, out);
-            } else {
-                let name = f.strip_prefix(root).unwrap().to_str().unwrap().to_string();
-                out.push((name, std::fs::read(&f).unwrap()));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(&d.0, &d.0, &mut files);
-    let mem = Arc::new(InMemory::new());
-    for (name, bytes) in files {
-        let name = format!("{prefix}{name}");
-        block_on(mem.put(&ObjPath::from(name.as_str()), bytes.into())).unwrap();
-    }
-    let store: Arc<dyn ObjectStore> = mem;
-    let host = format!("mem://mrxs-{}", d.0.file_name().unwrap().to_str().unwrap());
-    let host = host.replace(['_', '.'], "-").to_lowercase();
-    engine.remotes().with_client(&host, store).unwrap();
-    Location::Url(format!("{host}/{prefix}s.mrxs"))
 }
 
 // --- data files that fail to open, hostile counts, paint order, paths ---
@@ -1687,7 +1541,7 @@ fn a_diagonal_overlap_reads_as_recorded() {
     // image 2, painted after image 1, is on top where they overlap
     let s = Slide::open(&p).unwrap();
     let img = s.read_region(0, 3, 3, 1, 1).unwrap();
-    assert_eq!(at(&img, 0, 0), mpx(0, 2, 2, 0));
+    assert_eq!(img.at(0, 0), mpx(0, 2, 2, 0));
 }
 
 /// A slide in a subdirectory of its directory in memory, and under a prefix of a store: the
@@ -1705,7 +1559,7 @@ fn a_slide_in_a_subdirectory_reads_its_data_files() {
         let d = TempDir::new("mrxs-prefix");
         b.write(&d);
         let e = engine();
-        let loc = in_store_under(&e, &d, "a/b/");
+        let loc = in_store(&e, files_below(&d.0, "a/b/"), "a/b/s.mrxs");
         Some(Slide(e.open(loc).unwrap()))
     };
     #[cfg(not(feature = "object-store"))]
@@ -1783,7 +1637,7 @@ fn a_store_slide_with_unopened_data_files_has_an_identity_of_its_own() {
     let d = TempDir::new("mrxs-identity");
     let p = b.write(&d);
     let e = engine();
-    let loc = in_store(&e, &d);
+    let loc = in_store(&e, files_below(&d.0, ""), "s.mrxs");
     let one = e.open(loc.clone()).unwrap();
     let two = e.open(loc).unwrap();
     assert_ne!(one.state().id, two.state().id);
@@ -1836,7 +1690,7 @@ fn an_upper_case_extension_is_mirax() {
         dir = dir.with(&n, bytes).unwrap();
     }
     let s = Slide::open(Location::Dir(Arc::new(dir), "s.MRXS".into())).unwrap();
-    assert_eq!(s.container(), Container::Mirax);
+    assert_eq!(s.0.info().container, Container::Mirax);
     check(&s.read_region(0, 0, 0, 8, 8).unwrap(), 0, 0, l0);
 }
 
@@ -1922,14 +1776,6 @@ fn a_local_data_file_that_did_not_open_is_tried_again(
     check(&s.read_region(0, 0, 0, 8, 4).unwrap(), 0, 0, l0);
 }
 
-/// The process's peak resident memory, MiB (Linux).
-#[cfg(target_os = "linux")]
-fn peak_mib() -> u64 {
-    let s = std::fs::read_to_string("/proc/self/status").unwrap();
-    let l = s.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
-    l.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024
-}
-
 /// Layers of many values named by a small `Slidedat.ini` (256 layers of 65,536 values, 2^24 in
 /// all, from 13 KB): refused before a value is looked up, in little memory. Every value of a
 /// layer is a line of the file or empty; a string of each would take 400 MiB and 5 s.
@@ -1958,11 +1804,11 @@ fn layer_values_are_bounded_by_the_slidedat(
         );
     }
     #[cfg(target_os = "linux")]
-    let before = peak_mib();
+    let before = peak_bytes();
     let got = Slide::open(b.in_memory());
     #[cfg(target_os = "linux")]
     {
-        let grew = peak_mib().saturating_sub(before);
+        let grew = peak_bytes().saturating_sub(before) >> 20;
         assert!(grew < 64, "{grew} MiB");
     }
     match got {
@@ -2149,13 +1995,13 @@ fn copies_of_a_record_place_its_tiles_once(#[case] copies: usize) {
     b.set("LAYER_0_LEVEL_1_SECTION", "IMAGE_CONCAT_FACTOR", Some("6"));
     assert!(b.index.len() < 140_000, "{}", b.index.len());
     #[cfg(target_os = "linux")]
-    let before = peak_mib();
+    let before = peak_bytes();
     let started = std::time::Instant::now();
     let got = Slide::open(b.in_memory());
     let took = started.elapsed();
     #[cfg(target_os = "linux")]
     {
-        let grew = peak_mib().saturating_sub(before);
+        let grew = peak_bytes().saturating_sub(before) >> 20;
         assert!(grew < 64, "{grew} MiB");
     }
     assert!(took < Duration::from_secs(2), "{took:?}");
@@ -2254,13 +2100,13 @@ fn the_tiles_of_one_record_are_charged_to_the_table_budget() {
     b.set("LAYER_0_LEVEL_0_SECTION", "OVERLAP_X", Some("1"));
     b.set("LAYER_0_LEVEL_0_SECTION", "IMAGE_CONCAT_FACTOR", Some("11"));
     #[cfg(target_os = "linux")]
-    let before = peak_mib();
+    let before = peak_bytes();
     let started = std::time::Instant::now();
     let e = open_within(&b, Some(80 << 20)).err().expect("refused");
     let took = started.elapsed();
     #[cfg(target_os = "linux")]
     {
-        let grew = peak_mib().saturating_sub(before);
+        let grew = peak_bytes().saturating_sub(before) >> 20;
         assert!(grew < 128, "{grew} MiB");
     }
     assert!(took < Duration::from_secs(5), "{took:?}");
@@ -2430,22 +2276,6 @@ fn sof_at(j: &[u8]) -> usize {
         .unwrap()
 }
 
-/// The macro JPEG after APP5 segments of `total` bytes or more (a header that long).
-fn macro_after_app(total: usize) -> Vec<u8> {
-    let mut j = vec![0xff, 0xd8];
-    let mut put = 0;
-    while put < total {
-        let seg = (total - put).clamp(4, 0xffff + 2);
-        let len = u16::try_from(seg - 2).unwrap();
-        j.extend_from_slice(&[0xff, 0xe5]);
-        j.extend_from_slice(&len.to_be_bytes());
-        j.extend(std::iter::repeat_n(0x11u8, seg - 4));
-        put += seg;
-    }
-    j.extend_from_slice(&MACRO_JPEG[2..]);
-    j
-}
-
 /// The macro JPEG with its SOF declaring `w` x `h`.
 fn macro_of(w: u16, h: u16) -> Vec<u8> {
     let mut j = MACRO_JPEG.to_vec();
@@ -2458,14 +2288,6 @@ fn macro_of(w: u16, h: u16) -> Vec<u8> {
 /// The length of the macro's header, SOI to the end of SOS.
 fn macro_header_len() -> usize {
     crate::codecs::jpeg_header(MACRO_JPEG).unwrap().unwrap().len
-}
-
-/// The error under any number of [`Error::Shared`].
-fn unshared(e: &Error) -> &Error {
-    match e {
-        Error::Shared(inner) => unshared(inner),
-        e => e,
-    }
 }
 
 /// What a hostile macro gives.

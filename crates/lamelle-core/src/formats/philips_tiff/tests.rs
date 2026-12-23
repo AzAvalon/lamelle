@@ -4,84 +4,22 @@
 use base64::Engine as _;
 use lamelle_testkit::{
     slides::{MACRO_JPEG, slide},
-    tiff::{Ent, W, px, with, write},
+    tiff::{Ent, W, ascii, px, pyramid, with, write},
 };
 use rstest::rstest;
 
 use crate::{
-    api::{Engine, Slide},
+    api::Slide,
     core::{
         error::{Error, ErrorKind},
         source::{Container, Vendor},
     },
-    formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
+    formats::{
+        opened::{check_window, open_err, open_ok, pattern},
+        tiff::testutil::{check_two_tile_slide, two_tile_file},
+    },
+    test_support::engine,
 };
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
-
-/// Every pixel of a window of `level`: `want(x, y)` (`None`: white).
-fn check_window(
-    s: &Slide,
-    level: usize,
-    (x, y, w, h): (i64, i64, u32, u32),
-    want: impl Fn(i64, i64) -> Option<[u8; 3]>,
-) {
-    let img = s
-        .read(crate::ReadRequest::at_level(level, x, y, w, h))
-        .unwrap();
-    let data = img.as_bytes();
-    for yy in 0..i64::from(h) {
-        for xx in 0..i64::from(w) {
-            let got = &data[((yy * i64::from(w) + xx) * 3) as usize..][..3];
-            let want = want(x + xx, y + yy).unwrap_or([255; 3]);
-            assert_eq!(got, want, "level {level} pixel {},{}", x + xx, y + yy);
-        }
-    }
-}
-
-/// The pattern sampled every `scale` pixels inside a `w`x`h` level.
-fn pattern(w: u32, h: u32, scale: u32) -> impl Fn(i64, i64) -> Option<[u8; 3]> {
-    move |x, y| {
-        (x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h))
-            .then(|| px(x as u32 * scale, y as u32 * scale))
-    }
-}
-
-/// A 64 x 48 level of 16-pixel tiles with `tags` and its 32 x 24 half.
-fn two_levels(tags: Vec<Ent>) -> Vec<u8> {
-    let mut w = W::classic();
-    let mut e0 = w.rgb_tiled(64, 48, 16, px);
-    for t in tags {
-        e0 = with(e0, t);
-    }
-    let e1 = w.rgb_tiled(32, 24, 16, |x, y| px(2 * x, 2 * y));
-    let d = [w.ifd(&e0), w.ifd(&e1)];
-    w.chain(&d);
-    w.finish()
-}
-
-fn ascii(tag: u16, s: &str) -> Ent {
-    W::classic().ascii(tag, s)
-}
-
-fn open(name: &str, bytes: &[u8]) -> (crate::Result<Slide>, lamelle_testkit::slides::TempDir) {
-    let (p, dir) = write(name, bytes);
-    (engine().open(&p), dir)
-}
-
-fn open_err(bytes: &[u8]) -> Error {
-    match open("e.tif", bytes).0 {
-        Ok(s) => panic!("opened as {}", s.info().flavor),
-        Err(e) => e,
-    }
-}
-
-fn open_ok(name: &str, bytes: &[u8]) -> (Slide, lamelle_testkit::slides::TempDir) {
-    let (s, dir) = open(name, bytes);
-    (s.unwrap_or_else(|e| panic!("{name}: {e}")), dir)
-}
 
 const APERIO: &str =
     "Aperio Image Library v12.0.15\r\n64x48 [0,0 64x48] (16x16) RAW|AppMag = 20|MPP = 0.5";
@@ -96,7 +34,7 @@ const PHILIPS_XML: &str = r#"<?xml version="1.0"?><DataObject ObjectType="DPUfsI
 #[case::philips(vec![ascii(305, "Philips DP v1.0"), ascii(270, PHILIPS_XML)], "philips")]
 #[case::aperio_is_case_sensitive(vec![ascii(270, "aperio Image Library|MPP = 1")], "generic-tiff")]
 fn the_first_matching_vendor_wins(#[case] tags: Vec<Ent>, #[case] flavor: &str) {
-    let (s, _dir) = open_ok("detect.tif", &two_levels(tags));
+    let (s, _dir) = open_ok("detect.tif", &pyramid(tags));
     assert_eq!(s.info().flavor, flavor);
     assert_eq!(s.info().container, Container::Tiff);
     check_window(&s, 0, (0, 0, 64, 48), pattern(64, 48, 1));
@@ -115,7 +53,7 @@ fn the_first_matching_vendor_wins(#[case] tags: Vec<Ent>, #[case] flavor: &str) 
 #[case::xml_without_software(vec![ascii(270, PHILIPS_XML)])]
 #[case::other_software(vec![ascii(305, "Aperio"), ascii(270, PHILIPS_XML)])]
 fn philips_software_without_philips_xml_is_generic(#[case] tags: Vec<Ent>) {
-    let (s, _dir) = open_ok("philips-ish.tif", &two_levels(tags));
+    let (s, _dir) = open_ok("philips-ish.tif", &pyramid(tags));
     assert_eq!(s.info().flavor, "generic-tiff");
     check_window(&s, 0, (0, 0, 64, 48), pattern(64, 48, 1));
 }
@@ -124,11 +62,11 @@ fn philips_software_without_philips_xml_is_generic(#[case] tags: Vec<Ent>) {
 /// not another format.
 #[test]
 fn philips_xml_that_does_not_parse_is_refused() {
-    let bytes = two_levels(vec![
+    let bytes = pyramid(vec![
         ascii(305, "Philips DP v1.0"),
         ascii(270, r#"<DataObject ObjectType="DPUfsImport"><Attribute>"#),
     ]);
-    let e = open_err(&bytes);
+    let e = open_err("e.tif", &bytes);
     assert!(
         matches!(&e, Error::Corrupt(_)) && e.to_string().contains("Philips XML: "),
         "{e}"
@@ -144,8 +82,8 @@ fn deep_philips_xml_is_refused() {
         "<a>".repeat(10_000),
         "</a>".repeat(10_000)
     );
-    let bytes = two_levels(vec![ascii(270, &xml), ascii(305, "Philips DP v1.0")]);
-    let e = open_err(&bytes);
+    let bytes = pyramid(vec![ascii(270, &xml), ascii(305, "Philips DP v1.0")]);
+    let e = open_err("e.tif", &bytes);
     assert!(e.to_string().contains("nested deeper"), "{e}");
 }
 
@@ -182,7 +120,7 @@ fn philips_xml(label: &str, spacings: &[&str]) -> String {
 }
 
 fn philips(label: &str, spacings: &[&str]) -> Vec<u8> {
-    two_levels(vec![
+    pyramid(vec![
         ascii(305, "Philips DP v1.0"),
         ascii(270, &philips_xml(label, spacings)),
     ])
@@ -482,7 +420,7 @@ fn philips_properties() {
     let xml = r#"<?xml version="1.0"?><DataObject ObjectType="DPUfsImport"><Attribute Name="DICOM_MANUFACTURER">PHILIPS</Attribute><Attribute Name="DICOM_DERIVATION_DESCRIPTION">tiff-levels=40,20</Attribute><Attribute Name="PIM_DP_SCANNED_IMAGES"><Array><DataObject ObjectType="DPScannedImage"><Attribute Name="PIM_DP_IMAGE_TYPE">WSI</Attribute><Attribute Name="DICOM_PIXEL_SPACING">"0.0005" "0.00025"</Attribute></DataObject></Array></Attribute></DataObject>"#;
     let (s, _dir) = open_ok(
         "props.tiff",
-        &two_levels(vec![ascii(305, "Philips DP v1.0"), ascii(270, xml)]),
+        &pyramid(vec![ascii(305, "Philips DP v1.0"), ascii(270, xml)]),
     );
     let p = s.properties();
     assert_eq!(p["openslide.vendor"], "philips");
@@ -497,7 +435,7 @@ fn philips_properties() {
     // the same map as recorded
     let (p2, _d2) = write(
         "props.tiff",
-        &two_levels(vec![ascii(305, "Philips DP v1.0"), ascii(270, xml)]),
+        &pyramid(vec![ascii(305, "Philips DP v1.0"), ascii(270, xml)]),
     );
     golden_summary!("philips_tiff", &p2);
     let gold = golden!("philips_tiff", &p2).unwrap();

@@ -4,14 +4,15 @@
 //! their mean, which OpenSlide uses: its seams are a few pixels off on iScan slides (overlaps
 //! of 100 to 124 pixels across, 92 or 132 down), up to 18 on DP 200 ones (0 or 24).
 
-use crate::core::{
-    cursor::saturating_usize,
-    error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
-    geom::Region,
-    source::Container,
+use crate::{
+    core::{
+        cursor::saturating_usize,
+        error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
+        geom::Region,
+        source::Container,
+    },
+    formats::xml::parse_xml,
 };
-
-use crate::formats::xml::parse_xml;
 
 /// A damaged file.
 fn damaged(detail: impl Into<String>) -> Error {

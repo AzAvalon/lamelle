@@ -4,7 +4,7 @@
 
 use lamelle_testkit::{
     slides::{MACRO_JPEG, TempDir, slide, tiled_tiff_strings},
-    tiff::{Ent, W, px, with, write},
+    tiff::{Ent, W, ascii, px, pyramid, with, write},
 };
 use rstest::rstest;
 
@@ -16,15 +16,15 @@ use crate::{
         limits::Limits,
         source::Vendor,
     },
-    formats::watched::WatchedDir,
+    formats::{
+        opened::{names, peak_bytes, same_slide, sizes},
+        watched::WatchedDir,
+    },
+    test_support::engine,
 };
 
 const SOFTWARE: u16 = 305;
 const DESCRIPTION: u16 = 270;
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 /// 3 x 3 tiles of 16 in a 40 x 44 image, overlapping by `ox` x `oy`; pixel (x, y) of tile (c, r)
 /// holds (level x, level y, tile number): the tile number tells which tile shows a pixel.
@@ -58,14 +58,6 @@ fn write_slide(name: &str, bytes: &[u8]) -> (std::path::PathBuf, TempDir) {
 /// The last of the `n` tiles of `size` placed every `size - overlap` that covers `v`.
 fn last_covering(v: u32, size: u32, overlap: u32, n: u32) -> u32 {
     (0..n).rfind(|&i| v >= i * (size - overlap)).unwrap()
-}
-
-fn sizes(s: &Slide) -> Vec<(u64, u64)> {
-    s.levels().iter().map(|l| (l.width, l.height)).collect()
-}
-
-fn names(s: &Slide) -> Vec<&str> {
-    s.associated().iter().map(|a| a.name.as_str()).collect()
 }
 
 #[test]
@@ -286,23 +278,6 @@ fn a_macro_past_the_tile_limit_fails_when_read() {
     assert!(e.to_string().contains("limits.tile_bytes"), "{e}");
 }
 
-/// A 64 x 48 level of 16-pixel tiles with `tags` and its 32 x 24 half.
-fn two_levels(tags: Vec<Ent>) -> Vec<u8> {
-    let mut w = W::classic();
-    let mut e0 = w.rgb_tiled(64, 48, 16, px);
-    for t in tags {
-        e0 = with(e0, t);
-    }
-    let e1 = w.rgb_tiled(32, 24, 16, |x, y| px(2 * x, 2 * y));
-    let d = [w.ifd(&e0), w.ifd(&e1)];
-    w.chain(&d);
-    w.finish()
-}
-
-fn ascii(tag: u16, s: &str) -> Ent {
-    W::classic().ascii(tag, s)
-}
-
 /// `tests/tiff_vendors.rs`: Trestle overlaps, each smaller than the tile; values that do not
 /// parse are 0.
 #[rstest]
@@ -320,7 +295,7 @@ fn ascii(tag: u16, s: &str) -> Ent {
 #[case::two_spaces_before_second_level("0 0  16 16", Err("directory 1: overlaps 16x16"))]
 fn trestle_overlaps(#[case] overlaps: &str, #[case] want: Result<(u64, u64), &str>) {
     let desc = format!("Background Color=FFFFFF;OverlapsXY={overlaps}");
-    let bytes = two_levels(vec![ascii(305, "MedScan"), ascii(270, &desc)]);
+    let bytes = pyramid(vec![ascii(305, "MedScan"), ascii(270, &desc)]);
     let (p, _dir) = write("t.tif", &bytes);
     match want {
         Ok(size) => {
@@ -353,7 +328,7 @@ const APERIO: &str =
     "trestle"
 )]
 fn the_first_matching_vendor_wins(#[case] tags: Vec<Ent>, #[case] flavor: &str) {
-    let (p, _dir) = write("detect.tif", &two_levels(tags));
+    let (p, _dir) = write("detect.tif", &pyramid(tags));
     let s = engine().open(&p).unwrap();
     assert_eq!(s.info().flavor, flavor);
     assert_eq!(sizes(&s), [(64, 48), (32, 24)]);
@@ -404,7 +379,7 @@ fn a_stripped_directory_is_not_trestle() {
 #[test]
 fn placed_items_are_bounded_by_the_table_limit() {
     use crate::formats::placed::{ITEM_BYTES, index_roof};
-    let bytes = two_levels(vec![
+    let bytes = pyramid(vec![
         ascii(305, "MedScan"),
         ascii(270, "OverlapsXY=1 1 0 0"),
     ]);
@@ -443,7 +418,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
 fn each_level_charges_three_items_a_tile_then_its_index() {
     use crate::core::source::{Layout, Placed, SpatialIndex};
     assert_eq!(size_of::<Placed>(), 48);
-    let bytes = two_levels(vec![
+    let bytes = pyramid(vec![
         ascii(305, "MedScan"),
         ascii(270, "OverlapsXY=1 1 0 0"),
     ]);
@@ -517,14 +492,6 @@ fn many_tiles(n: u32, tile: u32) -> Vec<u8> {
     w.finish()
 }
 
-/// The process's peak resident memory, KiB (Linux).
-#[cfg(target_os = "linux")]
-fn peak_kib() -> u64 {
-    let s = std::fs::read_to_string("/proc/self/status").unwrap();
-    let l = s.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
-    l.split_whitespace().nth(1).unwrap().parse().unwrap()
-}
-
 /// Tiles of 4,096 pixels sit in 64 of the spatial index's buckets
 /// each, and the index is charged with the items before it is built. 300 x 300 such tiles
 /// from a 218-byte file took 673 MiB at open, charged 6 MiB (600 x 600: 2.6 GiB; 1,200 x
@@ -556,10 +523,10 @@ fn the_spatial_index_is_charged_before_it_is_built(#[case] n: u32, #[case] opens
     drop(items);
     let e = engine();
     #[cfg(target_os = "linux")]
-    let before = peak_kib();
+    let before = peak_bytes();
     let got = e.open(&p);
     #[cfg(target_os = "linux")]
-    let grew = (peak_kib().saturating_sub(before)) << 10;
+    let grew = peak_bytes().saturating_sub(before);
     if opens {
         assert_eq!(got.unwrap().info().flavor, "trestle");
         // Not under AddressSanitizer: its shadow memory, redzones and quarantine of freed
@@ -672,36 +639,15 @@ fn a_store_finds_the_macro_beside_the_file() {
 fn same_as_recorded(s: &Slide, p: &std::path::Path) {
     golden_summary!("trestle", p);
     let gold = golden!("trestle", p).unwrap();
-    assert_eq!(s.properties(), gold.properties());
-    let gold_levels: Vec<(u64, u64, f64, u32, u32)> = gold
-        .levels()
-        .iter()
-        .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-        .collect();
-    let levels: Vec<(u64, u64, f64, u32, u32)> = s
-        .levels()
-        .iter()
-        .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-        .collect();
-    assert_eq!(levels, gold_levels);
-    assert_eq!(names(s), gold.associated_images());
-    for (i, l) in s.levels().iter().enumerate() {
+    same_slide(&gold, s, "file", |l| {
         // a window over the seams near the middle, and the bottom-right corner
+        let (w, h) = (l.width as i64, l.height as i64);
         let (tw, th) = (i64::from(l.tile_width), i64::from(l.tile_height));
-        let (cx, cy) = (l.width as i64 / 2 / tw * tw, l.height as i64 / 2 / th * th);
-        for (x, y, w, h) in [
-            (cx - 37, cy - 21, 600, 400),
-            (l.width as i64 - 300, l.height as i64 - 200, 320, 230),
-        ] {
-            let got = s.read(crate::ReadRequest::at_level(i, x, y, w, h)).unwrap();
-            let want = gold.read_region(i, x, y, w, h).unwrap();
-            assert_eq!(got.as_bytes(), &want.data[..], "level {i} at {x},{y}");
-        }
-    }
-    let m = s.read_associated("macro").unwrap();
-    let om = gold.read_associated_image("macro").unwrap();
-    assert_eq!((m.width(), m.height()), (om.width, om.height));
-    assert_eq!(m.as_bytes(), &om.data[..]);
+        vec![
+            (w / 2 / tw * tw - 37, h / 2 / th * th - 21, 600, 400),
+            (w - 300, h - 200, 320, 230),
+        ]
+    });
 }
 
 /// OpenSlide test data Trestle/CMU-1: tiles overlap on the first three

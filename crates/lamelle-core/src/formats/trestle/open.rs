@@ -3,22 +3,22 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
-    geom::{Extent, Size},
-    io::{Blob, ProfileId, path::strip_extension},
-    source::{AssociatedDesc, Container, Layout, Vendor},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
-    associated::jpeg_image,
-    check_level_count, fails_the_open, mean_downsample,
-    properties::{Properties, fmt_f64, tiff_description, tiff_scanner},
-    tiff::{Tiff, TiffImage, tag},
-};
-
 use super::reader::items;
+use crate::{
+    core::{
+        error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
+        geom::{Extent, Size},
+        io::{Blob, ProfileId, path::strip_extension},
+        source::{AssociatedDesc, Container, Layout, Vendor},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::jpeg_image,
+        check_level_count, fails_the_open, mean_downsample,
+        properties::{Properties, fmt_f64, tiff_description, tiff_scanner},
+        tiff::{Tiff, TiffImage, tag},
+    },
+};
 
 const DOCUMENT_NAME: u16 = 269;
 const X_POSITION: u16 = 286;

@@ -2,72 +2,25 @@
 //! per-call methods), and slides of both read against the golden tables, from files and from a
 //! store.
 
-use crate::formats::stored::Stored;
 use std::path::PathBuf;
 
 use lamelle_testkit::{
     restart::jpeg,
-    slides::{MACRO_JPEG, TempDir, ngr_bytes, ngr_pixel, ngr_sample, vmu_key},
+    slides::{MACRO_JPEG, TempDir, macro_after_app, ngr_bytes, ngr_pixel, ngr_sample, vmu_key},
 };
 use rstest::rstest;
 
-use crate::{ByteSize, Error, api::Engine};
-
-/// An image as the adapter returns it.
-#[derive(Debug)]
-struct Image {
-    width: u32,
-    height: u32,
-    data: Vec<u8>,
-}
-
-/// A slide with per-call methods.
-struct Slide(crate::api::Slide);
-
-impl Slide {
-    fn open(p: &std::path::Path) -> crate::Result<Slide> {
-        engine().open(p).map(Slide)
-    }
-
-    fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn levels(&self) -> &[crate::Level] {
-        self.0.levels()
-    }
-
-    fn properties(&self) -> &std::collections::BTreeMap<String, String> {
-        self.0.properties()
-    }
-
-    fn associated_images(&self) -> Vec<String> {
-        self.0.associated().iter().map(|a| a.name.clone()).collect()
-    }
-
-    fn read_associated_image(&self, name: &str) -> crate::Result<Image> {
-        let i = self.0.read_associated(name)?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn flavor(&self) -> &str {
-        self.0.info().flavor
-    }
-}
-
-/// An engine of two decode threads.
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
+#[cfg(feature = "object-store")]
+use crate::formats::opened::{files_below, in_store};
+use crate::{
+    ByteSize, Error,
+    api::Engine,
+    formats::{
+        opened::{Slide, around, check, refused_at, same_slide},
+        stored::Stored,
+    },
+    test_support::engine,
+};
 
 // --- VMS edge cases ---
 
@@ -161,20 +114,6 @@ fn write(name: &str, o: &Opts) -> (PathBuf, TempDir) {
     (p, dir)
 }
 
-fn at(img: &Image, x: u32, y: u32) -> [u8; 3] {
-    let i = ((y * img.width + x) * 3) as usize;
-    img.data[i..i + 3].try_into().unwrap()
-}
-
-fn check(img: &Image, x: i64, y: i64, want: impl Fn(i64, i64) -> [u8; 3]) {
-    for yy in 0..img.height {
-        for xx in 0..img.width {
-            let (lx, ly) = (x + i64::from(xx), y + i64::from(yy));
-            assert_eq!(at(img, xx, yy), want(lx, ly), "pixel ({lx}, {ly})");
-        }
-    }
-}
-
 /// Level 0 (32 x H) at 1 / `d` (d = 1 or 2).
 fn grid(d: i64) -> impl Fn(i64, i64) -> [u8; 3] {
     move |x, y| {
@@ -195,13 +134,6 @@ fn map(side: i64) -> impl Fn(i64, i64) -> [u8; 3] {
         } else {
             BG
         }
-    }
-}
-
-fn open_err(p: &std::path::Path) -> Error {
-    match Slide::open(p) {
-        Ok(_) => panic!("{} opened", p.display()),
-        Err(e) => e,
     }
 }
 
@@ -446,7 +378,7 @@ fn a_missing_macro_does_not_take_the_slide_down() {
 #[case::wider_last_column(Opts { replace1: Some(jpeg(4, ROWS, 1, |_, _| 9).0), ..Default::default() }, "tiles across of JPEG 1 inconsistent")]
 fn grids_refused(#[case] o: Opts, #[case] what: &str) {
     let (p, d) = write("refused", &o);
-    let e = open_err(&p)
+    let e = refused_at(&p)
         .to_string()
         .replace(d.0.to_str().unwrap(), "<dir>");
     assert!(e.contains(what), "{e}");
@@ -817,79 +749,19 @@ fn same_as_recorded(p: &std::path::Path, d: &TempDir, key: &str) {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, d, key);
+        let loc = in_store(&e, files_below(&d.0, ""), key);
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
     #[cfg(not(feature = "object-store"))]
     let _ = (d, key);
     for (how, s) in opened {
-        let geo = |l: &[crate::Level]| -> Vec<_> {
-            l.iter()
-                .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-                .collect()
-        };
-        let want: Vec<_> = gold
-            .levels()
-            .iter()
-            .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-            .collect();
-        assert_eq!(geo(s.levels()), want, "{how}");
-        assert_eq!(s.properties(), gold.properties(), "{how}");
-        let names: Vec<String> = s.associated().iter().map(|a| a.name.clone()).collect();
-        assert_eq!(names, gold.associated_images(), "{how}");
-        for n in &names {
-            let (a, b) = (
-                s.read_associated(n).unwrap(),
-                gold.read_associated_image(n).unwrap(),
-            );
-            assert_eq!((a.width(), a.height()), (b.width, b.height), "{how} {n}");
-            assert_eq!(a.as_bytes(), b.data, "{how} {n}");
-        }
-        for pass in ["cold", "warm"] {
-            for (l, &(w, h, ..)) in want.iter().enumerate() {
-                let (w, h) = (w as i64, h as i64);
-                for (x, y, rw, rh) in [
-                    (0, 0, w as u32, h as u32),
-                    (-3, -5, 20, 30),
-                    (w / 2 - 3, h / 2 - 7, 9, 17),
-                    (w - 2, h - 2, 5, 5),
-                ] {
-                    let got = s
-                        .read(crate::ReadRequest::at_level(l, x, y, rw, rh))
-                        .unwrap();
-                    let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
-                    assert!(
-                        got.as_bytes() == want,
-                        "{how} {pass} level {l} window {x},{y} {rw}x{rh}"
-                    );
-                }
-            }
-        }
+        same_slide(&gold, &s, how, |l| {
+            let mut windows = around(l);
+            windows.push((0, 0, l.width as u32, l.height as u32));
+            windows
+        });
     }
-}
-
-/// The files of `d` in a new store in memory on `engine`; the location of `key`.
-#[cfg(feature = "object-store")]
-fn in_store(engine: &Engine, d: &TempDir, key: &str) -> crate::Location {
-    use std::sync::Arc;
-
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
-
-    use crate::core::task::block_on;
-
-    let mem = Arc::new(InMemory::new());
-    for f in std::fs::read_dir(&d.0).unwrap() {
-        let f = f.unwrap();
-        let name = f.file_name().into_string().unwrap();
-        let bytes = std::fs::read(f.path()).unwrap();
-        block_on(mem.put(&ObjPath::from(name.as_str()), bytes.into())).unwrap();
-    }
-    let store: Arc<dyn ObjectStore> = mem;
-    let host = format!("mem://vms-{}", d.0.file_name().unwrap().to_str().unwrap());
-    let host = host.replace(['_', '.'], "-").to_lowercase();
-    engine.remotes().with_client(&host, store).unwrap();
-    crate::Location::Url(format!("{host}/{key}"))
 }
 
 /// A VMS of `cols` x `rows` JPEGs of 2 x `mcu_rows` MCUs (one-MCU segments), with an `.opt`
@@ -1004,7 +876,7 @@ fn a_large_jpeg_without_opt_reads_cold_anywhere() {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, &dir, "l.vms");
+        let loc = in_store(&e, files_below(&dir.0, ""), "l.vms");
         let s = e.open_with(loc, opts).unwrap();
         opened.push(("store", e, s));
         opened
@@ -1057,7 +929,7 @@ fn cold_sources(
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, dir, "l.vms");
+        let loc = in_store(&e, files_below(&dir.0, ""), "l.vms");
         let s = e.open_with(loc, opts).unwrap();
         opened.push(("store", e, s));
         opened
@@ -1295,22 +1167,6 @@ fn a_scan_under_tight_tables_reads_as_recorded() {
 }
 
 // --- the macro's header ---
-
-/// The macro JPEG after APP5 segments of `total` bytes or more (a header that long).
-fn macro_after_app(total: usize) -> Vec<u8> {
-    let mut j = vec![0xff, 0xd8];
-    let mut put = 0;
-    while put < total {
-        let seg = (total - put).clamp(4, 0xffff + 2);
-        let len = u16::try_from(seg - 2).unwrap();
-        j.extend_from_slice(&[0xff, 0xe5]);
-        j.extend_from_slice(&len.to_be_bytes());
-        j.extend(std::iter::repeat_n(0x11u8, seg - 4));
-        put += seg;
-    }
-    j.extend_from_slice(&MACRO_JPEG[2..]);
-    j
-}
 
 /// A macro whose header is longer than `tile_bytes` (200 KiB against 100 KiB): the open reads
 /// no further than `tile_bytes` for its size, so the header never ends there, and the macro is

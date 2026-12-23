@@ -4,8 +4,8 @@
 //! this machine.
 
 use lamelle_testkit::{
-    slides::{Dir, TempDir, slide, tiff_dirs},
-    tiff::{Ent, W, px, with, write},
+    slides::{Dir, slide, tiff_dirs},
+    tiff::{Ent, W, ascii, px, pyramid_and, stripped, with, write},
 };
 use rstest::rstest;
 
@@ -17,80 +17,21 @@ use crate::{
         limits::Limits,
         source::Vendor,
     },
+    formats::opened::{names, open_err, open_ok, sizes},
+    test_support::engine,
 };
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 const BIF_XMP: &str = r#"<iScan Magnification="20" ScanRes="0.465"/>"#;
 
-fn ascii(tag: u16, s: &str) -> Ent {
-    W::classic().ascii(tag, s)
+/// An uncompressed RGB image of one strip that says how many rows it has.
+fn strip(w: &mut W, width: u32, height: u32) -> Vec<Ent> {
+    with(stripped(w, width, height), w.long(278, height))
 }
 
-fn open_ok(name: &str, bytes: &[u8]) -> (Slide, TempDir) {
-    let (p, dir) = write(name, bytes);
-    let s = engine().open(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
-    (s, dir)
-}
-
-fn open_err(bytes: &[u8]) -> Error {
-    let (p, _dir) = write("e.bif", bytes);
-    match engine().open(&p) {
-        Ok(s) => panic!("opened as {}", s.info().flavor),
-        Err(e) => e,
-    }
-}
-
-fn sizes(s: &Slide) -> Vec<(u64, u64)> {
-    s.levels().iter().map(|l| (l.width, l.height)).collect()
-}
-
-fn names(s: &Slide) -> Vec<&str> {
-    s.associated().iter().map(|a| a.name.as_str()).collect()
-}
-
-/// One uncompressed RGB strip of `width` x `height` pixels of the pattern, appended; its
-/// entries.
-fn stripped(w: &mut W, width: u32, height: u32) -> Vec<Ent> {
-    let mut data = Vec::new();
-    for y in 0..height {
-        for x in 0..width {
-            data.extend_from_slice(&px(x, y));
-        }
-    }
-    let at = w.blob(&data);
-    let mut e = w.rgb_tags(width, height);
-    for t in [
-        w.long(273, at as u32),
-        w.long(279, data.len() as u32),
-        w.long(278, height),
-    ] {
-        e = with(e, t);
-    }
-    e
-}
-
-/// A 64 x 48 level of 16-pixel tiles with `tags`, its 32 x 24 half, and the directories
-/// `extra` adds.
-fn two_levels(tags: Vec<Ent>, extra: impl FnOnce(&mut W) -> Vec<Vec<Ent>>) -> Vec<u8> {
-    let mut w = W::classic();
-    let mut e0 = w.rgb_tiled(64, 48, 16, px);
-    for t in tags {
-        e0 = with(e0, t);
-    }
-    let e1 = with(
-        w.rgb_tiled(32, 24, 16, |x, y| px(2 * x, 2 * y)),
-        w.ascii(270, "level=1 mag=10 quality=90"),
-    );
-    let more = extra(&mut w);
-    let mut dirs = vec![w.ifd(&e0), w.ifd(&e1)];
-    for e in more {
-        dirs.push(w.ifd(&e));
-    }
-    w.chain(&dirs);
-    w.finish()
+/// Two levels with `tags` on the first, the second described as its half, then the directories
+/// `more` writes.
+fn bif_levels(tags: Vec<Ent>, more: impl FnOnce(&mut W) -> Vec<Vec<Ent>>) -> Vec<u8> {
+    pyramid_and([tags, vec![ascii(270, "level=1 mag=10 quality=90")]], more)
 }
 
 /// Every pixel of a window of `level` as recorded.
@@ -116,11 +57,11 @@ fn same_as_recorded(
 #[case::label("Label Image")]
 #[case::label_underscore("Label_Image")]
 fn unreadable_associated_image_is_left_out(#[case] name: &str) {
-    let bytes = two_levels(
+    let bytes = bif_levels(
         vec![ascii(270, "level=0 mag=20 quality=90"), ascii(700, BIF_XMP)],
         |w| {
             vec![with(
-                with(stripped(w, 16, 12), w.short(259, 99)),
+                with(strip(w, 16, 12), w.short(259, 99)),
                 w.ascii(270, name),
             )]
         },
@@ -138,9 +79,9 @@ fn unreadable_associated_image_is_left_out(#[case] name: &str) {
 #[case::label("Label Image", "macro")]
 #[case::label_underscore("Label_Image", "macro")]
 fn associated_images(#[case] desc: &str, #[case] name: &str) {
-    let bytes = two_levels(
+    let bytes = bif_levels(
         vec![ascii(270, "level=0 mag=20 quality=90"), ascii(700, BIF_XMP)],
-        |w| vec![with(stripped(w, 16, 12), w.ascii(270, desc))],
+        |w| vec![with(strip(w, 16, 12), w.ascii(270, desc))],
     );
     let (s, _dir) = open_ok("assoc.bif", &bytes);
     assert_eq!(names(&s), [name]);
@@ -155,7 +96,7 @@ fn associated_images(#[case] desc: &str, #[case] name: &str) {
 #[case::negative("-1")]
 fn a_magnification_that_is_not_positive_is_no_objective_power(#[case] mag: &str) {
     let xmp = BIF_XMP.replace("Magnification=\"20\"", &format!("Magnification=\"{mag}\""));
-    let bytes = two_levels(
+    let bytes = bif_levels(
         vec![ascii(270, "level=0 mag=20 quality=90"), ascii(700, &xmp)],
         |_| vec![],
     );
@@ -190,7 +131,7 @@ fn bad_level_descriptions_are_refused(#[case] desc: &str, #[case] want: &str) {
     );
     let d = [w.ifd(&e0), w.ifd(&e1)];
     w.chain(&d);
-    let e = open_err(&w.finish());
+    let e = open_err("e.bif", &w.finish());
     assert!(
         matches!(&e, Error::Corrupt(_)) && e.to_string().contains(want),
         "{e}"
@@ -298,7 +239,7 @@ fn stitched_levels(cols: u32, rows: u32, encode: &str, below: &[(u32, u32, u32)]
         w.ascii(700, &format!("<root>{BIF_XMP}</root>")),
     ]
     .into_iter()
-    .fold(stripped(&mut w, 8, 6), with);
+    .fold(strip(&mut w, 8, 6), with);
     let mut d = vec![w.ifd(&thumb)];
     for e in &levels {
         d.push(w.ifd(e));
@@ -500,7 +441,7 @@ fn hostile_stitching_is_refused(
     #[case] kind: ErrorKind,
     #[case] want: &str,
 ) {
-    let e = open_err(&stitched(4, 4, &encode));
+    let e = open_err("e.bif", &stitched(4, 4, &encode));
     assert_eq!(e.kind(), kind, "{e}");
     assert!(e.to_string().contains(want), "{e}");
 }
@@ -713,7 +654,7 @@ fn samples_read_as_recorded(
 #[test]
 #[ignore = "writes the fuzz seeds: LAMELLE_FUZZ_SEEDS=<dir>"]
 fn write_fuzz_seed() {
-    let bytes = two_levels(
+    let bytes = bif_levels(
         vec![ascii(270, "level=0 mag=20 quality=90"), ascii(700, BIF_XMP)],
         |_| Vec::new(),
     );

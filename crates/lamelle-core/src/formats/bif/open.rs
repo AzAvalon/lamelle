@@ -3,24 +3,24 @@
 
 use std::sync::Arc;
 
-use crate::core::{
-    error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
-    geom::{Extent, Size},
-    io::ProfileId,
-    source::{Container, Layout, Vendor},
-};
-
-use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, level_side,
-    placed::Regions,
-    properties::{Properties, set_mpp, set_region, tiff_description},
-    tiff::{Tiff, TiffImage, tag, tiff_image},
-    xml::parse_xml,
-};
-
 use super::{
     reader::{BifLevel, items},
     stitching::{stitching, xml_text},
+};
+use crate::{
+    core::{
+        error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
+        geom::{Extent, Size},
+        io::ProfileId,
+        source::{Container, Layout, Vendor},
+    },
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, level_side,
+        placed::Regions,
+        properties::{Properties, set_mpp, set_region, tiff_description},
+        tiff::{Tiff, TiffImage, tag, tiff_image},
+        xml::parse_xml,
+    },
 };
 
 /// Ventana BIF: the XMP of the first directory names the iScan.

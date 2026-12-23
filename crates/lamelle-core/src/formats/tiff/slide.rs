@@ -1,14 +1,15 @@
 //! What a slide read from the directories of its main TIFF file is made of, whatever its driver:
 //! the levels, the associated images and the colour profile.
 
-use crate::core::{
-    error::{CorruptKind, Result, corrupt},
-    io::Blob,
-    source::{AssociatedDesc, BlobId, IccSource, LevelSource},
-};
-
 use super::{BytesAt, Tiff, TiffImage, tag};
-use crate::formats::{OpenCtx, mean_downsample, optional};
+use crate::{
+    core::{
+        error::{CorruptKind, Result, corrupt},
+        io::Blob,
+        source::{AssociatedDesc, BlobId, IccSource, LevelSource},
+    },
+    formats::{OpenCtx, mean_downsample, optional},
+};
 
 /// The levels of the slide's image: `images`, directories of the main file, largest first. A
 /// tile the file leaves out reads as background, outside the data regions of its level.

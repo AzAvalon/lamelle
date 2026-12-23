@@ -2,23 +2,22 @@
 //! samples of this machine.
 
 use lamelle_testkit::{
-    slides::{TempDir, hash, pixel, slide, tiled_tiff},
-    tiff::{Ent, W, px, with, write},
+    slides::{hash, pixel, slide, tiled_tiff},
+    tiff::{Ent, W, ascii, px, pyramid, with, write},
 };
 use rstest::rstest;
 
 use crate::{
-    api::{Engine, Slide},
     core::{
         error::{Error, ErrorKind},
         source::Vendor,
     },
-    formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
+    formats::{
+        opened::open_ok,
+        tiff::testutil::{check_two_tile_slide, two_tile_file},
+    },
+    test_support::engine,
 };
-
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
 
 /// Tiled RGB TIFF of `w`x`h` ([`pixel`] pattern, 64-pixel tiles) with a `Make`, a description of
 /// `key = value` lines and 25000 pixels per centimetre (0.4 µm), their values after the
@@ -61,12 +60,6 @@ fn huron_bytes(make: &str, w: u32, h: u32) -> Vec<u8> {
     f
 }
 
-fn open_ok(name: &str, bytes: &[u8]) -> (Slide, TempDir) {
-    let (p, dir) = write(name, bytes);
-    let s = engine().open(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
-    (s, dir)
-}
-
 #[test]
 fn make_huron_is_a_huron_slide() {
     let (s, _d) = open_ok(
@@ -100,23 +93,6 @@ fn other_make_is_generic_tiff() {
     assert_eq!(s.info().flavor, "generic-tiff");
 }
 
-/// A 64 x 48 level of 16-pixel tiles with `tags` and its 32 x 24 half.
-fn two_levels(tags: Vec<Ent>) -> Vec<u8> {
-    let mut w = W::classic();
-    let mut e0 = w.rgb_tiled(64, 48, 16, px);
-    for t in tags {
-        e0 = with(e0, t);
-    }
-    let e1 = w.rgb_tiled(32, 24, 16, |x, y| px(2 * x, 2 * y));
-    let d = [w.ifd(&e0), w.ifd(&e1)];
-    w.chain(&d);
-    w.finish()
-}
-
-fn ascii(tag: u16, s: &str) -> Ent {
-    W::classic().ascii(tag, s)
-}
-
 const PHILIPS_XML: &str = r#"<?xml version="1.0"?><DataObject ObjectType="DPUfsImport"><Attribute Name="DICOM_MANUFACTURER">PHILIPS</Attribute></DataObject>"#;
 
 /// `tests/tiff_vendors.rs`: Huron before Philips (OpenSlide's order), a `Make` that only looks
@@ -128,7 +104,7 @@ const PHILIPS_XML: &str = r#"<?xml version="1.0"?><DataObject ObjectType="DPUfsI
 )]
 #[case::make_not_huron(vec![ascii(271, "Hur0n")], "generic-tiff")]
 fn the_first_matching_vendor_wins(#[case] tags: Vec<Ent>, #[case] flavor: &str) {
-    let (s, _dir) = open_ok("detect.tif", &two_levels(tags));
+    let (s, _dir) = open_ok("detect.tif", &pyramid(tags));
     assert_eq!(s.info().flavor, flavor);
     let img = s
         .read(crate::ReadRequest::at_level(0, 0, 0, 64, 48))
@@ -165,7 +141,7 @@ fn a_stripped_first_directory_is_not_huron() {
 #[case::zero(0)]
 fn volumes_are_refused(#[case] depth: u32) {
     let w = W::classic();
-    let bytes = two_levels(vec![ascii(271, "Huron Digital"), w.long(32997, depth)]);
+    let bytes = pyramid(vec![ascii(271, "Huron Digital"), w.long(32997, depth)]);
     let (p, _dir) = write("volume.tif", &bytes);
     let e = match engine().open(&p) {
         Ok(s) => panic!("opened as {}", s.info().flavor),

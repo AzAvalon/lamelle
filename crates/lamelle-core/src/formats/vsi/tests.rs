@@ -12,71 +12,17 @@ use std::path::{Path, PathBuf};
 use lamelle_testkit::slides::{Dir, TempDir, pixel, tiff_dirs};
 use rstest::rstest;
 
-use crate::{ByteSize, Error, api::Engine, core::geom::Region, formats::watched::WatchedDir};
-
-/// An image as the adapter returns it.
-#[derive(Debug)]
-struct Image {
-    width: u32,
-    height: u32,
-    data: Vec<u8>,
-}
-
-/// A slide with per-call methods.
-struct Slide(crate::api::Slide);
-
-impl Slide {
-    fn open(p: &Path) -> crate::Result<Slide> {
-        engine().open(p).map(Slide)
-    }
-
-    fn read_region(&self, l: usize, x: i64, y: i64, w: u32, h: u32) -> crate::Result<Image> {
-        let i = self.0.read(crate::ReadRequest::at_level(l, x, y, w, h))?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn levels(&self) -> &[crate::Level] {
-        self.0.levels()
-    }
-
-    fn dimensions(&self) -> (u64, u64) {
-        (self.levels()[0].width, self.levels()[0].height)
-    }
-
-    fn properties(&self) -> &std::collections::BTreeMap<String, String> {
-        self.0.properties()
-    }
-
-    fn associated_images(&self) -> Vec<String> {
-        self.0.associated().iter().map(|a| a.name.clone()).collect()
-    }
-
-    fn read_associated_image(&self, name: &str) -> crate::Result<Image> {
-        let i = self.0.read_associated(name)?;
-        Ok(Image {
-            width: i.width(),
-            height: i.height(),
-            data: i.as_bytes().to_vec(),
-        })
-    }
-
-    fn data_regions(&self, level: usize) -> crate::Result<Vec<Region>> {
-        self.0.data_regions(level)
-    }
-
-    fn flavor(&self) -> &str {
-        self.0.info().flavor
-    }
-}
-
-/// An engine of two decode threads.
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
+#[cfg(feature = "object-store")]
+use crate::formats::opened::{files_below, in_store};
+use crate::{
+    ByteSize, Error,
+    core::geom::Region,
+    formats::{
+        opened::{Slide, around, check, refused_at, same_regions, same_slide},
+        watched::WatchedDir,
+    },
+    test_support::engine,
+};
 
 // --- edge cases ---
 
@@ -247,20 +193,6 @@ fn write(name: &str, vsi: &[u8], stacks: &[(&str, Vec<u8>)]) -> (PathBuf, TempDi
     (p, dir)
 }
 
-fn at(img: &Image, x: u32, y: u32) -> [u8; 3] {
-    let i = ((y * img.width + x) * 3) as usize;
-    img.data[i..i + 3].try_into().unwrap()
-}
-
-fn check(img: &Image, x: i64, y: i64, want: impl Fn(i64, i64) -> [u8; 3]) {
-    for yy in 0..img.height {
-        for xx in 0..img.width {
-            let (lx, ly) = (x + i64::from(xx), y + i64::from(yy));
-            assert_eq!(at(img, xx, yy), want(lx, ly), "pixel ({lx}, {ly})");
-        }
-    }
-}
-
 /// Level `level` of `w` x `h`: [`vpx`] inside, background outside.
 fn lv(level: u32, w: i64, h: i64) -> impl Fn(i64, i64) -> [u8; 3] {
     move |x, y| {
@@ -269,13 +201,6 @@ fn lv(level: u32, w: i64, h: i64) -> impl Fn(i64, i64) -> [u8; 3] {
         } else {
             BG
         }
-    }
-}
-
-fn open_err(p: &Path) -> Error {
-    match Slide::open(p) {
-        Ok(_) => panic!("{} opened", p.display()),
-        Err(e) => e,
     }
 }
 
@@ -495,7 +420,7 @@ fn a_slide_stack_that_does_not_read_fails_the_open(#[case] main: Vec<u8>, #[case
         b"II*\0",
         &[("stack1", Ets::default().bytes()), ("stack10001", main)],
     );
-    assert_eq!(open_err(&p).to_string(), what);
+    assert_eq!(refused_at(&p).to_string(), what);
 }
 
 /// An ETS file that cannot be opened (no read permission) in a stack the slide is not read
@@ -583,7 +508,7 @@ fn no_stack_is_refused(#[case] files: &[(&str, &str)]) {
     }
     let p = dir.0.join("s.vsi");
     std::fs::write(&p, b"II*\0").unwrap();
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert_eq!(
         e.to_string(),
         "corrupt file: VSI: no stack*/frame_*.ets in _s_ or s"
@@ -619,7 +544,7 @@ fn the_data_directory(#[case] files: &[&str], #[case] width: u64) {
     }
     let loc = crate::Location::Dir(std::sync::Arc::new(mem), "s.vsi".into());
     for s in [
-        Slide::open(&dir.0.join("s.vsi")).unwrap(),
+        Slide::open(dir.0.join("s.vsi")).unwrap(),
         Slide(engine().open(loc).unwrap()),
     ] {
         assert_eq!(s.dimensions(), (width, 8));
@@ -642,7 +567,7 @@ fn a_file_named_as_the_stem_is_no_data_directory() {
         let p = dir.0.join(slide);
         std::fs::write(&p, b"II*\0").unwrap();
         assert_eq!(
-            open_err(&p).to_string(),
+            refused_at(&p).to_string(),
             format!("corrupt file: VSI: no stack*/frame_*.ets in {tried}")
         );
     }
@@ -670,7 +595,7 @@ fn bad_tile_tables_are_refused(#[case] patch: fn(&mut Vec<u8>, usize, usize)) {
         ..Ets::default()
     };
     let (p, _d) = write("badtable", b"II*\0", &[("stack10001", e.bytes())]);
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(matches!(e, Error::Corrupt { .. }), "{e}");
     assert!(e.to_string().starts_with("corrupt file: ETS: "), "{e}");
 }
@@ -700,7 +625,7 @@ fn other_samples_are_unsupported(#[case] pixel_type: u32, #[case] channels: u32)
         ..Ets::default()
     };
     let (p, _d) = write("samples", b"II*\0", &[("stack10001", e.bytes())]);
-    let e = open_err(&p);
+    let e = refused_at(&p);
     assert!(matches!(e, Error::Unsupported { .. }), "{e}");
 }
 
@@ -887,109 +812,21 @@ fn same_as_recorded(p: &Path, d: &TempDir, key: &str) {
     let opened = {
         let mut opened = opened;
         let e = engine();
-        let loc = in_store(&e, d, key);
+        let loc = in_store(&e, files_below(&d.0, ""), key);
         opened.push(("store", e.open(loc).unwrap()));
         opened
     };
     #[cfg(not(feature = "object-store"))]
     let _ = (d, key);
     for (how, s) in opened {
-        let geo = |l: &[crate::Level]| -> Vec<_> {
-            l.iter()
-                .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-                .collect()
-        };
-        let want: Vec<_> = gold
-            .levels()
-            .iter()
-            .map(|l| (l.width, l.height, l.downsample, l.tile_width, l.tile_height))
-            .collect();
-        assert_eq!(geo(s.levels()), want, "{how} {}", p.display());
-        assert_eq!(s.properties(), gold.properties(), "{how}");
-        let names: Vec<String> = s.associated().iter().map(|a| a.name.clone()).collect();
-        assert_eq!(names, gold.associated_images(), "{how}");
-        for n in &names {
-            assert_eq!(
-                s.read_associated(n).unwrap().as_bytes(),
-                gold.read_associated_image(n).unwrap().data,
-                "{how} {n}"
-            );
-        }
-        for l in 0..want.len() {
-            let got: Vec<_> = s
-                .data_regions(l)
-                .unwrap()
-                .iter()
-                .map(|r| (r.x, r.y, r.width, r.height))
-                .collect();
-            let exp: Vec<_> = gold
-                .data_regions(l)
-                .unwrap()
-                .iter()
-                .map(|r| (r.x, r.y, r.width, r.height))
-                .collect();
-            assert_eq!(got, exp, "{how} regions of level {l}");
-        }
-        for pass in ["cold", "warm"] {
-            for (l, &(w, h, ..)) in want.iter().enumerate() {
-                let (w, h) = (w as i64, h as i64);
-                for (x, y, rw, rh) in [
-                    (0, 0, w.min(2048) as u32, h.min(2048) as u32),
-                    (-3, -5, 20, 30),
-                    (w / 2 - 3, h / 2 - 7, 9, 17),
-                    (w - 2, h - 2, 5, 5),
-                ] {
-                    let got = s
-                        .read(crate::ReadRequest::at_level(l, x, y, rw, rh))
-                        .unwrap();
-                    let want = gold.read_region(l, x, y, rw, rh).unwrap().data;
-                    assert!(
-                        got.as_bytes() == want,
-                        "{how} {pass} level {l} window {x},{y} {rw}x{rh}"
-                    );
-                }
-            }
-        }
+        same_slide(&gold, &s, how, |l| {
+            let mut windows = around(l);
+            let (w, h) = (l.width.min(2048), l.height.min(2048));
+            windows.push((0, 0, w as u32, h as u32));
+            windows
+        });
+        same_regions(&gold, &s, how);
     }
-}
-
-/// The files below `d` in a new store in memory on `engine`; the location of `key`.
-#[cfg(feature = "object-store")]
-fn in_store(engine: &Engine, d: &TempDir, key: &str) -> crate::Location {
-    use std::sync::Arc;
-
-    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
-
-    use crate::core::task::block_on;
-
-    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
-        for f in std::fs::read_dir(dir).unwrap() {
-            let f = f.unwrap();
-            let name = f.file_name().into_string().unwrap();
-            let rel = if rel.is_empty() {
-                name
-            } else {
-                format!("{rel}/{name}")
-            };
-            if f.file_type().unwrap().is_dir() {
-                walk(&f.path(), &rel, out);
-            } else {
-                out.push((rel, f.path()));
-            }
-        }
-    }
-    let mem = Arc::new(InMemory::new());
-    let mut files = Vec::new();
-    walk(&d.0, "", &mut files);
-    for (rel, path) in files {
-        let bytes = std::fs::read(path).unwrap();
-        block_on(mem.put(&ObjPath::from(rel.as_str()), bytes.into())).unwrap();
-    }
-    let store: Arc<dyn ObjectStore> = mem;
-    let host = format!("mem://vsi-{}", d.0.file_name().unwrap().to_str().unwrap());
-    let host = host.replace(['_', '.'], "-").to_lowercase();
-    engine.remotes().with_client(&host, store).unwrap();
-    crate::Location::Url(format!("{host}/{key}"))
 }
 
 // --- damaged files, failed steps ---

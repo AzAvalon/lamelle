@@ -240,7 +240,7 @@ mod tests {
     #[ignore = "real slides: LAMELLE_TEST_DATA"]
     fn real_slides_open_under_the_default_budget() {
         use lamelle_testkit::slides::slide;
-        let engine = crate::api::Engine::builder().threads(2).build().unwrap();
+        let engine = crate::test_support::engine();
         let mut tight_reads = 0;
         for rel in REAL_PLACED {
             let s = engine

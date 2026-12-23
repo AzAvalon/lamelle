@@ -1,12 +1,15 @@
 //! A tiny iSyntax file ([`tiny`]) opened through the registry and read through the engine, its
 //! answers checked by hand and against the golden tables (recorded on the same bytes).
 
-use crate::formats::stored::{Stored, StoredPixels};
 use std::{ops::Range, path::PathBuf, sync::Arc};
 
 use bytes::Bytes;
 use lamelle_testkit::slides::TempDir;
 
+use super::{
+    pyramid::{IsyntaxLevel, MAX_CODEBLOCK},
+    testutil::{JPEG, Tiny, enc, tiny},
+};
 use crate::{
     ByteSize,
     api::{Engine, Location, Slide},
@@ -19,12 +22,13 @@ use crate::{
         source::{BlobId, Container, Layout, SlideDesc, Synthesize, Vendor},
         task::block_on,
     },
-    formats::{self, placed::least_table_budget, watched::Watched},
-};
-
-use super::{
-    pyramid::{IsyntaxLevel, MAX_CODEBLOCK},
-    testutil::{JPEG, Tiny, enc, tiny},
+    formats::{
+        self,
+        opened::unshared,
+        placed::least_table_budget,
+        stored::{Stored, StoredPixels},
+        watched::Watched,
+    },
 };
 
 /// `bytes` written to `slide.isyntax` in a directory of its own, removed when dropped.
@@ -604,14 +608,6 @@ fn a_damaged_label_is_refused_with_its_reason() {
         };
         let e = s.read_associated("label").expect_err("a damaged label");
         assert!(e.to_string().contains(what), "{e}");
-    }
-}
-
-/// The error under any number of [`Error::Shared`].
-fn unshared(e: &Error) -> &Error {
-    match e {
-        Error::Shared(inner) => unshared(inner),
-        e => e,
     }
 }
 

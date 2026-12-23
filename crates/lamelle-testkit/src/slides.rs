@@ -789,6 +789,22 @@ pub fn vmu_key(image: &str, map: &str, extra: &[(&str, &str)]) -> String {
 /// A 24 x 16 baseline JPEG (4:4:4), the macro image of synthetic VMS / VMU slides.
 pub const MACRO_JPEG: &[u8] = include_bytes!("../data/macro-24x16.jpg");
 
+/// [`MACRO_JPEG`] after APP5 segments of `total` bytes or more: a header that long.
+pub fn macro_after_app(total: usize) -> Vec<u8> {
+    let mut j = vec![0xff, 0xd8];
+    let mut put = 0;
+    while put < total {
+        let seg = (total - put).clamp(4, 0xffff + 2);
+        let len = u16::try_from(seg - 2).unwrap();
+        j.extend_from_slice(&[0xff, 0xe5]);
+        j.extend_from_slice(&len.to_be_bytes());
+        j.extend(std::iter::repeat_n(0x11u8, seg - 4));
+        put += seg;
+    }
+    j.extend_from_slice(&MACRO_JPEG[2..]);
+    j
+}
+
 #[cfg(test)]
 mod tests {
     use super::TempDir;
