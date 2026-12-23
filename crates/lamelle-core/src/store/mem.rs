@@ -562,8 +562,8 @@ impl MemCopy {
 }
 
 impl DiskObject for MemCopy {
-    fn has(&self, r: &Range<u64>) -> bool {
-        self.gaps(r).is_empty()
+    fn has(&self, r: &Range<u64>) -> Option<bool> {
+        Some(self.gaps(r).is_empty())
     }
 
     fn read_nowait(

@@ -2,6 +2,15 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
+/// What is left of `parts` without the bytes of `hole` (not empty).
+pub(super) fn outside(parts: Vec<Range<u64>>, hole: &Range<u64>) -> Vec<Range<u64>> {
+    parts
+        .into_iter()
+        .flat_map(|p| [p.start..p.end.min(hole.start), p.start.max(hole.end)..p.end])
+        .filter(|p| p.start < p.end)
+        .collect()
+}
+
 /// The byte spans of an object already on disk: start -> end, disjoint, not touching.
 #[derive(Clone, Default)]
 pub(super) struct Spans(pub(super) BTreeMap<u64, u64>);
@@ -87,14 +96,7 @@ impl Spans {
             let mut parts: Vec<Range<u64>> = std::iter::once(a..b).collect();
             // an empty hole would split a span into two touching ones
             for h in holes.iter().filter(|h| !h.is_empty()) {
-                parts = parts
-                    .into_iter()
-                    .flat_map(|p| {
-                        [p.start..p.end.min(h.start), p.start.max(h.end)..p.end]
-                            .into_iter()
-                            .filter(|x| x.start < x.end)
-                    })
-                    .collect();
+                parts = outside(parts, h);
             }
             for p in parts {
                 out.0.insert(p.start, p.end);

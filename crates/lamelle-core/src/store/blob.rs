@@ -9,13 +9,17 @@ use bytes::Bytes;
 use futures_util::future::{AbortHandle, Abortable, FutureExt, Shared, pending, select};
 
 use super::{
-    blocks::Blocks, fetch::META_BLOCK_BYTES, limiter::Target, policy::Policy, readahead::Readahead,
-    state::Inner, trace::Recorder,
+    blocks::Blocks,
+    limiter::Target,
+    policy::Policy,
+    readahead::{Found, Readahead},
+    state::Inner,
+    trace::Recorder,
 };
 use crate::core::{
     cursor::wide,
     error::Result,
-    io::{Access, Advice, Blob, BoxFut, Version},
+    io::{Access, Advice, Blob, BoxFut, METADATA_BLOCK_BYTES, Version},
     sync::lock,
 };
 
@@ -122,13 +126,9 @@ impl RemoteBlob {
     /// A block is kept once: mentioning it again must not use up one of the [`MAX_EARLY`]
     /// places, or a later block is dropped and not cut when the format's size is set.
     pub(super) fn note_early(&self, at: Blocks, ranges: &[Range<u64>]) {
-        let block = at.block;
         let mut early = lock(&self.early);
         for r in ranges {
-            if r.start >= r.end || r.start >= self.len {
-                continue;
-            }
-            for b in r.start / block..=(r.end.min(self.len) - 1) / block {
+            for b in at.holding(&(r.start..r.end.min(self.len))) {
                 if early.contains(&b) {
                     continue;
                 }
@@ -142,11 +142,11 @@ impl RemoteBlob {
 
     /// Every block of `r`, cut as `at`, is in the block cache.
     pub(super) fn cached(&self, at: Blocks, r: &Range<u64>) -> bool {
-        let Blocks { id, block } = at;
-        r.start < r.end
+        !r.is_empty()
             && self.store.blocks.enabled()
-            && (r.start / block..=(r.end.min(self.len) - 1) / block)
-                .all(|b| self.store.blocks.peek(id, b).is_some())
+            && at
+                .holding(r)
+                .all(|b| self.store.blocks.peek(at.id, b).is_some())
     }
 }
 
@@ -177,7 +177,11 @@ impl Blob for RemoteBlob {
             if self.ra.started()
                 && let Some(a) = self.ahead_of(at)
             {
-                self.note_answered(a, &range, a.chunks == at, true);
+                let found = Found::InMemory {
+                    chunks: a.chunks == at,
+                    started: true,
+                };
+                self.note(a, &range, found, Access::Tiles);
             }
             return Some(b);
         }
@@ -188,7 +192,11 @@ impl Blob for RemoteBlob {
         let a = self.ahead_of(at).filter(|a| a.chunks != at)?;
         let b = blocks.range(a.chunks.id, a.chunks.block, self.len, &range)?;
         self.store.limiter.meter().asked(wide(b.len()));
-        self.note_answered(a, &range, true, true);
+        let found = Found::InMemory {
+            chunks: true,
+            started: true,
+        };
+        self.note(a, &range, found, Access::Tiles);
         Some(b)
     }
 
@@ -197,7 +205,7 @@ impl Blob for RemoteBlob {
     /// of tiles is: a scan's first tiles, in the block its level's tables came in, then read
     /// ahead at once (a BIF scan sent three more serial requests without it). A metadata
     /// batch (`why`), and what the file read as metadata, is only remembered
-    /// ([`Self::note_answered`]): metadata reads take no part in readahead. A batch
+    /// ([`Self::note`]): metadata reads take no part in readahead. A batch
     /// that misses is noted where it is fetched, which sends its blocks and those ahead in one
     /// request.
     fn try_get_batch(&self, ranges: &[Range<u64>], why: Access) -> Vec<Option<Bytes>> {
@@ -209,12 +217,12 @@ impl Blob for RemoteBlob {
         let Some(a) = self.ahead_of(self.blocks()) else {
             return got;
         };
+        let found = Found::InMemory {
+            chunks: a.chunks == self.blocks(),
+            started: false,
+        };
         for r in ranges {
-            if why == Access::Metadata {
-                self.remember(r);
-            } else {
-                self.note_answered(a, r, a.chunks == self.blocks(), false);
-            }
+            self.note(a, r, found, why);
         }
         got
     }
@@ -222,7 +230,7 @@ impl Blob for RemoteBlob {
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
         // a long metadata range is read exactly: a replay must not bring it in as blocks
         let longest = if why == Access::Metadata {
-            META_BLOCK_BYTES
+            METADATA_BLOCK_BYTES
         } else {
             u64::MAX
         };

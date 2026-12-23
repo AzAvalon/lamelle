@@ -191,7 +191,7 @@ impl Remotes {
         if let Some(l) = live.as_ref() {
             return Ok(Arc::clone(l));
         }
-        let store = self.base.store().get()?;
+        let store = self.base.store()?;
         if let Some(base) = &self.opts.open_traces
             && let Some(files) = TraceDir::new(base)
         {

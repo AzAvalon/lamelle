@@ -3,47 +3,60 @@
 //! they need. The adapter's `Remotes` builds on it; a build without the adapter (feature
 //! `object-store` off, or a browser) uses it as it is.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use super::{
-    lazy::LazyStore,
-    url::{feature_of, split},
-};
+use super::url::{feature_of, split};
 use crate::{
     core::{
         error::{Error, InvalidRequest, Result},
         io::Dir,
         limits::Limits,
+        sync::lock,
         task::Spawn,
     },
-    store::{Backend, StoreOptions, StoreStats, UrlDir},
+    store::{Backend, Store, StoreOptions, StoreStats, UrlDir},
 };
 
 /// The store logic of an engine, without clients.
 pub(crate) struct NoClients {
-    store: LazyStore,
+    opts: StoreOptions,
+    limits: Limits,
+    spawner: Arc<dyn Spawn>,
+    /// Made by the first URL, or the first back-end a binding hands in.
+    store: Mutex<Option<Store>>,
 }
 
 impl NoClients {
     pub(crate) fn new(limits: Limits, spawner: Arc<dyn Spawn>, opts: StoreOptions) -> NoClients {
         NoClients {
-            store: LazyStore::new(limits, spawner, opts),
+            opts,
+            limits,
+            spawner,
+            store: Mutex::new(None),
         }
     }
 
-    /// The store logic, made on first use.
-    pub(crate) fn store(&self) -> &LazyStore {
-        &self.store
+    /// The store logic, made now if it was not.
+    pub(crate) fn store(&self) -> Result<Store> {
+        let mut store = lock(&self.store);
+        if let Some(s) = store.as_ref() {
+            return Ok(s.clone());
+        }
+        let s = Store::new(self.opts.clone(), self.limits, Arc::clone(&self.spawner))?;
+        *store = Some(s.clone());
+        Ok(s)
     }
 
-    /// Empties the caches of the engine's store, once it is made.
+    /// Empties the store's caches, once it is made. Its clients and threads stay.
     pub(crate) fn clear(&self) {
-        self.store.clear();
+        if let Some(store) = lock(&self.store).as_ref() {
+            store.clear();
+        }
     }
 
-    /// The counters of the engine's store, once it is made.
+    /// The store's counters, once it is made.
     pub(crate) fn stats(&self) -> Option<StoreStats> {
-        self.store.stats()
+        lock(&self.store).as_ref().map(Store::stats)
     }
 
     /// The objects under `prefix` of a back-end a binding hands in.
@@ -52,7 +65,7 @@ impl NoClients {
         backend: Arc<dyn Backend>,
         prefix: &str,
     ) -> Result<Arc<dyn Dir>> {
-        self.store.dir(backend, prefix)
+        Ok(self.store()?.dir(backend, prefix))
     }
 
     /// No client reads `url` in this build.

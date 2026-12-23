@@ -41,7 +41,7 @@ fn a_read_racing_an_eviction_is_a_miss() {
         "the eviction ran in the read"
     );
     assert_eq!(disk.stats().hits, hits, "no hit counted");
-    assert!(!m.has(&(0..1)));
+    assert!(m.has(&(0..1)) == Some(false));
     drop(m);
     drop(disk);
     std::fs::remove_dir_all(&base).unwrap();
@@ -103,7 +103,10 @@ fn a_run_written_again_after_a_failed_write_leaves_a_longer_one_in_memory() {
     *lock(&disk.faults.after_pwrite) = Some(Box::new({
         let rest = Arc::clone(&rest);
         move |m: &Mirror| {
-            assert!(!m.has(&(0..100)), "the failed write is off the spans");
+            assert!(
+                m.has(&(0..100)) == Some(false),
+                "the failed write is off the spans"
+            );
             m.disk.faults.disk_full.store(false, Ordering::Relaxed);
             m.disk.faults.writer_dead.store(true, Ordering::Relaxed);
             let m = m.disk.object("s3://b", "a", 1_000, "E").unwrap();
@@ -192,7 +195,7 @@ fn an_eviction_does_not_hold_the_spans_across_its_file_io() {
     }));
     m.clear();
     assert!(lock(&disk.faults.during_evict_io).is_none(), "the hook ran");
-    assert!(!m.has(&(0..1)));
+    assert!(m.has(&(0..1)) == Some(false));
     drop(m);
     drop(disk);
     std::fs::remove_dir_all(&base).unwrap();
@@ -272,14 +275,13 @@ fn a_write_waits_for_the_truncate() {
 
 /// A busy spans lock does not block, and it is not a claim that the bytes are on disk.
 #[test]
-fn has_is_true_when_busy_and_does_not_block() {
+fn a_look_at_busy_spans_does_not_wait() {
     let base = scratch("has-busy");
     let disk = Disk::new(DiskOptions::new(&base));
     let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
     let held = write_lock(&m.have);
     let started = Instant::now();
-    assert!(m.has(&(0..1)), "a prefetch skips a busy chunk");
-    assert_eq!(m.has_if_free(&(0..1)), None, "busy is not on disk");
+    assert_eq!(m.has(&(0..1)), None);
     assert!(started.elapsed() < Duration::from_millis(200));
     drop(held);
     drop(m);
@@ -296,7 +298,7 @@ fn a_mirror_superseded_while_dropped_leaves_the_total() {
     let disk = Disk::new(DiskOptions::new(&base));
     let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
     m.write(0, &Bytes::from(vec![1u8; 300]));
-    assert_eq!(disk.stats().bytes_on_disk, 300);
+    assert_eq!(disk.stats().bytes, 300);
     // the disk writer done with it: the test drops the last reference
     wait_until(|| Arc::strong_count(&m) == 1);
     let next: Arc<Mutex<Option<Arc<Mirror>>>> = Arc::default();
@@ -306,14 +308,10 @@ fn a_mirror_superseded_while_dropped_leaves_the_total() {
     }));
     drop(m);
     let next = lock(&next).take().expect("opened again in the drop");
-    assert!(!next.has(&(0..1)), "its file made anew");
-    assert_eq!(
-        disk.stats().bytes_on_disk,
-        0,
-        "the bytes gone still counted"
-    );
+    assert!(next.has(&(0..1)) == Some(false), "its file made anew");
+    assert_eq!(disk.stats().bytes, 0, "the bytes gone still counted");
     next.write(0, &Bytes::from(vec![2u8; 100]));
-    assert_eq!(disk.stats().bytes_on_disk, 100);
+    assert_eq!(disk.stats().bytes, 100);
     assert_eq!(next.read(&(0..100)).unwrap(), vec![2u8; 100]);
     drop(next);
     drop(disk);

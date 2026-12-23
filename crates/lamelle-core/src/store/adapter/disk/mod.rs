@@ -8,14 +8,12 @@
 //! * `record.rs`: the persistent record of the spans (`keep`), from one snapshot.
 //! * `files.rs`: the private directory, file names and how files are opened.
 //! * `pread.rs`: reads that do not wait for the disk (FFI).
-//! * `stats.rs`: [`DiskStats`].
 
 mod files;
 mod mirror;
 mod pread;
 mod record;
 mod spans;
-mod stats;
 mod store;
 mod tier;
 mod writer;
@@ -30,8 +28,7 @@ pub(in crate::store::adapter) use self::files::{open_local, private_dir};
     reason = "the interface of the disk tier, for the fetch path of the store adapter"
 )]
 pub(crate) use self::{
-    mirror::{Claim, Fetched, Mirror, OnDisk},
-    stats::DiskStats,
+    mirror::{Claim, Fetched, Mirror},
     store::OnRuntime,
     tier::{Disk, DiskOptions},
 };

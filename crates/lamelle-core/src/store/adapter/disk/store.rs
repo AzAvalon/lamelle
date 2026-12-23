@@ -7,10 +7,7 @@ use std::{ops::Range, sync::Arc};
 use bytes::Bytes;
 use tokio::runtime::Handle;
 
-use super::{
-    mirror::{Mirror, OnDisk as MirrorOnDisk},
-    tier::Disk,
-};
+use super::{mirror::Mirror, tier::Disk};
 use crate::{
     core::io::{BoxFut, Version},
     store::{Claimed, DiskObject, DiskStats, DiskTier, OnDisk},
@@ -63,31 +60,17 @@ impl DiskTier for OnRuntime {
     }
 
     fn stats(&self) -> DiskStats {
-        let s = self.disk.stats();
-        DiskStats {
-            hits: s.hits,
-            hit_bytes: s.hit_bytes,
-            bytes: s.bytes_on_disk,
-            skipped: s.skipped_bytes,
-        }
+        self.disk.stats()
     }
 }
 
 impl DiskObject for Object {
-    fn has(&self, r: &Range<u64>) -> bool {
+    fn has(&self, r: &Range<u64>) -> Option<bool> {
         self.mirror.has(r)
     }
 
-    fn has_if_free(&self, r: &Range<u64>) -> Option<bool> {
-        self.mirror.has_if_free(r)
-    }
-
     fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
-        self.mirror
-            .read_nowait(ranges)
-            .into_iter()
-            .map(|got| got.map_err(|MirrorOnDisk| OnDisk))
-            .collect()
+        self.mirror.read_nowait(ranges)
     }
 
     fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {

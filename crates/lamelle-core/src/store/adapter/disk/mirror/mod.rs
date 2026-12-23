@@ -24,11 +24,14 @@ use bytes::Bytes;
 use super::{
     pread::{read_file, write_all_at},
     record::{Kept, Record},
-    spans::Spans,
+    spans::{Spans, outside},
     tier::Disk,
     writer::{MAX_UNWRITTEN, WRITE_COST},
 };
-use crate::core::{cursor::saturating_usize, sync::lock};
+use crate::{
+    core::{cursor::saturating_usize, sync::lock},
+    store::OnDisk,
+};
 
 /// `lock` for the readers of a `RwLock`: a lock that outlives a panic.
 pub(super) fn read_lock<T: ?Sized>(l: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -80,9 +83,6 @@ pub(crate) struct Mirror {
     /// (holes read as zeros).
     pub(super) generation: AtomicU64,
 }
-
-/// [`Mirror::read_nowait`]: the bytes are on disk, not in memory.
-pub(crate) struct OnDisk;
 
 /// The end of a fetch that claimed some bytes (written, or failed), given once. Needs no
 /// runtime: it wakes the requests waiting for those bytes through their wakers.
@@ -178,18 +178,8 @@ impl Mirror {
         self.used.store(self.disk.tick(), Ordering::Relaxed);
     }
 
-    /// All the bytes of `r` are on disk.
-    ///
-    /// When the spans lock is held, the answer is `true`: a prefetch skips the chunk (a missed
-    /// prefetch, never a wait and never a wrong byte). Callers that must not treat a busy lock
-    /// as "on disk" use [`Mirror::has_if_free`].
-    pub(crate) fn has(&self, r: &Range<u64>) -> bool {
-        self.has_if_free(r).unwrap_or(true)
-    }
-
-    /// [`Mirror::has`], or `None` when the spans lock is busy. A busy lock is not evidence the
-    /// bytes are on disk.
-    pub(crate) fn has_if_free(&self, r: &Range<u64>) -> Option<bool> {
+    /// Whether all the bytes of `r` are on disk; `None` when the spans lock is busy.
+    pub(crate) fn has(&self, r: &Range<u64>) -> Option<bool> {
         match self.have.try_read() {
             Ok(have) => Some(have.covers(r)),
             Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner().covers(r)),
@@ -328,14 +318,7 @@ impl Mirror {
                 if !waits.iter().any(|w| Arc::ptr_eq(w, signal)) {
                     waits.push(Arc::clone(signal));
                 }
-                cut = cut
-                    .into_iter()
-                    .flat_map(|c| {
-                        [c.start..c.end.min(p.start), c.start.max(p.end)..c.end]
-                            .into_iter()
-                            .filter(|x| x.start < x.end)
-                    })
-                    .collect();
+                cut = outside(cut, p);
             }
             own.extend(cut);
         }

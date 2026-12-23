@@ -33,10 +33,12 @@ use super::{
     mirror::Mirror,
     record::{Kept, Record, object_key},
     spans::Spans,
-    stats::DiskStats,
     writer::Write,
 };
-use crate::core::{log, sync::lock};
+use crate::{
+    core::{log, sync::lock},
+    store::DiskStats,
+};
 
 /// A warning event (feature `tracing`).
 pub(super) fn warn(args: fmt::Arguments<'_>) {
@@ -278,8 +280,8 @@ impl Disk {
         DiskStats {
             hits: self.hits.load(Ordering::Relaxed),
             hit_bytes: self.hit_bytes.load(Ordering::Relaxed),
-            bytes_on_disk: self.total.load(Ordering::Relaxed),
-            skipped_bytes: self.skipped.load(Ordering::Relaxed),
+            bytes: self.total.load(Ordering::Relaxed),
+            skipped: self.skipped.load(Ordering::Relaxed),
         }
     }
 

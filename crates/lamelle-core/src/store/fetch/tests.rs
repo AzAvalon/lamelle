@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     pin::pin,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     task::{Context, Waker},
 };
 
@@ -637,7 +637,7 @@ fn a_miss_with_nothing_ahead_to_fetch_is_no_prefetch() {
 }
 
 /// A long sequential miss sends its own blocks in runs as long as a read's
-/// (`MAX_RUN_BYTES`), not in the prefetch's 4 MiB: a 6 MiB read is one request.
+/// (`MAX_REQUEST_BYTES`), not in the prefetch's 4 MiB: a 6 MiB read is one request.
 #[test]
 fn a_long_miss_keeps_the_runs_of_a_read() {
     let data = pattern(32 << 20);
@@ -988,7 +988,7 @@ fn metadata_reads_past_64_kib_are_exact_and_not_kept(
     }
     let block = rig.blob(&f).block();
     let r = 2 * BLOCK + 100..2 * BLOCK + 100 + len;
-    let kept = len <= META_BLOCK_BYTES;
+    let kept = len <= METADATA_BLOCK_BYTES;
     let blocks = rig.store.stats().blocks;
     for n in 1..=2u64 {
         let got = block_on(f.get(std::slice::from_ref(&r), Access::Metadata)).unwrap();

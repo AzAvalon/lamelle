@@ -20,6 +20,11 @@
 //! read as metadata (its first block, and the reads of `Access::Metadata`) are not noted when
 //! it reads them again. A prefetch runs on the store's spawner; nobody waits for it, and it
 //! ends with the file that started it.
+//!
+//! The rest of the store uses four things of it: [`RemoteBlob::ahead_of`] (does this file read
+//! ahead, and in which chunks), [`RemoteBlob::chunked`] (the chunks that hold a read),
+//! [`RemoteBlob::note`] (a read, and where it found its bytes) and [`Readahead`] (its state, told
+//! what the file read as metadata and that it is read in order).
 
 mod judge;
 mod recent;
@@ -36,10 +41,11 @@ use futures_util::future::join_all;
 pub(super) use self::judge::{Ahead, Readahead};
 use super::{
     blob::RemoteBlob,
-    blocks::{Blocks, MAX_RUN_BYTES, Spec, block_size, block_span, chunk_key},
+    blocks::{Blocks, Spec, block_size, block_span, chunk_key},
     flights::{Flight, Part},
+    request::MAX_REQUEST_BYTES,
 };
-use crate::core::sync::lock;
+use crate::core::{io::Access, sync::lock};
 
 /// A read starting this close to a recent end continues it.
 const NEAR: u64 = 1 << 20;
@@ -67,6 +73,21 @@ const JUDGED_BYTES: u64 = if usize::BITS < 64 {
 } else {
     128 << 20
 };
+
+/// Where a read found its bytes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Found {
+    /// In memory, before the read asked for anything: in the chunks of its [`Ahead`] (`chunks`),
+    /// or in blocks that are not. `started`: readahead had started when the read began (the later
+    /// ranges of a batch are not credited for the prefetch its first one started).
+    InMemory { chunks: bool, started: bool },
+    /// On disk.
+    OnDisk,
+    /// In chunks in memory or on their way; `useful` bytes of them serve the read.
+    InChunks { useful: u64 },
+    /// Not in chunks: in blocks, or in the store.
+    Nowhere,
+}
 
 impl RemoteBlob {
     /// How this file reads ahead now, cut as `at` (its blocks): `None` when it does not (the
@@ -106,13 +127,12 @@ impl RemoteBlob {
     }
 
     /// With the disk tier: every chunk of `r` was fetched by readahead.
-    pub(super) fn prefetched(&self, a: Ahead, r: &Range<u64>) -> bool {
+    fn brought(&self, a: Ahead, r: &Range<u64>) -> bool {
         let Some(bits) = self.ra.on_disk.get() else {
             return false;
         };
-        let chunk = a.chunks.block;
         !r.is_empty()
-            && (r.start / chunk..=(r.end - 1) / chunk).all(|c| {
+            && a.chunks.holding(r).all(|c| {
                 usize::try_from(c / 64)
                     .ok()
                     .and_then(|i| bits.get(i))
@@ -122,14 +142,10 @@ impl RemoteBlob {
 
     /// The chunks covering `r`, when every one is cached or being fetched.
     pub(super) fn chunked(&self, a: Ahead, r: &Range<u64>) -> Option<Vec<Part>> {
-        if r.is_empty() {
-            return Some(Vec::new());
-        }
-        let Blocks { id, block: chunk } = a.chunks;
         let mut v = Vec::new();
         let mut air = None;
-        for c in r.start / chunk..=(r.end - 1) / chunk {
-            if let Some(b) = self.store.blocks.get(id, c) {
+        for c in a.chunks.holding(r) {
+            if let Some(b) = self.store.blocks.get(a.chunks.id, c) {
                 v.push(Ok(b));
                 continue;
             }
@@ -139,73 +155,86 @@ impl RemoteBlob {
         Some(v)
     }
 
-    /// A read of `r` that `try_get` answered from memory, `from_chunks` (the chunks of `a`) or
-    /// from blocks that are not chunks: noted as `fetch_ranges` notes the requests of tiles it
-    /// serves from memory (a read `try_get` answers once readahead has started on the file, a
-    /// read of chunks from the first one), unless the file read it as metadata. It may start a
-    /// prefetch, which it does not wait for. Before the first prefetch, no read is credited to
-    /// readahead: its blocks came with other reads. `started`: readahead had started when the
-    /// read began (a batch's later ranges are not credited for the prefetch its first started).
-    pub(super) fn note_answered(&self, a: Ahead, r: &Range<u64>, from_chunks: bool, started: bool) {
+    /// A read of `r`, and where it found its bytes (`found`). Everything readahead learns of the
+    /// reads of its file, it learns here. The read may start fetching the chunks after it; this
+    /// waits for nothing.
+    pub(super) fn note(&self, a: Ahead, r: &Range<u64>, found: Found, why: Access) {
+        // a read of nothing says nothing of a scan
         if r.is_empty() {
             return;
         }
-        if self.ra.is_metadata(r) {
+        if why == Access::Metadata {
             self.remember(r);
             return;
         }
-        if self.ra.started() {
-            if from_chunks && started {
-                self.ra.served(r.end - r.start);
+        let scan = why == Access::Scan;
+        match found {
+            Found::InMemory { chunks, started } => {
+                // `try_get` cannot tell a table from a tile: what the file read as metadata is
+                // metadata when it is read again
+                if self.ra.is_metadata(r) {
+                    self.remember(r);
+                } else if self.ra.started() {
+                    if chunks && started {
+                        self.ra.served(r.end - r.start);
+                    }
+                    self.advance(a, r, !chunks, scan, 0);
+                } else if self.ra.follows_metadata(r) {
+                    // The first tiles of a level, in the block its tables came in: the first
+                    // prefetch of the file, started by a read that sent nothing. One chunk more,
+                    // the one the next read would have sent with those ahead in its own request.
+                    self.advance(a, r, !chunks, scan, a.chunks.block);
+                } else {
+                    // no read is credited to readahead before its first prefetch: its blocks came
+                    // with other reads
+                    self.remember(r);
+                }
             }
-            self.note(a, r, !from_chunks, false);
-            return;
+            Found::OnDisk => {
+                // In chunks readahead brought there, it is a scan going on. Bytes an earlier read
+                // kept say nothing of the bytes after them: a file read at random before holds
+                // bytes near every read, and reading ahead of each would fetch the file. That read
+                // is only remembered, and the first one near it that the disk misses reads ahead.
+                let brought = self.brought(a, r);
+                if brought {
+                    self.ra.served(r.end - r.start);
+                }
+                if brought || scan {
+                    self.advance(a, r, false, scan, 0);
+                } else {
+                    self.remember(r);
+                }
+            }
+            Found::InChunks { useful } => {
+                self.ra.served(useful);
+                self.advance(a, r, false, scan, 0);
+            }
+            Found::Nowhere => self.advance(a, r, true, scan, 0),
         }
-        // before the first prefetch, only the tiles stored right after tables the file read
-        // (a level's first tiles, in their block) start one; the others are remembered, as
-        // before (a read that sends its own request is noted there, with its chunks ahead)
-        if !self.ra.follows_metadata(r) {
-            self.remember(r);
-            return;
-        }
-        // the first prefetch of the file, started by a read that sent nothing: one chunk more,
-        // the one the next read would have sent with those ahead in its own request
-        self.note_ahead(a, r, !from_chunks, false, a.chunks.block);
     }
 
-    /// Remembers where a read that is not noted ended (a metadata read, a read `try_get`
-    /// answered before readahead started): it starts no prefetch and is not judged, but the
-    /// first read of tiles near it (the tiles stored next to a level's tables) continues it, as
-    /// as every read is noted. That read then fetches its chunks ahead with
-    /// its own blocks, in one request, instead of in a round trip after them.
-    pub(super) fn remember(&self, m: &Range<u64>) {
-        if m.is_empty() {
-            return;
-        }
-        let history = if self.target.disk.is_some() {
+    /// Remembers where a read that is not judged ended: it starts no prefetch, but the first read
+    /// of tiles near it (the tiles stored next to a level's tables) continues it, and fetches its
+    /// chunks ahead with its own blocks, in one request, instead of in a round trip after them.
+    fn remember(&self, m: &Range<u64>) {
+        let _ = lock(&self.ra.recent).record(m, self.history());
+    }
+
+    /// How many read ends this file remembers.
+    fn history(&self) -> usize {
+        if self.target.disk.is_some() {
             DISK_HISTORY
         } else {
             HISTORY
-        };
-        let _ = lock(&self.ra.recent).record(m, history);
+        }
     }
 
     /// Records a read of `m` (`fresh`: its bytes are not in chunks), continuing (`continues`:
-    /// a scan says so) or not; a sequential one prefetches the chunks after it, and in a file
-    /// read downwards the chunks before it.
-    pub(super) fn note(&self, a: Ahead, m: &Range<u64>, fresh: bool, continues: bool) {
-        self.note_ahead(a, m, fresh, continues, 0);
-    }
-
-    /// [`Self::note`], prefetching `more` bytes past what readahead sizes.
-    fn note_ahead(&self, a: Ahead, m: &Range<u64>, fresh: bool, continues: bool, more: u64) {
+    /// a scan says so) or not; a sequential one prefetches the chunks after it (`more` bytes past
+    /// what readahead sizes), and in a file read downwards the chunks before it.
+    fn advance(&self, a: Ahead, m: &Range<u64>, fresh: bool, continues: bool, more: u64) {
         let ra = &self.ra;
-        let history = if self.target.disk.is_some() {
-            DISK_HISTORY
-        } else {
-            HISTORY
-        };
-        let mut n = lock(&ra.recent).record(m, history);
+        let mut n = lock(&ra.recent).record(m, self.history());
         n.near_end |= continues || ra.sequential.load(Ordering::Relaxed);
         let (up, down) = (&ra.up, &ra.down);
         if fresh && n.below != n.above {
@@ -275,20 +304,18 @@ impl RemoteBlob {
         // and a busy spans lock skips the chunk (a missed prefetch)
         let absent: Vec<u64> = (first..=last)
             .filter(|&c| store.blocks.peek(at.id, c).is_none())
-            .filter(|&c| !disk.is_some_and(|d| d.has(&block_span(c, at.block, self.len))))
+            .filter(|&c| {
+                disk.is_none_or(|d| d.has(&block_span(c, at.block, self.len)) == Some(false))
+            })
             .collect();
         if absent.is_empty() {
             return;
         }
-        let is_own =
-            |c: u64| own.is_some_and(|m| c >= m.start / at.block && c <= (m.end - 1) / at.block);
+        let own = own.map_or(0..0, |m| at.holding(m));
         // the read's own blocks go out in runs as long as its own requests would be
-        // (`MAX_RUN_BYTES`), the chunks ahead of them with the first run
-        let own_bytes_wanted = own.map_or(0, |m| {
-            let (a, b) = (m.start / at.block, (m.end - 1) / at.block);
-            (b - a + 1).saturating_mul(at.block)
-        });
-        let max_run = own_bytes_wanted.clamp(MAX_PREFETCH_REQUEST, MAX_RUN_BYTES);
+        // (`MAX_REQUEST_BYTES`), the chunks ahead of them with the first run
+        let own_bytes_wanted = (own.end - own.start).saturating_mul(at.block);
+        let max_run = own_bytes_wanted.clamp(MAX_PREFETCH_REQUEST, MAX_REQUEST_BYTES);
         let mut started: Vec<Flight> = Vec::new();
         let (requests, bytes, missing) = {
             let mut air = store.flights.table();
@@ -297,21 +324,18 @@ impl RemoteBlob {
                 .filter(|&c| air.get(&self.block_flight(at, c)).is_none())
                 .collect();
             // nothing ahead to fetch: the read sends its own blocks, as a read (no prefetch)
-            if missing.iter().all(|&c| is_own(c)) {
+            if missing.iter().all(|&c| own.contains(&c)) {
                 return;
             }
             // the read's own blocks are a read's, not speculation's
-            let spec = own.map_or(Spec::AHEAD, |m| Spec::Ahead {
-                first: m.start / at.block,
-                last: (m.end - 1) / at.block,
-            });
+            let spec = Spec::Ahead { but: &own };
             let (requests, bytes) =
                 self.start_runs(at, &missing, max_run, &mut air, &mut started, spec);
             (requests, bytes, missing)
         };
         let own_bytes: u64 = missing
             .iter()
-            .filter(|&&c| is_own(c))
+            .filter(|&&c| own.contains(&c))
             .map(|&c| {
                 let r = block_span(c, at.block, self.len);
                 r.end - r.start
@@ -328,7 +352,7 @@ impl RemoteBlob {
                 }
                 (0..words).map(|_| AtomicU64::new(0)).collect()
             });
-            for c in missing.into_iter().filter(|&c| !is_own(c)) {
+            for c in missing.into_iter().filter(|&c| !own.contains(&c)) {
                 if let Some(w) = usize::try_from(c / 64).ok().and_then(|i| bits.get(i)) {
                     w.fetch_or(1 << (c % 64), Ordering::Relaxed);
                 }
