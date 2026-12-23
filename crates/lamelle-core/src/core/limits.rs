@@ -80,7 +80,8 @@ pub struct Limits {
     pub derive_depth: u64,
     /// Most reads one open waits for (default 4096, ceiling 65536). An open reads a few headers
     /// and directories; a DICOM series one file each. A file whose structures point at each
-    /// other must not make an open walk forever.
+    /// other must not make an open walk forever. Reads of bytes already held (a mapped file, a
+    /// warm cache) are free up to 64 for each of these, then count.
     pub open_requests: u64,
 }
 
