@@ -366,11 +366,10 @@ pub(super) async fn produce_in(
                 Claimed::Mine(claim) => {
                     // counted as any chunk this read makes, when it is decoded
                     pending.hold = None;
-                    let (at, step, found) = (items.len(), pending.step, pending.found.take());
+                    let (at, found) = (items.len(), pending.found.take());
                     adopt(items, planned, job, pending, claim)?;
                     let found = found.into_iter().collect();
-                    refused |=
-                        apply_resolved(core, job, planned, items, &[(at, step)], found, grid)?;
+                    refused |= apply_resolved(core, job, planned, items, &[at], found, grid)?;
                 }
             }
             continue;
@@ -750,43 +749,50 @@ pub(super) async fn locate(
     grid: Option<Grid>,
     refused: &mut bool,
 ) -> Result<bool> {
-    let mine: Vec<(usize, u32)> = items
+    let (mine, mut chunks): (Vec<usize>, Vec<u64>) = items
         .iter()
         .enumerate()
         .filter_map(|(i, item)| {
             let stored = item.stored.as_ref()?;
-            (item.ready.is_none() && stored.loc.is_none()).then_some((i, item.step))
+            (item.ready.is_none() && stored.loc.is_none()).then_some((i, stored.index))
         })
-        .collect();
-    let theirs = |pending: &&mut Pending| {
+        .unzip();
+    let mut waited = Vec::new();
+    for pending in waiting.iter_mut().filter(|one| one.found.is_none()) {
         let step = planned.steps.get(saturating_usize(u64::from(pending.step)));
-        let what = step.map(|step| &step.what);
-        pending.found.is_none() && matches!(what, Some(StepKind::Stored { .. }))
-    };
-    let mut indices: Vec<u32> = mine.iter().map(|(_, step)| *step).collect();
-    let waited = waiting
-        .iter_mut()
-        .filter(theirs)
-        .map(|pending| pending.step);
-    indices.extend(waited);
-    if indices.is_empty() {
+        if let Some(StepKind::Stored { chunk }) = step.map(|step| &step.what) {
+            chunks.push(*chunk);
+            waited.push(pending);
+        }
+    }
+    if chunks.is_empty() {
         return Ok(false);
     }
-    let mut resolved = ask(&job.slide.desc.blobs, tables, |tables| {
-        plan::resolve(
-            &job.slide.desc,
-            job.image,
-            job.level,
-            planned,
-            &indices,
-            tables,
-            core.decoders(),
-            limits(core, job.slide),
+    let src = level_src(job, job.level).ok_or_else(|| {
+        corrupt(
+            CorruptKind::Inconsistent,
+            "a level of no stored chunks was asked to locate some",
         )
+    })?;
+    let located = ask(&job.slide.desc.blobs, tables, |tables| {
+        plan::locate(src, &chunks, tables)
     })
     .await?;
+    // every location is checked before the first one is used
+    let mut resolved = located
+        .into_iter()
+        .map(|loc| {
+            plan::resolved(
+                &job.slide.desc,
+                src,
+                loc,
+                core.decoders(),
+                limits(core, job.slide),
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     let others = resolved.split_off(mine.len().min(resolved.len()));
-    for (pending, found) in waiting.iter_mut().filter(theirs).zip(others) {
+    for (pending, found) in waited.into_iter().zip(others) {
         pending.found = Some(found);
     }
     *refused |= apply_resolved(core, job, planned, items, &mine, resolved, grid)?;
@@ -798,12 +804,12 @@ pub(super) fn apply_resolved(
     job: &ReadJob<'_>,
     planned: &Plan,
     items: &mut [Item],
-    mine: &[(usize, u32)],
+    mine: &[usize],
     resolved: Vec<Resolved>,
     grid: Option<Grid>,
 ) -> Result<bool> {
     let mut refused = false;
-    for ((i, _), one) in mine.iter().zip(resolved) {
+    for (i, one) in mine.iter().zip(resolved) {
         match one {
             Resolved::Stored { loc, heavy } => {
                 let item = &mut items[*i];

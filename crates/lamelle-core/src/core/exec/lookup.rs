@@ -16,7 +16,7 @@ use crate::core::{
     io::Advice,
     owner::Core,
     plan::{self, StepKind, Tables},
-    source::{CacheClass, ChunkIndex, Layout, Loc},
+    source::{CacheClass, Layout, Loc},
 };
 
 /// Where the stored chunks `indices` of one level are. `None`: the chunk is not stored.
@@ -41,37 +41,21 @@ pub async fn locate_indices(
             .take(indices.len())
             .collect());
     };
-    let index: &dyn ChunkIndex = match &src.layout {
-        Layout::Grid { index, .. } | Layout::Placed { index, .. } => index.as_ref(),
-        Layout::Derived(_) => {
-            return Ok(std::iter::repeat_with(|| None)
-                .take(indices.len())
-                .collect());
-        }
-    };
+    if matches!(src.layout, Layout::Derived(_)) {
+        return Ok(std::iter::repeat_with(|| None)
+            .take(indices.len())
+            .collect());
+    }
     let tables = Tables::new(
         &slide.desc.blobs,
         core.meta(),
         slide.id,
         limits(core, slide),
     );
-    let mut out = Vec::new();
     ask(&slide.desc.blobs, &tables, |t| {
-        out.clear();
-        index.locate_many(indices, t, &mut out)
+        plan::locate(src, indices, t)
     })
-    .await?;
-    if out.len() != indices.len() {
-        return Err(corrupt(
-            CorruptKind::Inconsistent,
-            format!(
-                "locate_many returned {} locations for {} chunks",
-                out.len(),
-                indices.len()
-            ),
-        ));
-    }
-    Ok(out)
+    .await
 }
 
 /// Plans every window, skips chunks the cache already holds, and announces the rest with
