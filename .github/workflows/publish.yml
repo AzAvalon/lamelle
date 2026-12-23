@@ -58,7 +58,7 @@ jobs:
         [
           {"os": "ubuntu-26.04", "target": "x86_64-unknown-linux-gnu", "manylinux": "2_28", "before": "dnf install -y cmake"},
           {"os": "ubuntu-26.04-arm", "target": "aarch64-unknown-linux-gnu", "manylinux": "2_28", "before": "dnf install -y cmake"},
-          {"os": "macos-15", "target": "aarch64-apple-darwin", "macos_target": "11.0"},
+          {"os": "macos-26", "target": "aarch64-apple-darwin", "macos_target": "11.0"},
           {"os": "windows-2025", "target": "x86_64-pc-windows-msvc"}
         ]
       # abi3: one wheel for every CPython from 3.11
