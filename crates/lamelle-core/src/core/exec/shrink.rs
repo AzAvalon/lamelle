@@ -101,7 +101,7 @@ impl Synthesize for Shrunk {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{meter::Hold, pool::DecodePool, unit::Flight},
+        super::{pool::DecodePool, unit::Flight},
         *,
     };
     use crate::core::{buf::BufPool, task::block_on};
@@ -146,14 +146,12 @@ mod tests {
         )
         .unwrap();
         for (shrink, side) in [(0u8, 16u32), (1, 8), (3, 2)] {
-            let piece = Piece {
-                flight: Flight::alone(None),
-                rect: Rect::new(16, 0, 16, 16),
-                synth: Arc::new(Ramp16),
-                inputs: None,
+            let piece = Piece::new(
+                Flight::alone(None),
+                Rect::new(16, 0, 16, 16),
+                Arc::new(Ramp16),
                 shrink,
-                hold: Hold::default(),
-            };
+            );
             let got = block_on(pool.submit(compose_job(&piece, Vec::new(), None))).unwrap();
             assert_eq!(
                 got.size(),

@@ -1585,6 +1585,38 @@ fn a_piece_holds_its_inputs_until_it_is_composed() {
     }
 }
 
+/// A `Here` read that has to wait gives its chunks to a producer. What it had counted for them is
+/// counted once: the two pieces, made from a tile that another read decodes.
+#[test]
+fn a_read_that_hands_its_chunks_over_counts_them_once() {
+    for (work, enough) in [(2 * 16, true), (2 * 16 - 1, false)] {
+        let case = format!("{work}");
+        let slide = over_tiles(Arc::new(Listed(|_| vec![stored(0)])));
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let claim = claim_of(&core, pixels(0));
+        let budget = Budget {
+            work,
+            held: u64::MAX,
+        };
+        let mut got = pin!(read::read_within(
+            &core,
+            job(&slide, 1, Rect::new(0, 0, 8, 4)),
+            PixelFormat::Rgb8,
+            Mode::Here,
+            budget,
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        let first = got.as_mut().poll(&mut cx);
+        assert!(first.is_pending() || !enough, "{case}: it waits");
+        claim.publish(Ok(tile(0))).expect("a chunk of its size");
+        let end = match first {
+            Poll::Ready(end) => end,
+            Poll::Pending => block_on(got),
+        };
+        assert_eq!(served(&end, &case), enough, "{case}");
+    }
+}
+
 /// A read past its own budget says nothing of the piece it was making: the reads waiting for it
 /// are told that it was given up, not that it failed.
 #[test]
