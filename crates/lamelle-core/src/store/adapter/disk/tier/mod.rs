@@ -36,8 +36,8 @@ use super::{
     writer::Write,
 };
 use crate::{
-    core::{log, sync::lock},
-    store::DiskStats,
+    core::{log, size::ByteSize, sync::lock},
+    store::{DiskStats, options::DISK_CACHE_BYTES},
 };
 
 /// A warning event (feature `tracing`).
@@ -72,6 +72,16 @@ pub(crate) struct DiskOptions {
     /// starts with them. An object replaced in the store (another size or ETag) is
     /// fetched again.
     pub(crate) keep: bool,
+    /// Most bytes fetched and not on disk yet, held in memory meanwhile: past it, the bytes
+    /// fetched are not kept (see [`max_unwritten`]).
+    pub(crate) max_unwritten: u64,
+}
+
+/// The most bytes waiting for the disk of a store whose block cache holds `block_cache` bytes: a
+/// quarter of it, 16 MiB at least and 256 MiB at most. They are memory on top of that cache, so a
+/// store told to use little of it holds little here too.
+pub(crate) fn max_unwritten(block_cache: u64) -> u64 {
+    (block_cache / 4).clamp(16 << 20, 256 << 20)
 }
 
 impl DiskOptions {
@@ -79,8 +89,9 @@ impl DiskOptions {
     pub(crate) fn new(dir: impl Into<PathBuf>) -> DiskOptions {
         DiskOptions {
             dir: dir.into(),
-            max_bytes: 16 << 30,
+            max_bytes: DISK_CACHE_BYTES.as_bytes(),
             keep: false,
+            max_unwritten: max_unwritten(ByteSize::gib(1).as_bytes()),
         }
     }
 }
@@ -109,6 +120,8 @@ pub(crate) struct Disk {
     /// A write to the disk failed: warned of once.
     write_warned: AtomicBool,
     keep: bool,
+    /// [`DiskOptions::max_unwritten`].
+    pub(super) max_unwritten: u64,
     /// The cache directory, set once this tier holds its lock and has started; unset while the
     /// tier is off.
     dir: OnceLock<PathBuf>,
@@ -187,6 +200,7 @@ impl Disk {
             budget: AtomicU64::new(opts.max_bytes),
             write_warned: AtomicBool::new(false),
             keep: opts.keep,
+            max_unwritten: opts.max_unwritten,
             dir: OnceLock::new(),
             dir_lock: OnceLock::new(),
             lost: AtomicBool::new(false),

@@ -26,7 +26,7 @@ use super::{
     record::{Kept, Record},
     spans::{Spans, outside},
     tier::Disk,
-    writer::{MAX_UNWRITTEN, WRITE_COST},
+    writer::WRITE_COST,
 };
 use crate::{
     core::{cursor::saturating_usize, sync::lock},
@@ -337,7 +337,7 @@ impl Mirror {
     }
 
     /// Keeps bytes fetched at `offset`: hands them to the disk writer (or, past
-    /// [`MAX_UNWRITTEN`], drops them), then makes room if the cache is over budget.
+    /// `DiskOptions::max_unwritten`, drops them), then makes room if the cache is over budget.
     pub(crate) fn write(self: &Arc<Self>, offset: u64, data: &Bytes) {
         let end = offset.saturating_add(data.len() as u64).min(self.len);
         if end <= offset {
@@ -358,11 +358,11 @@ impl Mirror {
                 .unwritten
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
                     let next = now.saturating_add(cost);
-                    (next <= MAX_UNWRITTEN).then_some(next)
+                    (next <= disk.max_unwritten).then_some(next)
                 }) {
                 Ok(_) => true,
                 Err(_) => {
-                    // the disk is behind by `MAX_UNWRITTEN`: these bytes are not kept (a cache
+                    // the disk is behind by `max_unwritten`: these bytes are not kept (a cache
                     // the disk cannot keep up with must not slow the reads down to its speed)
                     disk.skipped.fetch_add(n, Ordering::Relaxed);
                     return;

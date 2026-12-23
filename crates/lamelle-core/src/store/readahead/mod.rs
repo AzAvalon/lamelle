@@ -41,7 +41,7 @@ use futures_util::future::join_all;
 pub(super) use self::judge::{Ahead, Readahead};
 use super::{
     blob::RemoteBlob,
-    blocks::{Blocks, Spec, block_size, block_span, chunk_key},
+    blocks::{Blocks, CHUNK_BYTES, Spec, block_size, block_span, chunk_key},
     flights::{Flight, Part},
     request::MAX_REQUEST_BYTES,
 };
@@ -66,14 +66,6 @@ const MAX_METADATA: usize = 4096;
 /// Most bytes in one prefetch request: longer runs of chunks go out as parallel requests, which
 /// arrive sooner than one long transfer (a cloud store gives a stream 50-100 MB/s).
 const MAX_PREFETCH_REQUEST: u64 = 4 << 20;
-/// The scale on which readahead judges whether it pays: past four times this much fetched,
-/// the counts decay (the readahead budget: 128 MiB, 64 MiB on 32-bit targets).
-const JUDGED_BYTES: u64 = if usize::BITS < 64 {
-    64 << 20
-} else {
-    128 << 20
-};
-
 /// Where a read found its bytes.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Found {
@@ -250,7 +242,14 @@ impl RemoteBlob {
             d >= 8 && d > 2 * u
         };
         let ahead = if n.near_end || downwards {
-            ra.ahead(JUDGED_BYTES, a, m.end - m.start, &self.target.key)
+            // judged on the scale of the chunks kept: past four times that, the counts decay. On
+            // disk they outlive a small cache
+            let judged = if self.target.disk.is_some() {
+                CHUNK_BYTES
+            } else {
+                self.store.blocks.chunk_budget()
+            };
+            ra.ahead(judged, a, m.end - m.start, &self.target.key)
         } else {
             0
         };

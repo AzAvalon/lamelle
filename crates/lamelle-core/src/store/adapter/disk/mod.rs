@@ -30,5 +30,5 @@ pub(in crate::store::adapter) use self::files::{open_local, private_dir};
 pub(crate) use self::{
     mirror::{Claim, Fetched, Mirror},
     store::OnRuntime,
-    tier::{Disk, DiskOptions},
+    tier::{Disk, DiskOptions, max_unwritten},
 };

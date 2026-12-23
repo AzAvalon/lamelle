@@ -1,5 +1,5 @@
 //! The disk writer: one thread per disk tier writing the bytes fetches hand it, in order, so a
-//! fetch never waits for the disk. When the disk is behind by more than [`MAX_UNWRITTEN`], the
+//! fetch never waits for the disk. When the disk is behind by more than `DiskOptions::max_unwritten`, the
 //! bytes fetched are not kept.
 
 use std::{
@@ -17,9 +17,6 @@ use super::mirror::{Mirror, write_lock};
 #[cfg(test)]
 use super::tier::Ending;
 use crate::core::sync::lock;
-
-/// Most bytes waiting for the disk: past it, the bytes fetched are not kept.
-pub(super) const MAX_UNWRITTEN: u64 = 256 << 20;
 
 /// What a write waiting for the disk takes besides its bytes, more or less: counted with them, so
 /// that many small writes are bounded as a few large ones are.

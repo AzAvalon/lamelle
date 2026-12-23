@@ -124,6 +124,9 @@ pub(crate) const MAX_LISTED: usize = 10_000;
 const MIN_BLOCK: u64 = 4 << 10;
 const MAX_BLOCK: u64 = 64 << 20;
 
+/// The byte budget of a disk cache nobody set one for.
+pub(crate) const DISK_CACHE_BYTES: ByteSize = ByteSize::gib(16);
+
 /// The longest a request or its retries may be given (`request_timeout`, `retry_timeout`):
 /// a request covers its body, and blocks are up to 64 MiB.
 const MAX_TIMEOUT: Duration = Duration::from_secs(120);
@@ -165,7 +168,7 @@ impl DiskCache {
     pub fn new(dir: impl Into<PathBuf>) -> DiskCache {
         DiskCache {
             dir: dir.into(),
-            max_bytes: ByteSize::gib(16),
+            max_bytes: DISK_CACHE_BYTES,
             keep: false,
         }
     }

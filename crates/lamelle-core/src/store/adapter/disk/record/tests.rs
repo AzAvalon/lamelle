@@ -285,9 +285,9 @@ fn flush_now(m: &Mirror) {
 fn a_crash_after_the_snapshot_records_no_unwritten_span() {
     let base = scratch("crash");
     let opts = || DiskOptions {
-        dir: base.clone(),
         max_bytes: 1 << 30,
         keep: true,
+        ..DiskOptions::new(base.clone())
     };
     let disk = Disk::with_faults(opts(), |f| f.no_flusher.store(true, Ordering::Relaxed));
     let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
@@ -354,9 +354,9 @@ fn an_eviction_racing_a_flush_leaves_no_record_of_its_spans(#[case] race: Race) 
         Race::BeforeTheRename => "flush-evict-rename",
     });
     let opts = || DiskOptions {
-        dir: base.clone(),
         max_bytes: 1 << 30,
         keep: true,
+        ..DiskOptions::new(base.clone())
     };
     let disk = Disk::with_faults(opts(), |f| f.no_flusher.store(true, Ordering::Relaxed));
     let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
@@ -404,9 +404,9 @@ fn an_eviction_racing_a_flush_leaves_no_record_of_its_spans(#[case] race: Race) 
 
 fn kept_in(base: &Path) -> DiskOptions {
     DiskOptions {
-        dir: base.to_path_buf(),
         max_bytes: 1 << 30,
         keep: true,
+        ..DiskOptions::new(base.to_path_buf())
     }
 }
 
@@ -608,9 +608,9 @@ fn a_closed_object_emptied_while_recorded_keeps_no_record() {
 fn spans_written_after_a_flush_are_recorded_by_the_next() {
     let base = scratch("late");
     let opts = || DiskOptions {
-        dir: base.clone(),
         max_bytes: 1 << 30,
         keep: true,
+        ..DiskOptions::new(base.clone())
     };
     // the writer drops what it is handed: the test writes it out, when it chooses
     let disk = Disk::with_faults(opts(), |f| {
@@ -660,9 +660,9 @@ fn a_snapshot_never_lists_a_span_still_in_memory() {
     let base = scratch("snapshot-race");
     let disk = Disk::with_faults(
         DiskOptions {
-            dir: base.clone(),
             max_bytes: 1 << 30,
             keep: true,
+            ..DiskOptions::new(base.clone())
         },
         |f| {
             f.no_flusher.store(true, Ordering::Relaxed);
