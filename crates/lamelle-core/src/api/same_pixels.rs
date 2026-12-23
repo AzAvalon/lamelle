@@ -10,7 +10,7 @@
 //!
 //! One engine serves all the slides of a way, so a cache key two slides share shows here too.
 
-use std::{collections::HashSet, path::Path, sync::Arc, thread};
+use std::{path::Path, sync::Arc, thread};
 
 use lamelle_testkit::{corpus::synthetic, slides::TempDir};
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
@@ -30,7 +30,7 @@ use crate::{
         tuning::{DecodeOn, RegionDecode, Tuning},
     },
     deepzoom::{DeepZoom, DeepZoomOptions},
-    formats,
+    formats::fuzz_driver,
     fuzzing::{DRIVER_TARGETS, files},
     local::LocalOptions,
     store::{DiskCache, StoreOptions},
@@ -51,7 +51,8 @@ struct Subject {
     files: Vec<(String, Vec<u8>)>,
 }
 
-/// The slides of the corpus that open, and the first seed of each driver that does.
+/// The slides of the corpus that open, and for each fuzz target the first seed that its own driver
+/// opens: another driver may read the same file (the generic TIFF one reads most of them).
 fn subjects() -> Vec<Subject> {
     let mut out: Vec<Subject> = synthetic()
         .into_iter()
@@ -60,10 +61,11 @@ fn subjects() -> Vec<Subject> {
             open: s.open,
             files: s.files,
         })
-        .filter(opens)
+        .filter(|s| opened_by(s).is_some())
         .collect();
     let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
     for &(target, _, _) in DRIVER_TARGETS {
+        let driver = fuzz_driver(target).unwrap().name();
         let mut paths: Vec<_> = std::fs::read_dir(seeds.join(target))
             .unwrap()
             .map(|f| f.unwrap().path())
@@ -76,15 +78,17 @@ fn subjects() -> Vec<Subject> {
                 open: open.into(),
                 files: files.into_iter().map(|(n, b)| (n.into(), b)).collect(),
             };
-            opens(&subject).then_some(subject)
+            (opened_by(&subject) == Some(driver)).then_some(subject)
         });
-        out.push(seed.unwrap_or_else(|| panic!("no seed of {target} opens")));
+        out.push(seed.unwrap_or_else(|| panic!("the driver {driver} opens no seed of {target}")));
     }
     out
 }
 
-fn opens(s: &Subject) -> bool {
-    plain().open(in_memory(s)).is_ok()
+/// The name of the driver that opens `s`, when one does.
+fn opened_by(s: &Subject) -> Option<&'static str> {
+    let slide = plain().open(in_memory(s)).ok()?;
+    Some(slide.state().desc.identity.driver)
 }
 
 fn in_memory(s: &Subject) -> Location {
@@ -290,7 +294,7 @@ enum Place {
     Memory,
     Store,
     /// A store with a disk cache: every slide twice, the second time on a new engine that finds
-    /// the bytes on disk.
+    /// on disk a part of the bytes the first one fetched, and asks the store for the rest.
     Disk,
 }
 
@@ -422,19 +426,17 @@ fn reference(engine: &Engine, s: &Subject, rng: &mut Rng) -> (Slide, Vec<Ask>, V
     (slide, asks, want)
 }
 
-/// The reference windows are parts of whole levels, most questions have an answer, and every
-/// driver has a slide here. One question in five is a window that can be compared: the others are
-/// reduced, placed from level 0, or of a level that is refused as a whole.
+/// The reference windows are parts of whole levels, and most questions have an answer. One question
+/// in five is a window that can be compared: the others are reduced, placed from level 0, or of a
+/// level that is refused as a whole.
 #[test]
 fn the_reference_reads_parts_of_whole_levels() {
     println!("LAMELLE_TEST_SEED={}", seed());
     let mut rng = Rng::new(seed());
     let engine = plain();
-    let (mut flavors, mut asked, mut answered) = (HashSet::new(), 0, 0);
-    let mut cropped = 0;
+    let (mut asked, mut answered, mut cropped) = (0, 0, 0);
     for s in subjects() {
         let (slide, asks, want) = reference(&engine, &s, &mut rng);
-        flavors.insert(slide.info().container);
         for (ask, got) in asks.iter().zip(&want) {
             asked += 1;
             answered += usize::from(!matches!(got, Answer::Refused(_)));
@@ -443,8 +445,6 @@ fn the_reference_reads_parts_of_whole_levels() {
             }
         }
     }
-    let all: HashSet<_> = formats::drivers().iter().map(|d| d.container()).collect();
-    assert_eq!(flavors, all, "a container without a slide here");
     println!("{asked} questions, {answered} answered, {cropped} compared to the level");
     assert!(answered * 2 > asked, "{answered} of {asked} answered");
     assert!(

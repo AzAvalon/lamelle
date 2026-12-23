@@ -116,9 +116,10 @@ test-baseline-cpu:
 		-E 'not test(/^(api::golden|$(NO_PIXELS))::/)'
 
 ## The tests on i686 Linux, a 32-bit target: sizes and offsets past 4 GiB fail with
-## Error::LimitExceeded (Limit::AddressSpace) instead of truncating. Every feature of the API; the
-## golden corpus is left out. Needs gcc-multilib and g++-multilib (in the amd64 CI image).
-LAMELLE_32BIT_FEATURES := tracing,s3,gcs,azure,http,deepzoom
+## Error::LimitExceeded (Limit::AddressSpace) instead of truncating. Every feature of the API, and
+## the replay of the fuzz seeds; the golden corpus is left out. Needs gcc-multilib and
+## g++-multilib (in the amd64 CI image).
+LAMELLE_32BIT_FEATURES := tracing,s3,gcs,azure,http,deepzoom,fuzzing
 test-32bit:
 	cargo nextest run $(LAMELLE_PACKAGES) --target i686-unknown-linux-gnu --no-fail-fast \
 		--no-default-features --features $(LAMELLE_32BIT_FEATURES) -E 'not test(/^api::golden::/)'

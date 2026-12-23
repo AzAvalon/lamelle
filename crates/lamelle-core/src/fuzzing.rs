@@ -112,10 +112,10 @@ pub fn engine() -> Engine {
 }
 
 /// The files of a slide: (path, bytes).
-pub type Files = Vec<(&'static str, Vec<u8>)>;
+pub(crate) type Files = Vec<(&'static str, Vec<u8>)>;
 
 /// The path opened and the files of `target`'s slide in `data`; `None` for an unknown target.
-pub fn files(target: &str, data: &[u8]) -> Option<(&'static str, Files)> {
+pub(crate) fn files(target: &str, data: &[u8]) -> Option<(&'static str, Files)> {
     let &(_, open, names) = DRIVER_TARGETS.iter().find(|t| t.0 == target)?;
     let mut rest = data;
     let mut out = Vec::with_capacity(names.len());
