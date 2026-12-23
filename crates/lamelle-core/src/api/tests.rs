@@ -20,6 +20,7 @@ use crate::{
         tag,
         testutil::{self, V},
     },
+    store::StoreOptions,
     test_support::{Counting, engine},
 };
 use lamelle_testkit::slides::TempDir;
@@ -1788,6 +1789,33 @@ fn only_small_uncompressed_local_reads_skip_the_lane() {
     assert_eq!(block_on(blob.read_async(r())).unwrap().into_bytes(), want);
     assert_eq!(lane_tasks(), n);
     assert!(plain_tasks() > p, "a caller's blob's producer is a task");
+}
+
+/// An engine that shares the machine has its part of the caches and threads: an eighth of each
+/// cache at least, and one thread.
+#[test]
+fn engines_that_share_a_machine_divide_the_settings() {
+    for (engines, part) in [(0, 1), (1, 1), (4, 4), (8, 8), (9, 8), (64, 8)] {
+        let engine = Engine::builder()
+            .tile_cache(800 << 20)
+            .metadata_cache(400 << 20)
+            .deepzoom_cache(80 << 20)
+            .threads(16)
+            .one_of(engines)
+            .build()
+            .unwrap();
+        let s = engine.stats();
+        assert_eq!(
+            (s.tiles.budget, s.metadata.budget, s.deepzoom.budget),
+            ((800 << 20) / part, (400 << 20) / part, (80 << 20) / part),
+            "{engines} engines"
+        );
+        assert_eq!(s.pool.threads, (16 / engines.max(1)).max(1));
+        let store = StoreOptions::default()
+            .block_cache_bytes(ByteSize::mib(800))
+            .one_of(engines);
+        assert_eq!(store.block_cache_bytes.as_bytes(), (800 << 20) / part);
+    }
 }
 
 /// `Engine::stats().tiles` is the decoded tiles' cache: empty with its budget before a read,

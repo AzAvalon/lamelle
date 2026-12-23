@@ -179,6 +179,30 @@ impl EngineBuilder {
         self
     }
 
+    /// The settings of one engine among `engines` that share this machine, in as many processes:
+    /// its caches and decode threads divided between them. An eighth of each cache at least: a
+    /// tile cache that does not hold a few rows of tiles decodes them again and again. For the
+    /// Python binding's data loader workers; not for applications.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn one_of(mut self, engines: usize) -> EngineBuilder {
+        let part = u64::try_from(engines.clamp(1, 8)).unwrap_or(8);
+        self.tile_cache /= part;
+        self.metadata_cache /= part;
+        self.deepzoom_cache /= part;
+        self.threads = (self.thread_count() / engines.max(1)).max(1);
+        self
+    }
+
+    /// The decode threads asked for, or one per core.
+    fn thread_count(&self) -> usize {
+        if self.threads == 0 {
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+        } else {
+            self.threads
+        }
+    }
+
     /// The limits every slide of the engine is opened and read under.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> EngineBuilder {
@@ -236,11 +260,7 @@ impl EngineBuilder {
     pub fn build(self) -> Result<Engine> {
         log::debug!("engine settings: {self:?}");
         self.store.check()?;
-        let threads = if self.threads == 0 {
-            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
-        } else {
-            self.threads
-        };
+        let threads = self.thread_count();
         let spawner: Arc<dyn Spawn> = match self.spawner {
             Some(s) => s,
             None => default_lanes(threads)?,

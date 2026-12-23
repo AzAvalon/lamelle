@@ -8,6 +8,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import TypeVar
 
 import numpy as np
@@ -15,7 +16,7 @@ import pytest
 from conftest import expected
 
 import lamelle
-from lamelle.torch import PatchDataset
+from lamelle.torch import PatchDataset, process_engine
 
 fork_only = pytest.mark.skipif(
     sys.platform == "win32" or "fork" not in mp.get_all_start_methods(), reason="needs fork"
@@ -181,6 +182,45 @@ def test_patch_dataset_makes_its_engine_once_per_process(grid: Path) -> None:
     _DATASET[:] = [ds]
     child, made, reads = _in_child(_items_of_the_parents)
     assert (made, reads) == ([parent, child], 2)
+
+
+@pytest.fixture
+def worker_of_four(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PyTorch as a worker of four sees it."""
+    data = ModuleType("torch.utils.data")
+    data.get_worker_info = lambda: SimpleNamespace(num_workers=4)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch.utils.data", data)
+
+
+def test_outside_a_loader_worker_the_engine_is_the_packages() -> None:
+    assert process_engine() is lamelle.default_engine()
+
+
+def _engines_of_two_datasets(path: str) -> tuple[int, int]:
+    engines: list[lamelle.Engine] = []
+    for _ in range(2):
+        ds = PatchDataset([(path, 0, 0, 0)], size=8)
+        ds[0]
+        assert ds._opened_on is not None
+        engines.append(ds._opened_on)
+    return len({id(engine) for engine in engines}), engines[0].stats()["reads"]["reads"]
+
+
+@fork_new_engine
+@pytest.mark.usefixtures("worker_of_four")
+def test_the_datasets_of_a_loader_worker_share_an_engine(grid: Path) -> None:
+    assert _engines_of_two_datasets(str(grid))[0] == 1
+    # a child of that worker makes its own, once
+    assert _in_child(_engines_of_two_datasets, str(grid)) == (1, 2)
+
+
+@pytest.mark.usefixtures("worker_of_four")
+def test_a_loader_worker_has_its_part_of_the_defaults() -> None:
+    whole, part = lamelle.default_engine().config(), process_engine().config()
+    assert (part["tile_cache"], part["block_cache"]) == (whole["tile_cache"] // 4, whole["block_cache"] // 4)
+    assert part["metadata_cache"] == whole["metadata_cache"] // 4
+    assert part["deepzoom_cache"] == whole["deepzoom_cache"] // 4
+    assert part["threads"] == max(1, whole["threads"] // 4)
 
 
 _DATASET: list[PatchDataset] = []

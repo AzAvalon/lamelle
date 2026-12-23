@@ -211,6 +211,17 @@ impl DiskCache {
 }
 
 impl StoreOptions {
+    /// The settings of one store among `engines` that share this machine: its block cache divided
+    /// between them, an eighth at least. For the Python binding, as
+    /// [`EngineBuilder::one_of`](crate::EngineBuilder::one_of); not for applications.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn one_of(mut self, engines: usize) -> StoreOptions {
+        let part = u64::try_from(engines.clamp(1, 8)).unwrap_or(8);
+        self.block_cache_bytes = ByteSize::bytes(self.block_cache_bytes.as_bytes() / part);
+        self
+    }
+
     /// Threads of the request runtime.
     #[must_use]
     pub fn io_threads(mut self, n: usize) -> StoreOptions {

@@ -10,10 +10,12 @@ on first use, on its own engine, and keeps the last ``max_open`` of them open. I
 start method, ``fork`` included. PyTorch is not imported here; ``DataLoader`` takes any object with
 ``__len__`` and ``__getitem__``.
 
-Each process uses the package's engine, with the default settings. ``engine`` gives it another: a
-function without arguments, called once in each process that reads. An engine itself cannot go to
-another process. With the ``spawn`` start method the function is pickled, so it must be one defined
-at the top level of a module::
+A worker of a ``DataLoader`` has one engine for all its datasets, with the default settings,
+its caches and threads divided by the number of workers: they share the machine. Any other
+process uses the package's engine. ``engine`` gives another: a function without arguments,
+called once in each process that reads. An engine itself cannot go to another process. With the
+``spawn`` start method the function is pickled, so it must be one defined at the top level of a
+module::
 
     def small_engine():
         return lamelle.Engine(tile_cache="256MiB", threads=2)
@@ -24,6 +26,7 @@ at the top level of a module::
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
@@ -39,6 +42,41 @@ __all__ = ["PatchDataset"]
 # dropping one there would touch threads that do not exist.
 _inherited: list[Engine] = []
 
+# The engine of this process as a worker of a ``DataLoader``, made on first use: every dataset the
+# worker reads is on it.
+_worker_lock = threading.Lock()
+_worker_engine: Engine | None = None
+_worker_pid = 0
+
+
+def _after_fork_in_child() -> None:
+    """Replaces the lock: a thread of the parent, which is not in the child, may have held it."""
+    global _worker_lock
+    _worker_lock = threading.Lock()
+
+
+# Windows has no fork, nor this function
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
+def process_engine() -> Engine:
+    """The engine of this process: in a worker of a ``DataLoader``, one with its part of the default
+    caches and threads, else :func:`lamelle.default_engine`. The same one at each call."""
+    global _worker_engine, _worker_pid
+    # a worker has imported it: this module does not import PyTorch
+    data = sys.modules.get("torch.utils.data")
+    worker = data.get_worker_info() if data is not None else None
+    if worker is None:
+        return default_engine()
+    with _worker_lock:
+        if _worker_engine is None or _worker_pid != os.getpid():
+            if _worker_engine is not None:
+                _inherited.append(_worker_engine)
+            _worker_engine = Engine._one_of(worker.num_workers)
+            _worker_pid = os.getpid()
+        return _worker_engine
+
 
 class PatchDataset:
     """One item per ``(location, level, x, y)`` of ``patches``: the ``size`` window of
@@ -46,7 +84,7 @@ class PatchDataset:
 
     ``max_open``: the slides each process keeps open, the least recently read closed first (an
     open slide holds its files and its parsed tables). ``engine``: makes the engine of each
-    process that reads (default :func:`lamelle.default_engine`)."""
+    process that reads (default :func:`process_engine`)."""
 
     def __init__(
         self,
@@ -56,7 +94,7 @@ class PatchDataset:
         pixel_format: Format | Format16 = "rgb",
         transform: Callable[[npt.NDArray[Any]], Any] | None = None,
         max_open: int = 32,
-        engine: Callable[[], Engine] = default_engine,
+        engine: Callable[[], Engine] = process_engine,
     ) -> None:
         if max_open < 1:
             raise ValueError(f"max_open must be at least 1, not {max_open}")
