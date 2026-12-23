@@ -13,7 +13,6 @@
 
 mod ets;
 mod open;
-mod reader;
 mod tags;
 #[cfg(test)]
 mod tests;

@@ -13,22 +13,23 @@ use crate::{
         geom::{Extent, Grid, Point, Rect, Region, Size},
         io::{Access, ProfileId},
         source::{
-            ChunkIndex, Codec, Container, DataRegions, FrameRule, JpegColor, Layout, LevelSource,
-            Missing, Placed, Vendor,
+            Codec, Container, DataRegions, FrameRule, JpegColor, Layout, LevelSource, Missing,
+            Placed, Vendor,
         },
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, associated::jpeg_image,
-        check_level_count, mean_downsample, placed::Regions, properties::Properties,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::jpeg_image,
+        cells::{Cell, Cells},
+        check_level_count, mean_downsample,
+        placed::Regions,
+        properties::Properties,
     },
 };
 
-use super::{
-    header::{
-        ENTRY_BYTES, Entry, Header, Offsets, PICTURE_HEAD_BYTES, Part, SERIAL_TAG, entry, is_kfb,
-        picture,
-    },
-    reader::{KfbIndex, KfbRegions, Tile},
+use super::header::{
+    ENTRY_BYTES, Entry, Header, Offsets, PICTURE_HEAD_BYTES, Part, SERIAL_TAG, entry, is_kfb,
+    picture,
 };
 
 /// KFBio: a file starting with the head's tag and a KFB magic.
@@ -62,7 +63,7 @@ impl Format for Kfb {
         // the index is fetched whole, then kept as two tables of its tiles: charged first
         let count = u64::from(h.entries);
         let index_len = count * wide(ENTRY_BYTES);
-        let kept = wide(size_of::<Entry>() + size_of::<Tile>());
+        let kept = wide(size_of::<Entry>() + size_of::<Cell>());
         cx.charge_table(index_len.saturating_add(count * kept))?;
         let index_at = u64::from(h.index_at);
         let Some(index_end) = index_at
@@ -220,9 +221,9 @@ fn level(
             .all(|t| t.x.is_multiple_of(tile.w) && t.y.is_multiple_of(tile.h));
     let (layout, regions): (Layout, Arc<dyn DataRegions>) = if on_grid {
         let cols = grid.cols();
-        let mut tiles: Vec<Tile> = group
+        let tiles = group
             .iter()
-            .map(|t| Tile {
+            .map(|t| Cell {
                 // within the grid: the tiles are within the level and on the grid
                 cell: u64::from(t.y / tile.h) * cols + u64::from(t.x / tile.w),
                 offset: t.offset,
@@ -230,29 +231,13 @@ fn level(
                 size: Size { w: t.w, h: t.h },
             })
             .collect();
-        // stable: a cell's entries stay in index order, and the last one is kept
-        tiles.sort_by_key(|t| t.cell);
-        tiles.dedup_by(|later, kept| {
-            let same = later.cell == kept.cell;
-            if same {
-                *kept = *later;
-            }
-            same
-        });
-        let index = Arc::new(KfbIndex { blob, tiles });
-        (
-            Layout::Grid {
-                grid,
-                index: Arc::clone(&index) as Arc<dyn ChunkIndex>,
-            },
-            Arc::new(KfbRegions { index, grid }),
-        )
+        Cells::new(blob, tiles).on(grid)
     } else {
         cx.charge_items(wide(group.len()))?;
-        let tiles: Vec<Tile> = group
+        let tiles = group
             .iter()
             .enumerate()
-            .map(|(n, t)| Tile {
+            .map(|(n, t)| Cell {
                 cell: wide(n),
                 offset: t.offset,
                 len: t.len,
@@ -275,7 +260,7 @@ fn level(
             height: size.1,
         };
         (
-            cx.placed(items, Arc::new(KfbIndex { blob, tiles }))?,
+            cx.placed(items, Arc::new(Cells::new(blob, tiles)))?,
             Arc::new(Regions(vec![whole])),
         )
     };

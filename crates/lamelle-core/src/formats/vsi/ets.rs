@@ -25,10 +25,20 @@ pub(super) struct Ets {
     pub(super) tile_w: u32,
     pub(super) tile_h: u32,
     pub(super) background: [u8; 3],
-    /// (level, x, y, offset, length), records with other axes 0 only.
-    pub(super) records: Vec<(u32, u32, u32, u64, u32)>,
+    /// Records with other axes 0 only.
+    pub(super) records: Vec<Record>,
     /// Level-0 grid from every record.
     pub(super) l0: (u32, u32),
+}
+
+/// A record of the tile table: a tile of a level, by column and row, and its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Record {
+    pub(super) level: u32,
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) offset: u64,
+    pub(super) len: u32,
 }
 
 /// Parses the ETS file `id`: its header (the first 8 KiB), its tile table (one read, within
@@ -111,7 +121,13 @@ pub(super) async fn parse_ets(cx: &OpenCtx<'_>, id: BlobId) -> Result<Ets> {
             l0 = (l0.0.max(x + 1), l0.1.max(y + 1));
         }
         if (2..ndim - 1).all(|i| matches!(slot(i), Ok(0))) {
-            records.push((level, x, y, off, len));
+            records.push(Record {
+                level,
+                x,
+                y,
+                offset: off,
+                len,
+            });
         }
     }
     // the first tile's codec, when recognisable, must be the declared one
@@ -410,7 +426,14 @@ mod tests {
         };
         let b = e.bytes();
         let ets = parse(b.clone()).unwrap();
-        assert_eq!(ets.records, vec![(0, 0, 0, TILES, 8)]);
+        let record = |level, x, y, offset, len| Record {
+            level,
+            x,
+            y,
+            offset,
+            len,
+        };
+        assert_eq!(ets.records, [record(0, 0, 0, TILES, 8)]);
         let e = F {
             ndim: 6,
             records: vec![
@@ -424,7 +447,10 @@ mod tests {
         let ets = e.parse().unwrap();
         assert_eq!(
             ets.records,
-            vec![(0, (1 << 24) - 1, 2, TILES, 8), (31, 1, 2, TILES + 4, 4)]
+            [
+                record(0, (1 << 24) - 1, 2, TILES, 8),
+                record(31, 1, 2, TILES + 4, 4)
+            ]
         );
         assert_eq!(ets.l0, (1 << 24, 10));
         let ets = F {

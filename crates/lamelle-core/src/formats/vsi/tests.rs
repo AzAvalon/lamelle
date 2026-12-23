@@ -694,16 +694,18 @@ fn bad_tile_tables_are_refused(#[case] patch: fn(&mut Vec<u8>, usize, usize)) {
     assert!(e.to_string().starts_with("corrupt file: ETS: "), "{e}");
 }
 
-/// A grid recorded as one tile and its far corner: refused before its cells are allocated.
+/// A grid recorded as one tile and its far corner: memory follows the two tiles, and the rest of
+/// the level is background.
 #[test]
-fn a_sparse_grid_is_refused() {
+fn a_sparse_grid_holds_its_tiles_alone() {
+    let far = (1 << 22) - 1;
     let e = Ets {
-        tiles: vec![tile(0, 0, 0), tile(0, 999, 999)],
+        tiles: vec![tile(0, 0, 0), tile(0, far, far)],
         ..Ets::default()
     };
     let (p, _d) = write("sparse", b"II*\0", &[("stack10001", e.bytes())]);
-    let e = open_err(&p);
-    assert!(e.to_string().contains("sparse tile grid"), "{e}");
+    let s = Slide::open(&p).unwrap();
+    assert_eq!(s.0.data_regions(0).unwrap().len(), 2);
 }
 
 /// Samples other than 8-bit RGB are unsupported.
@@ -775,6 +777,29 @@ fn empty_tiles_read_as_missing() {
     e.tiles[4].data = Some(Vec::new());
     let (p, _d) = write("empty", b"II*\0", &[("stack10001", e.bytes())]);
     let s = Slide::open(&p).unwrap();
+    check(&s.read_region(0, 0, 0, 12, 8).unwrap(), 0, 0, |x, y| {
+        if (4..8).contains(&x) && y >= 4 {
+            BG
+        } else {
+            vpx(0, x as u32, y as u32)
+        }
+    });
+}
+
+/// A tile longer than `tile_bytes` reads as missing, even when a shorter one came before it.
+#[test]
+fn a_tile_past_the_limit_reads_as_missing() {
+    let mut e = Ets::default();
+    let mut long = tile(0, 1, 1);
+    long.data = Some(vec![7; 4 * 4 * 3 + 1]);
+    e.tiles.push(long);
+    let (p, _d) = write("long", b"II*\0", &[("stack10001", e.bytes())]);
+    let limits = crate::Limits {
+        tile_bytes: ByteSize::bytes(4 * 4 * 3),
+        ..Default::default()
+    };
+    let opts = crate::OpenOptions::default().with_limits(limits);
+    let s = Slide(engine().open_with(p.as_path(), opts).unwrap());
     check(&s.read_region(0, 0, 0, 12, 8).unwrap(), 0, 0, |x, y| {
         if (4..8).contains(&x) && y >= 4 {
             BG

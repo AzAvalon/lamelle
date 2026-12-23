@@ -494,6 +494,34 @@ fn truncated_and_flipped_files_never_panic() {
     }
 }
 
+/// A tile longer than `tile_bytes` fails the reads that need it: it is not background.
+#[test]
+fn a_tile_past_the_limit_fails_its_reads() {
+    let mut k = kfb_sample();
+    let max = k.tiles.iter().map(|t| t.jpeg.len()).max().unwrap() as u64;
+    // bytes after the end of the JPEG image, which a decoder ignores
+    k.tiles[0].jpeg.resize(max as usize + 1, 0);
+    let limits = Limits {
+        tile_bytes: ByteSize::bytes(max),
+        ..Limits::DEFAULT
+    };
+    let s = open_in(&engine(), k.bytes(), Some(limits)).unwrap();
+    let e = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 8, 8))
+        .unwrap_err();
+    assert!(
+        matches!(
+            e.root(),
+            Error::LimitExceeded {
+                limit: Limit::TileBytes,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    assert!(s.read(crate::ReadRequest::at_level(0, 32, 0, 8, 8)).is_ok());
+}
+
 /// The KFB fuzz seed: the sample.
 #[cfg(feature = "fuzzing")]
 #[test]
