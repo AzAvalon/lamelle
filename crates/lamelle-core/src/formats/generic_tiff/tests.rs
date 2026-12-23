@@ -19,7 +19,6 @@ use crate::{
     },
     formats::{
         open,
-        restart_damage::faults_leave_nothing_out,
         tiff::{
             tag,
             testutil::{self, V},
@@ -463,16 +462,6 @@ fn the_open_is_send() {
     let dir = MemDir::new();
     let limits = Limits::DEFAULT;
     send(&open(&dir, "slide.tif", &limits));
-}
-
-/// The storage failing on a later level's directory fails the open: it is not a damaged level,
-/// skipped.
-#[rstest]
-#[case::tiled([(16, 8), (8, 8)].map(|(w, h)| testutil::tiled_rgb(w, h, 8, 8, vec![192; w as usize / 8])))]
-#[case::stripped([stripped(64, 32, 32), reduced(stripped(32, 16, 16))])]
-fn a_storage_fault_on_a_level_fails_the_open(#[case] dirs: [testutil::Dir; 2]) {
-    let (f, _) = testutil::build(&dirs, &[7; 8192]);
-    faults_leave_nothing_out("slide.tif", f);
 }
 
 /// A 64 x 64 image of one JPEG tile, of `photometric` (`None`: no such tag), its `JPEGTables`

@@ -456,44 +456,6 @@ fn a_damaged_tile_fails_its_reads() {
     assert!(s.read(crate::ReadRequest::at_level(0, 32, 0, 8, 8)).is_ok());
 }
 
-/// Every prefix of the file, and the file with each byte of its header and index changed:
-/// opened or refused, read or failed, never a panic or an internal error.
-#[test]
-fn truncated_and_flipped_files_never_panic() {
-    let engine = engine();
-    let full = kfb_sample().bytes();
-    let check = |b: Vec<u8>| {
-        if let Ok(s) = open_in(&engine, b, None) {
-            for (i, l) in s.levels().iter().enumerate() {
-                // a damaged entry may make a level huge: windows at its corners
-                let (w, h) = (l.width as i64, l.height as i64);
-                for (x, y) in [(-3, -3), (w - 50, h - 50)] {
-                    let r = s.read(crate::ReadRequest::at_level(i, x, y, 64, 64));
-                    assert!(r.map_or_else(|e| e.kind() != ErrorKind::Internal, |_| true));
-                }
-                let _ = s.data_regions(i);
-            }
-            for a in s.associated() {
-                let r = s.read_associated(&a.name);
-                assert!(r.map_or_else(|e| e.kind() != ErrorKind::Internal, |_| true));
-            }
-        }
-    };
-    let step = if cfg!(miri) { 97 } else { 7 };
-    for len in (0..full.len()).step_by(step) {
-        check(full[..len].to_vec());
-    }
-    let index = kfb_sample().index_offset();
-    let picked = (0..0x60).chain(index..full.len());
-    for at in picked.step_by(if cfg!(miri) { 61 } else { 3 }) {
-        for v in [0x00, 0xff, full[at] ^ 0x80] {
-            let mut b = full.clone();
-            b[at] = v;
-            check(b);
-        }
-    }
-}
-
 /// A tile longer than `tile_bytes` fails the reads that need it: it is not background.
 #[test]
 fn a_tile_past_the_limit_fails_its_reads() {

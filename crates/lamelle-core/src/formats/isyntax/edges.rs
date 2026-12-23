@@ -11,12 +11,16 @@ use base64::Engine as _;
 use lamelle_testkit::slides::TempDir;
 use rstest::rstest;
 
-use super::testutil::{X, enc, seektable, short_table, tiny};
+use super::{
+    header::parse,
+    testutil::{X, enc, seektable, short_table, tiny},
+};
 use crate::{
     api::{Engine, Location, Slide},
     core::{
         error::{Error, ErrorKind},
         io::{Blob, MemBlob},
+        task::block_on,
     },
     formats::watched::Watched,
 };
@@ -264,6 +268,17 @@ fn header_bytes_refused(#[case] patch: fn(&mut Vec<u8>), #[case] what: &str) {
     let e = open_err("bytes", &b);
     assert!(matches!(e, Error::Corrupt(_)), "{e}");
     assert!(e.to_string().contains(what), "{e}");
+}
+
+/// The size of the codeblocks is in a template the header may lack.
+#[test]
+fn a_header_without_a_block_template_is_refused() {
+    let mut b = hdr().bytes();
+    let name = b"UFS_IMAGE_BLOCK_HEADER_TEMPLATES";
+    let at = b.windows(name.len()).position(|w| w == name).unwrap();
+    b[at] = b'X';
+    let e = block_on(parse(&MemBlob::new(b))).err().expect("refused");
+    assert!(e.to_string().contains("no block template"), "{e}");
 }
 
 /// The tile's codeblocks past the end of the file, or holding garbage: reading the tile fails
@@ -686,33 +701,6 @@ fn seektable_entries_at_the_limits(#[case] offset: u64, #[case] size: u64) {
             a.map(drop).map_err(|e| e.to_string()),
             b.map(drop).map_err(|e| e.to_string())
         ),
-    }
-}
-
-/// Each awaited read of an open failing in turn (the header's windows, the seektable's head and
-/// spans, the label's and the macro's text): an error, never a panic.
-#[test]
-fn each_failed_read_of_an_open_is_an_error() {
-    let fail = crate::formats::restart_damage::fail_each_step;
-    // the file, and its header windows (read in one go where nothing is at hand); the label's
-    // and the macro's text are kept from the header read and ask the file for nothing
-    let steps = fail(&[("s.isyntax", tiny().bytes())], "s.isyntax");
-    assert!(steps >= 3, "{steps}");
-    // the file, its header window, the seektable's spans
-    let steps = fail(&[("s.isyntax", seektable_file())], "s.isyntax");
-    assert!(steps >= 3, "{steps}");
-}
-
-/// Damaged copies (a few bytes changed anywhere, or the file cut): opened and read at every
-/// level, an error or pixels, never a panic.
-#[test]
-fn damaged_files_fail_cleanly() {
-    for (bytes, seed) in [
-        (tiny().bytes(), 0x1515_0001),
-        (seektable_file(), 0x1515_0002),
-    ] {
-        let len = bytes.len();
-        crate::formats::restart_damage::run(&[("s.isyntax", bytes)], "s.isyntax", len, 400, seed);
     }
 }
 

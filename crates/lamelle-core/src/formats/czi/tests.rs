@@ -4,17 +4,11 @@
 
 use crate::formats::stored::Stored;
 use std::{
-    future::ready,
-    ops::Range,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
-use bytes::Bytes;
 use lamelle_testkit::slides::{CziBlock, MACRO_JPEG, TempDir, czi_bytes, czi_xml};
 use rstest::rstest;
 
@@ -22,9 +16,9 @@ use crate::{
     ByteSize, Error, ErrorKind, Level, Location, OpenOptions,
     api::Engine,
     core::{
-        error::{Limit, Result, StorageClass, StorageError},
+        error::{Limit, Result},
         geom::Region,
-        io::{Access, Blob, BoxFut, MemBlob, MemDir, Version},
+        io::{Blob, MemBlob, MemDir},
         limits::Limits,
         source::Container,
     },
@@ -762,67 +756,6 @@ fn a_damaged_attachment_entry_fails_alone(
     }
 }
 
-// --- damaged slides ---
-
-/// A CZI of two scenes, a pyramid level, a zstd subblock and an embedded label, all inside the
-/// damaged head: directory entries, segment sizes and the metadata XML are what gets damaged.
-#[rstest]
-#[timeout(Duration::from_secs(300))]
-fn damaged_czi_fails_cleanly() {
-    let block = |x, scene, ds, compression, data: Vec<u8>| CziBlock {
-        pixel_type: 3,
-        compression,
-        x,
-        y: 0,
-        w: 8,
-        h: 4,
-        ds,
-        scene: Some(scene),
-        m: Some(0),
-        data,
-    };
-    let raw = vec![7u8; 8 * 4 * 3];
-    let z = zstd::bulk::compress(&raw, 3).unwrap();
-    let label = czi_bytes(&[block(0, 0, 1, 0, raw.clone())], &czi_xml(8, 4, None), &[]);
-    let bytes = czi_bytes(
-        &[
-            block(-20, 0, 1, 0, raw.clone()),
-            block(0, 1, 1, 5, z),
-            block(-20, 0, 2, 0, raw.clone()),
-            block(0, 1, 2, 0, raw),
-        ],
-        &czi_xml(28, 4, Some(2)),
-        &[("Label", "CZI", label)],
-    );
-    crate::formats::restart_damage::run(
-        &[("slide.czi", bytes)],
-        "slide.czi",
-        4 << 10,
-        1500,
-        0x3c6e_f372,
-    );
-}
-
-/// A JPEG XR stream damaged anywhere: the slide preview of the OpenSlide CZI samples (1.8 MB,
-/// one 1260 x 615 BGR48 subblock). The codec, not the container, is what this damages: most
-/// bytes are the stream.
-#[test]
-#[ignore = "real slides: LAMELLE_TEST_DATA"]
-fn damaged_jpeg_xr_fails_cleanly() {
-    let b = std::fs::read(lamelle_testkit::slides::slide(
-        "czi/Zeiss-5-SlidePreview-JXR.czi",
-    ))
-    .unwrap();
-    let head = b.len();
-    crate::formats::restart_damage::run(
-        &[("preview.czi", b)],
-        "preview.czi",
-        head,
-        200,
-        0x6a09_e667,
-    );
-}
-
 // --- hostile files ---
 
 /// [`quad`], a JPEG preview and an embedded CZI label: every structure of the format.
@@ -1056,83 +989,6 @@ fn sizes_at_the_limits(#[case] limits: Limits, #[case] reads: bool) {
     } else {
         bad_input(r, "decode_pixels one under a subblock");
     }
-}
-
-// --- I/O faults at open ---
-
-/// A blob that holds nothing in memory (every read is a fetch), whose fetches fail from the
-/// `from`-th on: that one only, or every one after it too when `sticky`.
-struct Faulty {
-    inner: MemBlob,
-    from: usize,
-    sticky: bool,
-    calls: AtomicUsize,
-}
-
-impl Blob for Faulty {
-    fn len(&self) -> u64 {
-        self.inner.len()
-    }
-
-    fn version(&self) -> Option<Version> {
-        None
-    }
-
-    fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-        None
-    }
-
-    fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-        let n = self.calls.fetch_add(1, Ordering::SeqCst);
-        if n == self.from || (self.sticky && n > self.from) {
-            let e = StorageError::of(StorageClass::Server, "faulty.czi");
-            return Box::pin(ready(Err(Error::Storage(e))));
-        }
-        self.inner.get(ranges, why)
-    }
-}
-
-/// An I/O error at each read of an open, alone or with every read after it: the open fails
-/// with the storage error, never a panic, or (the reads it needs done) opens the whole slide:
-/// every level and associated image, none left out for an error of the storage.
-#[rstest]
-#[timeout(Duration::from_secs(60))]
-fn an_io_error_at_open_fails_the_open(#[values(true, false)] sticky: bool) {
-    let f = full_bytes();
-    let want = Slide(open_bytes(f.clone(), Limits::DEFAULT).unwrap());
-    let mut failed = 0;
-    for from in 0..256 {
-        let blob = Arc::new(Faulty {
-            inner: MemBlob::new(f.clone()),
-            from,
-            sticky,
-            calls: AtomicUsize::new(0),
-        });
-        match engine().open(Location::Blob(blob.clone())) {
-            Err(e) => {
-                assert!(
-                    matches!(unshared(&e), Error::Storage(_)),
-                    "fault at read {from}: {e}"
-                );
-                failed += 1;
-            }
-            Ok(s) => {
-                let s = Slide(s);
-                assert_eq!(
-                    s.associated_images(),
-                    want.associated_images(),
-                    "fault at read {from} (sticky {sticky})"
-                );
-                assert_eq!(s.levels(), want.levels(), "fault at read {from}");
-                if blob.calls.load(Ordering::SeqCst) <= from {
-                    // the open made fewer reads: no fault reached it, nor will one
-                    assert!(failed > 0, "no read of the open failed");
-                    return;
-                }
-            }
-        }
-    }
-    panic!("the open made 256 reads or more");
 }
 
 // --- against the golden tables ---

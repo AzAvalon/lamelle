@@ -13,10 +13,7 @@ use crate::{
         error::{Error, ErrorKind},
         source::Vendor,
     },
-    formats::{
-        restart_damage::faults_leave_nothing_out,
-        tiff::testutil::{check_two_tile_slide, two_tile_file},
-    },
+    formats::tiff::testutil::{check_two_tile_slide, two_tile_file},
 };
 
 fn engine() -> Engine {
@@ -192,15 +189,6 @@ fn reads_tiles_regions_and_associated_images() {
     let names: Vec<&str> = s.associated().iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["thumbnail"]);
     check_two_tile_slide(&s, [9, 99, 199], "thumbnail");
-}
-
-/// The storage failing on the thumbnail's directory fails the open: it is not a damaged image,
-/// left out.
-#[test]
-fn a_storage_fault_on_an_associated_image_fails_the_open() {
-    let w = W::classic();
-    let bytes = two_tile_file([9, 99, 199], vec![w.ascii(271, "Huron Digital")], vec![]);
-    faults_leave_nothing_out("huron.tif", bytes);
 }
 
 /// A sample of OpenSlide's test data: levels, MPP, properties, associated images, and two

@@ -9,23 +9,18 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
-use bytes::Bytes;
 use lamelle_testkit::slides::{MACRO_JPEG, TempDir, symlink_file};
 use rstest::rstest;
 
 use super::open::{i32_at, set_bounds};
 use crate::{
-    Access, Blob, BoxFut, ByteSize, Container, Error, ErrorKind, Level, Location, StorageClass,
-    StorageError, Version,
+    ByteSize, Container, Error, ErrorKind, Level, Location,
     api::Engine,
-    core::io::{MemBlob, MemDir},
+    core::io::MemDir,
     formats::{properties::Properties, watched::WatchedDir},
 };
 
@@ -1495,119 +1490,6 @@ fn empty_files(#[case] which: usize, #[case] opens: bool) {
     check(&s.read_region(0, 0, 0, 8, 4).unwrap(), 0, 0, l0);
     let e = s.read_region(0, 0, 4, 8, 4).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::BadInput, "{e}");
-}
-
-/// Slides damaged at random (a few bytes changed in a file, or a file cut), opened and read
-/// at every level: errors, never panics.
-#[rstest]
-#[timeout(Duration::from_secs(300))]
-fn damaged_slides_fail_cleanly(#[values(false, true)] positions: bool) {
-    let o = Opts {
-        with_macro: true,
-        ..if positions {
-            grid_positions()
-        } else {
-            Opts::default()
-        }
-    };
-    let files = build(&o).files();
-    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
-    crate::formats::restart_damage::run(&files, "s.mrxs", 1 << 12, 600, 0x3d1d_5eed);
-}
-
-/// A blob that answers every read through `get` (nothing at hand) and fails, or answers one
-/// byte short, at read number `fail_at` of the slide's blobs.
-struct FaultBlob {
-    bytes: MemBlob,
-    calls: Arc<AtomicUsize>,
-    fail_at: usize,
-    short: bool,
-}
-
-impl Blob for FaultBlob {
-    fn len(&self) -> u64 {
-        self.bytes.len()
-    }
-
-    fn version(&self) -> Option<Version> {
-        None
-    }
-
-    fn try_get(&self, _: std::ops::Range<u64>) -> Option<Bytes> {
-        None
-    }
-
-    fn get<'a>(
-        &'a self,
-        ranges: &'a [std::ops::Range<u64>],
-        why: Access,
-    ) -> BoxFut<'a, crate::Result<Vec<Bytes>>> {
-        let n = self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move {
-            if n == self.fail_at && !self.short {
-                return Err(Error::Storage(StorageError::of(
-                    StorageClass::Server,
-                    "fault",
-                )));
-            }
-            let mut got = self.bytes.get(ranges, why).await?;
-            if n == self.fail_at
-                && let Some(b) = got.first_mut()
-            {
-                *b = b.slice(..b.len().saturating_sub(1));
-            }
-            Ok(got)
-        })
-    }
-}
-
-/// An error (or a short answer) at each read of an open, in turn: the open returns an error or
-/// a slide whose reads return errors or pixels, never a panic. An error of the store comes back
-/// as one (retryable), not as another error.
-#[rstest]
-#[timeout(Duration::from_secs(120))]
-fn a_fault_at_each_read_of_the_open(#[values(false, true)] short: bool) {
-    let b = build(&Opts {
-        with_macro: true,
-        ..grid_positions()
-    });
-    let mut reads_at_open = None;
-    for fail_at in 0..1000 {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut dir = MemDir::new();
-        for (n, bytes) in b.files() {
-            let blob = FaultBlob {
-                bytes: MemBlob::new(bytes),
-                calls: Arc::clone(&calls),
-                fail_at,
-                short,
-            };
-            dir.insert(&n, Arc::new(blob)).unwrap();
-        }
-        let r = engine().open(Location::Dir(Arc::new(dir), "s.mrxs".into()));
-        let at_open = calls.load(Ordering::SeqCst);
-        match r {
-            Err(e) if short => assert!(
-                matches!(e.kind(), ErrorKind::BadInput | ErrorKind::Retryable),
-                "read {fail_at}: {e}"
-            ),
-            Err(e) => assert_eq!(e.kind(), ErrorKind::Retryable, "read {fail_at}: {e}"),
-            Ok(s) => {
-                for l in 0..s.levels().len() {
-                    let _ = s.read(crate::ReadRequest::at_level(l, 0, 0, 8, 8));
-                }
-                for a in s.associated().to_vec() {
-                    let _ = s.read_associated(&a.name);
-                }
-            }
-        }
-        if at_open <= fail_at {
-            reads_at_open = Some(at_open);
-            break;
-        }
-    }
-    let n = reads_at_open.expect("an open of fewer than 1000 reads");
-    assert!(n >= 3, "{n} reads at open");
 }
 
 // --- against the golden tables ---

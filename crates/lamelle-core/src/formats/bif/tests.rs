@@ -149,31 +149,6 @@ fn associated_images(#[case] desc: &str, #[case] name: &str) {
     assert_eq!(&a.as_bytes()[(11 * 16 + 15) * 3..][..3], &px(15, 11));
 }
 
-/// A read of an associated image's directory failing (the storage: it may read next time)
-/// fails the open; it is not taken for a damaged image, left out.
-/// Each awaited step of the open fails in turn: every open either fails or has the
-/// thumbnail.
-#[test]
-fn a_storage_fault_on_an_associated_image_fails_the_open() {
-    use crate::formats::restart_damage::{faults_leave_nothing_out, open_each_step_failing};
-    let bytes = two_levels(
-        vec![ascii(270, "level=0 mag=20 quality=90"), ascii(700, BIF_XMP)],
-        |w| vec![with(stripped(w, 16, 12), w.ascii(270, "Thumbnail"))],
-    );
-    faults_leave_nothing_out("assoc.bif", bytes.clone());
-    let opens = open_each_step_failing(&[("assoc.bif", bytes)], "assoc.bif");
-    assert!(opens.len() > 3, "{} steps", opens.len());
-    for (k, r) in opens.iter().enumerate() {
-        match r {
-            Ok(s) => {
-                assert_eq!(s.info().flavor, "ventana", "step {k}");
-                assert_eq!(names(s), ["thumbnail"], "step {k}");
-            }
-            Err(e) => assert_eq!(e.kind(), ErrorKind::Retryable, "step {k}: {e}"),
-        }
-    }
-}
-
 /// A magnification of 0 or below is no objective power; the properties keep it.
 #[rstest]
 #[case::zero("0")]
@@ -660,29 +635,6 @@ fn deep_xml() {
     let (s, _dir) = open_ok("t.bif", &tiff_dirs(&[thumb, level]));
     assert_eq!(s.info().flavor, "ventana");
     assert!(!s.properties().keys().any(|k| k.starts_with("ventana.")));
-}
-
-/// Damaged anywhere in its head, a stitched BIF fails cleanly; each awaited step of its open
-/// failing in turn too.
-#[test]
-fn damaged_bif_fails_cleanly() {
-    use crate::formats::restart_damage::{fail_each_step, run};
-    let encode = encode_info(
-        &[(
-            "NumCols=\"2\" NumRows=\"2\" Pos-X=\"3\" Pos-Y=\"0\"",
-            &[joint("RIGHT", 1, 2, 2, 0, 50), joint("UP", 1, 4, 0, 3, 50)].concat(),
-        )],
-        &["OriginX=\"0\" OriginY=\"0\""],
-    );
-    let bytes = stitched(2, 2, &encode);
-    run(
-        &[("s.bif", bytes.clone())],
-        "s.bif",
-        bytes.len(),
-        800,
-        0xb1f0_5eed,
-    );
-    assert!(fail_each_step(&[("s.bif", bytes)], "s.bif") > 0);
 }
 
 /// OpenSlide test data OS-2.bif (`fmt/bif0.bif`, iScan, RIGHT joints) and

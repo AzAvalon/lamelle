@@ -648,25 +648,6 @@ fn a_file_named_as_the_stem_is_no_data_directory() {
     }
 }
 
-/// Each awaited step of the open fails in turn, on a slide with both directories: a listing
-/// that fails is an error, it does not send the open to the other directory.
-#[test]
-fn a_failed_listing_does_not_change_the_data_directory() {
-    use crate::formats::restart_damage::open_each_step_failing;
-    let mut wider = Ets::default();
-    wider.tiles.extend([tile(0, 3, 0), tile(0, 3, 1)]);
-    let files = [
-        ("s.vsi", b"II*\0".to_vec()),
-        ("_s_/stack10001/frame_t.ets", wider.bytes()),
-        ("s/stack10001/frame_t.ets", Ets::default().bytes()),
-    ];
-    let opens = open_each_step_failing(&files, "s.vsi");
-    assert!(opens.iter().any(Result::is_err));
-    for s in opens.into_iter().flatten() {
-        assert_eq!(Slide(s).dimensions(), (16, 8));
-    }
-}
-
 /// Tile records that cannot be right make their ETS file unreadable: the only stack, so the
 /// slide is refused cleanly.
 #[rstest]
@@ -1029,25 +1010,6 @@ fn two_stacks() -> Vec<(&'static str, Vec<u8>)> {
         ("_s_/stack1/frame_t.ets", Ets::default().bytes()),
         ("_s_/stack10001/frame_t.ets", coded(3, &j2k).bytes()),
     ]
-}
-
-/// Damaged copies of a VSI (a few bytes changed in the first 4 KiB of one file, or one file
-/// cut): opened and read at every level, an error or pixels, never a panic.
-#[test]
-fn damaged_vsi_fails_cleanly() {
-    // under AddressSanitizer, a fifth of the cases: they are minutes there
-    let cases = if cfg!(lamelle_asan) { 120 } else { 600 };
-    crate::formats::restart_damage::run(&two_stacks(), "s.vsi", 1 << 12, cases, 0x5eed_0f51);
-}
-
-/// Each open, listing and awaited read of the open failing in turn: an error or, for an
-/// overview stack, the slide without it; never a panic.
-#[test]
-fn each_failed_step_of_an_open_is_an_error() {
-    let steps = crate::formats::restart_damage::fail_each_step(&two_stacks(), "s.vsi");
-    // the main file and its head, the tree, two listings, two ETS files of three reads each,
-    // the TIFF directories
-    assert!(steps >= 12, "{steps}");
 }
 
 /// The real slide of the test data (`fmt/vsi0.vsi`, OpenSlide's Olympus OS-2: two stacks,

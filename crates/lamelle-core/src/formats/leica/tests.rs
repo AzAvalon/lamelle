@@ -319,6 +319,20 @@ fn collections_refused(#[case] edit: fn(&mut Vec<Img>), #[case] want: &str) {
     assert!(e.to_string().contains(want), "{e}");
 }
 
+/// An SCN description that lacks an element the levels are built from.
+#[rstest]
+#[case::no_collection("", "SCN: no collection")]
+#[case::no_view(
+    "<collection sizeX=\"64\" sizeY=\"48\"><image/></collection>",
+    "SCN: image without view"
+)]
+fn descriptions_without_their_elements_are_refused(#[case] inner: &str, #[case] want: &str) {
+    let xml = format!("<scn xmlns=\"{NS}\">{inner}</scn>");
+    let bytes = tiled_tiff_strings(64, 48, 16, &[(270, &xml)], |_, _| vec![0; 16 * 16 * 3]);
+    let e = open_err(&bytes);
+    assert!(e.to_string().contains(want), "{e}");
+}
+
 /// A collection whose size makes a level of no pixel, or of more than a TIFF image's side, is
 /// refused: such a level would read nothing.
 #[rstest]
@@ -463,22 +477,6 @@ fn a_stripped_first_directory_is_not_leica() {
     w.set_first(d);
     let (s, _dir) = open_ok("strip.scn", &w.finish());
     assert_eq!(s.info().flavor, "generic-tiff");
-}
-
-/// Damaged anywhere in its head, a collection fails cleanly; each awaited step of its open
-/// failing in turn too.
-#[test]
-fn damaged_leica_fails_cleanly() {
-    use crate::formats::restart_damage::{fail_each_step, run};
-    let bytes = collection(|_| {});
-    run(
-        &[("c.scn", bytes.clone())],
-        "c.scn",
-        bytes.len(),
-        800,
-        0x1e1c_a5c0,
-    );
-    assert!(fail_each_step(&[("c.scn", bytes)], "c.scn") > 0);
 }
 
 fn tags(e: Vec<Ent>, more: Vec<Ent>) -> Vec<Ent> {

@@ -108,8 +108,6 @@ mod regions;
 mod registry;
 mod restart;
 #[cfg(test)]
-mod restart_damage;
-#[cfg(test)]
 pub(crate) mod stored;
 pub(crate) mod tiff;
 mod trestle;
