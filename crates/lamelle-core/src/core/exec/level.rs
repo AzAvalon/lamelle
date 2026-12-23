@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use super::{extra::SlideState, read::ReadJob};
 use crate::core::{
-    error::{CorruptKind, InvalidRequest, Result, corrupt},
+    error::{InvalidRequest, Result},
     geom::{Grid, Rect},
     pixel::SampleLayout,
-    plan,
+    plan::{self},
     source::{Layout, LevelSource, Synthesize},
 };
 
@@ -100,35 +100,14 @@ pub(super) fn cell_rect(grid: &Grid, index: u64) -> Option<Rect> {
     })
 }
 
-pub(super) fn level_src<'a>(job: &'a ReadJob<'_>, level: u16) -> Option<&'a LevelSource> {
+/// The stored level `level` of the job's image.
+pub(super) fn level_src<'a>(job: &ReadJob<'a>, level: u16) -> Option<&'a LevelSource> {
     job.slide
         .desc
         .images
         .get(usize::from(job.image))?
         .levels
         .get(usize::from(level))
-}
-
-pub(super) fn level_codec<'a>(
-    job: &'a ReadJob<'_>,
-    level: u16,
-    codec: u16,
-) -> Option<&'a crate::core::source::Codec> {
-    level_src(job, level)?.codecs.get(usize::from(codec))
-}
-
-/// [`level_codec`], of a chunk that was located: its codec is on the level.
-pub(super) fn codec_of<'a>(
-    job: &'a ReadJob<'_>,
-    level: u16,
-    codec: u16,
-) -> Result<&'a crate::core::source::Codec> {
-    level_codec(job, level, codec).ok_or_else(|| {
-        corrupt(
-            CorruptKind::Inconsistent,
-            format!("codec {codec} is not on level {level}"),
-        )
-    })
 }
 
 /// The cell of stored chunk `index` of the job's level at full resolution, whatever the read's
