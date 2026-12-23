@@ -15,7 +15,7 @@ use bytes::Bytes;
 use smallvec::smallvec;
 
 use super::read::Mode;
-use super::{OutLayout, ReadJob, Sink, SlideState, chunk, read, whole};
+use super::{OutLayout, ReadJob, Sink, SlideState, chunk, meter::Budget, read, whole};
 use crate::core::{
     chunk::{Chunk, SlideId},
     error::{CodecName, Error, InvalidRequest, Result},
@@ -804,7 +804,10 @@ fn part_decodes_read_the_whole_decodes_pixels() {
 /// chunks around it are read next; a read far from all of them (a random access) decodes a part.
 #[test]
 fn reads_near_a_recent_one_decode_whole() {
-    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    use crate::core::{
+        chunk::{ChunkKey, ChunkKind},
+        source::CacheClass,
+    };
     let (desc, _) = grid_slide(2, 2, 1024);
     let slide = state(desc);
     let run = |core: &Core, rect: Rect| {
@@ -853,7 +856,10 @@ fn reads_near_a_recent_one_decode_whole() {
 /// of it first and the whole chunk at the next read. The bands of one read are one read.
 #[test]
 fn reads_the_cache_serves_are_near_the_next() {
-    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    use crate::core::{
+        chunk::{ChunkKey, ChunkKind},
+        source::CacheClass,
+    };
     let (desc, _) = grid_slide(2, 2, 1024);
     let slide = state(desc);
     let run = |core: &Core, rect: Rect| {
@@ -965,7 +971,10 @@ fn reads_at_another_resolution_are_not_near() {
 /// until a read painting the whole chunk caches it: then parts paint from the cache.
 #[test]
 fn parts_are_decoded_once_then_chunks_whole() {
-    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    use crate::core::{
+        chunk::{ChunkKey, ChunkKind},
+        source::CacheClass,
+    };
     // 2 x 2 chunks of 1024 x 1024: 1 Mpx each
     let (desc, _) = grid_slide(2, 2, 1024);
     let slide = state(desc);
@@ -1438,7 +1447,10 @@ fn a_level_of_two_codecs_decodes_the_other_codecs_chunks_whole() {
 /// from the cache.
 #[test]
 fn a_large_chunk_of_no_region_decode_is_cached_the_first_time() {
-    use crate::core::{chunk::ChunkKey, chunk::ChunkKind, source::CacheClass};
+    use crate::core::{
+        chunk::{ChunkKey, ChunkKind},
+        source::CacheClass,
+    };
     let (mut desc, _) = grid_slide(2, 1, 1024);
     let level = &mut desc.images[0].levels[0];
     let Layout::Grid { grid, .. } = &level.layout else {
@@ -1597,9 +1609,16 @@ fn reads_that_take_no_part_look_in_the_cache_once() {
 }
 
 /// A read that would decode a part of a chunk another read is decoding whole now waits for
-/// that decode and paints from it: no part is decoded.
+/// that decode and paints from it: no part is decoded. When the other read gives the chunk up,
+/// the read decodes its part. It may hold no more than that part here, and is served either way.
 #[test]
 fn a_part_waits_for_the_whole_chunk_in_flight() {
+    for made in [true, false] {
+        a_part_beside_a_whole_chunk(made);
+    }
+}
+
+fn a_part_beside_a_whole_chunk(made: bool) {
     use crate::core::{
         cache::Claimed,
         chunk::{ChunkKey, ChunkKind},
@@ -1625,7 +1644,6 @@ fn a_part_waits_for_the_whole_chunk_in_flight() {
     let reader = {
         let (core, slide) = (core.clone(), Arc::clone(&slide));
         thread::spawn(move || {
-            let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
             let job = ReadJob {
                 slide: &slide,
                 image: 0,
@@ -1634,8 +1652,12 @@ fn a_part_waits_for_the_whole_chunk_in_flight() {
                 reduce: 0,
                 cache: true,
             };
-            block_on(read(&core, job, &mut w, Mode::Caller)).unwrap();
-            w.buf
+            let budget = Budget {
+                work: u64::MAX,
+                held: rect.size().pixels(),
+            };
+            let got = read::read_within(&core, job, PixelFormat::Rgb8, Mode::Caller, budget);
+            block_on(got).unwrap().unwrap()
         })
     };
     let start = std::time::Instant::now();
@@ -1643,21 +1665,26 @@ fn a_part_waits_for_the_whole_chunk_in_flight() {
         assert!(start.elapsed().as_secs() < 30, "the read never waited");
         thread::sleep(std::time::Duration::from_millis(1));
     }
-    let mut data = Vec::new();
-    for y in 0..1024 {
-        for x in 0..1024 {
-            data.extend_from_slice(&pixel(0, x, y));
+    if made {
+        let mut data = Vec::new();
+        for y in 0..1024 {
+            for x in 0..1024 {
+                data.extend_from_slice(&pixel(0, x, y));
+            }
         }
+        claim
+            .publish(Ok(Chunk::U8 {
+                size: Size { w: 1024, h: 1024 },
+                layout: SampleLayout::RGB8,
+                data: crate::core::buf::PoolBuf::detached(data),
+            }))
+            .unwrap();
+    } else {
+        drop(claim);
     }
-    claim
-        .publish(Ok(Chunk::U8 {
-            size: Size { w: 1024, h: 1024 },
-            layout: SampleLayout::RGB8,
-            data: crate::core::buf::PoolBuf::detached(data),
-        }))
-        .unwrap();
     let got = reader.join().unwrap();
-    assert!(dec.parts.lock().unwrap().is_empty(), "no part decoded");
+    let parts = usize::from(!made);
+    assert_eq!(dec.parts.lock().unwrap().len(), parts, "made: {made}");
     assert_eq!(dec.whole.load(Ordering::SeqCst), 0);
     assert_eq!(&got[..3], &pixel(0, 10, 20));
     spawn.join();

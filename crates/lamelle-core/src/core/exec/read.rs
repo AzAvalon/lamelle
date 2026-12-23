@@ -1140,6 +1140,23 @@ async fn whole_chunk(
     }
 }
 
+/// [`read_owned`] of a stored or derived level at the cost of `budget`.
+#[cfg(test)]
+pub(super) async fn read_within(
+    core: &Core,
+    job: ReadJob<'_>,
+    format: PixelFormat,
+    mode: Mode,
+    budget: Budget,
+) -> Result<Option<Vec<u8>>> {
+    let depth = Depth {
+        meter: Meter::new(budget),
+        ..Depth::top(core, &job)
+    };
+    let cancel = AtomicBool::new(false);
+    read_depth(core, &job, Out::Owned(format), mode, depth, &cancel).await
+}
+
 async fn read_depth(
     core: &Core,
     job: &ReadJob<'_>,
@@ -1860,7 +1877,18 @@ async fn produce_in(
         }
         let mut progress = false;
         progress |= expand(items, tables, core, job, &depth, &mut out.hold).await?;
-        progress |= locate(core, job, planned, tables, items, grid, &mut refused).await?;
+        progress |= locate(
+            core,
+            job,
+            planned,
+            tables,
+            items,
+            &mut waiting,
+            grid,
+            &mut refused,
+        )
+        .await?;
+        hold_waited(core, job, planned, grid, &depth.meter, &mut waiting)?;
         if fetch(job, access, items).await? {
             progress = true;
         }
@@ -1905,6 +1933,14 @@ async fn produce_in(
             if let Err(e) = apply_input_outcome(&mut items[item_i], input_i, outcome, core, job) {
                 return Err(fail_piece(&depth.meter, &mut items[item_i], e));
             }
+            // the pieces before this one are composed and hold nothing more, so an input that
+            // several pieces share is counted once at a time
+            if let Some(dv) = items[item_i].derived.as_mut()
+                && let Some(inp) = dv.inputs.as_ref().and_then(|list| list.get(input_i))
+            {
+                let pixels = waited_input_pixels(core, job, inp)?;
+                dv.hold.add(&depth.meter, pixels)?;
+            }
             continue;
         }
         if let Some(pos) = waiting.iter().position(|p| p.waiter.is_some()) {
@@ -1915,6 +1951,7 @@ async fn produce_in(
             // again is `Mine` at worst, which this read then produces.
             match wait_waiter(mode, active, waiter).await {
                 Outcome::Ready(c) => {
+                    out.hold.join(pending.hold.take().unwrap_or_default());
                     out.insert(pending.step, c);
                     continue;
                 }
@@ -1928,6 +1965,7 @@ async fn produce_in(
             }
             match core.cache(pending.class).claim(pending.key) {
                 Claimed::Hit(c) => {
+                    out.hold.join(pending.hold.take().unwrap_or_default());
                     out.insert(pending.step, c);
                 }
                 Claimed::Theirs(waiter) => {
@@ -1935,7 +1973,13 @@ async fn produce_in(
                     waiting.push(pending);
                 }
                 Claimed::Mine(claim) => {
+                    // counted as any chunk this read makes, when it is decoded
+                    pending.hold = None;
+                    let (at, step, found) = (items.len(), pending.step, pending.found.take());
                     adopt(items, planned, job, pending, claim)?;
+                    let found = found.into_iter().collect();
+                    refused |=
+                        apply_resolved(core, job, planned, items, &[(at, step)], found, grid)?;
                 }
             }
             continue;
@@ -2008,7 +2052,13 @@ fn adopt(
         return Err(Error::Shared(Arc::new(Error::Cancelled)));
     };
     let mut item = match step.what {
-        StepKind::Stored { chunk } => fresh_stored(pending.step, chunk, Some(claim)),
+        // a part is decoded without a claim, as if no read had been decoding the whole chunk
+        StepKind::Stored { chunk } => {
+            let mut item =
+                fresh_stored(pending.step, chunk, pending.part.is_none().then_some(claim));
+            item.part = pending.part;
+            item
+        }
         StepKind::Derived { piece } => fresh_derived(
             pending.step,
             piece,
@@ -2091,6 +2141,12 @@ struct Pending {
     waiter: Option<Waiter>,
     from_waiter: bool,
     retries: u8,
+    /// The part of the chunk the read decodes when no other read is decoding the whole of it.
+    part: Option<Rect>,
+    /// Where a stored chunk is, located with those the read decodes ([`locate`]).
+    found: Option<Resolved>,
+    /// What counts the chunk's pixels, from before this read decodes any ([`hold_waited`]).
+    hold: Option<Hold>,
 }
 
 fn claim_stored(
@@ -2119,6 +2175,9 @@ fn claim_stored(
             waiter: Some(waiter),
             from_waiter: true,
             retries: 0,
+            part: None,
+            found: None,
+            hold: None,
         }),
     }
 }
@@ -2167,10 +2226,15 @@ fn claim_part(
     out: &mut Got,
 ) {
     // a part takes no claim: a concurrent read near it may decode the chunk whole alongside
-    if (job.cache && core.cache(CacheClass::Chunks).in_flight(&key))
-        || (core.tuning().region_decode == RegionDecode::Large && !core.first_part(key))
-    {
+    if core.tuning().region_decode == RegionDecode::Large && !core.first_part(key) {
         claim_stored(core, job, key, step, index, items, waiting, out);
+        return;
+    }
+    if job.cache && core.cache(CacheClass::Chunks).in_flight(&key) {
+        claim_stored(core, job, key, step, index, items, waiting, out);
+        if let Some(pending) = waiting.last_mut().filter(|p| p.step == step) {
+            pending.part = Some(part);
+        }
         return;
     }
     let mut item = fresh_stored(step, index, None);
@@ -2410,6 +2474,9 @@ fn claim_derived(
             waiter: Some(waiter),
             from_waiter: true,
             retries: 0,
+            part: None,
+            found: None,
+            hold: None,
         }),
     }
 }
@@ -2907,6 +2974,7 @@ async fn locate(
     planned: &Plan,
     tables: &Tables<'_>,
     items: &mut [Item],
+    waiting: &mut [Pending],
     grid: Option<Grid>,
     refused: &mut bool,
 ) -> Result<bool> {
@@ -2921,10 +2989,21 @@ async fn locate(
                 (item.ready.is_none() && stored.loc.is_none()).then_some((i, item.step))
             })
             .collect();
-        if mine.is_empty() {
+        let theirs = |pending: &&mut Pending| {
+            let step = planned.steps.get(saturating_usize(u64::from(pending.step)));
+            let what = step.map(|step| &step.what);
+            pending.found.is_none() && matches!(what, Some(StepKind::Stored { .. }))
+        };
+        let mut indices: Vec<u32> = mine.iter().map(|(_, step)| *step).collect();
+        indices.extend(
+            waiting
+                .iter_mut()
+                .filter(theirs)
+                .map(|pending| pending.step),
+        );
+        if indices.is_empty() {
             return Ok(progress);
         }
-        let indices: Vec<u32> = mine.iter().map(|(_, step)| *step).collect();
         match plan::resolve(
             &job.slide.desc,
             job.image,
@@ -2935,7 +3014,11 @@ async fn locate(
             core.decoders(),
             limits(core, job.slide),
         ) {
-            Ok(resolved) => {
+            Ok(mut resolved) => {
+                let others = resolved.split_off(mine.len().min(resolved.len()));
+                for (pending, found) in waiting.iter_mut().filter(theirs).zip(others) {
+                    pending.found = Some(found);
+                }
                 *refused |= apply_resolved(core, job, planned, items, &mine, resolved, grid)?;
                 return Ok(true);
             }
@@ -3983,6 +4066,68 @@ fn reclaim_input(
         Claimed::Hit(c) => inp.ready = Some(c),
         Claimed::Mine(claim) => inp.hold = Some(claim),
         Claimed::Theirs(waiter) => inp.waiter = Some(waiter),
+    }
+    Ok(())
+}
+
+/// The pixels the read counts as held for an input it waited for: those it counts for one it
+/// makes. 0 when the wait gave no chunk: the read makes it, and counts it then.
+fn waited_input_pixels(core: &Core, job: &ReadJob<'_>, inp: &Inp) -> Result<u64> {
+    let (Some(_), Some(loc)) = (&inp.ready, &inp.loc) else {
+        return Ok(0);
+    };
+    Ok(meter::held(
+        limits(core, job.slide),
+        codec_of(job, inp.key.level, loc.codec)?,
+        (loc.size, None, kind_reduce(inp.key.kind)),
+    ))
+}
+
+/// Counts the chunks other reads make as held, before this read decodes its own: past its limit,
+/// it is refused at once. A chunk that is composed counts without its inputs, which the other
+/// read holds. Any other counts as one that this read decodes.
+///
+/// # Errors
+///
+/// The read holds all it may, or a chunk names a codec the level does not have.
+fn hold_waited(
+    core: &Core,
+    job: &ReadJob<'_>,
+    planned: &Plan,
+    grid: Option<Grid>,
+    meter: &Arc<Meter>,
+    waiting: &mut [Pending],
+) -> Result<()> {
+    for pending in waiting.iter_mut().filter(|pending| pending.hold.is_none()) {
+        let step = planned.steps.get(saturating_usize(u64::from(pending.step)));
+        let pixels = match (step.map(|step| &step.what), &pending.found) {
+            (Some(StepKind::Derived { piece }), _) => piece.size().pixels(),
+            (Some(StepKind::Stored { .. }), Some(Resolved::Stored { loc, .. })) => {
+                let codec = codec_of(job, job.level, loc.codec)?;
+                // a chunk of a codec that decodes no region is decoded whole
+                let part = pending
+                    .part
+                    .filter(|_| core.decoders().decodes_regions(codec));
+                meter::held(limits(core, job.slide), codec, (loc.size, part, job.reduce))
+            }
+            // the read is refused for this chunk, unless the other read makes it
+            (Some(StepKind::Stored { .. }), Some(Resolved::Missing))
+                if job.reduce > 0 && missing_refuses_reduce(job) =>
+            {
+                0
+            }
+            // rebuilt as a piece of the size of its cell
+            (Some(StepKind::Stored { chunk }), Some(Resolved::Missing))
+                if derive_missing(job).is_some() =>
+            {
+                grid.and_then(|g| cell_rect(&g, *chunk))
+                    .map_or(0, |cell| cell.size().pixels())
+            }
+            _ => 0,
+        };
+        let mut hold = Hold::default();
+        hold.add(meter, pixels)?;
+        pending.hold = Some(hold);
     }
     Ok(())
 }

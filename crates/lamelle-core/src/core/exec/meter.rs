@@ -134,6 +134,15 @@ impl Meter {
 pub(super) struct Hold(Option<(Arc<Meter>, u64)>);
 
 impl Hold {
+    /// Counts what `other`, of the same read, counts, and holds it with the rest.
+    pub(super) fn join(&mut self, mut other: Hold) {
+        match (&mut self.0, other.0.take()) {
+            (Some((_, held)), Some((_, more))) => *held = held.saturating_add(more),
+            (held @ None, more) => *held = more,
+            (Some(_), None) => {}
+        }
+    }
+
     /// Counts `pixels` more held.
     ///
     /// # Errors
@@ -174,16 +183,21 @@ pub(super) fn charge(
     codec: &Codec,
     chunk: (Size, Option<Rect>, u8),
 ) -> Result<()> {
+    meter.work(frame_most(codec, chunk.0, limits))?;
+    hold.add(meter, held(limits, codec, chunk))
+}
+
+/// The pixels a read holds for one chunk, or for the part of it that it decodes: its size, that
+/// part, and the shift it is reduced by.
+pub(super) fn held(limits: &Limits, codec: &Codec, chunk: (Size, Option<Rect>, u8)) -> u64 {
     let (size, part, reduce) = chunk;
     let frame = frame_most(codec, size, limits);
-    meter.work(frame)?;
-    let held = match (part, codec) {
+    match (part, codec) {
         (Some(part), _) => part.size().pixels(),
         (None, Codec::RestartJpeg(jpeg)) => frame >> (2 * u32::from(jpeg.shift.min(8))),
         (None, Codec::Custom(decoder)) => frame.saturating_mul(decoder.held_per_pixel()),
         (None, _) => frame >> (2 * u32::from(reduce.min(8))),
-    };
-    hold.add(meter, held)
+    }
 }
 
 /// The most pixels the stream of a chunk of `size` may declare without being refused.
