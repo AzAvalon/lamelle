@@ -16,6 +16,47 @@ debug = 1
 codegen-units = 1
 lto = "thin"
 
+# the tests spend most of their time in the decoders and hashes of other packages: those are
+# compiled optimised in the test builds too, with the overflow checks and assertions of a debug build
+[profile.dev.package.blake3]
+opt-level = 2
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+
+[profile.dev.package.fast_image_resize]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.lamelle-j2k]
+opt-level = 2
+
+[profile.dev.package.lamelle-jpeg]
+opt-level = 2
+
+[profile.dev.package.lamelle-jxr]
+opt-level = 2
+
+[profile.dev.package.lamelle-zstd]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.simd-adler32]
+opt-level = 2
+
+[profile.dev.package.weezl]
+opt-level = 2
+
+[profile.dev.package.zlib-rs]
+opt-level = 2
+
 # the release-mode tests (real slides, parity): optimised like release, built in a fraction of
 # its time (no LTO, parallel code generation, no debug info)
 [profile.ci]
