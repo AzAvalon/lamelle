@@ -18,11 +18,11 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
+    Driver, Hit, MAX_LEVEL_SIDE, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
     mean_downsample, mpp,
     placed::{Items, Regions},
     properties::{Properties, tiff_resolution_mpp},
-    tiff::{BytesAt, MAX_LEVEL_SIDE, Tiff, TiffImage, tag},
+    tiff::{BytesAt, Tiff, TiffImage, tag},
     xml::{MAX_XML_NESTING, parse_xml},
 };
 

@@ -11,7 +11,7 @@ pub(crate) mod testutil;
     unused_imports,
     reason = "not every TIFF driver reads with each of these"
 )]
-pub(crate) use image::{MAX_LEVEL_SIDE, TiffImage};
+pub(crate) use image::TiffImage;
 #[allow(
     unused_imports,
     reason = "not every TIFF driver reads with each of these"
