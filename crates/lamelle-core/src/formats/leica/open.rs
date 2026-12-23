@@ -10,7 +10,7 @@ use crate::core::{
     error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
     geom::{Extent, Region, Size},
     io::{Access, ProfileId},
-    source::{AssociatedDesc, Container, IccSource, Layout, LevelSource, Missing, Vendor},
+    source::{Container, Layout, LevelSource, Missing, Vendor},
 };
 
 use crate::formats::{
@@ -18,7 +18,7 @@ use crate::formats::{
     mean_downsample,
     placed::{Items, Regions},
     properties::{Properties, tiff_resolution_mpp},
-    tiff::{BytesAt, Tiff, TiffImage, tag},
+    tiff::{Tiff, TiffImage, tag, tiff_image},
     xml::{MAX_XML_NESTING, parse_xml},
 };
 
@@ -72,10 +72,7 @@ impl Format for Leica {
     type Found = Found;
 
     async fn probe(p: &Probe<'_>) -> Result<Option<Found>> {
-        let Some(tiff) = p.tiff().await? else {
-            return Ok(None);
-        };
-        let Some(first) = tiff.ifds.first().filter(|_| !tiff.is_ndpi()) else {
+        let Some((tiff, first)) = p.plain_tiff().await? else {
             return Ok(None);
         };
         let tiff = Arc::clone(tiff);
@@ -227,9 +224,9 @@ impl Format for Leica {
         }
 
         let mut macros = images.iter().filter(|i| i.macro_).filter(brightfield);
-        let macro_image = match (macros.next(), macros.next()) {
+        let associated = match (macros.next(), macros.next()) {
             (_, Some(_)) => return Err(damaged("SCN: several macro images")),
-            (Some(m), None) => Some(TiffImage::new(tiff, blob, m.dimensions[0].0).await?),
+            (Some(m), None) => tiff_image("macro", main, blob, tiff, m.dimensions[0].0).await?,
             (None, None) => None,
         };
 
@@ -359,23 +356,11 @@ impl Format for Leica {
             });
         }
 
-        let icc = tiff.bytes_at(ifd0, tag::ICC_PROFILE).map(|at| match at {
-            BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-            BytesAt::File(range) => IccSource::Range { blob: main, range },
-        });
-        let associated = macro_image
-            .into_iter()
-            .map(|img| AssociatedDesc {
-                name: "macro".into(),
-                // tables of their own: image `u16::MAX` is no image of the slide's
-                source: img.level(main, u16::MAX, 0, 1.0),
-            })
-            .collect();
         Ok(SlideParts {
             properties: props,
             levels: sources,
-            associated,
-            icc,
+            associated: associated.into_iter().collect(),
+            icc: tiff.icc(main, ifd0_index),
         })
     }
 }

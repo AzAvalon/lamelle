@@ -7,7 +7,7 @@ use crate::core::{
     error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
     geom::{Extent, Size},
     io::{Blob, ProfileId, path::strip_extension},
-    source::{AssociatedDesc, Container, IccSource, Layout, Vendor},
+    source::{AssociatedDesc, Container, Layout, Vendor},
 };
 
 use crate::formats::{
@@ -16,7 +16,7 @@ use crate::formats::{
     check_level_count, fails_the_open, mean_downsample,
     placed::Items,
     properties::{Properties, fmt_f64},
-    tiff::{BytesAt, Tiff, TiffImage, tag},
+    tiff::{Tiff, TiffImage, tag},
 };
 
 use super::reader::items;
@@ -57,10 +57,7 @@ impl Format for Trestle {
     type Found = Found;
 
     async fn probe(p: &Probe<'_>) -> Result<Option<Found>> {
-        let Some(tiff) = p.tiff().await? else {
-            return Ok(None);
-        };
-        let Some(first) = tiff.ifds.first().filter(|_| !tiff.is_ndpi()) else {
+        let Some((tiff, first)) = p.plain_tiff().await? else {
             return Ok(None);
         };
         let tiff = Arc::clone(tiff);
@@ -219,17 +216,11 @@ impl Format for Trestle {
         }
 
         let associated = macro_image(cx, &full).await?.into_iter().collect();
-        let icc = tiff
-            .bytes_at(&tiff.ifds[ifd0], tag::ICC_PROFILE)
-            .map(|at| match at {
-                BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-                BytesAt::File(range) => IccSource::Range { blob: main, range },
-            });
         Ok(SlideParts {
             properties: props,
             levels,
             associated,
-            icc,
+            icc: tiff.icc(main, ifd0),
         })
     }
 }

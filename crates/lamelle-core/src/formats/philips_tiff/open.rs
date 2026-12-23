@@ -4,17 +4,16 @@
 use std::sync::Arc;
 
 use crate::core::{
-    error::{CorruptKind, Feature, Result, corrupt, unsupported},
+    error::{CorruptKind, Result, corrupt},
     geom::Extent,
     io::ProfileId,
-    source::{AssociatedDesc, Container, IccSource, Vendor},
+    source::{Container, Vendor},
 };
 
 use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    main_file_fails_the_open, mean_downsample,
+    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, mean_downsample,
     properties::Properties,
-    tiff::{BytesAt, Tiff, TiffImage, tag},
+    tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
     xml::{MAX_XML_NESTING, parse_xml},
 };
 
@@ -49,12 +48,9 @@ impl Format for Philips {
     type Found = Found;
 
     async fn probe(p: &Probe<'_>) -> Result<Option<Found>> {
-        let Some(tiff) = p.tiff().await? else {
+        let Some((tiff, _)) = p.plain_tiff().await? else {
             return Ok(None);
         };
-        if tiff.is_ndpi() || tiff.ifds.is_empty() {
-            return Ok(None);
-        }
         let tiff = Arc::clone(tiff);
         let desc = p
             .tiff_string(0, tag::IMAGE_DESCRIPTION)
@@ -138,24 +134,19 @@ impl Format for Philips {
                 } else {
                     continue;
                 };
-                // a damaged associated image is left out; a failure of the storage, a limit or a
-                // cancel fails the open
-                match TiffImage::new(&tiff, blob, i).await {
-                    Ok(img) => associated.push((name.to_string(), img)),
-                    Err(e) if main_file_fails_the_open(&e) => return Err(e),
-                    Err(_) => {}
-                }
+                associated.extend(tiff_image(name, main, blob, &tiff, i).await?);
             }
         }
         if levels.is_empty() {
             return Err(corrupt(CorruptKind::Other, "Philips TIFF: no tiled level"));
         }
         // the images of the XML whose name no directory gave
-        let xml_images: Vec<AssociatedDesc> = images
+        let xml_images: Vec<_> = images
             .into_iter()
-            .filter(|img| !associated.iter().any(|(n, _)| n == img.name))
+            .filter(|img| !associated.iter().any(|a| a.name == img.name))
             .map(|img| xml_image(cx, &tiff, img))
             .collect();
+        associated.extend(xml_images);
 
         // true level sizes: level 0 divided by the integer downsample the pixel spacings give
         let (w0, h0) = (levels[0].width, levels[0].height);
@@ -179,6 +170,10 @@ impl Format for Philips {
             }
             downsamples.push(ds);
         }
+        let mut sources = tiff_levels(cx, &levels)?;
+        for (l, ds) in sources.iter_mut().zip(downsamples) {
+            l.downsample = ds;
+        }
 
         let mut props = Properties::new();
         props.insert("openslide.vendor".into(), "philips".into());
@@ -196,41 +191,11 @@ impl Format for Philips {
         {
             props.insert("openslide.objective-power".into(), p.to_string());
         }
-        let icc = tiff
-            .bytes_at(&tiff.ifds[levels[0].ifd], tag::ICC_PROFILE)
-            .map(|at| match at {
-                BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-                BytesAt::File(range) => IccSource::Range { blob: main, range },
-            });
-        let tile_bytes = cx.limits().tile_bytes.as_bytes();
-        let mut sources = Vec::with_capacity(levels.len());
-        for (i, (img, ds)) in levels.iter().zip(downsamples).enumerate() {
-            let level = u16::try_from(i).map_err(|_| {
-                unsupported(
-                    Container::Tiff,
-                    Feature::Layout(format!("{} levels", levels.len()).into()),
-                )
-            })?;
-            let mut l = img.level(main, 0, level, ds);
-            // missing tiles read as background: the groups of tiles present
-            l.regions = Some(img.regions(main, 0, level, tile_bytes));
-            sources.push(l);
-        }
-        let associated = associated
-            .into_iter()
-            .enumerate()
-            .map(|(k, (name, img))| AssociatedDesc {
-                name,
-                // tables of their own: image `u16::MAX` is no image of the slide's
-                source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
-            })
-            .chain(xml_images)
-            .collect();
         Ok(SlideParts {
             properties: props,
             levels: sources,
             associated,
-            icc,
+            icc: tiff.icc(main, levels[0].ifd),
         })
     }
 }

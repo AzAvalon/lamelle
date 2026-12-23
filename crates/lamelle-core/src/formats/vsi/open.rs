@@ -12,16 +12,12 @@ use crate::{
         geom::{Extent, Grid, Point, Size},
         io::{Access, Blob, MemBlob, ProfileId},
         log,
-        source::{
-            AssociatedDesc, BlobId, ChunkIndex, Codec, Container, Layout, LevelSource, Missing,
-            Vendor,
-        },
+        source::{BlobId, ChunkIndex, Codec, Container, Layout, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, fails_the_open,
-        main_file_fails_the_open,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, fails_the_open, optional,
         properties::{Properties, fmt_f64},
-        tiff::{Tiff, TiffImage},
+        tiff::{Tiff, tiff_image},
     },
 };
 
@@ -256,27 +252,9 @@ impl Format for Vsi {
         );
         // macro (directory 1) and label (directory 2) of the .vsi TIFF
         let mut associated = Vec::new();
-        // left out when damaged; a failure of the storage, a limit or a cancel fails the open
-        let tiff = match Tiff::open(tiff_src.as_ref(), cx.limits()).await {
-            Ok(t) => t,
-            Err(e) if main_file_fails_the_open(&e) => return Err(e),
-            Err(_) => None,
-        };
-        for (ifd, name) in [(1usize, "macro"), (2, "label")] {
-            let Some(t) = tiff.as_ref().filter(|t| ifd < t.ifds.len()) else {
-                continue;
-            };
-            match TiffImage::new(t, tiff_src.as_ref(), ifd).await {
-                Ok(img) => {
-                    let k = u16::try_from(associated.len()).unwrap_or(u16::MAX);
-                    associated.push(AssociatedDesc {
-                        name: name.to_string(),
-                        // tables of their own: image `u16::MAX` is no image of the slide's
-                        source: img.level(main, u16::MAX, k, 1.0),
-                    });
-                }
-                Err(e) if main_file_fails_the_open(&e) => return Err(e),
-                Err(_) => {}
+        if let Some(Some(tiff)) = optional(Tiff::open(tiff_src.as_ref(), cx.limits()).await)? {
+            for (ifd, name) in [(1, "macro"), (2, "label")] {
+                associated.extend(tiff_image(name, main, tiff_src.as_ref(), &tiff, ifd).await?);
             }
         }
         Ok(SlideParts {
