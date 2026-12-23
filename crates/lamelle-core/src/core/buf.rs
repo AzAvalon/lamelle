@@ -39,17 +39,28 @@ pub struct Free {
 pub trait Pooled: Copy + Default + Send + Sync + 'static {
     /// The free buffers of this type.
     fn lists(free: &mut Free) -> &mut Lists<Self>;
+    /// The value whose bytes are all `byte`.
+    #[cfg(test)]
+    fn of_bytes(byte: u8) -> Self;
 }
 
 impl Pooled for u8 {
     fn lists(free: &mut Free) -> &mut Lists<u8> {
         &mut free.u8
     }
+    #[cfg(test)]
+    fn of_bytes(byte: u8) -> u8 {
+        byte
+    }
 }
 
 impl Pooled for u16 {
     fn lists(free: &mut Free) -> &mut Lists<u16> {
         &mut free.u16
+    }
+    #[cfg(test)]
+    fn of_bytes(byte: u8) -> u16 {
+        u16::from_ne_bytes([byte; 2])
     }
 }
 
@@ -60,6 +71,9 @@ struct Inner {
     /// Capacity checked out of this pool now and at its high-water mark.
     live: std::sync::atomic::AtomicUsize,
     peak: std::sync::atomic::AtomicUsize,
+    /// The byte the buffers to overwrite hold ([`BufPool::holding`]).
+    #[cfg(test)]
+    left: Option<u8>,
 }
 
 /// Buffers of dropped chunks, kept for the next decode of the same size. Cheap to clone: the
@@ -102,8 +116,19 @@ impl BufPool {
                 free: Mutex::new(Free::default()),
                 live: std::sync::atomic::AtomicUsize::new(0),
                 peak: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                left: None,
             }),
         }
+    }
+
+    /// A pool that keeps nothing and whose buffers to overwrite hold `byte`, as if a chunk of
+    /// it had been there.
+    #[cfg(test)]
+    pub(crate) fn holding(byte: u8) -> BufPool {
+        let mut pool = BufPool::new(0);
+        Arc::get_mut(&mut pool.inner).unwrap().left = Some(byte);
+        pool
     }
 
     /// The limit of the pool of a chunk cache of `cache_bytes`: an eighth of it, at most 64 MiB.
@@ -131,6 +156,42 @@ impl BufPool {
         });
         // plain values: clearing drops nothing, it only resets the length
         v.clear();
+        self.hand_out(v)
+    }
+
+    /// A buffer of `n` values for a producer that writes every one of them, or fails. The values
+    /// are zeros in a new buffer, and what the last chunk left in a recycled one, which is not
+    /// cleared: a producer that keeps values it did not write would show pixels of another chunk,
+    /// perhaps of another slide. `n` is bounded by a limit before this call.
+    pub fn for_overwrite<T: Pooled>(&self, n: usize) -> PoolBuf<T> {
+        let v = match self.take(n) {
+            // its values up to its length were set, by the last chunk or when it was made: only
+            // those past that are cleared here
+            Some(mut v) => {
+                v.resize(n, T::default());
+                v
+            }
+            // never recycled: zeroed by the system, page by page as it is written, so that a
+            // damaged stream which declares a huge tile does not fill the memory of one
+            None if bytes_of::<T>(n) > self.inner.limit => vec![T::default(); n],
+            // not `vec![0; n]`: jemalloc clears a large block by giving its pages back to the
+            // system, and each one then faults again (twice the time on 15 MB chunks)
+            None => {
+                let mut v = Vec::with_capacity(capacity(bytes_of::<T>(n)) / size_of::<T>());
+                v.resize(n, T::default());
+                v
+            }
+        };
+        #[cfg(test)]
+        let v = match self.inner.left {
+            Some(byte) => vec![T::of_bytes(byte); n],
+            None => v,
+        };
+        self.hand_out(v)
+    }
+
+    /// `v` as a buffer of this pool, counted while it lives.
+    fn hand_out<T: Pooled>(&self, v: Vec<T>) -> PoolBuf<T> {
         let counted = {
             use std::sync::atomic::Ordering;
             let n = bytes_of::<T>(v.capacity());
@@ -173,7 +234,7 @@ impl BufPool {
     }
 
     /// A free buffer of the size class of `n` values, if there is one (and `n` is worth
-    /// recycling).
+    /// recycling), with the values of its last use.
     fn take<T: Pooled>(&self, n: usize) -> Option<Vec<T>> {
         let bytes = bytes_of::<T>(n);
         if bytes < MIN_BYTES {
@@ -338,6 +399,34 @@ mod tests {
         assert!(b.is_empty() && b.capacity() >= 299_500);
         assert_eq!(b.as_ptr(), ptr, "same page-rounded size: same buffer");
         assert_eq!(pool.held(), 0);
+    }
+
+    /// A buffer to overwrite: zeros when new, the last values when recycled, and zeros past
+    /// what the last use wrote. One too large to be kept is of its exact size.
+    #[test]
+    fn buffers_to_overwrite_are_not_cleared() {
+        // small: every value is checked, under Miri too
+        const LIMIT: usize = 512 << 10;
+        let pool = BufPool::new(LIMIT);
+        let mut a = pool.for_overwrite::<u8>(300_000);
+        assert_eq!(*a, vec![0u8; 300_000]);
+        a.fill(7);
+        a.truncate(200_000);
+        let ptr = a.as_ptr();
+        drop(a);
+        let b = pool.for_overwrite::<u8>(299_500);
+        assert_eq!(b.as_ptr(), ptr, "same page-rounded size: same buffer");
+        assert_eq!(b.len(), 299_500);
+        assert!(b[..200_000].iter().all(|&v| v == 7));
+        assert!(b[200_000..].iter().all(|&v| v == 0));
+        drop(b);
+        assert!(pool.empty::<u8>(300_000).is_empty());
+        let large = pool.for_overwrite::<u16>(LIMIT / 2 + 1);
+        assert_eq!(
+            (large.len(), large.capacity()),
+            (LIMIT / 2 + 1, LIMIT / 2 + 1)
+        );
+        assert!(large.iter().all(|&v| v == 0));
     }
 
     #[test]

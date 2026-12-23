@@ -118,18 +118,17 @@ fn decode_part(
         ..DecodeOptions::default()
     };
     let (n, stride) = (out_w as usize * out_h as usize * 3, out_w as usize * 3);
-    let mut out = env.bufs.empty::<u8>(n);
     DECODER.with_borrow_mut(|d| {
         if wide {
-            let mut px = env.bufs.empty::<u16>(n);
-            px.resize(n, 0);
+            let mut px = env.bufs.for_overwrite::<u16>(n);
             d.decode_into_u16(data, &opts, &mut px, stride)
                 .map_err(err)?;
+            let mut out = env.bufs.empty::<u8>(n);
             out.extend(px.iter().map(|&v| (v >> 8) as u8));
-        } else {
-            out.resize(n, 0);
-            d.decode_into(data, &opts, &mut out, stride).map_err(err)?;
+            return Ok(Tile::new(out_w, out_h, out));
         }
+        let mut out = env.bufs.for_overwrite::<u8>(n);
+        d.decode_into(data, &opts, &mut out, stride).map_err(err)?;
         Ok(Tile::new(out_w, out_h, out))
     })
 }

@@ -188,8 +188,8 @@ fn decode8(
 ) -> Result<PoolBuf<u8>> {
     let stride = w as usize * channels;
     let n = stride * ht as usize;
-    let mut out = env.bufs.empty::<u8>(n);
-    out.resize(n, 0);
+    // the decoder writes every row, or fails
+    let mut out = env.bufs.for_overwrite::<u8>(n);
     d.decode_into(stream, opts, &mut out, stride)
         .map_err(failed)?;
     Ok(out)
@@ -221,8 +221,7 @@ pub(super) fn decode_deep(
             if !grey {
                 return Ok(Tile::new(w, ht, px));
             }
-            let mut out = env.bufs.empty::<u8>(n * 3);
-            out.resize(n * 3, 0);
+            let mut out = env.bufs.for_overwrite::<u8>(n * 3);
             gray_to_rgb(&px, 0, &mut out);
             return Ok(Tile::new(w, ht, out));
         }
@@ -234,18 +233,17 @@ pub(super) fn decode_deep(
             ));
         }
         let stride = w as usize * channels;
-        let mut wide = env.bufs.empty::<u16>(stride * ht as usize);
-        wide.resize(stride * ht as usize, 0);
+        let mut wide = env.bufs.for_overwrite::<u16>(stride * ht as usize);
         d.decode_into_u16(stream, &opts, &mut wide, stride)
             .map_err(failed)?;
         let shift = stored.clamp(8, u32::from(h.precision)) - 8;
-        let mut out = env.bufs.empty::<u8>(n * 3);
         if grey {
-            out.resize(n * 3, 0);
+            let mut out = env.bufs.for_overwrite::<u8>(n * 3);
             wide_gray_to_rgb8(&wide, shift, &mut out);
-        } else {
-            out.extend(wide.iter().map(|&v| (v >> shift).min(255) as u8));
+            return Ok(Tile::new(w, ht, out));
         }
+        let mut out = env.bufs.empty::<u8>(n * 3);
+        out.extend(wide.iter().map(|&v| (v >> shift).min(255) as u8));
         Ok(Tile::new(w, ht, out))
     })
 }

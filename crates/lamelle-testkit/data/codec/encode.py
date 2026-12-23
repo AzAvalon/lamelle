@@ -21,6 +21,9 @@ samples it every 2 pixels. Tiles past the level's edge continue the pattern.
   33003), 9/7 irreversible at 10:1, level 0 only.
 - j2k-rgb.bin: JPEG 2000 codestreams of RGB samples with the reversible colour transform
   (Aperio 33005), 5/3 lossless, level 0 only.
+
+Not written here: rgb48-56x40.jxr, a JPEG XR image of 16-bit RGB in spatial order, by jxrlib's
+JxrEncApp (`-c 10 -l 1 -f`). It is `rgb48-spatial.jxr` of the lamelle-jxr repository's tests.
 """
 import io
 import struct
