@@ -1,24 +1,22 @@
 //! The iSyntax driver: detection by the head of the file, levels synthesized from the
 //! codeblocks, data regions from the scan envelopes, the label and macro images.
 
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
 use bytes::Bytes;
-use smallvec::SmallVec;
 
 use crate::{
-    codecs::jpeg_header,
     core::{
-        error::{CodecName, CorruptKind, Error, Limit, Result, corrupt, decode_err},
-        geom::{Extent, Grid, Point, Region, Size},
-        io::{Access, Blob, BoxFut, ProfileId, Version},
+        error::{Limit, Result},
+        geom::{Extent, Region, Size},
+        io::{Access, Blob, BoxFut, ProfileId},
         plan::{PlanError, Tables},
-        source::{
-            AssociatedDesc, BlobId, ChunkIndex, Codec, Container, DataRegions, FrameRule,
-            JpegColor, Layout, LevelSource, Loc, Missing, Vendor,
-        },
+        source::{AssociatedDesc, Container, DataRegions, Layout, LevelSource, Missing, Vendor},
     },
-    formats::{Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts},
+    formats::{
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::{Made, jpeg_size, listed, made_image, no_scan},
+    },
 };
 
 use super::{
@@ -93,20 +91,11 @@ impl Format for Isyntax {
             .iter()
             .fold(0u64, |n, (_, text)| n.saturating_add(text.len() as u64));
         cx.limits().within(Limit::TileTableBytes, kept)?;
-        // a damaged label or macro does not fail the open, as they are decoded only
-        // when asked: it is listed, empty, and reading it gives its error. A limit or a failed
-        // fetch is the open's own failure.
-        let mut associated = Vec::new();
-        for (name, text) in &header.associated {
-            let image = associated_image(cx, name, text.clone());
-            associated.push(match image {
-                Ok(image) => image,
-                Err(e @ (Error::Corrupt(_) | Error::Decode { .. } | Error::Unsupported { .. })) => {
-                    broken(name, e)
-                }
-                Err(e) => return Err(e),
-            });
-        }
+        let associated = header
+            .associated
+            .iter()
+            .map(|(name, text)| listed(name, associated_image(cx, name, text.clone())))
+            .collect::<Result<_>>()?;
         let props = header.properties.clone();
         Ok(SlideParts {
             properties: props,
@@ -121,197 +110,31 @@ impl Format for Isyntax {
 /// decodes the start of the text, up to the JPEG's scan, for the image's size; the whole is
 /// decoded each time the image is read.
 fn associated_image(cx: &OpenCtx<'_>, name: &str, text: Bytes) -> Result<AssociatedDesc> {
-    let main = cx.main();
     let len = b64_len(&text)?;
-    let size = jpeg_size(&text, name)?;
-    let blob = cx.derive(main, |file| Arc::new(Base64Blob { file, text, len }))?;
-    let extent = Extent {
-        w: u64::from(size.w),
-        h: u64::from(size.h),
-    };
-    Ok(AssociatedDesc {
-        name: name.to_string(),
-        source: LevelSource {
-            extent,
-            downsample: 1.0,
-            tile_hint: size,
-            layout: Layout::Grid {
-                grid: Grid {
-                    extent,
-                    tile: size,
-                    origin: Point::default(),
-                    clipped_edge: true,
-                },
-                index: Arc::new(Whole { blob, len, size }),
-            },
-            codecs: SmallVec::from_buf([Codec::Jpeg {
-                tables: None,
-                color: JpegColor::Auto,
-                invert: false,
-                frame: FrameRule::Within(size),
-                overwritten_absent: false,
-            }]),
-            missing: Missing::Background,
-            access: Access::Tiles,
-            regions: None,
-        },
-    })
+    let size = base64_jpeg_size(&text)?;
+    made_image(cx, name, Base64(text), len, size)
 }
 
 /// The size a JPEG held as base64 text declares: the start of the text decoded, more of it
 /// until the header ends.
-fn jpeg_size(text: &[u8], name: &str) -> Result<Size> {
-    let mut want = 64 * 1024;
+fn base64_jpeg_size(text: &[u8]) -> Result<Size> {
+    let mut want = 64 << 10;
     loop {
         let (head, whole) = b64_head(text, want)?;
-        match jpeg_header(&head)? {
-            // a frame of width or height 0 (a DNL height, or damaged) has no pixels to decode:
-            // a header failure, as both JPEG back-ends refuse it
-            Some(h) if h.width == 0 || h.height == 0 => {
-                return Err(decode_err(
-                    CodecName::Jpeg,
-                    format!(
-                        "JPEG: {name} has a frame of {}x{} pixels",
-                        h.width, h.height
-                    ),
-                ));
-            }
-            Some(h) => {
-                return Ok(Size {
-                    w: h.width,
-                    h: h.height,
-                });
-            }
-            None if whole => {
-                return Err(corrupt(
-                    CorruptKind::Other,
-                    format!("iSyntax: {name} is not a JPEG"),
-                ));
-            }
+        match jpeg_size(&head)? {
+            Some(size) => return Ok(size),
+            None if whole => return Err(no_scan()),
             None => want = want.saturating_mul(4),
         }
     }
 }
 
-/// An image held as base64 text in the header of `file`, `len` bytes once decoded: decoded
-/// whole each time it is read.
-struct Base64Blob {
-    file: Arc<dyn Blob>,
-    text: Bytes,
-    len: u64,
-}
+/// An image held as base64 text in the header.
+struct Base64(Bytes);
 
-impl Blob for Base64Blob {
-    fn len(&self) -> u64 {
-        self.len
-    }
-
-    fn version(&self) -> Option<Version> {
-        self.file.version()
-    }
-
-    fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-        None
-    }
-
-    fn get<'a>(&'a self, ranges: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-        Box::pin(async move {
-            if ranges.is_empty() {
-                return Ok(Vec::new());
-            }
-            let raw = &self.text;
-            let bytes = Bytes::from(b64_bytes(raw)?);
-            if bytes.len() as u64 != self.len {
-                return Err(corrupt(
-                    CorruptKind::Other,
-                    "iSyntax: an associated image decodes to another length than at open",
-                ));
-            }
-            ranges
-                .iter()
-                .map(
-                    |r| match (usize::try_from(r.start), usize::try_from(r.end)) {
-                        (Ok(a), Ok(b)) if a <= b && b <= bytes.len() => Ok(bytes.slice(a..b)),
-                        _ => Err(corrupt(
-                            CorruptKind::OutOfRange,
-                            format!("range {r:?} of an image of {} bytes", self.len),
-                        )),
-                    },
-                )
-                .collect()
-        })
-    }
-}
-
-/// An associated image that could not be read at open: no pixels, and its error when read.
-fn broken(name: &str, why: Error) -> AssociatedDesc {
-    let extent = Extent { w: 0, h: 0 };
-    let size = Size { w: 0, h: 0 };
-    AssociatedDesc {
-        name: name.to_string(),
-        source: LevelSource {
-            extent,
-            downsample: 1.0,
-            tile_hint: size,
-            layout: Layout::Grid {
-                grid: Grid {
-                    extent,
-                    tile: size,
-                    origin: Point::default(),
-                    clipped_edge: true,
-                },
-                index: Arc::new(Broken(Arc::new(why))),
-            },
-            codecs: SmallVec::new(),
-            missing: Missing::Background,
-            access: Access::Tiles,
-            regions: None,
-        },
-    }
-}
-
-/// The index of an image that could not be read at open: its error, of its own kind, every
-/// time.
-struct Broken(Arc<Error>);
-
-impl ChunkIndex for Broken {
-    fn locate_many(
-        &self,
-        _: &[u64],
-        _: &Tables<'_>,
-        _: &mut Vec<Option<Loc>>,
-    ) -> std::result::Result<(), PlanError> {
-        Err(PlanError::Fail(Error::Shared(Arc::clone(&self.0))))
-    }
-}
-
-/// One chunk: all of a blob.
-struct Whole {
-    blob: BlobId,
-    len: u64,
-    size: Size,
-}
-
-impl ChunkIndex for Whole {
-    fn locate_many(
-        &self,
-        chunks: &[u64],
-        _: &Tables<'_>,
-        out: &mut Vec<Option<Loc>>,
-    ) -> std::result::Result<(), PlanError> {
-        for &c in chunks {
-            out.push((c == 0).then(|| {
-                let mut ranges = SmallVec::new();
-                ranges.push(0..self.len);
-                Loc {
-                    blob: self.blob,
-                    ranges,
-                    codec: 0,
-                    size: self.size,
-                }
-            }));
-        }
-        Ok(())
+impl Made for Base64 {
+    fn jpeg<'a>(&'a self, _: &'a dyn Blob) -> BoxFut<'a, Result<Vec<u8>>> {
+        Box::pin(async { b64_bytes(&self.0) })
     }
 }
 
@@ -343,47 +166,7 @@ impl DataRegions for Envelopes {
 
 #[cfg(test)]
 mod tests {
-    use std::slice;
-
-    use crate::core::{io::MemBlob, task::block_on};
-
     use super::{super::testutil::enc, *};
-
-    fn blob(text: &str, len: u64) -> Base64Blob {
-        let file: Arc<dyn Blob> = Arc::new(MemBlob::new(Bytes::from(format!("<x>{text}</x>"))));
-        let text = Bytes::copy_from_slice(text.as_bytes());
-        Base64Blob { file, text, len }
-    }
-
-    #[test]
-    fn a_base64_blob_decodes_when_read() {
-        let b = blob("QUJD REVG", 6);
-        let got = block_on(b.get(&[0..2, 3..6, 6..6], Access::Tiles)).unwrap();
-        assert_eq!(got, [&b"AB"[..], b"DEF", b""]);
-        assert!(block_on(b.get(&[], Access::Tiles)).unwrap().is_empty());
-        assert_eq!(b.try_get(0..1), None);
-    }
-
-    #[test]
-    fn a_base64_blob_refuses_what_it_cannot_answer() {
-        // the text decodes to another length than the open found
-        let first = 0..1;
-        let e = block_on(blob("QUJD", 4).get(slice::from_ref(&first), Access::Tiles)).unwrap_err();
-        assert!(e.to_string().contains("another length"), "{e}");
-        // the text does not decode
-        let e =
-            block_on(blob("QQ==QUJD", 1).get(slice::from_ref(&first), Access::Tiles)).unwrap_err();
-        assert!(e.to_string().contains("iSyntax base64"), "{e}");
-        // a range past the end
-        for (a, b) in [(0, 4), (2, 1)] {
-            let r = a..b;
-            let e = block_on(blob("QUJD", 3).get(slice::from_ref(&r), Access::Tiles)).unwrap_err();
-            assert!(
-                e.to_string().contains("of an image of 3 bytes"),
-                "{r:?}: {e}"
-            );
-        }
-    }
 
     #[test]
     fn a_jpeg_size_reads_only_the_header() {
@@ -399,17 +182,14 @@ mod tests {
         jpeg.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]);
         jpeg.extend(std::iter::repeat_n(0u8, 200 << 10));
         let mut text = enc(&jpeg).into_bytes();
-        let size = jpeg_size(&text, "label").unwrap();
+        let size = base64_jpeg_size(&text).unwrap();
         assert_eq!((size.w, size.h), (24, 16));
         // the end of the text is not decoded: what is there does not matter to the size
         text.extend(b"QQ==QQ==");
         assert!(b64_bytes(&text).is_err());
-        assert_eq!(jpeg_size(&text, "label").unwrap().w, 24);
+        assert_eq!(base64_jpeg_size(&text).unwrap().w, 24);
         // a header that never reaches its scan
-        let e = jpeg_size(enc(&head).as_bytes(), "macro").unwrap_err();
-        assert!(
-            e.to_string().contains("iSyntax: macro is not a JPEG"),
-            "{e}"
-        );
+        let e = base64_jpeg_size(enc(&head).as_bytes()).unwrap_err();
+        assert!(e.to_string().contains("no scan"), "{e}");
     }
 }

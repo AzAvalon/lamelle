@@ -17,8 +17,8 @@ use crate::{
         },
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, placed::Items,
-        properties::Properties, restart::jpeg_image,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, associated::jpeg_image,
+        check_level_count, placed::Items, properties::Properties,
     },
 };
 

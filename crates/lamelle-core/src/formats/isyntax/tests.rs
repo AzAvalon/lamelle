@@ -605,7 +605,7 @@ fn a_damaged_label_is_refused_with_its_reason() {
     let cases = [
         ("QQ==QUJD".to_string(), "iSyntax base64"),
         (enc(b"not a JPEG at all"), "JPEG: no SOI"),
-        (enc(&[0xff, 0xd8]), "iSyntax: label is not a JPEG"),
+        (enc(&[0xff, 0xd8]), "JPEG: no scan"),
     ];
     for (label, what) in cases {
         let t = Tiny {

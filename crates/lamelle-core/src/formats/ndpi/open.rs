@@ -14,9 +14,11 @@ use crate::{
         source::{Container, Layout, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, mean_downsample,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::{broken, jpeg_image},
+        check_level_count, mean_downsample,
         properties::{Properties, fmt_f64, tiff_resolution_mpp},
-        restart::{jpeg_image, restart_codec},
+        restart::restart_codec,
         tiff::{Tiff, tag},
     },
 };
@@ -249,7 +251,7 @@ impl Format for Ndpi {
             };
             associated.push(match image {
                 Ok(range) => jpeg_image(cx, "macro", main, range).await?,
-                Err(e) => crate::formats::restart::broken("macro", &e),
+                Err(e) => broken("macro", &e),
             });
         }
         Ok(SlideParts {

@@ -1439,7 +1439,7 @@ fn a_macro_against_tile_bytes(#[case] off: i64, #[case] reads: bool) {
 /// shared associated-JPEG sizing).
 #[test]
 fn a_macro_frame_of_size_0_is_damaged() {
-    use crate::formats::restart::frame_0::{SIDES, check, with_frame};
+    use crate::formats::associated::frame_0::{SIDES, check, with_frame};
     for (w, h) in SIDES {
         let (p, _d) = write(
             "macro-size-0",

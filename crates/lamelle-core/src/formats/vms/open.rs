@@ -15,9 +15,11 @@ use crate::{
         source::{AssociatedDesc, Codec, Container, Layout, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, mean_downsample,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::{broken, jpeg_image},
+        mean_downsample,
         placed::{ITEM_BYTES, Items},
-        restart::{broken, jpeg_image, restart_codec},
+        restart::restart_codec,
     },
 };
 
