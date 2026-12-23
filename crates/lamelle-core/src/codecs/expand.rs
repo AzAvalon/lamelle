@@ -9,6 +9,13 @@ pub(super) fn gray_to_rgb(src: &[u8], flip: u8, out: &mut [u8]) {
     gray8_to_rgb8(src, flip, out);
 }
 
+/// The grey samples of `src` as RGB pixels ([`gray_to_rgb`]).
+pub(super) fn gray_pixels(src: &[u8], flip: u8) -> Vec<u8> {
+    let mut out = vec![0u8; src.len() * 3];
+    gray_to_rgb(src, flip, &mut out);
+    out
+}
+
 /// Each sample of `src` shifted down by `shift`, capped at 255, three times into `out`: as many
 /// pixels as both hold. A block of the 8-bit samples is made, then spread: one pass over the
 /// output with the shift inside is slower than the iterator chain it replaces.

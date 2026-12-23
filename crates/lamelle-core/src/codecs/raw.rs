@@ -15,7 +15,7 @@ use crate::core::{
 use super::{
     check::check_size,
     env::{Env, Tile},
-    expand::{gray_to_rgb, interleave},
+    expand::{gray_pixels, interleave},
     zstandard,
 };
 
@@ -25,6 +25,7 @@ struct Samples {
     components: u32,
     allocated: u32,
     stored: u32,
+    planar: bool,
 }
 
 impl Samples {
@@ -36,16 +37,7 @@ impl Samples {
 
 /// The DICOM layouts the reader opens: 8-bit RGB or grey, or 16-bit allocated samples of
 /// 1 to 16 stored bits; anything else is a decode error (the reader refused it at open).
-fn dicom_samples(layout: RawLayout) -> Result<Option<(Samples, bool)>> {
-    let RawLayout::Dicom {
-        components,
-        allocated,
-        stored,
-        planar,
-    } = layout
-    else {
-        return Ok(None);
-    };
+fn dicom_samples(components: u8, allocated: u8, stored: u8, planar: bool) -> Result<Samples> {
     let ok = matches!(components, 1 | 3)
         && (allocated == 8 || (allocated == 16 && (1..=16).contains(&stored)));
     if !ok {
@@ -54,12 +46,12 @@ fn dicom_samples(layout: RawLayout) -> Result<Option<(Samples, bool)>> {
             format!("unsupported: {components} samples of {allocated} bits ({stored} stored)"),
         ));
     }
-    let samples = Samples {
+    Ok(Samples {
         components: u32::from(components),
         allocated: u32::from(allocated),
         stored: if allocated == 8 { 8 } else { u32::from(stored) },
-    };
-    Ok(Some((samples, planar)))
+        planar,
+    })
 }
 
 /// The CZI subblock size check: no codec names it.
@@ -117,10 +109,13 @@ pub(crate) fn decode_raw(
             });
             Ok(Tile::new(w, h, out))
         }
-        RawLayout::Dicom { .. } => {
-            let Some((samples, planar)) = dicom_samples(layout)? else {
-                unreachable!("a DICOM layout");
-            };
+        RawLayout::Dicom {
+            components,
+            allocated,
+            stored,
+            planar,
+        } => {
+            let samples = dicom_samples(components, allocated, stored, planar)?;
             check_size(CodecName::Raw, u64::from(w), u64::from(h), env.limits)?;
             // within the decode limit, past usize on a 32-bit target
             let px = u64::from(w) * u64::from(h);
@@ -129,11 +124,7 @@ pub(crate) fn decode_raw(
             if data.len() < len {
                 return Err(corrupt(CorruptKind::Truncated, "DICOM: short native frame"));
             }
-            Ok(Tile::new(
-                w,
-                h,
-                native(env.bufs, &data[..len], n, samples, planar),
-            ))
+            Ok(Tile::new(w, h, native(env.bufs, &data[..len], n, samples)))
         }
     }
 }
@@ -209,7 +200,7 @@ fn to_rgb(bufs: &BufPool, samples: &[u8], wide: bool) -> PoolBuf<u8> {
 /// An uncompressed frame of `n` pixels into RGB: 16-bit samples (little endian) keep their
 /// BitsStored low bits, shifted down to 8 bits (`v >> (stored - 8)`); grey is repeated in R, G
 /// and B. 8-bit RGB is copied as it is.
-fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples, planar: bool) -> PoolBuf<u8> {
+fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples) -> PoolBuf<u8> {
     let wide;
     let data = if s.allocated == 16 {
         let mask = (1u32 << s.stored) - 1;
@@ -224,12 +215,8 @@ fn native(bufs: &BufPool, data: &[u8], n: usize, s: Samples, planar: bool) -> Po
     } else {
         data
     };
-    match (s.components, planar) {
-        (1, _) => {
-            let mut out = vec![0u8; data.len() * 3];
-            gray_to_rgb(data, 0, &mut out);
-            PoolBuf::detached(out)
-        }
+    match (s.components, s.planar) {
+        (1, _) => PoolBuf::detached(gray_pixels(data, 0)),
         (_, true) => {
             PoolBuf::detached(interleave(&data[..n], &data[n..2 * n], &data[2 * n..3 * n]))
         }
@@ -335,9 +322,7 @@ mod tests {
             );
         });
         let u = best_us(|| {
-            let mut o = vec![0u8; n * 3];
-            gray_to_rgb(black_box(&s[..n]), 0, &mut o);
-            black_box(o);
+            black_box(gray_pixels(black_box(&s[..n]), 0));
         });
         println!("gray old {t:.1} new {u:.1} us");
     }

@@ -33,7 +33,7 @@ fn run(f: impl FnOnce(Env<'_>) -> Result<Tile>) {
 }
 
 pub(crate) fn jpeg(data: &[u8], tables: Option<&[u8]>, coding: JpegColor) {
-    run(|e| jpeg::decode(e, data, tables, coding, None));
+    run(|e| jpeg::decode(e, data, tables, coding, 0, None));
 }
 
 pub(crate) fn jpeg_scaled(data: &[u8], denom: u32) {
@@ -45,7 +45,7 @@ pub(crate) fn jpeg_deep(data: &[u8], coding: JpegColor, stored: u32) {
 }
 
 pub(crate) fn j2k(data: &[u8], ycbcr: bool, shift: u32) {
-    run(|e| j2k::decode_reduced(e, data, ycbcr, shift, None));
+    run(|e| j2k::decode(e, data, ycbcr, shift, None, None).map(|(t, _)| t));
     let _ = j2k::codestream_mct(data);
 }
 
