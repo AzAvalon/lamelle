@@ -333,6 +333,24 @@ impl Engine {
         })
     }
 
+    /// The engine of one of `engines` processes that read side by side: the default settings, its
+    /// caches and threads divided between them (`lamelle.torch`).
+    #[staticmethod]
+    fn _one_of(py: Python<'_>, engines: usize) -> PyResult<Engine> {
+        crate::logs::refresh(py);
+        let local = LocalOptions::default();
+        let store = StoreOptions::default().one_of(engines);
+        let b = lamelle::Engine::builder()
+            .one_of(engines)
+            .store(store.clone());
+        let inner = py.detach(|| b.build()).or_raise(py)?;
+        Ok(Engine {
+            inner: Native::new(inner),
+            born: Born::here(),
+            settings: Settings { local, store },
+        })
+    }
+
     /// Opens a slide: a path, or an `s3://`, `gs://`, `az://`, `abfs(s)://` or `http(s)://`
     /// URL. `mmap` overrides the engine's choice for a local slide.
     #[pyo3(signature = (location, *, mmap = None))]

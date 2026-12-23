@@ -351,6 +351,8 @@ class Engine:
         the composed Deep Zoom levels, apart from decoded tiles. ``local``: a
         :class:`LocalOptions`. ``store``: a :class:`StoreOptions`."""
 
+    @staticmethod
+    def _one_of(engines: int) -> Engine: ...
     def open(self, location: Location, *, mmap: bool | None = None) -> Slide:
         """Opens a slide: a path or a URL. ``mmap`` overrides the engine's choice for a local
         slide. An ``http(s)://`` URL with a query or a fragment (a presigned URL) raises

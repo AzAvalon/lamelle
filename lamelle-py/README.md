@@ -170,7 +170,8 @@ slide.stats()       # this slide's reads, read_seconds, pixels, failed, cancelle
   survive. Join your threads, or wait for their reads, before the program ends.
 - `lamelle.torch.PatchDataset` is a dataset of patches for PyTorch's `DataLoader`. It holds
   locations and opens the slides in each worker. Each worker keeps the last `max_open` slides it
-  read open (32 by default). `engine=` takes a function that makes the engine of each worker.
+  read open (32 by default), on an engine of its own with the default caches and threads divided by
+  the number of workers. `engine=` takes a function that makes the engine of each worker.
 
 ## Object storage
 
