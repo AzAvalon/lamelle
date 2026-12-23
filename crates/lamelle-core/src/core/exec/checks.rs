@@ -4,11 +4,16 @@
 use std::{
     collections::BTreeMap,
     ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
+    task::{Context, Waker},
     thread,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -25,8 +30,9 @@ use crate::core::{
     owner::{Core, CoreParts},
     pixel::{PixelFormat, SampleLayout},
     source::{
-        BlobId, ChunkIndex, Codec, Container, DecodeCx, DecodeReq, Decoders, FrameInfo, ImageDesc,
-        Layout, LevelSource, Loc, Metadata, Missing, Plane, RawLayout, SlideDesc, SlideIdentity,
+        BlobId, CacheClass, ChunkIndex, Codec, Container, DecodeCx, DecodeReq, Decoders, FrameInfo,
+        ImageDesc, Layout, LevelSource, Loc, Metadata, Missing, Plane, RawLayout, SlideDesc,
+        SlideIdentity,
     },
     task::{Spawn, block_on},
     test_rng::Rng,
@@ -789,9 +795,7 @@ fn part_decodes_read_the_whole_decodes_pixels() {
         // a part is never cached: the cache holds whole chunks only, those the reads painted
         // whole
         assert_eq!(
-            part.cache(crate::core::source::CacheClass::Chunks)
-                .stats()
-                .misses,
+            part.cache(CacheClass::Chunks).stats().misses,
             part_dec.whole.load(Ordering::SeqCst) as u64,
             "case {case}"
         );
@@ -1555,7 +1559,7 @@ fn cached_reads_work_out_no_part() {
     assert!(dec.parts.lock().unwrap().is_empty());
     assert_eq!(dec.whole.load(Ordering::SeqCst), 4);
     // a chunk the cache drops: the read misses it, works the parts out once, decodes a part
-    core.cache(crate::core::source::CacheClass::Chunks).clear();
+    core.cache(CacheClass::Chunks).clear();
     let cold = core.stats().chunks;
     assert_eq!((cold.misses, cold.hits), (4, 6));
     run(Rect::new(1000, 1000, 50, 60));
@@ -1660,10 +1664,10 @@ fn a_part_beside_a_whole_chunk(made: bool) {
             block_on(got).unwrap().unwrap()
         })
     };
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     while cache.listeners(&key) == 0 && !reader.is_finished() {
         assert!(start.elapsed().as_secs() < 30, "the read never waited");
-        thread::sleep(std::time::Duration::from_millis(1));
+        thread::sleep(Duration::from_millis(1));
     }
     if made {
         let mut data = Vec::new();
@@ -1688,6 +1692,143 @@ fn a_part_beside_a_whole_chunk(made: bool) {
     assert_eq!(dec.whole.load(Ordering::SeqCst), 0);
     assert_eq!(&got[..3], &pixel(0, 10, 20));
     spawn.join();
+}
+
+/// [`PartPattern`], whose decodes panic or fail now and then.
+struct Faulty {
+    pattern: Arc<PartPattern>,
+    decodes: AtomicUsize,
+}
+
+impl Decoders for Faulty {
+    fn probe(&self, codec: &Codec, parts: &[Bytes]) -> Result<FrameInfo> {
+        self.pattern.probe(codec, parts)
+    }
+
+    fn decode(
+        &self,
+        codec: &Codec,
+        parts: &[Bytes],
+        req: &DecodeReq,
+        cx: &DecodeCx<'_>,
+    ) -> Result<Chunk> {
+        let n = self.decodes.fetch_add(1, Ordering::SeqCst);
+        if n.is_multiple_of(11) {
+            panic!("a decode panicked");
+        }
+        if n.is_multiple_of(7) {
+            return Err(crate::core::error::corrupt(
+                crate::core::error::CorruptKind::Inconsistent,
+                "a decode failed",
+            ));
+        }
+        // whole chunks stay in flight for long enough that others wait for them
+        if req.region.is_none() {
+            thread::yield_now();
+        }
+        self.pattern.decode(codec, parts, req, cx)
+    }
+
+    fn can_reduce(&self, codec: &Codec, shift: u8) -> bool {
+        self.pattern.can_reduce(codec, shift)
+    }
+
+    fn heavy_pixels(&self, codec: &Codec) -> u64 {
+        self.pattern.heavy_pixels(codec)
+    }
+
+    fn name(&self, codec: &Codec) -> CodecName {
+        self.pattern.name(codec)
+    }
+
+    fn decodes_regions(&self, codec: &Codec) -> bool {
+        self.pattern.decodes_regions(codec)
+    }
+}
+
+/// Stress: reads of parts beside reads of whole chunks, in every mode, while decodes panic or
+/// fail, some reads may hold too little, and some are dropped after one poll. Every read ends, a
+/// read that is served has the right pixels, and no claim stays open.
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri")]
+fn reads_of_parts_and_of_whole_chunks_end() {
+    const THREADS: u64 = 8;
+    let slide = state(grid_slide(4, 1, 16).0);
+    let dec = Arc::new(Faulty {
+        pattern: PartPattern::new(),
+        decodes: AtomicUsize::new(1),
+    });
+    let core = part_core(dec, CountSpawn::new(), RegionDecode::Always);
+    let (tx, rx) = mpsc::channel();
+    for t in 0..THREADS {
+        let (core, slide, tx) = (core.clone(), Arc::clone(&slide), tx.clone());
+        thread::spawn(move || {
+            let mut rng = Rng::new(31 + t);
+            for _ in 0..3000 {
+                let rect = if rng.below(3) > 0 {
+                    let w = 3 + u32::try_from(rng.below(20)).unwrap();
+                    Rect::new(rng.range_i64(0, 40), rng.range_i64(0, 8), w, 5)
+                } else {
+                    Rect::new(0, 0, 64, 16)
+                };
+                let mode = [Mode::Caller, Mode::Pool, Mode::Here, Mode::Lane]
+                    [usize::try_from(rng.below(4)).unwrap()];
+                let dropped = mode != Mode::Caller && rng.below(4) == 0;
+                let budget = Budget {
+                    work: u64::MAX,
+                    held: [u64::MAX, u64::MAX, 40, 600][usize::try_from(rng.below(4)).unwrap()],
+                };
+                let job = ReadJob {
+                    slide: &slide,
+                    image: 0,
+                    level: 0,
+                    rect,
+                    reduce: 0,
+                    cache: true,
+                };
+                let got = catch_unwind(AssertUnwindSafe(|| {
+                    let mut got = pin!(read::read_within(
+                        &core,
+                        job,
+                        PixelFormat::Rgb8,
+                        mode,
+                        budget
+                    ));
+                    if dropped {
+                        let _ = got.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                        return None;
+                    }
+                    block_on(got).ok().flatten()
+                }));
+                if let Ok(Some(buf)) = got {
+                    for (i, px) in buf.as_chunks::<3>().0.iter().enumerate() {
+                        let i = u32::try_from(i).unwrap();
+                        let x = u32::try_from(rect.x).unwrap() + i % rect.w;
+                        let y = u32::try_from(rect.y).unwrap() + i / rect.w;
+                        assert_eq!(
+                            *px,
+                            pixel(u64::from(x / 16), x % 16, y),
+                            "{rect:?} {mode:?}"
+                        );
+                    }
+                }
+                if rng.below(3) == 0 {
+                    core.cache(CacheClass::Chunks).clear();
+                }
+            }
+            tx.send(()).ok();
+        });
+    }
+    drop(tx);
+    for _ in 0..THREADS {
+        rx.recv_timeout(Duration::from_secs(120))
+            .expect("a read never ended, or gave another pixel");
+    }
+    let end = Instant::now() + Duration::from_secs(20);
+    while core.cache(CacheClass::Chunks).claimed() > 0 {
+        assert!(Instant::now() < end, "a claim stayed open");
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// A file counting the bytes it is asked for, none at hand.

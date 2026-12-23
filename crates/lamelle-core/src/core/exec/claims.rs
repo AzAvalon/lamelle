@@ -35,7 +35,7 @@ use super::{
 };
 use crate::core::{
     buf::PoolBuf,
-    cache::{Claim, Claimed},
+    cache::{Claim, Claimed, Outcome},
     chunk::{Chunk, ChunkKey, ChunkKind, SlideId},
     error::{ChunkAt, CodecName, Error, ErrorKind, Limit, Result, refuses_reduce},
     geom::{Extent, Rect, Size},
@@ -1075,6 +1075,69 @@ fn an_input_of_no_bytes_shared_by_two_pieces_is_decoded_once() {
     }
 }
 
+/// Four tiles of 4 x 4 pixels, whose streams may each declare 32 pixels, under a level of two
+/// pieces of 4 x 4 made by `synth`.
+fn over_tiles(synth: Arc<dyn Synthesize>) -> Arc<SlideState> {
+    let (mut desc, _) = grid_slide(4, 1, 4);
+    desc.images[0].levels[0].codecs = smallvec::smallvec![Codec::J2k {
+        color: J2kColor::Rgb,
+        frame: FrameRule::Within(Size { w: 4, h: 8 }),
+    }];
+    desc.images[0].levels.push(LevelSource {
+        extent: Extent { w: 8, h: 4 },
+        downsample: 1.0,
+        tile_hint: Size { w: 4, h: 4 },
+        layout: Layout::Derived(synth),
+        codecs: smallvec::smallvec![Codec::Raw(RawLayout::Bgr { wide: false })],
+        missing: Missing::Background,
+        access: Access::Tiles,
+        regions: None,
+    });
+    state(desc)
+}
+
+/// The two pieces of [`SharedBare`], each a copy of the first of the inputs listed for its cell.
+struct Listed(fn(i64) -> Vec<Input>);
+
+impl Synthesize for Listed {
+    fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+        SharedBare.pieces(rect, out);
+    }
+
+    fn key(&self, piece: Rect) -> DerivedKey {
+        SharedBare.key(piece)
+    }
+
+    fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
+        Ok((self.0)(piece.x / 4))
+    }
+
+    fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+        SharedBare.compose(piece, got, cx)
+    }
+}
+
+/// Tile `index` of level 0, as the input of a piece.
+fn stored(index: i64) -> Input {
+    Input::Stored {
+        level: 0,
+        kind: ChunkKind::Pixels { reduce: 0 },
+        index: u64::try_from(index).unwrap(),
+        loc: no_bytes(),
+    }
+}
+
+/// The window of tile `index` of level 0, read for a piece.
+fn window(index: i64) -> Input {
+    Input::Read {
+        level: 0,
+        rect: Rect::new(index * 4, 0, 4, 4),
+        alpha: false,
+        reduce: 0,
+        fallback: false,
+    }
+}
+
 /// What a read holds for a stored chunk does not depend on who decodes it. Whichever chunks another
 /// read is making, and whether that read makes them or gives them up, the read is served when it
 /// may hold what it holds alone, and refused when it may hold one pixel less.
@@ -1130,23 +1193,7 @@ fn read_beside(
     mode: Mode,
     held: u64,
 ) -> Result<Option<Vec<u8>>> {
-    let (mut desc, _) = grid_slide(4, 1, 4);
-    // tiles of 4 x 4 pixels in streams that may be twice as high
-    desc.images[0].levels[0].codecs = smallvec::smallvec![Codec::J2k {
-        color: J2kColor::Rgb,
-        frame: FrameRule::Within(Size { w: 4, h: 8 }),
-    }];
-    desc.images[0].levels.push(LevelSource {
-        extent: Extent { w: 8, h: 4 },
-        downsample: 1.0,
-        tile_hint: Size { w: 4, h: 4 },
-        layout: Layout::Derived(Arc::new(SharedBare)),
-        codecs: smallvec::smallvec![Codec::Raw(RawLayout::Bgr { wide: false })],
-        missing: Missing::Background,
-        access: Access::Tiles,
-        regions: None,
-    });
-    let slide = state(desc);
+    let slide = over_tiles(Arc::new(SharedBare));
     let core = core(Dec::new(), Arc::new(Threads), 2);
     let cache = core.cache(CacheClass::Chunks);
     let claims: Vec<(u64, Claim)> = shared
@@ -1196,7 +1243,7 @@ fn a_read_past_its_limit_decodes_nothing_beside_another() {
     let dec = Dec::new();
     let slide = slide(4, Ctl::new(4), None);
     let core = core(Arc::clone(&dec) as Arc<dyn Decoders>, Arc::new(Threads), 2);
-    let _others = [pixels(0), pixels(1)].map(|key| core.cache(CacheClass::Chunks).claim(key));
+    let _others = [pixels(0), pixels(1)].map(|key| claim_of(&core, key));
     let mut got = pin!(read::read_within(
         &core,
         job(&slide, 0, Rect::new(0, 0, 16, 4)),
@@ -1207,7 +1254,7 @@ fn a_read_past_its_limit_decodes_nothing_beside_another() {
     let Poll::Ready(got) = got.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         panic!("the read waits");
     };
-    assert!(got.is_err(), "one pixel short: {got:?}");
+    assert!(!served(&got, "one pixel short"));
     assert_eq!(dec.decoded(), [0u64; 0]);
 }
 
@@ -1278,12 +1325,7 @@ fn a_read_locates_the_chunks_it_waits_for_with_its_own() {
         let slide = state(desc);
         let core = core(Dec::new(), Arc::new(Threads), 2);
         let claims: Vec<Claim> = (0..others)
-            .map(
-                |chunk| match core.cache(CacheClass::Chunks).claim(pixels(chunk)) {
-                    Claimed::Mine(claim) => claim,
-                    _ => panic!("the claim of chunk {chunk}"),
-                },
-            )
+            .map(|chunk| claim_of(&core, pixels(chunk)))
             .collect();
         let mut got = pin!(read::read_within(
             &core,
@@ -1339,10 +1381,13 @@ fn a_missing_chunk_another_read_makes_counts_as_it_is_rebuilt() {
         let slide = state(desc);
         let core = core(Dec::new(), Arc::new(Threads), 2);
         let claims = [0, 1, 2, 3].map(|index| {
-            core.cache(CacheClass::Chunks).claim(ChunkKey {
-                kind: ChunkKind::Pixels { reduce },
-                ..pixels(index)
-            })
+            claim_of(
+                &core,
+                ChunkKey {
+                    kind: ChunkKind::Pixels { reduce },
+                    ..pixels(index)
+                },
+            )
         });
         let window = 16 >> reduce;
         let mut got = pin!(read::read_within(
@@ -1423,6 +1468,188 @@ fn a_chunk_waited_for_then_found_in_the_cache_is_held_once() {
             panic!("the read still waits");
         };
         got.expect("the read");
+    }
+}
+
+fn claim_of(core: &Core, key: ChunkKey) -> Claim {
+    match core.cache(CacheClass::Chunks).claim(key) {
+        Claimed::Mine(claim) => claim,
+        _ => panic!("the claim of {key:?}"),
+    }
+}
+
+/// Whether the read ended with its pixels. Any end but the refusal of its budget fails the test.
+fn served(got: &Result<Option<Vec<u8>>>, case: &str) -> bool {
+    match got {
+        Ok(_) => true,
+        Err(Error::LimitExceeded {
+            limit: Limit::DecodePixels,
+            ..
+        }) => false,
+        Err(e) => panic!("{case}: {e:?}"),
+    }
+}
+
+/// A read counts what each stream it decodes may declare, each piece it composes, and each
+/// window it reads for a piece: with one pixel less it is refused.
+#[test]
+fn a_read_counts_all_it_decodes_and_composes() {
+    let two = |inputs| over_tiles(Arc::new(Listed(inputs)));
+    for (what, slide, level, w, work) in [
+        ("four tiles", two(|_| vec![]), 0, 16, 4 * 32),
+        (
+            "two pieces of a tile",
+            two(|x| vec![stored(x)]),
+            1,
+            8,
+            2 * (16 + 32),
+        ),
+        (
+            "two pieces of a window",
+            two(|x| vec![window(x)]),
+            1,
+            8,
+            2 * (16 + 16 + 32),
+        ),
+    ] {
+        for mode in [Mode::Caller, Mode::Pool, Mode::Lane, Mode::Here] {
+            for (work, enough) in [(work, true), (work - 1, false)] {
+                let case = format!("{what}, {mode:?}, {work}");
+                let core = core(Dec::new(), Arc::new(Threads), 2);
+                let budget = Budget {
+                    work,
+                    held: u64::MAX,
+                };
+                let got = block_on(read::read_within(
+                    &core,
+                    job(&slide, level, Rect::new(0, 0, w, 4)),
+                    PixelFormat::Rgb8,
+                    mode,
+                    budget,
+                ));
+                assert_eq!(served(&got, &case), enough, "{case}");
+            }
+        }
+    }
+}
+
+/// A piece gives back what its inputs hold once it is composed, and holds the windows read for it
+/// until then. The first piece here is composed before the read waits for the tile of the second.
+#[test]
+fn a_piece_holds_its_inputs_until_it_is_composed() {
+    let one_tile_each = |x| vec![stored(x)];
+    let both = |x| match x {
+        0 => vec![stored(0), window(2)],
+        _ => vec![stored(1), window(0), window(3)],
+    };
+    let two_windows = |x| vec![window(2 * x), window(2 * x + 1)];
+    for (what, inputs, w, holds) in [
+        // both pieces, and one tile at a time
+        (
+            "tiles",
+            one_tile_each as fn(i64) -> Vec<Input>,
+            8,
+            2 * 16 + 32,
+        ),
+        // both pieces, the tile and the window of the first with the tile that is read from; once
+        // the first is composed, the second needs as much
+        ("tiles and windows", both, 8, 2 * 16 + 32 + 32),
+        // the piece, its first window, and the tile the second is read from
+        ("windows", two_windows, 4, 16 + 16 + 32),
+    ] {
+        for (held, enough) in [(holds, true), (holds - 1, false)] {
+            let case = format!("{what}, {held}");
+            let slide = over_tiles(Arc::new(Listed(inputs)));
+            let core = core(Dec::new(), Arc::new(Threads), 2);
+            let claim = claim_of(&core, pixels(1));
+            let mut got = pin!(read::read_within(
+                &core,
+                job(&slide, 1, Rect::new(0, 0, w, 4)),
+                PixelFormat::Rgb8,
+                Mode::Lane,
+                holding(held),
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            let first = got.as_mut().poll(&mut cx);
+            assert!(first.is_pending() || !enough, "{case}: it waits");
+            claim.publish(Ok(tile(1))).expect("a chunk of its size");
+            let end = if first.is_pending() {
+                got.as_mut().poll(&mut cx)
+            } else {
+                first
+            };
+            let Poll::Ready(end) = end else {
+                panic!("{case}: the read still waits");
+            };
+            assert_eq!(served(&end, &case), enough, "{case}");
+        }
+    }
+}
+
+/// A read past its own budget says nothing of the piece it was making: the reads waiting for it
+/// are told that it was given up, not that it failed.
+#[test]
+fn a_refusal_of_one_read_is_not_told_to_the_others() {
+    let slide = over_tiles(Arc::new(Listed(|x| vec![window(x), window(x + 1)])));
+    let core = core(Dec::new(), Arc::new(Threads), 2);
+    let claim = claim_of(&core, pixels(0));
+    let mut got = pin!(read::read_within(
+        &core,
+        job(&slide, 1, Rect::new(0, 0, 4, 4)),
+        PixelFormat::Rgb8,
+        Mode::Lane,
+        // the piece and its first window, but not the tile the second is read from
+        holding(16 + 16 + 32 - 1),
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(got.as_mut().poll(&mut cx).is_pending(), "the read waits");
+    let Claimed::Theirs(waiter) = core.cache(CacheClass::Chunks).claim(piece(0)) else {
+        panic!("the read has the piece");
+    };
+    claim.publish(Ok(tile(0))).expect("a chunk of its size");
+    let Poll::Ready(got) = got.as_mut().poll(&mut cx) else {
+        panic!("the read still waits");
+    };
+    assert!(!served(&got, "one pixel short"));
+    let outcome = block_on(waiter);
+    assert!(matches!(outcome, Outcome::Abandoned), "the piece failed");
+}
+
+/// The error of a chunk that another read had first is shared when the chunk is a step of the
+/// read. The error of a piece, or of what a piece is made from, is given as it is.
+#[test]
+fn an_error_after_a_wait_is_shared_for_a_stored_step_alone() {
+    for (what, key, level, shared) in [
+        ("a step", pixels(0), 0, true),
+        ("an input", pixels(0), 1, false),
+        ("a piece", piece(0), 1, false),
+    ] {
+        let dec = Dec::new();
+        let slide = if key == piece(0) {
+            let nest = Nest::new();
+            nest.panic_once.lock().unwrap().insert(0);
+            slide(2, Ctl::new(16), Some(nest))
+        } else {
+            dec.panic_once.lock().unwrap().insert(0);
+            over_tiles(Arc::new(Listed(|x| vec![stored(x)])))
+        };
+        let core = core(dec, Arc::new(Threads), 2);
+        let given_up = claim_of(&core, key);
+        let mut got = pin!(read::read_within(
+            &core,
+            job(&slide, level, Rect::new(0, 0, 4, 4)),
+            PixelFormat::Rgb8,
+            Mode::Lane,
+            holding(u64::MAX),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(got.as_mut().poll(&mut cx).is_pending(), "{what}: it waits");
+        drop(given_up);
+        let Poll::Ready(got) = got.as_mut().poll(&mut cx) else {
+            panic!("{what}: the read still waits");
+        };
+        let e = got.expect_err(what);
+        assert_eq!(matches!(e, Error::Shared(_)), shared, "{what}: {e:?}");
     }
 }
 
