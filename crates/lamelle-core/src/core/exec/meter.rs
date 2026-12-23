@@ -122,6 +122,17 @@ impl Meter {
         Ok(())
     }
 
+    /// The pixels counted so far, for [`Meter::back_to`].
+    pub(super) fn counted(&self) -> u64 {
+        self.work.load(Ordering::Relaxed)
+    }
+
+    /// Uncounts what was counted since `mark`: the read gave up those chunks, and another
+    /// producer counts them again for it. Called while nothing else of the read runs.
+    pub(super) fn back_to(&self, mark: u64) {
+        self.work.store(mark, Ordering::Relaxed);
+    }
+
     /// The meter refused something: the error the read ends with is its own, and says nothing of
     /// the chunks it claimed.
     pub(super) fn refused(&self) -> bool {
@@ -134,6 +145,17 @@ impl Meter {
 pub(super) struct Hold(Option<(Arc<Meter>, u64)>);
 
 impl Hold {
+    /// `pixels` held from now on.
+    ///
+    /// # Errors
+    ///
+    /// The read holds all it may.
+    pub(super) fn of(meter: &Arc<Meter>, pixels: u64) -> Result<Hold> {
+        let mut hold = Hold::default();
+        hold.add(meter, pixels)?;
+        Ok(hold)
+    }
+
     /// Counts what `other`, of the same read, counts, and holds it with the rest.
     pub(super) fn join(&mut self, mut other: Hold) {
         match (&mut self.0, other.0.take()) {
@@ -170,7 +192,24 @@ impl Drop for Hold {
     }
 }
 
-/// Counts one chunk before it is decoded: the pixels its stream may produce, which can be
+/// Shows that a chunk or a piece was counted. Only this module makes one: a chunk without one is not
+/// decoded ([`At::Fetched`](super::unit::At)), and a piece without one gets no inputs
+/// ([`Piece::list`](super::unit::Piece::list)).
+pub(super) struct Paid(());
+
+/// Counts one piece of `size` before its inputs are claimed: what is painted, and held as the
+/// read's output.
+///
+/// # Errors
+///
+/// The read may not paint or hold it.
+pub(super) fn charge_piece(meter: &Arc<Meter>, hold: &mut Hold, size: Size) -> Result<Paid> {
+    meter.work(size.pixels())?;
+    hold.add(meter, size.pixels())?;
+    Ok(Paid(()))
+}
+
+/// Counts one chunk before its bytes are read: the pixels its stream may produce, which can be
 /// more than its place shows, and what of them the read holds.
 ///
 /// # Errors
@@ -182,9 +221,10 @@ pub(super) fn charge(
     limits: &Limits,
     codec: &Codec,
     chunk: (Size, Option<Rect>, u8),
-) -> Result<()> {
+) -> Result<Paid> {
     meter.work(frame_most(codec, chunk.0, limits))?;
-    hold.add(meter, held(limits, codec, chunk))
+    hold.add(meter, held(limits, codec, chunk))?;
+    Ok(Paid(()))
 }
 
 /// The pixels a read holds for one chunk, or for the part of it that it decodes: its size, that
@@ -242,6 +282,18 @@ mod tests {
         assert!(hold.add(&m, 61).is_err());
         drop(hold);
         assert_eq!(m.held.load(Ordering::Relaxed), 0);
+    }
+
+    /// Chunks given up and made again by another producer count once.
+    #[test]
+    fn what_a_read_gives_up_is_uncounted() {
+        let m = meter(100, 60);
+        m.work(40).unwrap();
+        let mark = m.counted();
+        m.work(60).unwrap();
+        m.back_to(mark);
+        m.work(60).unwrap();
+        assert!(m.work(1).is_err());
     }
 
     /// The same window gives the same budget, whatever the chunks of the level are.

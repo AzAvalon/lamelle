@@ -5,6 +5,7 @@ use std::ops::Range;
 use futures_util::future::join_all;
 
 use super::{
+    meter::{Hold, Paid, charge},
     produce::Read,
     unit::{At, Make, PieceInput, Place, Step, Stored, stored_at},
 };
@@ -86,25 +87,35 @@ struct Want {
     ask: usize,
     first: usize,
     n: usize,
+    paid: Paid,
 }
 
 impl Read<'_> {
-    /// Reads the bytes of every located chunk this read makes.
+    /// Reads the bytes of every located chunk this read makes. Each chunk is counted first: a
+    /// read past what it may decode or hold asks for nothing.
     ///
     /// A chunk another read makes is left alone: reading it would decode it too. A chunk of no
     /// ranges (an iSyntax tile without codeblocks) goes on with no bytes, else its claim would
     /// never end.
-    pub(super) async fn fetch(&self, steps: &mut [Step]) -> Result<bool> {
+    pub(super) async fn fetch(&self, steps: &mut [Step], held: &mut Hold) -> Result<bool> {
         let mut wants: Vec<Want> = Vec::new();
         // a read names one blob or a few
         let mut asks: Vec<Ask> = Vec::new();
-        let mut want = |place: Place, stored: &Stored| {
+        let mut want = |place: Place, stored: &Stored, hold: &mut Hold| -> Result<()> {
             let At::Located { loc, .. } = &stored.at else {
-                return;
+                return Ok(());
             };
             if !stored.flight.ours() {
-                return;
+                return Ok(());
             }
+            let codec = self.codec(stored.level, loc.codec)?;
+            let paid = charge(
+                &self.meter,
+                hold,
+                self.limits(),
+                codec,
+                (loc.size, stored.part, stored.reduce),
+            )?;
             let ask = match asks.iter().position(|a| a.blob == loc.blob.0) {
                 Some(ask) => ask,
                 None => {
@@ -123,16 +134,19 @@ impl Read<'_> {
                 ask,
                 first,
                 n: loc.ranges.len(),
+                paid,
             });
+            Ok(())
         };
-        for (step, one) in steps.iter().enumerate() {
-            match &one.make {
-                Make::Stored(stored) => want(Place { step, input: None }, stored),
+        for (step, one) in steps.iter_mut().enumerate() {
+            match &mut one.make {
+                Make::Stored(stored) => want(Place { step, input: None }, stored, held)?,
                 Make::Piece(piece) => {
-                    for (i, input) in piece.inputs.iter().flatten().enumerate() {
+                    let (inputs, hold) = piece.inputs_mut();
+                    for (i, input) in inputs.iter().enumerate() {
                         if let PieceInput::Stored(stored) = input {
                             let input = Some(i);
-                            want(Place { step, input }, stored);
+                            want(Place { step, input }, stored, hold)?;
                         }
                     }
                 }
@@ -184,6 +198,7 @@ impl Read<'_> {
                     size: loc.size,
                     heavy: *heavy,
                     parts,
+                    paid: want.paid,
                 };
             }
         }

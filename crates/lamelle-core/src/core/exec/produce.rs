@@ -18,7 +18,7 @@ use std::{
 
 use super::{
     level::{LevelView, cell_rect, level_src, open_level},
-    meter::{Hold, Meter, charge, held},
+    meter::{Hold, Meter, charge_piece, held},
     need::ask,
     paint::{Got, band_paints, chunk_from_buf, format_of},
     part::{PartBoxes, part_boxes, part_worth},
@@ -89,7 +89,7 @@ impl Work {
             {
                 stored.flight.unclaim();
             }
-            // counted as any chunk this read makes, when it is decoded
+            // counted as any chunk this read makes, when its bytes are fetched
             step.awaited = None;
             self.steps.push(step);
         }
@@ -208,6 +208,7 @@ impl<'a> Read<'a> {
         if work.steps.is_empty() && work.waiting.is_empty() {
             return Ok(work.out);
         }
+        let counted = self.meter.counted();
         let ended = {
             let mut run = pin!(self.run(&mut work));
             if self.sched.mode == Mode::Here && self.depth.at == 0 {
@@ -222,6 +223,8 @@ impl<'a> Read<'a> {
             Poll::Ready(Err(err)) => Err(err),
             Poll::Pending => {
                 drop(work);
+                // the producer counts the chunks given up here
+                self.meter.back_to(counted);
                 let bands: Range<usize> = band..band.saturating_add(1);
                 let producer = launch(
                     self.core,
@@ -322,7 +325,7 @@ impl<'a> Read<'a> {
                     };
                     work.add(Step {
                         step,
-                        make: Make::Piece(new_piece(flight, piece, Arc::clone(synth), 0)),
+                        make: Make::Piece(Piece::new(flight, piece, Arc::clone(synth), 0)),
                         awaited: None,
                     });
                 }
@@ -359,8 +362,8 @@ impl<'a> Read<'a> {
             let mut progress = self.expand(work).await?;
             progress |= self.locate(work).await?;
             self.hold_awaited(&mut work.waiting)?;
-            progress |= self.fetch(&mut work.steps).await?;
-            progress |= self.decode(&mut work.steps, &mut work.out.hold).await?;
+            progress |= self.fetch(&mut work.steps, &mut work.out.hold).await?;
+            progress |= self.decode(&mut work.steps).await?;
             progress |= self.compose(&mut work.steps, 0..usize::MAX).await?;
             // Nested reads last: one may wait for another read, and every piece whose inputs are
             // complete is published by then (invariant I3).
@@ -379,7 +382,7 @@ impl<'a> Read<'a> {
                     if let Err(e) = stored.flight.settle(self.core, outcome) {
                         return Err(self.fail(&mut work.steps[place.step], e));
                     }
-                    // one that this read makes now is counted when it is decoded
+                    // one that this read makes now is counted when its bytes are fetched
                     let pixels = match stored.flight.done() {
                         Some(_) => self.awaited_pixels(stored)?,
                         None => 0,
@@ -387,7 +390,7 @@ impl<'a> Read<'a> {
                     // the pieces before this one are composed and hold nothing more, so an input
                     // that several pieces share is counted once at a time
                     if let Make::Piece(piece) = &mut work.steps[place.step].make {
-                        piece.hold.add(&self.meter, pixels)?;
+                        piece.inputs_mut().1.add(&self.meter, pixels)?;
                     }
                 }
                 continue;
@@ -421,9 +424,7 @@ impl<'a> Read<'a> {
                 Make::Stored(stored) => self.awaited_pixels(stored)?,
                 Make::Piece(piece) => piece.rect.size().pixels(),
             };
-            let mut hold = Hold::default();
-            hold.add(&self.meter, pixels)?;
-            step.awaited = Some(hold);
+            step.awaited = Some(Hold::of(&self.meter, pixels)?);
         }
         Ok(())
     }
@@ -462,7 +463,7 @@ impl<'a> Read<'a> {
     /// Lists the inputs of the pieces, and claims those stored.
     async fn expand(&self, work: &mut Work) -> Result<bool> {
         let listed = |step: &Step| match &step.make {
-            Make::Piece(piece) => piece.inputs.is_some(),
+            Make::Piece(piece) => piece.listed(),
             Make::Stored(_) => true,
         };
         if work.steps.iter().all(listed) {
@@ -479,20 +480,17 @@ impl<'a> Read<'a> {
                 let Make::Piece(piece) = &mut step.make else {
                     continue;
                 };
-                if piece.inputs.is_some() {
+                if piece.listed() {
                     continue;
                 }
                 let listed = piece.synth.inputs(piece.rect, tables).and_then(|inputs| {
                     self.check_inputs(&inputs)?;
-                    let pixels = piece.rect.size().pixels();
-                    self.meter
-                        .work(pixels)
-                        .and_then(|()| hold.add(&self.meter, pixels))
+                    let paid = charge_piece(&self.meter, hold, piece.rect.size())
                         .map_err(PlanError::Fail)?;
-                    Ok(inputs)
+                    Ok((inputs, paid))
                 });
                 match listed {
-                    Ok(inputs) => {
+                    Ok((inputs, paid)) => {
                         let inputs: Vec<PieceInput> = inputs
                             .into_iter()
                             .map(|input| self.claim_input(input))
@@ -501,7 +499,7 @@ impl<'a> Read<'a> {
                         self.core
                             .cache(CacheClass::Chunks)
                             .count_hits(wide(hits.count()));
-                        piece.inputs = Some(inputs);
+                        piece.list(inputs, paid);
                     }
                     // duplicates are left to the need round, which drops them in linear time
                     Err(PlanError::Need(n)) => match &mut need {
@@ -702,7 +700,7 @@ impl<'a> Read<'a> {
         // the whole cell at full size, shrunk afterwards when the read is reduced
         let cell = self.cell(stored.index);
         let flight = stored.flight.take();
-        step.make = Make::Piece(new_piece(flight, cell, Arc::clone(synth), self.job.reduce));
+        step.make = Make::Piece(Piece::new(flight, cell, Arc::clone(synth), self.job.reduce));
         true
     }
 
@@ -733,34 +731,27 @@ impl<'a> Read<'a> {
             })
     }
 
-    /// Decodes every chunk fetched. The meter counts each first.
-    async fn decode(&self, steps: &mut [Step], held: &mut Hold) -> Result<bool> {
+    /// Decodes every chunk fetched.
+    async fn decode(&self, steps: &mut [Step]) -> Result<bool> {
         let mut places = Vec::new();
         let mut jobs = Vec::new();
         let mut heavies = Vec::new();
-        let mut take = |place: Place, stored: &mut Stored, hold: &mut Hold| -> Result<()> {
+        for (place, stored) in stored_mut(steps) {
             if !matches!(stored.at, At::Fetched { .. }) {
-                return Ok(());
+                continue;
             }
             let At::Fetched {
                 codec,
                 size,
                 heavy,
                 parts,
+                paid: _,
             } = std::mem::replace(&mut stored.at, At::Decoded)
             else {
-                return Ok(());
+                continue;
             };
-            let codec = self.codec(stored.level, codec)?;
-            charge(
-                &self.meter,
-                hold,
-                self.limits(),
-                codec,
-                (size, stored.part, stored.reduce),
-            )?;
             jobs.push(DecodeJob::Stored {
-                codec: codec.clone(),
+                codec: self.codec(stored.level, codec)?.clone(),
                 parts,
                 req: DecodeReq {
                     region: stored.part,
@@ -776,20 +767,6 @@ impl<'a> Read<'a> {
             });
             places.push(place);
             heavies.push(heavy);
-            Ok(())
-        };
-        for (step, one) in steps.iter_mut().enumerate() {
-            match &mut one.make {
-                Make::Stored(stored) => take(Place { step, input: None }, stored, held)?,
-                Make::Piece(piece) => {
-                    for (i, input) in piece.inputs.iter_mut().flatten().enumerate() {
-                        if let PieceInput::Stored(stored) = input {
-                            let input = Some(i);
-                            take(Place { step, input }, stored, &mut piece.hold)?;
-                        }
-                    }
-                }
-            }
         }
         if jobs.is_empty() {
             return Ok(false);
@@ -834,13 +811,15 @@ impl<'a> Read<'a> {
             if !piece.flight.ours() {
                 continue;
             }
-            let inputs: Option<Vec<Arc<Chunk>>> = piece.inputs.as_ref().and_then(|inputs| {
-                // most pieces miss an input at first: looked at before anything is allocated
-                if inputs.iter().any(|input| input.done().is_none()) {
-                    return None;
-                }
-                inputs.iter().map(|input| input.done().cloned()).collect()
-            });
+            // most pieces miss an input at first: looked at before anything is allocated
+            if !piece.listed() || piece.inputs().iter().any(|input| input.done().is_none()) {
+                continue;
+            }
+            let inputs: Option<Vec<Arc<Chunk>>> = piece
+                .inputs()
+                .iter()
+                .map(|input| input.done().cloned())
+                .collect();
             if let Some(inputs) = inputs {
                 at.push(i);
                 jobs.push(compose_job(piece, inputs, self.job.slide.limits.clone()));
@@ -855,9 +834,7 @@ impl<'a> Read<'a> {
         let mut first_err = None;
         for (i, chunk) in at.into_iter().zip(composed) {
             if let Make::Piece(piece) = &mut steps[i].make {
-                // its inputs are held for it alone
-                piece.inputs = Some(Vec::new());
-                piece.hold = Hold::default();
+                piece.composed();
             }
             if let Err(err) = steps[i].flight_mut().publish(chunk) {
                 first_err.get_or_insert(err);
@@ -898,12 +875,6 @@ impl<'a> Read<'a> {
                 Ok(got) => got,
                 Err(e) => return Err(self.fail(&mut steps[step], e)),
             };
-            if let Make::Piece(piece) = &mut steps[step].make
-                && let NestedGot::Done(chunk) = &got
-                && let Some(size) = chunk.size()
-            {
-                piece.hold.add(&self.meter, size.pixels())?;
-            }
             if let Some(PieceInput::Nested(nested)) = steps[step].inputs_mut().get_mut(i) {
                 nested.got = got;
             }
@@ -918,7 +889,7 @@ impl<'a> Read<'a> {
     async fn nested(&self, inputs: &[PieceInput], i: usize) -> Result<NestedGot> {
         let absent = || Arc::new(Chunk::Absent);
         let Some(PieceInput::Nested(nested)) = inputs.get(i) else {
-            return Ok(NestedGot::Done(absent()));
+            return Ok(NestedGot::Skipped(absent()));
         };
         // a fallback is read only after a refused reduced read; else it stands for nothing
         let refused = |input: &PieceInput| {
@@ -931,7 +902,7 @@ impl<'a> Read<'a> {
             )
         };
         if nested.fallback && !i.checked_sub(1).is_some_and(|b| refused(&inputs[b])) {
-            return Ok(NestedGot::Done(absent()));
+            return Ok(NestedGot::Skipped(absent()));
         }
         self.meter.work(nested.rect.size().pixels())?;
         let job = ReadJob {
@@ -941,7 +912,10 @@ impl<'a> Read<'a> {
             ..self.job
         };
         match self.boxed_window(job, nested.alpha).await {
-            Ok(chunk) => Ok(NestedGot::Done(Arc::new(chunk))),
+            Ok(chunk) => {
+                let hold = Hold::of(&self.meter, chunk.size().map_or(0, |size| size.pixels()))?;
+                Ok(NestedGot::Done(Arc::new(chunk), hold))
+            }
             Err(e) if nested.reduce > 0 && refuses_reduce(&e) => Ok(NestedGot::Refused(absent())),
             Err(e) => Err(e),
         }
@@ -997,17 +971,6 @@ impl<'a> Read<'a> {
             )?;
         }
         chunk_from_buf(job.rect.size(), window.finish(&planned.background)?, layout)
-    }
-}
-
-fn new_piece(flight: Flight, rect: Rect, synth: Arc<dyn Synthesize>, shrink: u8) -> Piece {
-    Piece {
-        flight,
-        rect,
-        synth,
-        inputs: None,
-        shrink,
-        hold: Hold::default(),
     }
 }
 

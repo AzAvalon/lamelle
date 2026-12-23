@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::meter::Hold;
+use super::meter::{Hold, Paid};
 use crate::core::{
     cache::{Claim, Claimed, Outcome, Waiter},
     chunk::{Chunk, ChunkKey},
@@ -237,6 +237,7 @@ pub(super) enum At {
         heavy: bool,
         /// One per range: a chunk of no ranges has none, and is decoded as any other.
         parts: Vec<Bytes>,
+        paid: Paid,
     },
     /// Given to the decoder: its flight holds the outcome.
     Decoded,
@@ -268,7 +269,10 @@ pub(super) enum NestedGot {
     Todo,
     /// The level refused the reduced read: the input is absent, and a fallback after it is read.
     Refused(Arc<Chunk>),
-    Done(Arc<Chunk>),
+    /// A fallback nothing asks for: the input is absent.
+    Skipped(Arc<Chunk>),
+    /// The window, held until the piece is composed.
+    Done(Arc<Chunk>, Hold),
 }
 
 pub(super) enum PieceInput {
@@ -282,7 +286,9 @@ impl PieceInput {
             PieceInput::Stored(stored) => stored.flight.done(),
             PieceInput::Nested(nested) => match &nested.got {
                 NestedGot::Todo => None,
-                NestedGot::Refused(chunk) | NestedGot::Done(chunk) => Some(chunk),
+                NestedGot::Refused(chunk)
+                | NestedGot::Skipped(chunk)
+                | NestedGot::Done(chunk, _) => Some(chunk),
             },
         }
     }
@@ -293,13 +299,55 @@ pub(super) struct Piece {
     pub(super) flight: Flight,
     pub(super) rect: Rect,
     pub(super) synth: Arc<dyn Synthesize>,
-    /// `None` until the tables that list them are read.
-    pub(super) inputs: Option<Vec<PieceInput>>,
+    /// `None` until the tables that list them are read ([`Piece::list`]).
+    inputs: Option<Vec<PieceInput>>,
     /// The piece stands for a stored chunk of a read at 1/2^`shrink`: it is composed at full
     /// size, then shrunk by the box mean. 0: published as composed.
     pub(super) shrink: u8,
-    /// The pixels of its inputs, held until it is composed.
-    pub(super) hold: Hold,
+    /// The pixels of its stored inputs, held until it is composed.
+    hold: Hold,
+}
+
+impl Piece {
+    pub(super) fn new(flight: Flight, rect: Rect, synth: Arc<dyn Synthesize>, shrink: u8) -> Piece {
+        Piece {
+            flight,
+            rect,
+            synth,
+            inputs: None,
+            shrink,
+            hold: Hold::default(),
+        }
+    }
+
+    /// Whether its inputs are known.
+    pub(super) fn listed(&self) -> bool {
+        self.inputs.is_some()
+    }
+
+    /// Gives the piece, counted (`_paid`), its inputs.
+    pub(super) fn list(&mut self, inputs: Vec<PieceInput>, _paid: Paid) {
+        self.inputs = Some(inputs);
+    }
+
+    /// Its inputs, none before they are known.
+    pub(super) fn inputs(&self) -> &[PieceInput] {
+        self.inputs.as_deref().unwrap_or_default()
+    }
+
+    /// Its inputs, and what counts the pixels of those stored.
+    pub(super) fn inputs_mut(&mut self) -> (&mut [PieceInput], &mut Hold) {
+        (
+            self.inputs.as_deref_mut().unwrap_or_default(),
+            &mut self.hold,
+        )
+    }
+
+    /// Drops its inputs: the piece is composed, and they were held for it alone.
+    pub(super) fn composed(&mut self) {
+        self.inputs = Some(Vec::new());
+        self.hold = Hold::default();
+    }
 }
 
 pub(super) enum Make {
@@ -333,21 +381,15 @@ impl Step {
     /// The inputs of a piece that has them.
     pub(super) fn inputs(&self) -> &[PieceInput] {
         match &self.make {
-            Make::Piece(Piece {
-                inputs: Some(inputs),
-                ..
-            }) => inputs,
-            _ => &[],
+            Make::Piece(piece) => piece.inputs(),
+            Make::Stored(_) => &[],
         }
     }
 
     pub(super) fn inputs_mut(&mut self) -> &mut [PieceInput] {
         match &mut self.make {
-            Make::Piece(Piece {
-                inputs: Some(inputs),
-                ..
-            }) => inputs,
-            _ => &mut [],
+            Make::Piece(piece) => piece.inputs_mut().0,
+            Make::Stored(_) => &mut [],
         }
     }
 }
