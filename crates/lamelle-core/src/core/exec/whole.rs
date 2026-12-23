@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{
     extra::SlideState,
     meter::{self, Budget, Meter, ReadKind},
-    need::satisfy,
+    need::ask,
     pool::DecodeJob,
     read::limits,
     sched::Mode,
@@ -84,18 +84,11 @@ pub async fn whole(
     );
     let wanted: Vec<u64> = (0..n).collect();
     let mut out = Vec::with_capacity(wanted.len());
-    {
-        let _claims = tables.need_loop();
-        loop {
-            out.clear();
-            match index.locate_many(&wanted, &tables, &mut out) {
-                Ok(()) => break,
-                Err(PlanError::Fail(e)) => return Err(e),
-                Err(PlanError::Need(need)) => satisfy(&slide.desc.blobs, &tables, need).await?,
-                Err(PlanError::Wait(w)) => tables.wait(w).await?,
-            }
-        }
-    }
+    ask(&slide.desc.blobs, &tables, |t| {
+        out.clear();
+        index.locate_many(&wanted, t, &mut out)
+    })
+    .await?;
     // the chunks are read one after the other: a grid of chunks naming one range reads it again
     // for each
     let stored = out
