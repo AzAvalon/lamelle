@@ -1,4 +1,4 @@
-//! The `dicom-series` driver: the input's layout is in `lamelle::fuzzing::DRIVER_TARGETS`.
+//! The `dicom-series` driver: the input's layout is in `lamelle::fuzzing::driver_targets`.
 #![no_main]
 
 #[path = "../engine.rs"]

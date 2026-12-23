@@ -55,7 +55,7 @@ pub(super) fn is_kfb(start: &[u8]) -> bool {
 
 /// What the head of the file states.
 #[derive(Clone, Debug)]
-pub(super) struct Header {
+pub(crate) struct Header {
     /// Level 0, in pixels.
     pub width: u32,
     pub height: u32,
@@ -85,7 +85,7 @@ pub(super) struct Header {
 /// One tag of the scanner's block after the head: an id and its bytes. Tag 29 is the
 /// scanner's serial number; the others are kept as they are.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ScanTag {
+pub(crate) struct ScanTag {
     pub id: u32,
     pub bytes: Vec<u8>,
 }

@@ -27,63 +27,20 @@ use crate::{
         source::JpegColor,
         task::block_on,
     },
-    formats::{MAX_XML_NESTING, fuzz_driver, parse_xml},
+    formats::{MAX_XML_NESTING, Sample, drivers, fuzz_driver, parse_xml},
 };
 
-/// The driver targets, in the order of the registry: the target's name, the path opened, and
-/// the files of the slide. A slide of one file is the input itself; a slide of several takes
-/// each file but the last as a 4-byte little-endian length and that many bytes, the last what
-/// is left (the test kit's `bundle` layout without its first byte).
-pub const DRIVER_TARGETS: &[(&str, &str, &[&str])] = &[
-    ("dicom-series", "d", &["d/1.dcm", "d/2.dcm", "d/3.dcm"]),
-    (
-        "mrxs",
-        "s.mrxs",
-        &[
-            "s.mrxs",
-            "s/Slidedat.ini",
-            "s/Index.dat",
-            "s/Data0000.dat",
-            "s/Data0001.dat",
-        ],
-    ),
-    (
-        "vsi",
-        "s.vsi",
-        &[
-            "s.vsi",
-            "_s_/stack1/frame_t.ets",
-            "_s_/stack10001/frame_t.ets",
-        ],
-    ),
-    ("dicom", "s.dcm", &["s.dcm"]),
-    (
-        "vms",
-        "s.vms",
-        &[
-            "s.vms",
-            "s.jpg",
-            "s(1,0).jpg",
-            "s_map.jpg",
-            "s_macro.jpg",
-            "s.opt",
-        ],
-    ),
-    ("vmu", "s.vmu", &["s.vmu", "i.ngr", "m.ngr", "macro.jpg"]),
-    ("isyntax", "s.isyntax", &["s.isyntax"]),
-    ("czi", "s.czi", &["s.czi"]),
-    ("kfb", "s.kfb", &["s.kfb"]),
-    ("ndpi", "s.ndpi", &["s.ndpi"]),
-    ("trestle", "s.tif", &["s.tif", "s.Full"]),
-    ("leica", "s.scn", &["s.scn"]),
-    ("aperio", "s.svs", &["s.svs"]),
-    ("huron", "s.tif", &["s.tif"]),
-    ("bif", "s.bif", &["s.bif"]),
-    ("philips", "s.tiff", &["s.tiff"]),
-    ("argos", "s.avs", &["s.avs"]),
-    ("ome-tiff", "s.ome.tiff", &["s.ome.tiff"]),
-    ("generic-tiff", "s.tif", &["s.tif"]),
-];
+/// The driver targets: the samples of the formats, in the order of the registry. A slide of one
+/// file is the input itself; a slide of several takes each file but the last as a 4-byte
+/// little-endian length and that many bytes, the last what is left (the test kit's `bundle` layout
+/// without its first byte).
+pub fn driver_targets() -> Vec<Sample> {
+    drivers()
+        .iter()
+        .flat_map(|d| d.info().samples)
+        .copied()
+        .collect()
+}
 
 /// The engine the driver targets read on: low limits, so that a real over-allocation fails
 /// fast, small caches, two decode threads.
@@ -116,7 +73,7 @@ pub type Files = Vec<(&'static str, Vec<u8>)>;
 
 /// The path opened and the files of `target`'s slide in `data`; `None` for an unknown target.
 pub fn files(target: &str, data: &[u8]) -> Option<(&'static str, Files)> {
-    let &(_, open, names) = DRIVER_TARGETS.iter().find(|t| t.0 == target)?;
+    let (_, &(_, open, names)) = fuzz_driver(target)?;
     let mut rest = data;
     let mut out = Vec::with_capacity(names.len());
     for (k, &name) in names.iter().enumerate() {
@@ -136,7 +93,7 @@ pub fn files(target: &str, data: &[u8]) -> Option<(&'static str, Files)> {
     Some((open, out))
 }
 
-/// Opens `data` as a slide of `target` (one of [`DRIVER_TARGETS`]) with that driver only, on
+/// Opens `data` as a slide of `target` (one of [`driver_targets`]) with that driver only, on
 /// `engine`, and reads it as a viewer does: metadata, a few small regions of every level, the
 /// data regions, the associated images, the ICC profile, and the first tile.
 /// True when the driver opened the slide.
@@ -169,9 +126,8 @@ pub fn open_and_read(engine: &Engine, target: &str, data: &[u8]) -> bool {
 ///
 /// On an unknown target.
 pub fn open(engine: &Engine, target: &str, dir: Arc<dyn Dir>) -> Result<Slide> {
-    let (driver, path) = fuzz_driver(target)
-        .zip(DRIVER_TARGETS.iter().find(|t| t.0 == target).map(|t| t.1))
-        .unwrap_or_else(|| panic!("no fuzz target {target}"));
+    let (driver, &(_, path, _)) =
+        fuzz_driver(target).unwrap_or_else(|| panic!("no fuzz target {target}"));
     block_on(engine.open_by(Location::Dir(dir, path.to_string()), &[driver]))
 }
 
@@ -231,7 +187,7 @@ pub(crate) fn write_fuzz_seed(target: &str, name: &str, bytes: &[u8]) {
 /// behind its length; a file `target` names that `files` lacks is empty.
 #[cfg(test)]
 pub(crate) fn bundle_input(target: &str, files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let &(_, _, names) = DRIVER_TARGETS.iter().find(|t| t.0 == target).unwrap();
+    let names = fuzz_driver(target).unwrap().1.2;
     let mut input = Vec::new();
     for (k, want) in names.iter().enumerate() {
         let bytes = files
@@ -420,30 +376,14 @@ mod tests {
         assert!(n >= 20, "{n} inputs");
     }
 
-    /// Every driver of the registry has a target, and every target a driver.
+    /// Every driver of the registry has a target, of a name of its own.
     #[test]
     fn every_driver_has_a_target() {
-        use crate::formats::drivers;
-        let mut reached: Vec<_> = DRIVER_TARGETS
-            .iter()
-            .map(|t| fuzz_driver(t.0).unwrap_or_else(|| panic!("{}", t.0)))
-            .map(|d| (d.name(), d.container()))
-            .collect();
-        reached.sort_unstable_by_key(|r| r.0);
-        reached.dedup();
-        let mut all: Vec<_> = drivers()
-            .iter()
-            .map(|d| (d.name(), d.container()))
-            .collect();
-        all.sort_unstable_by_key(|r| r.0);
-        all.dedup();
-        assert_eq!(reached, all);
-        // the two DICOM drivers share a name: both are reached
-        assert_eq!(
-            DRIVER_TARGETS.len(),
-            drivers().len() + 1,
-            "vmu is the one extra"
-        );
+        assert!(drivers().iter().all(|d| !d.info().samples.is_empty()));
+        let mut names: Vec<_> = driver_targets().iter().map(|t| t.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), drivers().len() + 1, "vmu is the one extra");
     }
 
     /// A slide of several files: lengths from the front, the last file takes the rest, a
@@ -471,7 +411,7 @@ mod tests {
     fn slide_seeds_and_regressions_replay() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
         let engine = engine();
-        let single: Vec<&str> = DRIVER_TARGETS
+        let single: Vec<&str> = driver_targets()
             .iter()
             .filter(|t| t.2.len() == 1)
             .map(|t| t.0)
@@ -545,7 +485,7 @@ mod tests {
             let Some(target) = route(slide.name) else {
                 continue;
             };
-            let &(_, _, names) = DRIVER_TARGETS.iter().find(|t| t.0 == target).unwrap();
+            let names = fuzz_driver(target).unwrap().1.2;
             // the target's files in its order, each but the last behind its length; a file
             // named otherwise in the corpus goes by position
             let mut input = Vec::new();
@@ -600,7 +540,7 @@ mod tests {
     fn every_target_has_a_seed_that_opens() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
         let engine = engine();
-        for &(target, _, _) in DRIVER_TARGETS {
+        for (target, _, _) in driver_targets() {
             let files = std::fs::read_dir(root.join(target))
                 .unwrap_or_else(|e| panic!("no seeds for {target}: {e}"));
             let opened = files

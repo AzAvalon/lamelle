@@ -11,16 +11,15 @@ use crate::{
         cursor::wide,
         error::{Limit, Result, bail},
         geom::{Extent, Grid, Point, Rect, Region, Size},
-        io::{Access, BoxFut, ProfileId},
+        io::{Access, ProfileId},
         limits::Limits,
-        pixel::SampleLayout,
         source::{
-            BlobId, ChunkIndex, Codec, Container, DataRegions, FrameRule, ImageDesc, JpegColor,
-            Layout, LevelSource, Metadata, Missing, Placed, Plane, Vendor,
+            BlobId, ChunkIndex, Codec, Container, DataRegions, FrameRule, JpegColor, Layout,
+            LevelSource, Missing, Placed, Vendor,
         },
     },
     formats::{
-        Driver, Hit, OpenCtx, Probe, SlideParts, background, mean_downsample, mpp,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, mean_downsample,
         placed::{Items, Regions},
         properties::Properties,
         restart::jpeg_image,
@@ -42,131 +41,104 @@ const MAX_LEVELS: usize = 40;
 /// KFBio: a file starting with the head's tag and a KFB magic.
 pub(crate) struct Kfb;
 
-impl Driver for Kfb {
-    fn container(&self) -> Container {
-        Container::Kfb
-    }
-
-    fn name(&self) -> &'static str {
-        "kfb"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            if p.main().is_none() || !is_kfb(p.head()) {
-                return Ok(None);
-            }
-            let header = Header::parse(p.head())?;
-            // small JPEG tiles stored one after another, as DICOM frames
-            Ok(Some(Hit {
-                profile: ProfileId::DICOM,
-                state: Box::new(header),
-            }))
-        })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        Box::pin(async move {
-            let Ok(header) = hit.state.downcast::<Header>() else {
-                bail!(Other, "KFB: a hit of another driver");
-            };
-            open(cx, *header).await
-        })
-    }
-}
-
-async fn open(cx: &OpenCtx<'_>, h: Header) -> Result<SlideParts> {
-    let main = cx.main();
-    let file_len = cx.blob(main)?.len();
-    let limits = cx.limits();
-
-    // the index is fetched whole, then kept as two tables of its tiles: charged first
-    let count = u64::from(h.entries);
-    let index_len = count * wide(ENTRY_BYTES);
-    let kept = wide(size_of::<Entry>() + size_of::<Tile>());
-    limits.within(
-        Limit::TileTableBytes,
-        index_len.saturating_add(count * kept),
-    )?;
-    let index_at = u64::from(h.index_at);
-    let Some(index_end) = index_at
-        .checked_add(index_len)
-        .filter(|&end| end <= file_len)
-    else {
-        bail!(
-            Truncated,
-            "KFB: an index of {count} tiles at {index_at}, past the end of the file ({file_len})"
-        );
-    };
-    // the thumbnail record follows the index: where it starts confirms the tile count
-    if u64::from(h.thumbnail_at) != index_end {
-        bail!(
-            Inconsistent,
-            "KFB: {count} tiles end the index at {index_end}, but the thumbnail starts at {}",
-            h.thumbnail_at
-        );
-    }
-
-    // the image records' fields, in the same batch as the index
-    let pictures: Vec<(&str, Part, u64)> = [
-        ("label", Part::Label, h.label_at),
-        ("macro", Part::Picture, h.macro_at),
-        ("thumbnail", Part::Picture, h.thumbnail_at),
-    ]
-    .into_iter()
-    .map(|(name, part, at)| (name, part, u64::from(at)))
-    .filter(|&(_, _, at)| at > 0 && at.saturating_add(wide(PICTURE_HEAD_BYTES)) <= file_len)
-    .collect();
-    let ranges: Vec<Range<u64>> = std::iter::once(index_at..index_end)
-        .chain(
-            pictures
-                .iter()
-                .map(|&(_, _, at)| at..at + wide(PICTURE_HEAD_BYTES)),
-        )
-        .collect();
-    let got = cx.read_many(main, &ranges).await?;
-    let Some((index, heads)) = got.split_first() else {
-        bail!(Truncated, "KFB: the index was not read");
-    };
-
-    let offsets = Offsets::for_file(file_len);
-    let mut entries = Vec::with_capacity(index.len() / ENTRY_BYTES);
-    for (n, e) in index.as_chunks::<ENTRY_BYTES>().0.iter().enumerate() {
-        entries.push(entry(e, wide(n), h.index_at, offsets)?);
-    }
-    let levels = levels(&h, entries, main, limits)?;
-
-    let mut associated = Vec::new();
-    for (&(name, part, at), head) in pictures.iter().zip(heads) {
-        // a record that is not an image, or whose JPEG is not in the file, is left out
-        if let Some((from, to)) = picture(head, at, part, file_len) {
-            associated.push(jpeg_image(cx, name, main, from..to).await?);
-        }
-    }
-
-    let props = properties(&h, levels.len());
-    let bg = background(&props);
-    let meta = Metadata {
+impl Format for Kfb {
+    const INFO: FormatInfo = FormatInfo {
+        name: "kfb",
         container: Container::Kfb,
         vendor: Some(Vendor::Kfbio),
         flavor: "kfbio",
-        mpp: mpp(&props),
-        objective_power: (h.objective > 0).then(|| f64::from(h.objective)),
-        bounds: None,
-        background: bg,
+        // small JPEG tiles stored one after another, as DICOM frames
+        profile: ProfileId::DICOM,
+        paths: Paths::Single(&["kfb", "kfbf"]),
+        samples: &[("kfb", "s.kfb", &["s.kfb"])],
     };
-    Ok(SlideParts {
-        meta,
-        properties: props,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
+    type Found = Header;
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<Header>> {
+        if p.main().is_none() || !is_kfb(p.head()) {
+            return Ok(None);
+        }
+        let header = Header::parse(p.head())?;
+        Ok(Some(header))
+    }
+
+    async fn open(cx: &OpenCtx<'_>, h: Header) -> Result<SlideParts> {
+        let main = cx.main();
+        let file_len = cx.blob(main)?.len();
+        let limits = cx.limits();
+
+        // the index is fetched whole, then kept as two tables of its tiles: charged first
+        let count = u64::from(h.entries);
+        let index_len = count * wide(ENTRY_BYTES);
+        let kept = wide(size_of::<Entry>() + size_of::<Tile>());
+        limits.within(
+            Limit::TileTableBytes,
+            index_len.saturating_add(count * kept),
+        )?;
+        let index_at = u64::from(h.index_at);
+        let Some(index_end) = index_at
+            .checked_add(index_len)
+            .filter(|&end| end <= file_len)
+        else {
+            bail!(
+                Truncated,
+                "KFB: an index of {count} tiles at {index_at}, past the end of the file ({file_len})"
+            );
+        };
+        // the thumbnail record follows the index: where it starts confirms the tile count
+        if u64::from(h.thumbnail_at) != index_end {
+            bail!(
+                Inconsistent,
+                "KFB: {count} tiles end the index at {index_end}, but the thumbnail starts at {}",
+                h.thumbnail_at
+            );
+        }
+
+        // the image records' fields, in the same batch as the index
+        let pictures: Vec<(&str, Part, u64)> = [
+            ("label", Part::Label, h.label_at),
+            ("macro", Part::Picture, h.macro_at),
+            ("thumbnail", Part::Picture, h.thumbnail_at),
+        ]
+        .into_iter()
+        .map(|(name, part, at)| (name, part, u64::from(at)))
+        .filter(|&(_, _, at)| at > 0 && at.saturating_add(wide(PICTURE_HEAD_BYTES)) <= file_len)
+        .collect();
+        let ranges: Vec<Range<u64>> = std::iter::once(index_at..index_end)
+            .chain(
+                pictures
+                    .iter()
+                    .map(|&(_, _, at)| at..at + wide(PICTURE_HEAD_BYTES)),
+            )
+            .collect();
+        let got = cx.read_many(main, &ranges).await?;
+        let Some((index, heads)) = got.split_first() else {
+            bail!(Truncated, "KFB: the index was not read");
+        };
+
+        let offsets = Offsets::for_file(file_len);
+        let mut entries = Vec::with_capacity(index.len() / ENTRY_BYTES);
+        for (n, e) in index.as_chunks::<ENTRY_BYTES>().0.iter().enumerate() {
+            entries.push(entry(e, wide(n), h.index_at, offsets)?);
+        }
+        let levels = levels(&h, entries, main, limits)?;
+
+        let mut associated = Vec::new();
+        for (&(name, part, at), head) in pictures.iter().zip(heads) {
+            // a record that is not an image, or whose JPEG is not in the file, is left out
+            if let Some((from, to)) = picture(head, at, part, file_len) {
+                associated.push(jpeg_image(cx, name, main, from..to).await?);
+            }
+        }
+
+        let props = properties(&h, levels.len());
+        Ok(SlideParts {
+            properties: props,
             levels,
-        }],
-        associated,
-        icc: None,
-    })
+            associated,
+            icc: None,
+        })
+    }
 }
 
 /// The levels, largest first: the tiles of each magnification, as petunia-kfbio reads them.

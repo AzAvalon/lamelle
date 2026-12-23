@@ -1,5 +1,5 @@
 //! What every format driver must do, checked on every driver of the registry: the test walks
-//! `fuzzing::DRIVER_TARGETS` and opens the seeds of each target (`fuzz/seeds/<target>/`), so a
+//! `fuzzing::driver_targets` and opens the seeds of each target (`fuzz/seeds/<target>/`), so a
 //! driver is covered from the day it is registered, without a line here.
 //!
 //! * a seed opens with its driver, and with the whole registry as the same slide;
@@ -27,7 +27,7 @@ use std::{
 use lamelle_core::{
     Access, Blob, BoxFut, Bytes, Dir, Engine, Entry, ErrorKind, Location, MemBlob, MemDir,
     PixelFormat, ReadRequest, Result, Slide, StorageClass, StorageError, Version,
-    fuzzing::{DRIVER_TARGETS, engine, exercise, files, open},
+    fuzzing::{driver_targets, engine, exercise, files, open},
 };
 
 struct Peak;
@@ -86,7 +86,7 @@ struct Seed {
 fn seeds() -> Vec<Seed> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
     let mut out = Vec::new();
-    for &(target, path, _) in DRIVER_TARGETS {
+    for (target, path, _) in driver_targets() {
         let dir = root.join(target);
         let mut names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("{target} has no seed in {}: {e}", dir.display()))

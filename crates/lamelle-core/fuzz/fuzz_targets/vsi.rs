@@ -1,4 +1,4 @@
-//! The `vsi` driver: the input's layout is in `lamelle::fuzzing::DRIVER_TARGETS`.
+//! The `vsi` driver: the input's layout is in `lamelle::fuzzing::driver_targets`.
 #![no_main]
 
 #[path = "../engine.rs"]

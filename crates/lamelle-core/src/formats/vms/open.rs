@@ -11,15 +11,11 @@ use crate::{
     core::{
         error::{CorruptKind, Error, Feature, Result, bail, corrupt, unsupported},
         geom::{Extent, Grid, Point, Size},
-        io::{Access, BoxFut, ProfileId},
-        pixel::SampleLayout,
-        source::{
-            AssociatedDesc, Codec, Container, ImageDesc, Layout, LevelSource, Metadata, Missing,
-            Plane, Vendor,
-        },
+        io::{Access, ProfileId},
+        source::{AssociatedDesc, Codec, Container, Layout, LevelSource, Missing, Vendor},
     },
     formats::{
-        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mean_downsample, mpp,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, mean_downsample,
         placed::{ITEM_BYTES, Items},
         restart::{broken, jpeg_image, restart_codec},
     },
@@ -35,75 +31,58 @@ use super::{
 /// Hamamatsu VMS and VMU: a key file naming the images of the slide.
 pub(crate) struct Vms;
 
-impl Driver for Vms {
-    fn container(&self) -> Container {
-        Container::Vms
-    }
-
-    fn name(&self) -> &'static str {
-        "vms"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            let Some(main) = p.main() else {
-                return Ok(None);
-            };
-            if !detect(main.len(), p.head()) {
-                return Ok(None);
-            }
-            // a key file is at most 64 KiB: the head holds all of it
-            Ok(Some(Hit {
-                profile: ProfileId::VMS,
-                state: Box::new((main.len(), p.head().to_vec())),
-            }))
-        })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        Box::pin(async move {
-            let (len, text) = *hit
-                .state
-                .downcast::<(u64, Vec<u8>)>()
-                .map_err(|_| corrupt(CorruptKind::Other, "VMS: a hit of another driver"))?;
-            open(cx, len, &text).await
-        })
-    }
-}
-
-async fn open(cx: &OpenCtx<'_>, len: u64, text: &[u8]) -> Result<SlideParts> {
-    let text = if len > MAX_READ { &[][..] } else { text };
-    let kf = KeyFile::read(len, text)?;
-    let (levels, props, associated) = if kf.kind == Kind::Vmu {
-        open_vmu(cx, &kf).await?
-    } else {
-        open_vms(cx, &kf).await?
-    };
-    let bg = background(&props);
-    let meta = Metadata {
+impl Format for Vms {
+    const INFO: FormatInfo = FormatInfo {
+        name: "vms",
         container: Container::Vms,
         vendor: Some(Vendor::Hamamatsu),
         flavor: "hamamatsu",
-        mpp: mpp(&props),
-        objective_power: props
-            .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0),
-        bounds: bounds(&props),
-        background: bg,
+        profile: ProfileId::VMS,
+        paths: Paths::Index(&["vms", "vmu"]),
+        samples: &[
+            (
+                "vms",
+                "s.vms",
+                &[
+                    "s.vms",
+                    "s.jpg",
+                    "s(1,0).jpg",
+                    "s_map.jpg",
+                    "s_macro.jpg",
+                    "s.opt",
+                ],
+            ),
+            ("vmu", "s.vmu", &["s.vmu", "i.ngr", "m.ngr", "macro.jpg"]),
+        ],
     };
-    Ok(SlideParts {
-        meta,
-        properties: props,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
+    type Found = (u64, Vec<u8>);
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<(u64, Vec<u8>)>> {
+        let Some(main) = p.main() else {
+            return Ok(None);
+        };
+        if !detect(main.len(), p.head()) {
+            return Ok(None);
+        }
+        // a key file is at most 64 KiB: the head holds all of it
+        Ok(Some((main.len(), p.head().to_vec())))
+    }
+
+    async fn open(cx: &OpenCtx<'_>, (len, text): (u64, Vec<u8>)) -> Result<SlideParts> {
+        let text = if len > MAX_READ { &[][..] } else { &text };
+        let kf = KeyFile::read(len, text)?;
+        let (levels, props, associated) = if kf.kind == Kind::Vmu {
+            open_vmu(cx, &kf).await?
+        } else {
+            open_vms(cx, &kf).await?
+        };
+        Ok(SlideParts {
+            properties: props,
             levels,
-        }],
-        associated,
-        icc: None,
-    })
+            associated,
+            icc: None,
+        })
+    }
 }
 
 type Opened = (

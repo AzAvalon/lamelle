@@ -136,13 +136,6 @@ impl MemDir {
         self.files.keys().map(String::as_str)
     }
 
-    /// The path to open the slide among the files with, when it can be told: see
-    /// [`slide_path`](crate::slide_path).
-    #[must_use]
-    pub fn slide_path(&self) -> Option<String> {
-        slide_path(self.paths())
-    }
-
     /// The same directory with `bytes` at `path`, as a [`MemBlob`].
     ///
     /// # Errors
@@ -196,50 +189,6 @@ impl MemDir {
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
-    }
-}
-
-/// The path to open a slide with among the paths of its files, when it can be told: the one
-/// `.mrxs`, `.vms`, `.vmu` or `.vsi` (whose pixels are in the other files), else a file of a
-/// known single-file extension, else the directory of the DICOM files (`""`: the top), else
-/// the only file. For files a user picked, or a list of the objects of a slide.
-///
-/// ```
-/// let paths = ["slide/Data0000.dat", "slide/Slidedat.ini", "slide.mrxs"];
-/// assert_eq!(lamelle_core::slide_path(paths).as_deref(), Some("slide.mrxs"));
-/// assert_eq!(lamelle_core::slide_path(["s/a.dcm", "s/b.dcm"]).as_deref(), Some("s"));
-/// assert_eq!(lamelle_core::slide_path(["a.bin", "b.bin"]), None);
-/// ```
-pub fn slide_path<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let paths: Vec<&str> = paths.into_iter().collect();
-    let ext = |p: &str| {
-        p.rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default()
-    };
-    let with = |exts: &[&str]| {
-        paths
-            .iter()
-            .copied()
-            .find(|p| exts.contains(&ext(p).as_str()))
-    };
-    // the index file of a slide of several files names the others
-    if let Some(p) = with(&["mrxs", "vms", "vmu", "vsi"]) {
-        return Some(p.into());
-    }
-    let single = [
-        "svs", "tif", "tiff", "ndpi", "scn", "bif", "czi", "isyntax", "svslide", "avs", "kfb",
-        "kfbf",
-    ];
-    if let Some(p) = with(&single) {
-        return Some(p.into());
-    }
-    if let Some(p) = with(&["dcm"]) {
-        return Some(p.rsplit_once('/').map_or("", |(d, _)| d).into());
-    }
-    match paths.as_slice() {
-        [p] => Some((*p).into()),
-        _ => None,
     }
 }
 

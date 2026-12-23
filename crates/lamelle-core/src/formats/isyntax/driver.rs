@@ -12,14 +12,13 @@ use crate::{
         error::{CodecName, CorruptKind, Error, Limit, Result, corrupt, decode_err},
         geom::{Extent, Grid, Point, Region, Size},
         io::{Access, Blob, BoxFut, ProfileId, Version},
-        pixel::SampleLayout,
         plan::{PlanError, Tables},
         source::{
             AssociatedDesc, BlobId, ChunkIndex, Codec, Container, DataRegions, FrameRule,
-            ImageDesc, JpegColor, Layout, LevelSource, Loc, Metadata, Missing, Plane, Vendor,
+            JpegColor, Layout, LevelSource, Loc, Missing, Vendor,
         },
     },
-    formats::{Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mpp},
+    formats::{Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts},
 };
 
 use super::{
@@ -33,110 +32,89 @@ use super::{
 /// iSyntax files, told by the head of their XML header.
 pub(in crate::formats) struct Isyntax;
 
-impl Driver for Isyntax {
-    fn container(&self) -> Container {
-        Container::Isyntax
+impl Format for Isyntax {
+    const INFO: FormatInfo = FormatInfo {
+        name: "isyntax",
+        container: Container::Isyntax,
+        vendor: Some(Vendor::Philips),
+        flavor: "philips",
+        profile: ProfileId::ISYNTAX,
+        paths: Paths::Single(&["isyntax", "i2syntax"]),
+        samples: &[("isyntax", "s.isyntax", &["s.isyntax"])],
+    };
+    type Found = ();
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<()>> {
+        Ok(detect(p.head()).then_some(()))
     }
 
-    fn name(&self) -> &'static str {
-        "isyntax"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            Ok(detect(p.head()).then(|| Hit {
-                profile: ProfileId::ISYNTAX,
-                state: Box::new(()),
-            }))
-        })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, _hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        Box::pin(open(cx))
-    }
-}
-
-async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
-    let main = cx.main();
-    let blob = cx.blob(main)?;
-    let header = Arc::new(parse(blob.as_ref()).await?);
-    let max_codeblock = MAX_CODEBLOCK.min(cx.limits().tile_bytes.as_bytes());
-    let levels = header
-        .dims
-        .iter()
-        .enumerate()
-        .map(|(s, &(w, h))| {
-            // at most 16 levels (the header parse refuses more)
-            let scale = s as u32;
-            LevelSource {
-                extent: Extent { w, h },
-                downsample: (1u64 << s) as f64,
-                tile_hint: Size {
-                    w: T as u32,
-                    h: T as u32,
-                },
-                layout: Layout::Derived(Arc::new(IsyntaxLevel {
-                    header: Arc::clone(&header),
-                    s: scale,
-                    blob: main,
-                    max_codeblock,
-                })),
-                codecs: codecs(header.version),
-                missing: Missing::Background,
-                access: Access::Tiles,
-                regions: (!header.envelopes.is_empty()).then(|| {
-                    Arc::new(Envelopes {
+    async fn open(cx: &OpenCtx<'_>, (): ()) -> Result<SlideParts> {
+        let main = cx.main();
+        let blob = cx.blob(main)?;
+        let header = Arc::new(parse(blob.as_ref()).await?);
+        let max_codeblock = MAX_CODEBLOCK.min(cx.limits().tile_bytes.as_bytes());
+        let levels = header
+            .dims
+            .iter()
+            .enumerate()
+            .map(|(s, &(w, h))| {
+                // at most 16 levels (the header parse refuses more)
+                let scale = s as u32;
+                LevelSource {
+                    extent: Extent { w, h },
+                    downsample: (1u64 << s) as f64,
+                    tile_hint: Size {
+                        w: T as u32,
+                        h: T as u32,
+                    },
+                    layout: Layout::Derived(Arc::new(IsyntaxLevel {
                         header: Arc::clone(&header),
-                        level: scale,
-                    }) as Arc<dyn DataRegions>
-                }),
-            }
-        })
-        .collect();
-    // the label and macro text is kept from the header read for the life of the slide: bytes
-    // of the slide held from its open, as the tables MRXS builds at open, charged to the
-    // slide's `tile_table_bytes`
-    let kept = header
-        .associated
-        .iter()
-        .fold(0u64, |n, (_, text)| n.saturating_add(text.len() as u64));
-    cx.limits().within(Limit::TileTableBytes, kept)?;
-    // a damaged label or macro does not fail the open, as they are decoded only
-    // when asked: it is listed, empty, and reading it gives its error. A limit or a failed
-    // fetch is the open's own failure.
-    let mut associated = Vec::new();
-    for (name, text) in &header.associated {
-        let image = associated_image(cx, name, text.clone());
-        associated.push(match image {
-            Ok(image) => image,
-            Err(e @ (Error::Corrupt(_) | Error::Decode { .. } | Error::Unsupported { .. })) => {
-                broken(name, e)
-            }
-            Err(e) => return Err(e),
-        });
-    }
-    let props = header.properties.clone();
-    let bg = background(&props);
-    Ok(SlideParts {
-        meta: Metadata {
-            container: Container::Isyntax,
-            vendor: Some(Vendor::Philips),
-            flavor: "philips",
-            mpp: mpp(&props),
-            objective_power: None,
-            bounds: bounds(&props),
-            background: bg,
-        },
-        properties: props,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
+                        s: scale,
+                        blob: main,
+                        max_codeblock,
+                    })),
+                    codecs: codecs(header.version),
+                    missing: Missing::Background,
+                    access: Access::Tiles,
+                    regions: (!header.envelopes.is_empty()).then(|| {
+                        Arc::new(Envelopes {
+                            header: Arc::clone(&header),
+                            level: scale,
+                        }) as Arc<dyn DataRegions>
+                    }),
+                }
+            })
+            .collect();
+        // the label and macro text is kept from the header read for the life of the slide: bytes
+        // of the slide held from its open, as the tables MRXS builds at open, charged to the
+        // slide's `tile_table_bytes`
+        let kept = header
+            .associated
+            .iter()
+            .fold(0u64, |n, (_, text)| n.saturating_add(text.len() as u64));
+        cx.limits().within(Limit::TileTableBytes, kept)?;
+        // a damaged label or macro does not fail the open, as they are decoded only
+        // when asked: it is listed, empty, and reading it gives its error. A limit or a failed
+        // fetch is the open's own failure.
+        let mut associated = Vec::new();
+        for (name, text) in &header.associated {
+            let image = associated_image(cx, name, text.clone());
+            associated.push(match image {
+                Ok(image) => image,
+                Err(e @ (Error::Corrupt(_) | Error::Decode { .. } | Error::Unsupported { .. })) => {
+                    broken(name, e)
+                }
+                Err(e) => return Err(e),
+            });
+        }
+        let props = header.properties.clone();
+        Ok(SlideParts {
+            properties: props,
             levels,
-        }],
-        associated,
-        icc: None,
-    })
+            associated,
+            icc: None,
+        })
+    }
 }
 
 /// A label or macro image: base64 JPEG text in the header, kept from the header read. The open

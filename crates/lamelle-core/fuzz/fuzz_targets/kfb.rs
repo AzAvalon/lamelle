@@ -1,4 +1,4 @@
-//! The `kfb` driver: the input's layout is in `lamelle::fuzzing::DRIVER_TARGETS`.
+//! The `kfb` driver: the input's layout is in `lamelle::fuzzing::driver_targets`.
 #![no_main]
 
 #[path = "../engine.rs"]

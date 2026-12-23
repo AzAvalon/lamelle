@@ -2,8 +2,7 @@
 //! drivers in detection order.
 
 use std::{
-    any::Any,
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     ops::Range,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
@@ -14,24 +13,28 @@ use std::{
 use bytes::Bytes;
 use futures_util::future::join_all;
 
+#[cfg(test)]
+use crate::core::source::Container;
 use crate::core::{
     error::{CorruptKind, Error, ErrorKind, Limit, Result, corrupt},
-    geom::Region,
     io::{
         Access, Advice, Blob, BoxFut, Dir, Entry, ProfileId, Version,
         path::{jail, join, parent},
         read, read_many,
     },
     limits::Limits,
-    source::{
-        AssociatedDesc, BlobId, Container, IccSource, ImageDesc, Metadata, SlideDesc, SlideIdentity,
-    },
+    pixel::SampleLayout,
+    source::{BlobId, ImageDesc, Plane, SlideDesc, SlideIdentity},
     sync::lock,
 };
 
+#[cfg(test)]
+use super::Paths;
+#[cfg(feature = "fuzzing")]
+use super::Sample;
 use super::{
-    aperio, argos, bif,
-    check::check_images,
+    Format, FormatInfo, SlideParts, aperio, argos, bif,
+    check::check_levels,
     czi, dicom, generic_tiff, huron, isyntax, kfb,
     lazy::{LazyBlob, lasting},
     leica, mrxs, ndpi, ome_tiff, philips_tiff,
@@ -39,34 +42,28 @@ use super::{
     trestle, vms, vsi,
 };
 
-/// What a driver fills: a [`SlideDesc`] without its identity and blobs, which [`open`] adds.
-/// Blobs are named by the [`BlobId`] values the [`OpenCtx`] gave.
-pub(crate) struct SlideParts {
-    pub meta: Metadata,
-    pub properties: BTreeMap<String, String>,
-    /// `images[0]` is the main image.
-    pub images: Vec<ImageDesc>,
-    pub associated: Vec<AssociatedDesc>,
-    pub icc: Option<IccSource>,
-}
-
-/// What a probe learned, handed to the same driver's open: the fetch profile of the slide's
-/// files, applied before the open reads further, and the driver's own state.
-pub(crate) struct Hit {
-    pub profile: ProfileId,
-    pub state: Box<dyn Any + Send>,
-}
-
-/// One family of files.
+/// A [`Format`] as the registry holds it, its type erased.
 pub(crate) trait Driver: Send + Sync + 'static {
-    #[allow(dead_code, reason = "errors and the metrics name the container")]
-    fn container(&self) -> Container;
-    /// The driver's name, part of a slide's identity: two drivers that open one file must not
-    /// share its cached chunks.
-    fn name(&self) -> &'static str;
-    /// Looks at what is already read, or awaits small memoised reads through [`Probe`].
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>>;
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>>;
+    fn info(&self) -> &'static FormatInfo;
+    /// The slide of `o`, `None` when it is not of this format.
+    fn open<'a>(&'a self, o: &'a Opening<'a>) -> BoxFut<'a, Result<Option<SlideDesc>>>;
+}
+
+impl<F: Format> Driver for F {
+    fn info(&self) -> &'static FormatInfo {
+        &F::INFO
+    }
+
+    fn open<'a>(&'a self, o: &'a Opening<'a>) -> BoxFut<'a, Result<Option<SlideDesc>>> {
+        Box::pin(async move {
+            let Some(found) = F::probe(&o.probe).await? else {
+                return Ok(None);
+            };
+            let cx = o.context(F::INFO.profile);
+            let parts = F::open(&cx, found).await?;
+            o.describe(&F::INFO, cx, parts).map(Some)
+        })
+    }
 }
 
 /// The drivers, in detection order (OpenSlide's precedence; KFB, which OpenSlide does not
@@ -106,33 +103,13 @@ pub(crate) fn drivers() -> &'static [&'static dyn Driver] {
     ]
 }
 
-/// The driver a fuzz target opens with (`crate::fuzzing`): the target's name, the driver's
-/// own except `dicom-series` (the directory driver) and `vmu` (VMS's driver, files of VMU).
-/// A driver added to [`drivers`] gets its line here.
+/// The driver and the sample of the fuzz target `target` (`crate::fuzzing`).
 #[cfg(feature = "fuzzing")]
-pub(crate) fn fuzz_driver(target: &str) -> Option<&'static dyn Driver> {
-    let d: &'static dyn Driver = match target {
-        "dicom-series" => &dicom::DicomSeries,
-        "mrxs" => &mrxs::Mirax,
-        "vsi" => &vsi::Vsi,
-        "dicom" => &dicom::Dicom,
-        "vms" | "vmu" => &vms::Vms,
-        "isyntax" => &isyntax::Isyntax,
-        "czi" => &czi::Czi,
-        "kfb" => &kfb::Kfb,
-        "ndpi" => &ndpi::Ndpi,
-        "trestle" => &trestle::Trestle,
-        "leica" => &leica::Leica,
-        "aperio" => &aperio::Aperio,
-        "huron" => &huron::Huron,
-        "bif" => &bif::Bif,
-        "philips" => &philips_tiff::Philips,
-        "argos" => &argos::Argos,
-        "ome-tiff" => &ome_tiff::OmeTiff,
-        "generic-tiff" => &generic_tiff::GenericTiff,
-        _ => return None,
-    };
-    Some(d)
+pub(crate) fn fuzz_driver(target: &str) -> Option<(&'static dyn Driver, &'static Sample)> {
+    drivers().iter().find_map(|&d| {
+        let sample = d.info().samples.iter().find(|s| s.0 == target)?;
+        Some((d, sample))
+    })
 }
 
 /// Bytes of the main file every probe sees without awaiting.
@@ -679,35 +656,64 @@ pub(crate) async fn open_in(
         strings: Mutex::new(HashMap::new()),
         found: Mutex::new(HashMap::new()),
     };
+    let o = Opening { main, probe, lazy };
     for driver in list {
-        let Some(hit) = driver.probe(&probe).await? else {
-            continue;
-        };
-        // the profile applies to the open's own reads, so it is set first
-        if let Some(b) = &main {
-            b.advise(Advice::Profile(hit.profile));
+        if let Some(slide) = driver.open(&o).await? {
+            return Ok(slide);
         }
-        let profile = hit.profile;
-        let held = match (&main, &probe.main) {
-            (Some(blob), Some(view)) => vec![Held {
-                view: Arc::clone(view),
-                blob: Arc::clone(blob),
-            }],
-            _ => Vec::new(),
-        };
-        let cx = OpenCtx {
+    }
+    Err(Error::unknown_format(path))
+}
+
+/// One slide being opened: what each driver is asked about in turn.
+pub(crate) struct Opening<'a> {
+    /// The main file, `None` for a directory.
+    main: Option<Arc<dyn Blob>>,
+    probe: Probe<'a>,
+    lazy: LazyFiles,
+}
+
+impl<'a> Opening<'a> {
+    /// The context of the driver that knows the slide: the files the probes opened and the
+    /// strings they read go to it. The profile applies to the open's own reads, so it is set
+    /// first.
+    fn context(&self, profile: ProfileId) -> OpenCtx<'a> {
+        let Probe {
+            path,
             limits,
             dir,
+            requests,
+            strings,
+            found,
+            ..
+        } = &self.probe;
+        if let Some(b) = &self.main {
+            b.advise(Advice::Profile(profile));
+        }
+        let held = self
+            .main
+            .iter()
+            .zip(&self.probe.main)
+            .map(|(blob, view)| Held {
+                view: Arc::clone(view),
+                blob: Arc::clone(blob),
+            });
+        OpenCtx {
+            limits,
+            dir: *dir,
             path,
-            requests: Arc::clone(&requests),
+            requests: Arc::clone(requests),
             profile,
-            lazy: lazy.clone(),
-            held: Mutex::new(held),
-            strings: Mutex::new(std::mem::take(&mut *lock(&probe.strings))),
-            found: Mutex::new(std::mem::take(&mut *lock(&probe.found))),
-        };
-        let parts = driver.open(&cx, hit).await?;
-        check_images(&parts.images)?;
+            lazy: self.lazy.clone(),
+            held: Mutex::new(held.collect()),
+            strings: Mutex::new(std::mem::take(&mut *lock(strings))),
+            found: Mutex::new(std::mem::take(&mut *lock(found))),
+        }
+    }
+
+    /// The slide of what the driver `info` found, its levels checked.
+    fn describe(&self, info: &FormatInfo, cx: OpenCtx<'_>, parts: SlideParts) -> Result<SlideDesc> {
+        check_levels(&parts.levels)?;
         let blobs: Vec<Arc<dyn Blob>> = cx
             .held
             .into_inner()
@@ -715,24 +721,28 @@ pub(crate) async fn open_in(
             .into_iter()
             .map(|h| h.blob)
             .collect();
-        let identity = SlideIdentity {
-            driver: driver.name(),
-            location: path.to_string(),
-            versions: blobs.iter().map(|b| b.version()).collect(),
-            limits: None,
-        };
-        return Ok(SlideDesc {
-            identity,
-            meta: parts.meta,
+        let meta = info.metadata(&parts.properties);
+        Ok(SlideDesc {
+            identity: SlideIdentity {
+                driver: info.name,
+                location: self.probe.path.to_string(),
+                versions: blobs.iter().map(|b| b.version()).collect(),
+                limits: None,
+            },
+            images: vec![ImageDesc {
+                plane: Plane::default(),
+                layout: SampleLayout::RGB8,
+                background: meta.background,
+                levels: parts.levels,
+            }],
+            meta,
             properties: parts.properties,
-            images: parts.images,
             associated: parts.associated,
             icc: parts.icc,
             blobs,
-            profile,
-        });
+            profile: info.profile,
+        })
     }
-    Err(Error::unknown_format(path))
 }
 
 /// An open context over `dir` for the slide at `path`, holding no blob yet: for the tests of a
@@ -764,42 +774,18 @@ pub(crate) fn mean_downsample(base: (u64, u64), level: (u64, u64)) -> f64 {
     )
 }
 
-/// The background of a slide: `openslide.background-color` (`RRGGBB`), else white.
-pub(crate) fn background(props: &BTreeMap<String, String>) -> [u8; 3] {
-    props
-        .get("openslide.background-color")
-        .and_then(|v| u32::from_str_radix(v, 16).ok())
-        .map_or([255; 3], |v| {
-            let [_, r, g, b] = v.to_be_bytes();
-            [r, g, b]
-        })
-}
-
-/// `openslide.bounds-x`, `-y`, `-width` and `-height`, all four, as a region.
-pub(crate) fn bounds(props: &BTreeMap<String, String>) -> Option<Region> {
-    let get = |k: &str| props.get(k).and_then(|v| v.parse::<i64>().ok());
-    let (x, y) = (get("openslide.bounds-x")?, get("openslide.bounds-y")?);
-    let width = u64::try_from(get("openslide.bounds-width")?).ok()?;
-    let height = u64::try_from(get("openslide.bounds-height")?).ok()?;
-    Some(Region {
-        x,
-        y,
-        width,
-        height,
-    })
-}
-
-/// `openslide.mpp-x` and `openslide.mpp-y`, both, as positive finite numbers
-/// (`Metadata::mpp`). The decimal separator may be a comma, as some scanners write it (Aperio's
-/// `MPP = 0,4990`), which the property keeps.
-pub(crate) fn mpp(props: &BTreeMap<String, String>) -> Option<(f64, f64)> {
-    let get = |k: &str| {
-        props
-            .get(k)
-            .and_then(|v| v.replace(',', ".").parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0)
-    };
-    get("openslide.mpp-x").zip(get("openslide.mpp-y"))
+/// The facts of a test's driver.
+#[cfg(test)]
+const fn double(name: &'static str) -> FormatInfo {
+    FormatInfo {
+        name,
+        container: Container::Tiff,
+        vendor: None,
+        flavor: name,
+        profile: ProfileId::GENERIC_TIFF,
+        paths: Paths::Single(&[]),
+        samples: &[],
+    }
 }
 
 /// A driver that tells a file by its name, as VSI (extension) and MRXS (path) do: any TIFF whose
@@ -809,26 +795,19 @@ pub(crate) fn mpp(props: &BTreeMap<String, String>) -> Option<(f64, f64)> {
 pub(crate) struct ByName;
 
 #[cfg(test)]
-impl Driver for ByName {
-    fn container(&self) -> Container {
-        Container::Tiff
+impl Format for ByName {
+    const INFO: FormatInfo = double("by-name");
+    type Found = Arc<Tiff>;
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<Arc<Tiff>>> {
+        if !p.path().ends_with(".alt") {
+            return Ok(None);
+        }
+        generic_tiff::GenericTiff::probe(p).await
     }
 
-    fn name(&self) -> &'static str {
-        "by-name"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            if !p.path().ends_with(".alt") {
-                return Ok(None);
-            }
-            generic_tiff::GenericTiff.probe(p).await
-        })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        generic_tiff::GenericTiff.open(cx, hit)
+    async fn open(cx: &OpenCtx<'_>, tiff: Arc<Tiff>) -> Result<SlideParts> {
+        <generic_tiff::GenericTiff as Format>::open(cx, tiff).await
     }
 }
 
@@ -846,11 +825,11 @@ mod tests {
             error::{StorageClass, StorageError},
             geom::{Extent, Size},
             io::{MemBlob, MemDir},
-            pixel::SampleLayout,
-            source::{LevelSource, Plane},
+            source::LevelSource,
             task::block_on,
         },
         formats::{
+            properties::Properties,
             restart::failed,
             tiff::{
                 tag,
@@ -902,19 +881,19 @@ mod tests {
         assert!(e.to_string().contains("more than 64 levels"), "{e}");
     }
 
-    /// An image of one pixel, which no test reads.
-    fn one_pixel() -> Vec<ImageDesc> {
+    /// A slide of one pixel with these properties.
+    fn one_pixel(properties: Properties) -> SlideParts {
         let nothing = failed("level", corrupt(CorruptKind::Other, "not read")).source;
-        vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: [255; 3],
+        SlideParts {
+            properties,
             levels: vec![LevelSource {
                 extent: Extent { w: 1, h: 1 },
                 tile_hint: Size { w: 1, h: 1 },
                 ..nothing
             }],
-        }]
+            associated: Vec::new(),
+            icc: None,
+        }
     }
 
     /// A driver that tries the companion calls: the probe asks for a TIFF string and whether
@@ -922,76 +901,50 @@ mod tests {
     /// gave is written into the properties.
     struct Companions;
 
-    impl Driver for Companions {
-        fn container(&self) -> Container {
-            Container::Tiff
+    impl Format for Companions {
+        const INFO: FormatInfo = double("companions");
+        type Found = String;
+
+        async fn probe(p: &Probe<'_>) -> Result<Option<String>> {
+            let desc = p.tiff_string(0, 270).await?;
+            let again = p.tiff_string(0, 270).await?;
+            let none = p.tiff_string(7, 270).await?;
+            let found = [
+                p.exists("a.bin").await?,
+                p.exists("sub/c.bin").await?,
+                p.exists("nope.bin").await?,
+            ];
+            let outside = p.exists("../x").await.is_err();
+            Ok(Some(format!(
+                "{desc:?} {} {none:?} {found:?} {outside}",
+                Arc::ptr_eq(desc.as_ref().unwrap(), again.as_ref().unwrap())
+            )))
         }
 
-        fn name(&self) -> &'static str {
-            "companions"
-        }
-
-        fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-            Box::pin(async move {
-                let desc = p.tiff_string(0, 270).await?;
-                let again = p.tiff_string(0, 270).await?;
-                let none = p.tiff_string(7, 270).await?;
-                let found = [
-                    p.exists("a.bin").await?,
-                    p.exists("sub/c.bin").await?,
-                    p.exists("nope.bin").await?,
-                ];
-                let outside = p.exists("../x").await.is_err();
-                Ok(Some(Hit {
-                    profile: ProfileId::GENERIC_TIFF,
-                    state: Box::new(format!(
-                        "{desc:?} {} {none:?} {found:?} {outside}",
-                        Arc::ptr_eq(desc.as_ref().unwrap(), again.as_ref().unwrap())
-                    )),
-                }))
-            })
-        }
-
-        fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-            Box::pin(async move {
-                let mut props = BTreeMap::new();
-                props.insert("probe".into(), *hit.state.downcast::<String>().unwrap());
-                let a = cx.open("a.bin").await?;
-                let d = cx.derive(a, |b| b)?;
-                let many = cx
-                    .open_many(&["b.bin".to_string(), "sub/c.bin".to_string()])
-                    .await?;
-                props.insert("ids".into(), format!("{a:?} {d:?} {many:?}"));
-                let head = cx.read(many[1], 0..3).await?;
-                props.insert("c".into(), format!("{:?}", &head[..]));
-                let refused = [
-                    cx.open("../outside").await.is_err(),
-                    cx.open("/abs").await.is_err(),
-                    cx.open("").await.is_err(),
-                    cx.open("gone.bin").await.is_err(),
-                    cx.blob(BlobId(99)).is_err(),
-                ];
-                props.insert("refused".into(), format!("{refused:?}"));
-                let mut names: Vec<String> =
-                    cx.list("sub").await?.into_iter().map(|e| e.path).collect();
-                names.sort();
-                props.insert("list".into(), names.join(","));
-                Ok(SlideParts {
-                    meta: Metadata {
-                        container: Container::Tiff,
-                        vendor: None,
-                        flavor: "companions",
-                        mpp: None,
-                        objective_power: None,
-                        bounds: None,
-                        background: [255; 3],
-                    },
-                    properties: props,
-                    images: one_pixel(),
-                    associated: Vec::new(),
-                    icc: None,
-                })
-            })
+        async fn open(cx: &OpenCtx<'_>, probe: String) -> Result<SlideParts> {
+            let mut props = Properties::new();
+            props.insert("probe".into(), probe);
+            let a = cx.open("a.bin").await?;
+            let d = cx.derive(a, |b| b)?;
+            let many = cx
+                .open_many(&["b.bin".to_string(), "sub/c.bin".to_string()])
+                .await?;
+            props.insert("ids".into(), format!("{a:?} {d:?} {many:?}"));
+            let head = cx.read(many[1], 0..3).await?;
+            props.insert("c".into(), format!("{:?}", &head[..]));
+            let refused = [
+                cx.open("../outside").await.is_err(),
+                cx.open("/abs").await.is_err(),
+                cx.open("").await.is_err(),
+                cx.open("gone.bin").await.is_err(),
+                cx.blob(BlobId(99)).is_err(),
+            ];
+            props.insert("refused".into(), format!("{refused:?}"));
+            let mut names: Vec<String> =
+                cx.list("sub").await?.into_iter().map(|e| e.path).collect();
+            names.sort();
+            props.insert("list".into(), names.join(","));
+            Ok(one_pixel(props))
         }
     }
 
@@ -1228,54 +1181,27 @@ mod tests {
     /// whether it got the same string back is its property `same`.
     struct ReadsTwice;
 
-    impl Driver for ReadsTwice {
-        fn container(&self) -> Container {
-            Container::Tiff
+    impl Format for ReadsTwice {
+        const INFO: FormatInfo = double("reads-twice");
+        type Found = Arc<Tiff>;
+
+        async fn probe(p: &Probe<'_>) -> Result<Option<Arc<Tiff>>> {
+            let tiff = Arc::clone(p.tiff().await?.unwrap());
+            Ok(Some(tiff))
         }
 
-        fn name(&self) -> &'static str {
-            "reads-twice"
-        }
-
-        fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-            Box::pin(async move {
-                let tiff = Arc::clone(p.tiff().await?.unwrap());
-                Ok(Some(Hit {
-                    profile: ProfileId::GENERIC_TIFF,
-                    state: Box::new(tiff),
-                }))
-            })
-        }
-
-        fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-            Box::pin(async move {
-                let tiff = hit.state.downcast::<Arc<Tiff>>().unwrap();
-                let a = cx.tiff_string(&tiff, 0, 305).await?;
-                let b = cx.tiff_string(&tiff, 0, 305).await?;
-                let mut props = BTreeMap::new();
-                props.insert(
-                    "same".into(),
-                    format!(
-                        "{a:?} {}",
-                        Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap())
-                    ),
-                );
-                Ok(SlideParts {
-                    meta: Metadata {
-                        container: Container::Tiff,
-                        vendor: None,
-                        flavor: "reads-twice",
-                        mpp: None,
-                        objective_power: None,
-                        bounds: None,
-                        background: [255; 3],
-                    },
-                    properties: props,
-                    images: one_pixel(),
-                    associated: Vec::new(),
-                    icc: None,
-                })
-            })
+        async fn open(cx: &OpenCtx<'_>, tiff: Arc<Tiff>) -> Result<SlideParts> {
+            let a = cx.tiff_string(&tiff, 0, 305).await?;
+            let b = cx.tiff_string(&tiff, 0, 305).await?;
+            let mut props = Properties::new();
+            props.insert(
+                "same".into(),
+                format!(
+                    "{a:?} {}",
+                    Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap())
+                ),
+            );
+            Ok(one_pixel(props))
         }
     }
 
@@ -1353,46 +1279,47 @@ mod tests {
     /// in one `OpenCtx::read_many`.
     struct ReadsBatches;
 
-    impl Driver for ReadsBatches {
-        fn container(&self) -> Container {
-            Container::Tiff
+    impl Format for ReadsBatches {
+        const INFO: FormatInfo = double("reads-batches");
+        type Found = ();
+
+        async fn probe(_: &Probe<'_>) -> Result<Option<()>> {
+            Ok(Some(()))
         }
 
-        fn name(&self) -> &'static str {
-            "reads-batches"
+        async fn open(cx: &OpenCtx<'_>, (): ()) -> Result<SlideParts> {
+            let a = cx.open("a.bin").await?;
+            cx.read_many(cx.main(), BATCH).await?;
+            cx.read_many(a, BATCH).await?;
+            Ok(one_pixel(Properties::new()))
+        }
+    }
+
+    /// A driver that finds no level.
+    struct NoLevel;
+
+    impl Format for NoLevel {
+        const INFO: FormatInfo = double("no-level");
+        type Found = ();
+
+        async fn probe(_: &Probe<'_>) -> Result<Option<()>> {
+            Ok(Some(()))
         }
 
-        fn probe<'a>(&'a self, _: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-            Box::pin(async move {
-                Ok(Some(Hit {
-                    profile: ProfileId::GENERIC_TIFF,
-                    state: Box::new(()),
-                }))
+        async fn open(_: &OpenCtx<'_>, (): ()) -> Result<SlideParts> {
+            Ok(SlideParts {
+                levels: Vec::new(),
+                ..one_pixel(Properties::new())
             })
         }
+    }
 
-        fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, _: Hit) -> BoxFut<'a, Result<SlideParts>> {
-            Box::pin(async move {
-                let a = cx.open("a.bin").await?;
-                cx.read_many(cx.main(), BATCH).await?;
-                cx.read_many(a, BATCH).await?;
-                Ok(SlideParts {
-                    meta: Metadata {
-                        container: Container::Tiff,
-                        vendor: None,
-                        flavor: "reads-batches",
-                        mpp: None,
-                        objective_power: None,
-                        bounds: None,
-                        background: [255; 3],
-                    },
-                    properties: BTreeMap::new(),
-                    images: one_pixel(),
-                    associated: Vec::new(),
-                    icc: None,
-                })
-            })
-        }
+    #[test]
+    fn a_slide_without_a_level_is_refused() {
+        let dir = MemDir::new().with("s.x", vec![0; 8]).unwrap();
+        let slide = block_on(open_with(&[&NoLevel], &dir, "s.x", &Limits::default()));
+        let e = slide.err().expect("refused");
+        assert!(e.to_string().contains("0 levels"), "{e}");
     }
 
     /// The open's counted view of a blob passes a batch on as one

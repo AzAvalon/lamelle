@@ -1,8 +1,8 @@
 //! Format detection and the drivers: the TIFF container and its vendors, DICOM, MIRAX, CZI,
 //! VSI, VMS, iSyntax and KFB.
 //!
-//! A driver probes what the registry has read of a slide and, on a hit, turns the slide into
-//! [`SlideParts`]: pure data plus a few pure functions. [`open`] tries the drivers in the order
+//! A driver implements [`Format`]: it probes what the registry has read of a slide and, on a hit,
+//! turns the slide into [`SlideParts`], pure data plus a few pure functions. [`open`] tries the drivers in the order
 //! of [`drivers`], which is OpenSlide's precedence and must not change.
 
 // In a browser nothing is `Send` (one thread), and the traits of the core still hand out
@@ -86,6 +86,7 @@ mod check;
 mod czi;
 mod dicom;
 mod fields;
+mod format;
 mod generic_tiff;
 mod huron;
 mod isyntax;
@@ -95,6 +96,7 @@ mod leica;
 mod mrxs;
 mod ndpi;
 mod ome_tiff;
+mod paths;
 mod philips_tiff;
 mod placed;
 mod properties;
@@ -114,13 +116,18 @@ mod vsi;
 mod xml;
 
 pub(crate) use check::{MAX_LEVEL_SIDE, check_level_count};
+pub use format::Sample;
+pub(crate) use format::{Format, FormatInfo, Paths, SlideParts};
+pub use paths::slide_path;
+#[cfg(any(all(test, unix), feature = "fuzzing"))]
+pub(crate) use registry::Driver;
 #[cfg(all(test, unix))]
 pub(crate) use registry::by_name_first;
 #[cfg(feature = "fuzzing")]
 pub(crate) use registry::fuzz_driver;
 pub(crate) use registry::{
-    Driver, Hit, LazyFiles, Loose, OpenCtx, Probe, SlideParts, background, bounds, drivers,
-    fails_the_open, main_file_fails_the_open, mean_downsample, mpp, open_in,
+    LazyFiles, Loose, OpenCtx, Probe, drivers, fails_the_open, main_file_fails_the_open,
+    mean_downsample, open_in,
 };
 #[cfg(test)]
 pub(crate) use registry::{open, test_cx};
