@@ -2,11 +2,12 @@
 //! associated images in another pixel format, slides of files the application reads (`ReadAt`
 //! in a `MemDir`), and the main file of a set of files.
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use lamelle_core::{
     Engine, Location, MemDir, PixelFormat, ReadAt, ReadAtBlob, ReadRequest, Slide, slide_path,
 };
+use lamelle_testkit::slides::TempDir;
 
 /// Bytes read for the library by the application: a reader of its own.
 struct Reader(Vec<u8>);
@@ -23,15 +24,6 @@ impl ReadAt for Reader {
         buf.copy_from_slice(src);
         Ok(())
     }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("api-calls-{}", std::process::id()))
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 /// An engine of two threads.
@@ -74,7 +66,7 @@ fn has_data_of_a_window_is_within_its_level() {
     let engine = engine();
     let mut compared = 0;
     for s in lamelle_testkit::corpus::synthetic() {
-        let dir = scratch(&format!("has-data-{}", s.name));
+        let dir = TempDir::new(&format!("has-data-{}", s.name));
         let path = s.write_to(&dir).unwrap();
         let Ok(opened) = engine.open(&path) else {
             continue;
@@ -103,7 +95,7 @@ fn associated_images_convert_between_formats() {
     let engine = engine();
     let mut compared = 0;
     for s in lamelle_testkit::corpus::synthetic() {
-        let dir = scratch(&format!("assoc-{}", s.name));
+        let dir = TempDir::new(&format!("assoc-{}", s.name));
         let path = s.write_to(&dir).unwrap();
         let Ok(opened) = engine.open(&path) else {
             continue;
@@ -147,7 +139,7 @@ fn images_convert_between_formats() {
         .into_iter()
         .find(|s| s.name == "tiff-aperio")
         .unwrap();
-    let dir = scratch("convert");
+    let dir = TempDir::new("convert");
     let slide = engine().open(s.write_to(&dir).unwrap()).unwrap();
     let rgb = slide.read(ReadRequest::at_level(0, 0, 0, 33, 17)).unwrap();
     let rgba = rgb.clone().into_format(PixelFormat::Rgba8).unwrap();
@@ -170,7 +162,7 @@ fn slides_of_readers_read_as_files_on_disk() {
     let engine = engine();
     let mut compared = 0;
     for s in lamelle_testkit::corpus::synthetic() {
-        let dir = scratch(&format!("files-{}", s.name));
+        let dir = TempDir::new(&format!("files-{}", s.name));
         let path = s.write_to(&dir).unwrap();
         let mut mem = MemDir::new();
         for (rel, bytes) in &s.files {
@@ -296,7 +288,7 @@ fn tuning_changes_no_pixel() {
         .collect();
     let mut compared = 0;
     for s in lamelle_testkit::corpus::synthetic() {
-        let dir = scratch(&format!("tuning-{}", s.name));
+        let dir = TempDir::new(&format!("tuning-{}", s.name));
         let path = s.write_to(&dir).unwrap();
         let Ok(want_slide) = base.open(&path) else {
             continue;
@@ -375,7 +367,7 @@ fn part_decodes_change_no_pixel_of_the_corpus() {
         .into_iter()
         .filter(|s| ["tiff-aperio-j2k-ycc", "tiff-aperio-j2k-rgb", "czi-jxr"].contains(&s.name))
     {
-        let dir = scratch(&format!("parts-{}", s.name));
+        let dir = TempDir::new(&format!("parts-{}", s.name));
         let path = s.write_to(&dir).unwrap();
         let (a, b) = (whole.open(&path).unwrap(), part.open(&path).unwrap());
         let misses = |e: &Engine| e.stats().tiles.misses;

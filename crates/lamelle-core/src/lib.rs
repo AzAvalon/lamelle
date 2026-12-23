@@ -23,6 +23,8 @@ mod formats;
 pub mod fuzzing;
 mod local;
 mod store;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 /// What a browser binding plugs in: the clock of its engines' durations (`performance.now()`);
 /// native targets have their own, and it does nothing there.

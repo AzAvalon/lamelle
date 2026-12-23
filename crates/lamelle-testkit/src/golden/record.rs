@@ -640,8 +640,6 @@ pub fn write_file(path: &Path, v: &Value) -> std::io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use rstest::rstest;
-
     use super::{
         Build, DzSource, Failure, Header, LevelGeom, Outcome, Pixels, Read, Source, compare, hash,
         json, open_failed, record, replay,
@@ -799,14 +797,19 @@ pub(crate) mod tests {
                     message: format!("{} wide", r.w),
                 });
             }
-            let mut out = Vec::new();
-            for y in 0..i64::from(r.h) {
-                for x in 0..i64::from(r.w) {
-                    match (self.px(r.level, r.x + x, r.y + y), rgba) {
-                        (Some(p), false) => out.extend_from_slice(&p),
-                        (Some(p), true) => out.extend_from_slice(&[p[0], p[1], p[2], 255]),
-                        (None, false) => out.extend_from_slice(&[255; 3]),
-                        (None, true) => out.extend_from_slice(&[0; 4]),
+            let outside: &[u8] = if rgba { &[0; 4] } else { &[255; 3] };
+            let row = usize::try_from(r.w).unwrap() * outside.len();
+            let mut out = outside.repeat(usize::try_from(r.w * r.h).unwrap());
+            for (y, row) in (r.y..).zip(out.chunks_exact_mut(row)) {
+                // the slide's pixels are the only ones to compute: most reads are wider than it
+                for x in 0..300 {
+                    let (Some(p), Ok(at)) = (self.px(r.level, x, y), usize::try_from(x - r.x))
+                    else {
+                        continue;
+                    };
+                    if let Some(out) = row.chunks_exact_mut(outside.len()).nth(at) {
+                        out[..3].copy_from_slice(&p);
+                        out[3..].fill(255);
                     }
                 }
             }
@@ -869,24 +872,29 @@ pub(crate) mod tests {
     }
 
     /// What is not a pixel of a read is compared too: each tweak is found, where it is.
-    #[rstest]
-    #[case::property_value(Tweak::Property, "properties")]
-    #[case::property_added(Tweak::ExtraProperty, "properties")]
-    #[case::associated_missing(Tweak::NoAssociated, "associated")]
-    #[case::associated_pixel(Tweak::AssociatedPixel, "associated[0]")]
-    #[case::level_size(Tweak::Geometry, "levels[1]")]
-    #[case::level_downsample(Tweak::Downsample, "levels[1]")]
-    #[case::icc_added(Tweak::Icc, "icc")]
-    #[case::data_regions(Tweak::DataRegions, "data_regions[")]
-    #[case::format(Tweak::Format, "format")]
-    fn a_difference_outside_the_reads_is_found(#[case] tweak: Tweak, #[case] at: &str) {
+    #[test]
+    fn a_difference_outside_the_reads_is_found() {
         let rec = record(&plain(), &header());
-        let other = replay(&Fake { tweak, ..plain() }, &rec, &header().build).unwrap();
-        let m = compare(&rec, &other);
-        assert!(!m.is_empty(), "{tweak:?} was not found");
-        assert!(m.iter().any(|m| m.at.starts_with(at)), "{tweak:?}: {m:?}");
-        // and nothing else differs: the pixels of the reads are the same
-        assert!(m.iter().all(|m| !m.at.starts_with("reads[")), "{m:?}");
+        for (tweak, at) in [
+            (Tweak::Property, "properties"),
+            (Tweak::ExtraProperty, "properties"),
+            (Tweak::NoAssociated, "associated"),
+            (Tweak::AssociatedPixel, "associated[0]"),
+            (Tweak::Geometry, "levels[1]"),
+            (Tweak::Downsample, "levels[1]"),
+            (Tweak::Icc, "icc"),
+            (Tweak::DataRegions, "data_regions["),
+            (Tweak::Format, "format"),
+        ] {
+            let other = replay(&Fake { tweak, ..plain() }, &rec, &header().build).unwrap();
+            let m = compare(&rec, &other);
+            assert!(m.iter().any(|m| m.at.starts_with(at)), "{tweak:?}: {m:?}");
+            // and nothing else differs: the pixels of the reads are the same
+            assert!(
+                m.iter().all(|m| !m.at.starts_with("reads[")),
+                "{tweak:?}: {m:?}"
+            );
+        }
     }
 
     /// A slide with an ICC profile: the same profile matches, another one does not, and
