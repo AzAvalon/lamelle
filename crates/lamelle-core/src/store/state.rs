@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use super::{
-    backend::Backend,
+    backend::{Backend, Remote},
     blob::RemoteDir,
     blocks::BlockCache,
     disk::DiskTier,
@@ -80,6 +80,11 @@ impl Store {
     /// A place on one back-end: the objects under `prefix` ("" for all of it). Its blobs
     /// share this store's caches, flights and request slots.
     pub fn dir(&self, backend: Arc<dyn Backend>, prefix: &str) -> Arc<dyn Dir> {
+        self.remote_dir(Remote::Handed(backend), prefix)
+    }
+
+    /// [`Store::dir`] of a back-end of either kind.
+    pub(super) fn remote_dir(&self, backend: Remote, prefix: &str) -> Arc<dyn Dir> {
         Arc::new(RemoteDir::new(self.inner.clone(), backend, prefix))
     }
 
@@ -89,7 +94,7 @@ impl Store {
     /// [`Session::finish`] once the open is over.
     pub(crate) fn traced_dir(
         &self,
-        backend: Arc<dyn Backend>,
+        backend: Remote,
         name: &str,
         prefix: &str,
         location: &str,
@@ -163,7 +168,7 @@ impl Store {
     }
 
     /// The request slots of `backend`, when back-ends have a cap of their own.
-    pub(super) fn backend_slots(&self, backend: &Arc<dyn Backend>) -> Option<Arc<Semaphore>> {
+    pub(super) fn backend_slots(&self, backend: &Remote) -> Option<Arc<Semaphore>> {
         self.inner.limiter.backend_slots(backend)
     }
 

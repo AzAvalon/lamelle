@@ -325,7 +325,7 @@ mod tests {
     use crate::{
         core::task::block_on,
         store::{
-            Backend,
+            backend::Remote,
             mem::{Rig, pattern},
         },
     };
@@ -449,7 +449,7 @@ mod tests {
             "open a\nread b\nfetch x\nopen\nopen  space\nOPEN a\nopen gone\nopen b\n",
         );
         rig.store.set_trace_files(files);
-        let backend: Arc<dyn Backend> = rig.mem.clone();
+        let backend = Remote::Handed(rig.mem.clone());
         let (dir, s) = rig.store.traced_dir(backend, "mem://x", "s", "s/slide");
         assert_eq!(
             s.replayed.as_deref(),
@@ -491,7 +491,7 @@ mod tests {
         rig.mem.put("s/b", pattern(1000));
         let files = Arc::new(Files::default());
         rig.store.set_trace_files(files.clone());
-        let backend: Arc<dyn Backend> = rig.mem.clone();
+        let backend = Remote::Handed(rig.mem.clone());
         let (dir, s) = rig.store.traced_dir(backend, "mem://x", "s", "s/slide");
         for p in steps {
             block_on(dir.open(p)).unwrap();
@@ -542,11 +542,8 @@ mod tests {
         rig.mem.put("s/b", pattern(3 << 20));
         let files = Arc::new(Files::default());
         rig.store.set_trace_files(files.clone());
-        let backend: Arc<dyn Backend> = rig.mem.clone();
-        let session = |rig: &Rig| {
-            rig.store
-                .traced_dir(Arc::clone(&backend), "mem://x", "s", "s")
-        };
+        let backend = Remote::Handed(rig.mem.clone());
+        let session = |rig: &Rig| rig.store.traced_dir(backend.clone(), "mem://x", "s", "s");
         let (dir, s) = session(&rig);
         block_on(dir.open("a")).unwrap();
         let b = block_on(dir.open("b")).unwrap();
@@ -583,10 +580,8 @@ mod tests {
         let rig = Rig::new();
         rig.mem.put("s/a", pattern(1000));
         rig.mem.put("s/b", pattern(1000));
-        let backend: Arc<dyn Backend> = rig.mem.clone();
-        let (dir, s) = rig
-            .store
-            .traced_dir(Arc::clone(&backend), "mem://x", "s", "s");
+        let backend = Remote::Handed(rig.mem.clone());
+        let (dir, s) = rig.store.traced_dir(backend.clone(), "mem://x", "s", "s");
         block_on(dir.open("a")).unwrap();
         block_on(dir.open("b")).unwrap();
         drop((dir, s));

@@ -17,8 +17,9 @@ use bytes::Bytes;
 use std::sync::Arc;
 
 use super::{
-    backend::{Backend, ObjectMeta, Opened},
+    backend::{Backend, ObjectMeta, Opened, Remote},
     blob::{RemoteBlob, RemoteDir},
+    disk::{Claimed, DiskObject, DiskStats, DiskTier, OnDisk},
     options::StoreOptions,
     state::Store,
     version::object_version,
@@ -105,7 +106,7 @@ impl Rig {
     pub(crate) fn on(mem: Arc<MemBackend>, store: Store) -> Rig {
         Rig {
             dir: store.dir(mem.clone(), ""),
-            remote: RemoteDir::new(store.inner().clone(), mem.clone(), ""),
+            remote: RemoteDir::new(store.inner().clone(), Remote::Handed(mem.clone()), ""),
             mem,
             store,
         }
@@ -487,6 +488,109 @@ impl Backend for MemBackend {
             out.extend(lock(&self.strays).iter().cloned());
             Ok(out)
         })
+    }
+}
+
+/// A disk tier in memory: it keeps what it is given, until told to forget it.
+#[derive(Default)]
+pub(crate) struct MemDisk {
+    objects: Mutex<BTreeMap<String, Arc<MemCopy>>>,
+}
+
+/// The copy of one object: the pieces written, by offset.
+#[derive(Default)]
+pub(crate) struct MemCopy(Mutex<BTreeMap<u64, Bytes>>);
+
+impl MemDisk {
+    /// Forgets the bytes of every object, as an eviction does.
+    pub(crate) fn evict(&self) {
+        for copy in lock(&self.objects).values() {
+            lock(&copy.0).clear();
+        }
+    }
+}
+
+impl DiskTier for MemDisk {
+    fn object(
+        &self,
+        backend: &str,
+        key: &str,
+        len: u64,
+        version: &Version,
+    ) -> Option<Arc<dyn DiskObject>> {
+        let name = format!("{backend} {key} {len} {version:?}");
+        let copy: Arc<dyn DiskObject> = lock(&self.objects).entry(name).or_default().clone();
+        Some(copy)
+    }
+
+    fn stats(&self) -> DiskStats {
+        DiskStats::default()
+    }
+}
+
+impl MemCopy {
+    /// The parts of `r` no piece holds.
+    fn gaps(&self, r: &Range<u64>) -> Vec<Range<u64>> {
+        let mut gaps = Vec::new();
+        let mut at = r.start;
+        for (&start, b) in lock(&self.0).range(..r.end) {
+            if start > at {
+                gaps.push(at..start);
+            }
+            at = at.max(start + wide(b.len()));
+        }
+        if at < r.end {
+            gaps.push(at..r.end);
+        }
+        gaps
+    }
+
+    fn bytes(&self, r: &Range<u64>) -> Option<Bytes> {
+        if !self.gaps(r).is_empty() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (&start, b) in lock(&self.0).range(..r.end) {
+            let at = r.start + wide(out.len());
+            let from = saturating_usize(at.saturating_sub(start));
+            let to = saturating_usize(r.end - start).min(b.len());
+            out.extend_from_slice(b.get(from..to).unwrap_or_default());
+        }
+        Some(out.into())
+    }
+}
+
+impl DiskObject for MemCopy {
+    fn has(&self, r: &Range<u64>) -> bool {
+        self.gaps(r).is_empty()
+    }
+
+    fn read_nowait(
+        &self,
+        ranges: &[Range<u64>],
+    ) -> Vec<std::result::Result<Option<Bytes>, OnDisk>> {
+        ranges.iter().map(|r| Ok(self.bytes(r))).collect()
+    }
+
+    fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
+        let read = self.bytes(&r);
+        Box::pin(async move { read })
+    }
+
+    fn claim(&self, r: &Range<u64>, _: u64) -> Claimed {
+        Claimed {
+            gaps: self.gaps(r),
+            guard: None,
+            waits: Vec::new(),
+        }
+    }
+
+    fn write(&self, offset: u64, data: &Bytes) {
+        let mut pieces = lock(&self.0);
+        // a longer piece already there holds these bytes too
+        if pieces.get(&offset).is_none_or(|b| b.len() < data.len()) {
+            pieces.insert(offset, data.clone());
+        }
     }
 }
 

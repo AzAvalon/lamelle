@@ -58,7 +58,9 @@ mod remotes {
             task::Spawn,
         },
         store::{
-            Backend, ObjectMeta, Opened, Store, StoreOptions, StoreStats, UrlDir, object_version,
+            Backend, ObjectMeta, Opened, Store, StoreOptions, StoreStats, UrlDir,
+            backend::{FillBlocks, Remote, WHOLE, in_blocks, whole},
+            object_version,
             stats::Meter,
         },
     };
@@ -80,7 +82,7 @@ mod remotes {
         opts: StoreOptions,
         /// The latencies of the store's requests, which its hedges follow.
         latencies: Arc<Latencies>,
-        clients: Mutex<HashMap<String, Arc<dyn Backend>>>,
+        clients: Mutex<HashMap<String, Arc<ObjectBackend>>>,
         /// The back-ends of the clients callers handed in ([`Remotes::store_dir`]), by the
         /// client's address: one back-end a client, so its opens share the block cache, the
         /// versions known and the request slots of one back-end.
@@ -147,8 +149,8 @@ mod remotes {
                 return Err(InvalidRequest::location(path, NO_KEY).into());
             }
             let live = self.live()?;
-            let backend = live.caller(store);
-            let dir = self.base.backend_dir(backend, parent)?;
+            let backend = Remote::Client(live.caller(store));
+            let dir = live.store.remote_dir(backend, parent);
             Ok((dir, name.to_string()))
         }
 
@@ -194,7 +196,7 @@ mod remotes {
             let key = path.as_ref();
             let (parent, name) = parent_and_name(key);
             let live = self.live()?;
-            let backend = live.client(&u, url)?;
+            let backend = Remote::Client(live.client(&u, url)?);
             // the open is traced: its client's name and the object's key, cut at a `?` (what
             // follows may be a signature)
             let client = redact(&format!("{}://{}", u.scheme, u.bucket)).into_owned();
@@ -237,7 +239,7 @@ mod remotes {
     /// A caller's client and its back-end.
     struct Caller {
         client: Arc<dyn ObjectStore>,
-        backend: Arc<dyn Backend>,
+        backend: Arc<ObjectBackend>,
     }
 
     impl Live {
@@ -245,7 +247,7 @@ mod remotes {
         /// still holds the client, else a new one. Clients the caller no longer holds are
         /// forgotten (their open slides keep their back-end); the others stay, past
         /// `max_clients` too, since a caller holds each.
-        fn caller(&self, store: Arc<dyn ObjectStore>) -> Arc<dyn Backend> {
+        fn caller(&self, store: Arc<dyn ObjectStore>) -> Arc<ObjectBackend> {
             let address = Arc::as_ptr(&store).cast::<()>() as usize;
             // errors name the client as it shows itself, its secrets redacted; the client's own
             // code runs outside the lock
@@ -277,7 +279,7 @@ mod remotes {
         }
 
         /// The client of `u`'s bucket or host, built on first use.
-        fn client(&self, u: &Url<'_>, url: &str) -> Result<Arc<dyn Backend>> {
+        fn client(&self, u: &Url<'_>, url: &str) -> Result<Arc<ObjectBackend>> {
             let key = format!("{}://{}", u.scheme, u.bucket);
             if let Some(c) = lock(&self.clients).get(&key) {
                 return Ok(Arc::clone(c));
@@ -297,14 +299,14 @@ mod remotes {
     impl Live {
         /// A back-end over the client `store`, named `name` in errors: its requests run on the
         /// engine's runtime, hedged when the settings say so.
-        fn backend(&self, store: Arc<dyn ObjectStore>, name: String) -> Arc<dyn Backend> {
+        fn backend(&self, store: Arc<dyn ObjectStore>, name: String) -> Arc<ObjectBackend> {
             let hedge = self.opts.hedge.then(|| {
                 Arc::new(Hedger::new(
                     Arc::clone(&self.latencies),
                     self.store.downgrade(),
                 ))
             });
-            let backend: Arc<dyn Backend> = Arc::new(ObjectBackend {
+            let backend = Arc::new(ObjectBackend {
                 store,
                 runtime: self.runtime.handle(),
                 name,
@@ -312,7 +314,7 @@ mod remotes {
                 hedge: hedge.clone(),
             });
             if let Some(h) = hedge {
-                h.set_slots(self.store.backend_slots(&backend));
+                h.set_slots(self.store.backend_slots(&Remote::Client(backend.clone())));
             }
             backend
         }
@@ -569,56 +571,71 @@ mod remotes {
         }
     }
 
-    /// The body of a GET, at most `max` bytes: a longer one fails as soon as its chunks pass
-    /// `max`.
-    async fn body(r: GetResult, max: u64) -> object_store::Result<Bytes> {
+    /// The body of a GET, at most `max` bytes, in blocks of `block` bytes (the last one may be
+    /// shorter), each filled in place as the chunks arrive. A longer body fails as soon as its
+    /// chunks pass `max`.
+    async fn body(r: GetResult, max: u64, block: usize) -> object_store::Result<Vec<Bytes>> {
         if !matches!(r.payload, GetResultPayload::Stream(_)) {
             // a local file (the file system store): read for its range only
-            return r.bytes().await;
+            return Ok(in_blocks(&r.bytes().await?, block));
         }
-        collect(r.into_stream(), max).await
+        collect(r.into_stream(), max, block).await
     }
 
-    /// The chunks of `s` joined, an error past `max` bytes; a single chunk is not copied.
+    /// The chunks of `s` in blocks of `block` bytes, an error past `max` bytes. A chunk that is
+    /// all of the body, and one block, is not copied.
     async fn collect(
         mut s: impl Stream<Item = object_store::Result<Bytes>> + Unpin,
         max: u64,
-    ) -> object_store::Result<Bytes> {
-        let too_long = || object_store::Error::Generic {
-            store: "lamelle",
-            source: format!("a body longer than {max} bytes").into(),
-        };
-        let Some(first) = s.try_next().await? else {
-            return Ok(Bytes::new());
-        };
-        if first.len() as u64 > max {
-            return Err(too_long());
-        }
-        let Some(second) = s.try_next().await? else {
-            return Ok(first);
-        };
-        let mut v = Vec::with_capacity(saturating_usize(max.min(BODY_RESERVE)));
-        let mut next = Some(second);
-        v.extend_from_slice(&first);
-        while let Some(c) = next {
-            if (v.len() + c.len()) as u64 > max {
-                return Err(too_long());
+        block: usize,
+    ) -> object_store::Result<Vec<Bytes>> {
+        let block = block.max(1);
+        let mut left = max;
+        let mut blocks = Vec::new();
+        let mut filling: Vec<u8> = Vec::new();
+        while let Some(mut chunk) = s.try_next().await? {
+            let len = chunk.len() as u64;
+            if len > left {
+                return Err(object_store::Error::Generic {
+                    store: "lamelle",
+                    source: format!("a body longer than {max} bytes").into(),
+                });
             }
-            v.extend_from_slice(&c);
-            next = s.try_next().await?;
+            if len == max && chunk.len() <= block && !chunk.is_empty() {
+                blocks.push(chunk);
+                left = 0;
+                continue;
+            }
+            while !chunk.is_empty() {
+                if filling.capacity() == 0 {
+                    // `left` counts from here on: what the body may still hold
+                    let rest = saturating_usize(left.min(BODY_RESERVE));
+                    filling.reserve_exact(rest.min(block));
+                }
+                let part = chunk.split_to(chunk.len().min(block - filling.len()));
+                filling.extend_from_slice(&part);
+                left -= part.len() as u64;
+                if filling.len() == block {
+                    blocks.push(Bytes::from(std::mem::take(&mut filling)));
+                }
+            }
         }
-        Ok(v.into())
+        if !filling.is_empty() {
+            blocks.push(filling.into());
+        }
+        Ok(blocks)
     }
 
-    /// One ranged GET of `range`, conditional on `if_match`: the reply must be that range,
-    /// that long.
+    /// One ranged GET of `range`, conditional on `if_match`, in blocks of `block` bytes: the
+    /// reply must be that range, that long.
     async fn get_range(
-        store: Arc<dyn ObjectStore>,
-        path: ObjPath,
-        location: String,
+        store: &dyn ObjectStore,
+        path: &ObjPath,
+        location: &str,
         if_match: Option<String>,
         range: Range<u64>,
-    ) -> Result<Bytes> {
+        block: usize,
+    ) -> Result<Vec<Bytes>> {
         #[cfg_attr(
             not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")),
             allow(unused_mut, reason = "no client of this build counts attempts")
@@ -631,14 +648,14 @@ mod remotes {
         #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
         opts.extensions.insert(counted::Attempts::default());
         let got = store
-            .get_opts(&path, opts)
+            .get_opts(path, opts)
             .await
-            .map_err(store_err(&location))?;
-        check_range(&location, &range, &got.range)?;
+            .map_err(store_err(location))?;
+        check_range(location, &range, &got.range)?;
         let want = range.end - range.start;
-        let b = body(got, want).await.map_err(store_err(&location))?;
-        check_len(&location, b.len(), want)?;
-        Ok(b)
+        let blocks = body(got, want, block).await.map_err(store_err(location))?;
+        check_len(location, blocks.iter().map(Bytes::len).sum(), want)?;
+        Ok(blocks)
     }
 
     /// One ranged GET of the first `first` bytes, conditional on `unless` (`If-None-Match`):
@@ -672,7 +689,10 @@ mod remotes {
             version: object_version(r.meta.e_tag.as_deref(), r.meta.size),
         };
         let want = check_first(&location, &r.range, meta.len, first)?;
-        let first = body(r, want).await.map_err(store_err(&location))?;
+        let first = body(r, want, WHOLE)
+            .await
+            .map(whole)
+            .map_err(store_err(&location))?;
         check_len(&location, first.len(), want)?;
         log::debug!("{}: object opened, {} bytes", redact(&location), meta.len);
         Ok(Opened::Fresh { meta, first })
@@ -772,39 +792,12 @@ mod remotes {
             version: Option<&'a Version>,
             ranges: &'a [Range<u64>],
         ) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            let location = format!("{}/{key}", self.name);
-            let Some(path) = object_path(key) else {
-                return Box::pin(ready(Err(Error::not_found(&location))));
-            };
-            let store = Arc::clone(&self.store);
-            let if_match = etag(version);
-            let ranges = ranges.to_vec();
-            let hedge = self.hedge.clone();
-            self.run(key, async move {
+            Box::pin(async move {
                 // one request a range, all in flight together
-                try_join_all(ranges.into_iter().map(|r| {
-                    let len = r.end - r.start;
-                    log::trace!("get range {} {} {len}", redact(&location), r.start);
-                    let once = {
-                        let (store, path, location, if_match) =
-                            (&store, &path, &location, &if_match);
-                        move || {
-                            get_range(
-                                Arc::clone(store),
-                                path.clone(),
-                                location.clone(),
-                                if_match.clone(),
-                                r.clone(),
-                            )
-                        }
-                    };
-                    let hedge = hedge.as_deref();
-                    async move {
-                        match hedge {
-                            Some(h) => h.run(len, once).await,
-                            None => once().await,
-                        }
-                    }
+                try_join_all(ranges.iter().map(|r| async move {
+                    self.get_blocks(key, version, r.clone(), WHOLE)
+                        .await
+                        .map(whole)
                 }))
                 .await
             })
@@ -871,6 +864,42 @@ mod remotes {
                 out.sort_by(|a, b| a.path.cmp(&b.path));
                 out.truncate(max);
                 Ok(out)
+            })
+        }
+    }
+
+    impl FillBlocks for ObjectBackend {
+        fn get_blocks<'a>(
+            &'a self,
+            key: &'a str,
+            version: Option<&'a Version>,
+            range: Range<u64>,
+            block: usize,
+        ) -> BoxFut<'a, Result<Vec<Bytes>>> {
+            let location = format!("{}/{key}", self.name);
+            let Some(path) = object_path(key) else {
+                return Box::pin(ready(Err(Error::not_found(&location))));
+            };
+            let store = Arc::clone(&self.store);
+            let if_match = etag(version);
+            let hedge = self.hedge.clone();
+            self.run(key, async move {
+                let len = range.end - range.start;
+                log::trace!("get range {} {} {len}", redact(&location), range.start);
+                let once = || {
+                    get_range(
+                        store.as_ref(),
+                        &path,
+                        &location,
+                        if_match.clone(),
+                        range.clone(),
+                        block,
+                    )
+                };
+                match hedge {
+                    Some(h) => h.run(len, once).await,
+                    None => once().await,
+                }
             })
         }
     }
@@ -1191,7 +1220,7 @@ mod remotes {
                 sync::lock,
                 task::block_on,
             },
-            store::{Backend, Opened},
+            store::{Backend, Opened, backend::FillBlocks},
         };
 
         /// Objects a listing reads at most, by default.
@@ -1334,104 +1363,54 @@ mod remotes {
             assert!(check_first("x", &(0..100), 1000, 256).is_err());
         }
 
-        /// A body stops as soon as it passes its length, in one chunk or several.
-        #[test]
-        fn long_bodies_are_cut() {
-            use futures_util::stream;
-
-            use super::collect;
-            let chunks = |c: &[&'static [u8]]| {
-                stream::iter(
-                    c.iter()
-                        .map(|b| Ok::<_, object_store::Error>(Bytes::from_static(b)))
-                        .collect::<Vec<_>>(),
-                )
-            };
-            let exact = block_on(collect(chunks(&[b"abc", b"de"]), 5)).unwrap();
-            assert_eq!(exact.as_ref(), b"abcde");
-            assert!(block_on(collect(chunks(&[b"abc", b"def"]), 5)).is_err());
-            assert!(block_on(collect(chunks(&[b"abcdef"]), 5)).is_err());
-            assert_eq!(block_on(collect(chunks(&[]), 5)).unwrap().len(), 0);
-        }
-
-        /// Bodies of chunks are collected up to their length, an error past it.
+        /// A body in chunks of any size fills blocks of the size asked, the last one shorter;
+        /// one byte more than announced fails it.
         #[rstest::rstest]
-        #[case::exact(3, 1000, 3000, Some(3000))]
-        #[case::one_chunk_at_the_limit(1, 1000, 1000, Some(1000))]
-        #[case::one_chunk_one_over(1, 1000, 999, None)]
-        #[case::four_chunks_one_over(4, 1000, 3000, None)]
-        #[case::two_chunks_one_byte_over(2, 1000, 1999, None)]
-        #[case::no_chunk(0, 1000, 0, Some(0))]
-        #[case::no_chunk_no_limit(0, 1000, u64::MAX, Some(0))]
-        #[case::empty_chunks_limit_zero(3, 0, 0, Some(0))]
-        #[case::one_byte_chunks(5, 1, 5, Some(5))]
-        #[case::unbounded(3, 1000, u64::MAX, Some(3000))]
-        fn bodies_are_collected_up_to_their_length(
-            #[case] chunks: usize,
-            #[case] size: usize,
-            #[case] max: u64,
-            #[case] len: Option<usize>,
+        fn bodies_fill_blocks(
+            #[values(1, 3, 100, 999, 1000)] chunk: usize,
+            #[values(1, 8, 100, 1000, usize::MAX)] block: usize,
         ) {
-            use super::collect;
-            let s = futures_util::stream::iter(
-                (0..chunks).map(move |i| Ok(Bytes::from(vec![i as u8; size]))),
-            );
-            let got = block_on(collect(s, max));
-            match len {
-                Some(n) => {
-                    let b = got.unwrap();
-                    assert_eq!(b.len(), n);
-                    for (i, c) in b.chunks(size.max(1)).enumerate() {
-                        assert!(c.iter().all(|&x| x == i as u8), "chunk {i}");
-                    }
-                }
-                None => {
-                    let e = got.unwrap_err().to_string();
-                    assert!(
-                        e.contains(&format!("a body longer than {max} bytes")),
-                        "{e}"
-                    );
-                }
-            }
+            let data = pattern(1000);
+            let chunks = || {
+                let parts: Vec<object_store::Result<Bytes>> = data
+                    .chunks(chunk)
+                    .map(|c| Ok(Bytes::copy_from_slice(c)))
+                    .collect();
+                futures_util::stream::iter(parts)
+            };
+            let got = block_on(super::collect(chunks(), 1000, block)).unwrap();
+            let want: Vec<&[u8]> = data.chunks(block).collect();
+            assert_eq!(got, want);
+            let e = block_on(super::collect(chunks(), 999, block)).unwrap_err();
+            assert!(e.to_string().contains("a body longer than 999 bytes"));
         }
 
+        /// A body without a byte has no block, one without an end is cut, and a chunk that is
+        /// all of the body is handed on as it is, not copied.
         #[test]
-        fn endless_bodies_are_cut() {
+        fn bodies_of_no_chunk_one_chunk_and_no_end() {
+            use futures_util::stream::{empty, iter, repeat_with};
+
             use super::collect;
-            let endless = futures_util::stream::repeat_with(|| Ok(Bytes::from(vec![0; 1 << 16])));
-            assert!(block_on(collect(endless, 1 << 20)).is_err());
+            assert!(block_on(collect(empty(), 0, 10)).unwrap().is_empty());
+            let endless = repeat_with(|| Ok(Bytes::from(vec![0; 1 << 16])));
+            assert!(block_on(collect(endless, 1 << 20, usize::MAX)).is_err());
+            let chunk = Bytes::from(vec![3u8; 4096]);
+            let got = block_on(collect(iter([Ok(chunk.clone())]), 4096, 4096)).unwrap();
+            assert_eq!(got[0].as_ptr(), chunk.as_ptr());
         }
 
         /// A failure in the middle of a body is the body's error, not a short body.
         #[test]
         fn a_failed_chunk_fails_the_body() {
-            use super::collect;
-            let s = futures_util::stream::iter([
-                Ok(Bytes::from_static(b"abc")),
-                Err(object_store::Error::Generic {
-                    store: "test",
-                    source: "cut".into(),
-                }),
-                Ok(Bytes::from_static(b"def")),
-            ]);
-            let e = block_on(collect(s, 100)).unwrap_err().to_string();
-            assert!(e.contains("cut"), "{e}");
-            let first =
-                futures_util::stream::iter([Err::<Bytes, _>(object_store::Error::Generic {
-                    store: "test",
-                    source: "at once".into(),
-                })]);
-            assert!(block_on(collect(first, 100)).is_err());
-        }
-
-        /// A single chunk is handed on as it is, not copied.
-        #[test]
-        fn a_single_chunk_is_not_copied() {
-            use super::collect;
-            let chunk = Bytes::from(vec![3u8; 4096]);
-            let ptr = chunk.as_ptr();
-            let got = block_on(collect(futures_util::stream::iter([Ok(chunk)]), 4096)).unwrap();
-            assert_eq!(got.as_ptr(), ptr);
+            let failed = object_store::Error::Generic {
+                store: "test",
+                source: "cut".into(),
+            };
+            let chunks = [Ok(Bytes::from_static(b"abc")), Err(failed)];
+            let s = futures_util::stream::iter(chunks);
+            let e = block_on(super::collect(s, 100, 10)).unwrap_err();
+            assert!(e.to_string().contains("cut"), "{e}");
         }
 
         /// A store's errors: a missing object is `NotFound`, any other failure `Storage`, a
@@ -1882,7 +1861,7 @@ mod remotes {
             let rt = IoRuntime::new(4).unwrap();
             for polled in [false, true] {
                 let (b, hung) = liar(&rt, Lie::Hang);
-                let mut fut = b.get_ranges("a/x.bin", None, &[0..10]);
+                let mut fut = b.get_blocks("a/x.bin", None, 0..10, 10);
                 if polled {
                     let mut cx = Context::from_waker(Waker::noop());
                     assert!(fut.as_mut().poll(&mut cx).is_pending());

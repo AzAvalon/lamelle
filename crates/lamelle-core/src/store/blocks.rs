@@ -12,6 +12,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures_util::future::FutureExt;
 use quick_cache::{Weighter, sync::Cache};
 
 use super::{
@@ -23,7 +24,7 @@ use super::{
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
-    io::Access,
+    io::{Access, BoxFut},
 };
 
 /// The block size of a policy: `Policy::block_bytes`, a power of two from 4 KiB to 64 MiB.
@@ -248,11 +249,6 @@ impl BlockCache {
     /// Keeps the bytes `at` of `reply` as block `k` of the blocks `id`: the reply itself when
     /// they are all of it, a copy otherwise.
     pub(super) fn insert_cut(&self, id: u64, k: u64, reply: &Bytes, at: Range<usize>) {
-        self.insert_cut_as(id, k, reply, at, false);
-    }
-
-    /// [`BlockCache::insert_cut`] of a block speculation brought (`ahead`) or a read's.
-    fn insert_cut_as(&self, id: u64, k: u64, reply: &Bytes, at: Range<usize>, ahead: bool) {
         let Some(part) = reply.get(at.clone()) else {
             return;
         };
@@ -261,7 +257,7 @@ impl BlockCache {
         } else {
             Bytes::copy_from_slice(part)
         };
-        self.insert_as(id, k, own, ahead);
+        self.insert(id, k, own);
     }
 
     #[cfg(test)]
@@ -384,13 +380,6 @@ pub(super) fn runs_of(blocks: &[u64], max: u64) -> Vec<(u64, u64)> {
         }
     }
     runs
-}
-
-/// Block `k` of `block` bytes, from the reply `b` of a request that starts at block `first`.
-fn cut(b: &Bytes, k: u64, first: u64, block: u64) -> Option<Range<usize>> {
-    let off = saturating_usize((k - first) * block);
-    let end = off.saturating_add(saturating_usize(block)).min(b.len());
-    (off < b.len()).then_some(off..end)
 }
 
 /// How a file is cut into blocks: their size, and the id they are cached under (the file's id
@@ -532,27 +521,21 @@ impl RemoteBlob {
             // weak: a flight that waits to be run (a prefetch in its spawner's queue) does not
             // keep the store alive; it holds the store only while its request is in the air
             let (inner, t, landed) = (Arc::downgrade(store), self.target.clone(), keys.clone());
-            let whole = flight(async move {
+            let run: BoxFut<'static, Result<Arc<[Bytes]>, Missed>> = Box::pin(async move {
                 let inner = inner.upgrade().ok_or(Missed::Absent)?;
-                let got = inner.fetch(&t, r).await;
-                if let Ok(b) = &got {
-                    for k in first..=last {
-                        if let Some(at) = cut(b, k, first, block) {
-                            inner.blocks.insert_cut_as(id, k, b, at, spec.ahead(k));
-                        }
+                let got = inner.fetch_blocks(&t, r, saturating_usize(block)).await;
+                if let Ok(blocks) = &got {
+                    for (k, b) in (first..=last).zip(blocks) {
+                        inner.blocks.insert_as(id, k, b.clone(), spec.ahead(k));
                     }
                 }
                 inner.flights.landed(serial, landed.into_iter());
-                got.map_err(|e| Missed::Failed(Arc::new(e)))
+                got.map(Arc::from).map_err(|e| Missed::Failed(Arc::new(e)))
             });
-            for (k, key) in (first..=last).zip(keys) {
-                let whole = whole.clone();
-                let part = flight(async move {
-                    let b = whole.await?;
-                    cut(&b, k, first, block)
-                        .map(|at| b.slice(at))
-                        .ok_or(Missed::Absent)
-                });
+            let run = run.shared();
+            for (i, key) in keys.into_iter().enumerate() {
+                let run = run.clone();
+                let part = flight(async move { run.await?.get(i).cloned().ok_or(Missed::Absent) });
                 air.insert(key, serial, &part);
                 started.push(part);
             }
@@ -1026,18 +1009,5 @@ mod tests {
         let b = uncached_blocks(&[0..100 * MIB], 1 << 30, MIB, |k| k % 2 == 0);
         assert_eq!(b, (0..64).filter(|k| k % 2 == 1).collect::<Vec<u64>>());
         assert!(uncached_blocks(&[0..100 * MIB], 1 << 30, MIB, |_| true).is_empty());
-    }
-
-    /// The bytes of a block inside the reply of its run: the last one may be short, and a
-    /// block past the reply has none.
-    #[rstest]
-    #[case::first(5, Some(0..4096))]
-    #[case::second(6, Some(4096..8192))]
-    #[case::short_last(7, Some(8192..9000))]
-    #[case::past_the_reply(8, None)]
-    fn blocks_are_cut_from_their_run(#[case] k: u64, #[case] at: Option<Range<usize>>) {
-        let reply = Bytes::from(vec![0u8; 9000]);
-        assert_eq!(cut(&reply, k, 5, 4096), at);
-        assert_eq!(cut(&Bytes::new(), 5, 5, 4096), None);
     }
 }

@@ -1,9 +1,13 @@
 //! What sends the requests of the store: one bucket or host.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 use bytes::Bytes;
 
+use super::request::exact;
 use crate::core::{
     error::Result,
     io::{BoxFut, Entry, MaybeSend, MaybeSync, Version},
@@ -78,4 +82,89 @@ pub trait Backend: MaybeSend + MaybeSync + 'static {
     fn place(&self, _key: &str) -> Option<String> {
         None
     }
+}
+
+/// A back-end that receives a body in parts, straight into the buffers the store keeps: the
+/// clients of the store's adapter.
+pub(crate) trait FillBlocks: Backend {
+    /// The bytes of `range` of `key` in blocks of `block` bytes (at least 1; the last one may be
+    /// shorter), each a buffer of its own. One GET, checked and conditional as those of
+    /// [`Backend::get_ranges`].
+    fn get_blocks<'a>(
+        &'a self,
+        key: &'a str,
+        version: Option<&'a Version>,
+        range: Range<u64>,
+        block: usize,
+    ) -> BoxFut<'a, Result<Vec<Bytes>>>;
+}
+
+/// A back-end as the store sends requests to it.
+#[derive(Clone)]
+pub(crate) enum Remote {
+    /// A client of the store's adapter.
+    Client(Arc<dyn FillBlocks>),
+    /// A back-end a binding handed in.
+    Handed(Arc<dyn Backend>),
+}
+
+impl Remote {
+    pub(super) fn backend(&self) -> &dyn Backend {
+        match self {
+            Remote::Client(b) => b.as_ref(),
+            Remote::Handed(b) => b.as_ref(),
+        }
+    }
+
+    /// Its address: what tells the back-ends of one store apart.
+    pub(super) fn address(&self) -> usize {
+        std::ptr::from_ref(self.backend()).cast::<()>() as usize
+    }
+
+    /// What keeps its address its own without keeping it alive.
+    pub(super) fn downgrade(&self) -> Weak<dyn Backend> {
+        match self {
+            Remote::Client(b) => {
+                let b: Arc<dyn Backend> = b.clone();
+                Arc::downgrade(&b)
+            }
+            Remote::Handed(b) => Arc::downgrade(b),
+        }
+    }
+
+    /// One GET of `range` of `key` in blocks of `block` bytes (at least 1; the last one may be
+    /// shorter), each a buffer of its own. A reply that is not all of the range is an error.
+    pub(super) async fn get_blocks(
+        &self,
+        key: &str,
+        version: Option<&Version>,
+        range: Range<u64>,
+        block: usize,
+    ) -> Result<Vec<Bytes>> {
+        match self {
+            Remote::Client(b) => b.get_blocks(key, version, range, block).await,
+            Remote::Handed(b) => {
+                let ranges = [range];
+                let reply = b.get_ranges(key, version, &ranges).await?;
+                Ok(in_blocks(&exact(reply, &ranges[0], key)?, block))
+            }
+        }
+    }
+}
+
+/// The size of a block no reply is longer than: a reply in such blocks is one buffer.
+pub(super) const WHOLE: usize = usize::MAX;
+
+/// `bytes` in blocks of `block` bytes, the last one may be shorter: itself when it is one
+/// block, copies otherwise, so that a block kept does not keep the others.
+pub(super) fn in_blocks(bytes: &Bytes, block: usize) -> Vec<Bytes> {
+    if bytes.len() <= block {
+        return vec![bytes.clone()];
+    }
+    bytes.chunks(block).map(Bytes::copy_from_slice).collect()
+}
+
+/// The bytes of a reply asked in blocks of [`WHOLE`]: its one block, none for an empty reply.
+pub(super) fn whole(mut blocks: Vec<Bytes>) -> Bytes {
+    blocks.pop().unwrap_or_default()
 }

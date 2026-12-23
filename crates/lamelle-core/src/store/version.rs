@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use super::backend::Backend;
+use super::backend::{Backend, Remote};
 use crate::core::{io::Version, sync::lock};
 
 /// Objects remembered; past it, the least recently used half is forgotten (their next open
@@ -51,11 +51,6 @@ struct Entry {
 /// (back-end address, key) -> the version last seen.
 type Key = (usize, String);
 
-/// The address of a back-end: what tells the back-ends of one store apart.
-pub(super) fn address(backend: &Arc<dyn Backend>) -> usize {
-    Arc::as_ptr(backend).cast::<()>() as usize
-}
-
 /// The versions the store has seen, and the ids it gave them.
 pub(super) struct Versions {
     table: Mutex<Table>,
@@ -86,8 +81,8 @@ impl Versions {
     }
 
     /// The version of `key` in `backend` last opened or read, if any.
-    pub(super) fn last(&self, backend: &Arc<dyn Backend>, key: &str) -> Option<Known> {
-        let k = (address(backend), key.to_string());
+    pub(super) fn last(&self, backend: &Remote, key: &str) -> Option<Known> {
+        let k = (backend.address(), key.to_string());
         let mut g = lock(&self.table);
         g.clock += 1;
         let clock = g.clock;
@@ -100,7 +95,7 @@ impl Versions {
     /// seen, else a new one (and this version is remembered).
     pub(super) fn id(
         &self,
-        backend: &Arc<dyn Backend>,
+        backend: &Remote,
         key: &str,
         len: u64,
         version: Option<&Version>,
@@ -111,7 +106,7 @@ impl Versions {
             g.next += 1;
             return id;
         };
-        let k = (address(backend), key.to_string());
+        let k = (backend.address(), key.to_string());
         g.clock += 1;
         let clock = g.clock;
         if let Some(e) = g.map.get_mut(&k)
@@ -131,7 +126,7 @@ impl Versions {
                     version: version.clone(),
                     id,
                 },
-                _pin: Arc::downgrade(backend),
+                _pin: backend.downgrade(),
                 used: clock,
             },
         );
@@ -158,8 +153,8 @@ mod tests {
     #[test]
     fn one_id_per_version_and_store() {
         let versions = Versions::new();
-        let a: Arc<dyn Backend> = Arc::new(MemBackend::default());
-        let b: Arc<dyn Backend> = Arc::new(MemBackend::default());
+        let a = Remote::Handed(Arc::new(MemBackend::default()));
+        let b = Remote::Handed(Arc::new(MemBackend::default()));
         let v1 = tag("\"1\"", 10);
         let x = versions.id(&a, "s/x", 10, Some(&v1));
         assert_eq!(versions.id(&a, "s/x", 10, Some(&v1)), x, "the same version");
@@ -188,7 +183,7 @@ mod tests {
     #[test]
     fn two_tables_share_nothing() {
         let (one, two) = (Versions::new(), Versions::new());
-        let a: Arc<dyn Backend> = Arc::new(MemBackend::default());
+        let a = Remote::Handed(Arc::new(MemBackend::default()));
         let v = tag("\"1\"", 10);
         let x = one.id(&a, "s/x", 10, Some(&v));
         assert!(two.last(&a, "s/x").is_none());
@@ -200,7 +195,7 @@ mod tests {
     #[test]
     fn the_least_recently_used_half_is_forgotten() {
         let versions = Versions::remembering(8);
-        let a: Arc<dyn Backend> = Arc::new(MemBackend::default());
+        let a = Remote::Handed(Arc::new(MemBackend::default()));
         let v = tag("\"1\"", 10);
         let ids: Vec<u64> = (0..8)
             .map(|i| versions.id(&a, &format!("o/{i}"), 10, Some(&v)))

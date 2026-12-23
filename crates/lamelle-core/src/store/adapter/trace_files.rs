@@ -196,7 +196,7 @@ mod tests {
         use crate::{
             core::task::block_on,
             store::{
-                Backend,
+                backend::Remote,
                 mem::{Rig, pattern},
             },
         };
@@ -206,7 +206,7 @@ mod tests {
         rig.mem.put_tagged("s/a", pattern(1000), None);
         rig.mem.put_tagged("s/b", pattern(1000), Some("\"e\""));
         rig.store.set_trace_files(d.clone());
-        let backend: Arc<dyn Backend> = rig.mem.clone();
+        let backend = Remote::Handed(rig.mem.clone());
         let (dir, s) = rig.store.traced_dir(backend, "mem://x", "s", "s/slide");
         block_on(dir.open("a")).unwrap();
         block_on(dir.open("b")).unwrap();
