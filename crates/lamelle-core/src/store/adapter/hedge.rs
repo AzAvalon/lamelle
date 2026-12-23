@@ -10,7 +10,7 @@
 use std::{
     pin::pin,
     sync::{
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Mutex,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -18,8 +18,8 @@ use std::{
 
 use futures_util::future::{Either, select};
 
+use super::parts::FreeSlots;
 use crate::core::{error::Result, sync::lock};
-use crate::store::{state::Inner, sync::Semaphore};
 
 /// Requests by size: below 64 KiB, then one class per doubling up to 8 MiB and more.
 const CLASSES: usize = 9;
@@ -105,24 +105,12 @@ impl Latencies {
 /// store's, and the client's own when clients have a cap).
 pub(super) struct Hedger {
     latencies: Arc<Latencies>,
-    /// Held weakly: a request's task does not keep the store alive.
-    store: Weak<Inner>,
-    /// The client's own request slots, set once the client is made.
-    slots: OnceLock<Option<Arc<Semaphore>>>,
+    slots: Arc<FreeSlots>,
 }
 
 impl Hedger {
-    pub(super) fn new(latencies: Arc<Latencies>, store: Weak<Inner>) -> Hedger {
-        Hedger {
-            latencies,
-            store,
-            slots: OnceLock::new(),
-        }
-    }
-
-    /// The client's own request slots (`Limiter::backend_slots`).
-    pub(super) fn set_slots(&self, slots: Option<Arc<Semaphore>>) {
-        let _ = self.slots.set(slots);
+    pub(super) fn new(latencies: Arc<Latencies>, slots: Arc<FreeSlots>) -> Hedger {
+        Hedger { latencies, slots }
     }
 
     /// `get()`, a GET of `len` bytes; when it is slower than the recent GETs of its size and a
@@ -141,12 +129,7 @@ impl Hedger {
             Some(wait) => match select(first, pin!(tokio::time::sleep(wait))).await {
                 Either::Left((got, _)) => got,
                 Either::Right(((), first)) => {
-                    let slot = self.store.upgrade().and_then(|s| {
-                        let own = self.slots.get().cloned().flatten();
-                        let slot = s.limiter.try_slot(own.as_ref())?;
-                        Some((s, slot))
-                    });
-                    match slot {
+                    match self.slots.take() {
                         Some((store, _slot)) if self.latencies.take() => {
                             store.limiter.count_hedge(len);
                             let meter = Arc::clone(store.limiter.meter());
@@ -267,8 +250,7 @@ mod tests {
         for _ in 0..MIN_SAMPLES {
             latencies.record(1000, Duration::from_micros(5));
         }
-        let hedger = Hedger::new(latencies, store.downgrade());
-        hedger.set_slots(None);
+        let hedger = Hedger::new(latencies, Arc::new(FreeSlots::new(store.downgrade())));
         let sent = Cell::new(0);
         let get = || {
             let n = sent.replace(sent.get() + 1);

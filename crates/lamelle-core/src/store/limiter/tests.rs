@@ -422,6 +422,54 @@ fn slots_to_spare(#[case] max: usize, #[case] per_backend: usize, #[case] spare:
     assert_eq!(l.try_spare(None).is_some(), spare > 0);
 }
 
+/// The parts of a long request leave a quarter of the slots free, whoever holds the others: the
+/// store's, and those of a back-end with a cap.
+#[rstest]
+#[case::one(1, 0, 0, 0)]
+#[case::two(2, 0, 0, 1)]
+#[case::two_one_taken(2, 0, 1, 0)]
+#[case::four(4, 0, 0, 3)]
+#[case::eight_three_taken(8, 0, 3, 3)]
+#[case::eight_six_taken(8, 0, 6, 0)]
+#[case::the_default(64, 0, 1, 47)]
+#[case::a_backend_with_a_cap(64, 6, 1, 3)]
+#[case::a_backend_nearly_full(8, 7, 5, 0)]
+fn parts_leave_a_quarter_free(
+    #[case] max: usize,
+    #[case] per_backend: usize,
+    #[case] taken: usize,
+    #[case] parts: usize,
+) {
+    let mem = target(&Arc::new(MemBackend::default()), "q").backend;
+    let l = Limiter::new(max, per_backend, 0);
+    let own = l.backend_slots(&mem);
+    let _reads: Vec<Slot> = (0..taken)
+        .map(|_| l.try_slot(own.as_ref()).unwrap())
+        .collect();
+    let held: Vec<Slot> = std::iter::from_fn(|| l.try_part(own.as_ref())).collect();
+    assert_eq!(held.len(), parts);
+    // what is left is the reads'
+    assert_eq!(
+        l.try_slot(own.as_ref()).is_some(),
+        own.map_or(max, |_| per_backend) > taken + parts
+    );
+}
+
+/// Spare fetches and the parts they are sent in stay together within the spare slots.
+#[test]
+fn a_spare_fetch_in_parts_stays_within_the_spare_slots() {
+    let l = Limiter::new(8, 0, 0);
+    let first = l.try_spare(None).unwrap();
+    let parts: Vec<Slot> = std::iter::from_fn(|| l.try_part(None)).take(3).collect();
+    let others: Vec<Slot> = std::iter::from_fn(|| l.try_spare(None)).collect();
+    assert_eq!((parts.len(), others.len()), (3, 2));
+    assert_eq!(l.all.free(), 2);
+    drop(first);
+    drop(parts);
+    let again: Vec<Slot> = std::iter::from_fn(|| l.try_spare(None)).collect();
+    assert_eq!(again.len(), 4);
+}
+
 /// Who is told that a slot is free finds it: a spare one is no longer counted then.
 #[test]
 fn a_free_slot_is_there_when_it_is_told() {
