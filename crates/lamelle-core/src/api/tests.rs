@@ -20,7 +20,9 @@ use crate::{
         tag,
         testutil::{self, V},
     },
+    test_support::{Counting, engine},
 };
+use lamelle_testkit::slides::TempDir;
 
 /// Tile side of the test slide.
 const T: u32 = 16;
@@ -115,15 +117,6 @@ fn expected(x: i64, y: i64, w: u32, h: u32, sparse: bool) -> Vec<u8> {
     out
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
-        .join(format!("lamelle-api-{}", std::process::id()))
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn write_slide(dir: &Path, sparse: bool) -> PathBuf {
     let path = dir.join("slide.tif");
     std::fs::write(&path, slide_bytes(sparse)).unwrap();
@@ -138,15 +131,11 @@ fn write_caller_and_lane_slides(dir: &Path) -> [PathBuf; 2] {
     [write_slide(dir, false), packed]
 }
 
-fn engine() -> Engine {
-    Engine::builder().threads(2).build().unwrap()
-}
-
 /// Windows inside, across the edges and outside the slide read the same blocking and async,
 /// and as the tiles hold them.
 #[test]
 fn a_local_slide_reads_blocking_and_async_alike() {
-    let dir = scratch("reads");
+    let dir = TempDir::new("reads");
     let path = write_slide(&dir, false);
     let engine = engine();
     let slide = engine.open(&path).unwrap();
@@ -204,7 +193,7 @@ fn reads_are_counted_by_the_engine_and_each_slide() {
         }
     }
 
-    let dir = scratch("counted-reads");
+    let dir = TempDir::new("counted-reads");
     let [plain, packed] = write_caller_and_lane_slides(&dir);
     let engine = engine();
     let (a, b) = (engine.open(&plain).unwrap(), engine.open(&packed).unwrap());
@@ -261,7 +250,7 @@ fn a_dropped_local_async_read_leaves_no_claim() {
 
     use crate::core::source::CacheClass;
 
-    let dir = scratch("dropped-lane");
+    let dir = TempDir::new("dropped-lane");
     for path in write_caller_and_lane_slides(&dir) {
         let engine = engine();
         let slide = engine.open(&path).unwrap();
@@ -317,7 +306,7 @@ fn hold_lane(engine: &Engine) -> std::sync::mpsc::Sender<()> {
 fn local_async_reads_dropped_before_their_turn_decode_nothing() {
     use std::time::{Duration, Instant};
 
-    let dir = scratch("dropped-queued");
+    let dir = TempDir::new("dropped-queued");
     let [_, packed] = write_caller_and_lane_slides(&dir);
     let engine = Engine::builder().threads(1).build().unwrap();
     let slide = engine.open(&packed).unwrap();
@@ -347,7 +336,7 @@ fn local_async_reads_dropped_before_their_turn_decode_nothing() {
 /// caller's executor: with that thread held, it waits.
 #[test]
 fn has_data_of_async_runs_on_the_lane() {
-    let dir = scratch("has-data-lane");
+    let dir = TempDir::new("has-data-lane");
     let path = write_slide(&dir, false);
     let engine = Engine::builder().threads(1).build().unwrap();
     let slide = engine.open(&path).unwrap();
@@ -375,7 +364,7 @@ fn a_dropped_caller_read_waiting_on_a_claim_leaves_no_claim() {
         source::CacheClass,
     };
 
-    let dir = scratch("dropped-caller");
+    let dir = TempDir::new("dropped-caller");
     let path = write_slide(&dir, false);
     let engine = engine();
     let slide = engine.open(&path).unwrap();
@@ -425,7 +414,7 @@ fn a_dropped_caller_read_waiting_on_a_claim_leaves_no_claim() {
 /// same pixels, and a slide opened before it still reads.
 #[test]
 fn a_cleared_engine_reads_cold() {
-    let dir = scratch("clear");
+    let dir = TempDir::new("clear");
     let path = write_slide(&dir, false);
     let engine = engine();
     let slide = engine.open(&path).unwrap();
@@ -526,7 +515,7 @@ fn a_cleared_engine_empties_every_cache() {
 /// RGBA: alpha 255 where the slide has data, 0 where it has none (outside, or a missing tile).
 #[test]
 fn rgba_is_transparent_where_there_is_no_data() {
-    let dir = scratch("rgba");
+    let dir = TempDir::new("rgba");
     let slide = engine().open(write_slide(&dir, true)).unwrap();
     let got = slide
         .read(crate::ReadRequest::at_level(0, 30, 10, 20, 4).with_format(PixelFormat::Rgba8))
@@ -550,7 +539,7 @@ fn rgba_is_transparent_where_there_is_no_data() {
 /// The ICC profile is the tag's bytes.
 #[test]
 fn regions_and_profile() {
-    let dir = scratch("regions");
+    let dir = TempDir::new("regions");
     let slide = engine().open(write_slide(&dir, true)).unwrap();
     let r = |x, y, width, height| Region {
         x,
@@ -657,7 +646,7 @@ fn data_regions_past_65536_are_one_box() {
 /// Requests that do not fit: a level or image that does not exist, a window past `read_bytes`.
 #[test]
 fn bad_requests_are_refused() {
-    let dir = scratch("bad");
+    let dir = TempDir::new("bad");
     let path = write_slide(&dir, false);
     let engine = Engine::builder()
         .threads(1)
@@ -719,7 +708,7 @@ fn other_locations() {
         engine.open("/"),
         Err(Error::InvalidRequest(InvalidRequest::Location { .. }))
     ));
-    let dir = scratch("missing");
+    let dir = TempDir::new("missing");
     assert!(matches!(
         engine.open(dir.join("none.tif")),
         Err(Error::NotFound { .. })
@@ -730,7 +719,7 @@ fn other_locations() {
 #[cfg(unix)]
 #[test]
 fn a_slide_opens_through_a_link() {
-    let dir = scratch("link");
+    let dir = TempDir::new("link");
     let path = write_slide(&dir, false);
     let link = dir.join("link.tif");
     std::os::unix::fs::symlink(&path, &link).unwrap();
@@ -740,7 +729,7 @@ fn a_slide_opens_through_a_link() {
 /// Two opens of one file are one slide content: one id, so one set of cached tiles.
 #[test]
 fn one_file_opened_twice_has_one_id() {
-    let dir = scratch("twice");
+    let dir = TempDir::new("twice");
     let path = write_slide(&dir, false);
     let other = dir.join("other.tif");
     std::fs::write(&other, slide_bytes(true)).unwrap();
@@ -757,7 +746,7 @@ fn one_file_opened_twice_has_one_id() {
 #[cfg(unix)]
 #[test]
 fn paths_to_one_file_have_one_id() {
-    let dir = scratch("paths");
+    let dir = TempDir::new("paths");
     let path = write_slide(&dir, false);
     let sym = dir.join("sym.tif");
     std::os::unix::fs::symlink(&path, &sym).unwrap();
@@ -779,7 +768,7 @@ fn paths_to_one_file_have_one_id() {
 #[cfg(unix)]
 #[test]
 fn one_file_opened_by_two_drivers_has_two_ids() {
-    let dir = scratch("drivers");
+    let dir = TempDir::new("drivers");
     let path = write_slide(&dir, false);
     let alt = dir.join("slide.alt");
     std::fs::hard_link(&path, &alt).unwrap();
@@ -825,7 +814,7 @@ fn one_file_opened_by_two_drivers_has_two_ids() {
 /// number of closed ones.
 #[test]
 fn ids_are_released_when_their_last_slide_drops() {
-    let dir = scratch("released");
+    let dir = TempDir::new("released");
     let a_path = write_slide(&dir, false);
     let b_path = dir.join("b.tif");
     std::fs::write(&b_path, slide_bytes(true)).unwrap();
@@ -871,7 +860,7 @@ fn ids_are_released_when_their_last_slide_drops() {
 #[cfg(unix)]
 #[test]
 fn a_replaced_file_is_another_slide() {
-    let dir = scratch("replaced");
+    let dir = TempDir::new("replaced");
     let path = write_slide(&dir, false);
     let engine = engine();
     let r = || crate::ReadRequest::at_level(0, 0, 0, 40, 24);
@@ -921,7 +910,7 @@ fn a_local_place_without_an_inode_is_its_path() {
         local_place(&[local(3, 7)], "a".into()),
         local_place(&[local(4, 7)], "a".into())
     );
-    let dir = scratch("place");
+    let dir = TempDir::new("place");
     let (a, b) = (dir.join("a.tif"), dir.join("b.tif"));
     std::fs::write(&a, b"a").unwrap();
     std::fs::write(&b, b"b").unwrap();
@@ -942,7 +931,7 @@ fn handles_and_futures_cross_threads() {
     fn send<T: Send>(_: &T) {}
     send_sync::<Engine>();
     send_sync::<Slide>();
-    let dir = scratch("send");
+    let dir = TempDir::new("send");
     let path = write_slide(&dir, false);
     let engine = engine();
     send(&engine.open_async(&path));
@@ -1150,7 +1139,7 @@ mod runtimes {
 
     use bytes::Bytes;
 
-    use super::{engine, expected, slide_bytes};
+    use super::{Counting, engine, expected, slide_bytes};
     use crate::{
         api::Location,
         core::{
@@ -1268,31 +1257,10 @@ mod runtimes {
     fn a_store_read_of_uncompressed_samples_is_a_task() {
         use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path};
 
-        use crate::core::task::Spawn;
-
-        struct Counting {
-            inner: Arc<dyn Spawn>,
-            plain: AtomicUsize,
-            blocking: AtomicUsize,
-        }
-        impl Spawn for Counting {
-            fn spawn(&self, fut: BoxFut<'static, ()>) {
-                self.plain.fetch_add(1, Ordering::SeqCst);
-                self.inner.spawn(fut);
-            }
-            fn spawn_blocking(&self, fut: BoxFut<'static, ()>) {
-                self.blocking.fetch_add(1, Ordering::SeqCst);
-                self.inner.spawn_blocking(fut);
-            }
-        }
-        let counting = Arc::new(Counting {
-            inner: crate::api::lanes::default_lanes(2).unwrap(),
-            plain: AtomicUsize::new(0),
-            blocking: AtomicUsize::new(0),
-        });
+        let counting = Counting::new();
         let engine = crate::api::Engine::builder()
             .threads(2)
-            .spawner(Arc::clone(&counting) as Arc<dyn Spawn>)
+            .spawner(counting.clone())
             .build()
             .unwrap();
         let mem = Arc::new(InMemory::new());
@@ -1302,20 +1270,13 @@ mod runtimes {
         let slide = engine
             .open(Location::Url("mem://c/s/slide.tif".into()))
             .unwrap();
-        let plain = counting.plain.load(Ordering::SeqCst);
-        let blocking = counting.blocking.load(Ordering::SeqCst);
+        let plain = counting.awaiting();
+        let blocking = counting.blocking();
         let img =
             block_on(slide.read_async(crate::ReadRequest::at_level(0, 0, 0, 40, 24))).unwrap();
         assert_eq!(img.into_bytes(), expected(0, 0, 40, 24, false));
-        assert!(
-            counting.plain.load(Ordering::SeqCst) > plain,
-            "a producer task"
-        );
-        assert_eq!(
-            counting.blocking.load(Ordering::SeqCst),
-            blocking,
-            "no local-I/O lane"
-        );
+        assert!(counting.awaiting() > plain, "a producer task");
+        assert_eq!(counting.blocking(), blocking, "no local-I/O lane");
     }
 
     /// `Engine::clear` empties the store's blocks and keeps its client: the same read fetches
@@ -1570,8 +1531,8 @@ fn two_unversioned_blobs_do_not_share_tiles() {
 /// modification time (a copy that keeps times, an archive), different pixels.
 #[test]
 fn same_name_same_mtime_in_two_dirs_do_not_share_tiles() {
-    let a = scratch("same-a");
-    let b = scratch("same-b");
+    let a = TempDir::new("same-a");
+    let b = TempDir::new("same-b");
     let pa = write_slide(&a, false);
     let pb = b.join("slide.tif");
     let mut bytes = slide_bytes(false);
@@ -1654,42 +1615,14 @@ fn an_unversioned_file_changed_in_place_is_read_again() {
 /// may block their thread); a caller's blob on the lane of futures that only await.
 #[test]
 fn local_paths_use_the_local_lane() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::core::{io::BoxFut, task::Spawn};
-
-    struct Counting {
-        inner: Arc<dyn Spawn>,
-        plain: AtomicUsize,
-        blocking: AtomicUsize,
-    }
-    impl Spawn for Counting {
-        fn spawn(&self, fut: BoxFut<'static, ()>) {
-            self.plain.fetch_add(1, Ordering::SeqCst);
-            self.inner.spawn(fut);
-        }
-        fn spawn_blocking(&self, fut: BoxFut<'static, ()>) {
-            self.blocking.fetch_add(1, Ordering::SeqCst);
-            self.inner.spawn_blocking(fut);
-        }
-    }
-    let counting = Arc::new(Counting {
-        inner: crate::api::lanes::default_lanes(2).unwrap(),
-        plain: AtomicUsize::new(0),
-        blocking: AtomicUsize::new(0),
-    });
+    let counting = Counting::new();
     let engine = Engine::builder()
         .threads(2)
-        .spawner(Arc::clone(&counting) as Arc<dyn Spawn>)
+        .spawner(counting.clone())
         .build()
         .unwrap();
-    let counts = || {
-        (
-            counting.plain.load(Ordering::SeqCst),
-            counting.blocking.load(Ordering::SeqCst),
-        )
-    };
-    let dir = scratch("lanes");
+    let counts = || (counting.awaiting(), counting.blocking());
+    let dir = TempDir::new("lanes");
     // PackBits: a small window of uncompressed samples is read on the caller
     let path = dir.join("packed.tif");
     std::fs::write(&path, packed_slide_bytes()).unwrap();
@@ -1712,34 +1645,14 @@ fn local_paths_use_the_local_lane() {
 /// past `CACHED_PAINT_BYTES` even when cached, go to a lane. The pixels are the blocking read's.
 #[test]
 fn a_cached_local_async_read_takes_no_lane() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::core::{io::BoxFut, task::Spawn};
-
-    struct Counting {
-        inner: Arc<dyn Spawn>,
-        blocking: AtomicUsize,
-    }
-    impl Spawn for Counting {
-        fn spawn(&self, fut: BoxFut<'static, ()>) {
-            self.inner.spawn(fut);
-        }
-        fn spawn_blocking(&self, fut: BoxFut<'static, ()>) {
-            self.blocking.fetch_add(1, Ordering::SeqCst);
-            self.inner.spawn_blocking(fut);
-        }
-    }
-    let counting = Arc::new(Counting {
-        inner: crate::api::lanes::default_lanes(2).unwrap(),
-        blocking: AtomicUsize::new(0),
-    });
+    let counting = Counting::new();
     let engine = Engine::builder()
         .threads(2)
-        .spawner(Arc::clone(&counting) as Arc<dyn Spawn>)
+        .spawner(counting.clone())
         .build()
         .unwrap();
-    let lane_tasks = || counting.blocking.load(Ordering::SeqCst);
-    let dir = scratch("cached-async");
+    let lane_tasks = || counting.blocking();
+    let dir = TempDir::new("cached-async");
     // PackBits: a cold small window of uncompressed samples would take no lane either
     let path = dir.join("packed.tif");
     std::fs::write(&path, packed_slide_bytes()).unwrap();
@@ -1785,43 +1698,19 @@ fn a_cached_local_async_read_takes_no_lane() {
 /// store's) do not. The pixels are the blocking read's.
 #[test]
 fn only_small_uncompressed_local_reads_skip_the_lane() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::local::LocalOptions;
 
-    use crate::{
-        core::{io::BoxFut, task::Spawn},
-        local::LocalOptions,
-    };
-
-    struct Counting {
-        inner: Arc<dyn Spawn>,
-        plain: AtomicUsize,
-        blocking: AtomicUsize,
-    }
-    impl Spawn for Counting {
-        fn spawn(&self, fut: BoxFut<'static, ()>) {
-            self.plain.fetch_add(1, Ordering::SeqCst);
-            self.inner.spawn(fut);
-        }
-        fn spawn_blocking(&self, fut: BoxFut<'static, ()>) {
-            self.blocking.fetch_add(1, Ordering::SeqCst);
-            self.inner.spawn_blocking(fut);
-        }
-    }
-    let counting = Arc::new(Counting {
-        inner: crate::api::lanes::default_lanes(2).unwrap(),
-        plain: AtomicUsize::new(0),
-        blocking: AtomicUsize::new(0),
-    });
+    let counting = Counting::new();
     // files mapped on 32-bit targets too, where the default is off
     let engine = Engine::builder()
         .threads(2)
-        .spawner(Arc::clone(&counting) as Arc<dyn Spawn>)
+        .spawner(counting.clone())
         .local(LocalOptions::default().mmap(true))
         .build()
         .unwrap();
-    let lane_tasks = || counting.blocking.load(Ordering::SeqCst);
-    let plain_tasks = || counting.plain.load(Ordering::SeqCst);
-    let dir = scratch("caller-async");
+    let lane_tasks = || counting.blocking();
+    let plain_tasks = || counting.awaiting();
+    let dir = TempDir::new("caller-async");
     let r = || crate::ReadRequest::at_level(0, 0, 0, 40, 24);
     let want = expected(0, 0, 40, 24, false);
     // uncompressed samples, cold: on the caller
@@ -2085,7 +1974,7 @@ fn buf(w: u32, h: u32, format: PixelFormat) -> Buf {
 /// refused.
 #[test]
 fn read_into_writes_what_read_returns() {
-    let dir = scratch("into");
+    let dir = TempDir::new("into");
     let path = two_level_file(&dir);
     let slide = engine().open(&path).unwrap();
     for format in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
@@ -2123,7 +2012,7 @@ fn read_into_writes_what_read_returns() {
 /// fit a 32-bit address space: the file is not at fault.
 #[test]
 fn a_window_past_4_gib_is_refused_by_the_read_limit() {
-    let dir = scratch("past-4-gib");
+    let dir = TempDir::new("past-4-gib");
     let path = two_level_file(&dir);
     let slide = engine().open(&path).unwrap();
     let r = crate::ReadRequest::at_level(0, 0, 0, 40_000, 40_000);
@@ -2147,7 +2036,7 @@ fn a_window_past_4_gib_is_refused_by_the_read_limit() {
 /// A grid compares equal to itself, and its columns and rows index it without a conversion.
 #[test]
 fn a_tile_grid_takes_its_own_columns_and_rows() {
-    let dir = scratch("grid-index");
+    let dir = TempDir::new("grid-index");
     let path = two_level_file(&dir);
     let slide = engine().open(&path).unwrap();
     let grid = slide.tiles(0).unwrap();
@@ -2168,7 +2057,7 @@ fn a_tile_grid_takes_its_own_columns_and_rows() {
 /// `has_data_of` places its window at the same pixel.
 #[test]
 fn level0_origins_are_divided_by_the_downsample() {
-    let dir = scratch("level0");
+    let dir = TempDir::new("level0");
     let path = two_level_file(&dir);
     let slide = engine().open(&path).unwrap();
     for (x0, y0, x, y) in [
@@ -2208,7 +2097,7 @@ fn level0_origins_are_divided_by_the_downsample() {
 /// fails); a limit of 0 is refused; map on and off read the same pixels.
 #[test]
 fn open_options_tighten_limits_and_choose_the_map() {
-    let dir = scratch("options");
+    let dir = TempDir::new("options");
     let path = two_level_file(&dir);
     let engine = engine();
     let small = Limits {
@@ -2299,7 +2188,7 @@ fn open_options_tighten_limits_and_choose_the_map() {
 /// at once still share one id, whatever the interleaving of opens and drops.
 #[test]
 fn concurrent_opens_and_drops_of_one_place() {
-    let dir = scratch("concurrent-opens");
+    let dir = TempDir::new("concurrent-opens");
     let path = write_slide(&dir, false);
     let engine = engine();
     let keep = engine.open(&path).unwrap();
@@ -2342,7 +2231,7 @@ fn concurrent_opens_and_drops_of_one_place() {
 /// open gets the id of the slide still open.
 #[test]
 fn a_reopened_kept_content_stays_pinned() {
-    let dir = scratch("reopened-kept");
+    let dir = TempDir::new("reopened-kept");
     let a_path = write_slide(&dir, false);
     let b_path = dir.join("b.tif");
     std::fs::write(&b_path, slide_bytes(true)).unwrap();
@@ -2374,7 +2263,7 @@ fn an_opens_limits_hold_for_its_decodes_and_its_icc() {
         .into_iter()
         .find(|s| s.name == "tiff-aperio-j2k-ycc")
         .unwrap();
-    let dir = scratch("own-limits-j2k");
+    let dir = TempDir::new("own-limits-j2k");
     let path = s.write_to(&dir).unwrap();
     let engine = engine();
     let tight = super::OpenOptions::default().with_limits(Limits {
@@ -2432,7 +2321,7 @@ fn stats_name_the_metadata_deepzoom_and_pool() {
     assert!(s.pool.threads >= 1);
     assert_eq!((s.pool.reads, s.pool.queued), (0, 0));
     assert!(s.store.is_none());
-    let dir = scratch("stats");
+    let dir = TempDir::new("stats");
     let slide = engine.open(write_slide(&dir, false)).unwrap();
     slide
         .read(crate::ReadRequest::at_level(0, 0, 0, 16, 16))
@@ -2616,7 +2505,7 @@ mod shared_between_engines {
 /// `Cancelled`), and no claim stays open.
 #[test]
 fn lane_reads_under_drops_and_clears() {
-    let dir = scratch("lane-stress");
+    let dir = TempDir::new("lane-stress");
     for path in write_caller_and_lane_slides(&dir) {
         reads_under_drops_and_clears(&path);
     }

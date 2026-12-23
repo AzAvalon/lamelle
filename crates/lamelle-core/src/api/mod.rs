@@ -15,7 +15,7 @@ mod global;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod golden;
 mod ids;
-mod lanes;
+pub(crate) mod lanes;
 mod location;
 mod oneshot;
 mod options;

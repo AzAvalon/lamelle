@@ -1,13 +1,17 @@
 //! Slides written on the fly (TIFF, CZI, NGR, VMU), and where the real slides are when present.
 
-use std::{io::Write, path::PathBuf};
+use std::{
+    io::Write,
+    ops::Deref,
+    path::{Path, PathBuf},
+};
 
 use flate2::write::ZlibEncoder;
 
 /// The directory of this user's own the library keeps its files in inside `dir` (disk cache,
 /// open traces): `dir/lamelle-<uid>`, `dir` made by this process (its owner is the user).
 #[cfg(unix)]
-pub fn private_dir(dir: &std::path::Path) -> PathBuf {
+pub fn private_dir(dir: &Path) -> PathBuf {
     use std::os::unix::fs::MetadataExt;
     let base = dir.ancestors().find(|a| a.exists()).unwrap();
     dir.join(format!(
@@ -517,7 +521,7 @@ pub fn pixel(x: i64, y: i64) -> [u8; 3] {
 /// A symbolic link at `link` to the file `target`: `false` (after a line saying the test is
 /// skipped) when the system refuses to make one, as Windows does without the privilege to
 /// create links (error 1314) or developer mode. Any other failure panics.
-pub fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> bool {
+pub fn symlink_file(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link);
     #[cfg(windows)]
@@ -682,6 +686,20 @@ impl TempDir {
             }
         }
         unreachable!("one of 2^32 names is free")
+    }
+}
+
+impl Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
     }
 }
 

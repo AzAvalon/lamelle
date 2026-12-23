@@ -124,21 +124,10 @@ impl Blob for ReadAtBlob {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        pin::pin,
-        sync::atomic::{AtomicUsize, Ordering},
-        task::{Context, Poll, Waker},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::core::io::read;
-
-    fn now<F: Future>(f: F) -> F::Output {
-        match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(v) => v,
-            Poll::Pending => panic!("the future waited"),
-        }
-    }
+    use crate::{core::io::read, test_support::now};
 
     /// Bytes in memory as a reader.
     struct Mem(&'static [u8]);

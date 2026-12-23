@@ -1219,20 +1219,13 @@ mod files {
     mod tests {
         use std::{io::Write, sync::Arc};
 
+        use lamelle_testkit::slides::TempDir;
+
         use super::*;
         use crate::core::{
             io::{read, read_many},
             task::block_on,
         };
-
-        fn scratch(name: &str) -> PathBuf {
-            let dir = std::env::temp_dir()
-                .join(format!("lamelle-local-{}", std::process::id()))
-                .join(name);
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            dir
-        }
 
         fn write(path: &Path, bytes: &[u8]) {
             File::create(path).unwrap().write_all(bytes).unwrap();
@@ -1247,13 +1240,13 @@ mod files {
         #[cfg(unix)]
         #[test]
         fn a_slide_directory_through_a_link() {
-            let dir = scratch("dirlink");
+            let dir = TempDir::new("dirlink");
             std::fs::create_dir_all(dir.join("series")).unwrap();
             std::os::unix::fs::symlink(dir.join("series"), dir.join("link")).unwrap();
             let (own, name) =
                 LocalDir::for_slide(&dir.join("link"), LocalOptions::default()).unwrap();
             assert!(block_on(own.is_dir(&name)).unwrap());
-            let other = LocalDir::new(&dir, LocalOptions::default());
+            let other = LocalDir::new(&*dir, LocalOptions::default());
             assert!(!block_on(other.is_dir("link")).unwrap());
             assert!(block_on(other.is_dir("series")).unwrap());
         }
@@ -1262,11 +1255,11 @@ mod files {
         /// out: the files beside it are still listed.
         #[test]
         fn a_file_removed_while_listed_is_left_out() {
-            let dir = scratch("vanishing");
+            let dir = TempDir::new("vanishing");
             for name in ["a.dcm", "gone.tmp", "z.dcm"] {
                 write(&dir.join(name), b"123");
             }
-            let mut local = LocalDir::new(&dir, LocalOptions::default());
+            let mut local = LocalDir::new(&*dir, LocalOptions::default());
             local.before_stat = Some(|path| {
                 if path.ends_with("gone.tmp") {
                     std::fs::remove_file(path).unwrap();
@@ -1770,7 +1763,7 @@ mod files {
         /// carried on once. The same ranges read one by one are read ahead.
         #[test]
         fn the_chunks_of_one_read_are_one_read() {
-            let dir = scratch("one-read");
+            let dir = TempDir::new("one-read");
             let f = dir.join("f.bin");
             File::create(&f).unwrap().set_len(4 << 20).unwrap();
             let ranges: Vec<_> = (0..32u64).map(|i| i * 40_000..(i + 1) * 40_000).collect();
@@ -1924,7 +1917,7 @@ mod files {
         fn concurrent_readers_of_one_blob_are_one_reader() {
             const THREADS: usize = 8;
             const VIEW: u64 = 10_000;
-            let dir = scratch("read-ahead");
+            let dir = TempDir::new("read-ahead");
             let f = dir.join("f.bin");
             let len: u64 = 4 << 20;
             File::create(&f).unwrap().set_len(len).unwrap();
@@ -2024,7 +2017,7 @@ mod files {
         /// are 210 KB apart, too far for [`Streams`] to see a reader going on.
         #[test]
         fn a_column_of_a_level_stored_row_by_row_is_read_ahead() {
-            let dir = scratch("strided");
+            let dir = TempDir::new("strided");
             let f = dir.join("f.bin");
             let level = row_major(1 << 20, 6, 40, 30_000);
             let len = level.last().unwrap().last().unwrap().end + (1 << 20);
@@ -2049,7 +2042,7 @@ mod files {
         /// larger than 256 KiB.
         #[test]
         fn advice_is_sent_in_pieces_the_kernel_reads_whole() {
-            let dir = scratch("pieces");
+            let dir = TempDir::new("pieces");
             let f = dir.join("f.bin");
             File::create(&f).unwrap().set_len(2 << 20).unwrap();
             let b = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
@@ -2297,7 +2290,7 @@ mod files {
         /// below them; the window of a view does not reach below the view's window.
         #[test]
         fn a_column_stored_bottom_up_is_read_ahead() {
-            let dir = scratch("bottom-up");
+            let dir = TempDir::new("bottom-up");
             let f = dir.join("f.bin");
             File::create(&f).unwrap().set_len(2 << 20).unwrap();
             let b = LocalBlob::open(&f, true, LocalOptions { mmap: true }).unwrap();
@@ -2443,7 +2436,7 @@ mod files {
         #[test]
         #[allow(clippy::reversed_empty_ranges, reason = "a hostile range, on purpose")]
         fn advice_changes_no_byte() {
-            let dir = scratch("advice");
+            let dir = TempDir::new("advice");
             let data = pattern(70_000);
             let f = dir.join("f.bin");
             write(&f, &data);
@@ -2466,7 +2459,7 @@ mod files {
         /// the other one does not.
         #[test]
         fn mapped_and_positional_reads_agree() {
-            let dir = scratch("agree");
+            let dir = TempDir::new("agree");
             let data = pattern(100_003);
             let f = dir.join("f.bin");
             write(&f, &data);
@@ -2489,7 +2482,7 @@ mod files {
         /// A range past the end is an error from both paths, never a short answer.
         #[test]
         fn a_range_past_the_end_is_refused() {
-            let dir = scratch("past");
+            let dir = TempDir::new("past");
             let f = dir.join("f.bin");
             write(&f, &pattern(1000));
             for map in [true, false] {
@@ -2510,7 +2503,7 @@ mod files {
         #[cfg(unix)]
         #[test]
         fn a_written_file_loses_its_version() {
-            let dir = scratch("version");
+            let dir = TempDir::new("version");
             let f = dir.join("f.bin");
             write(&f, &pattern(64));
             let b = LocalBlob::open(&f, true, LocalOptions::default()).unwrap();
@@ -2531,7 +2524,7 @@ mod files {
         #[cfg(unix)]
         #[test]
         fn a_directory_stays_inside_itself() {
-            let root = scratch("jail");
+            let root = TempDir::new("jail");
             let slide = root.join("slide");
             std::fs::create_dir_all(slide.join("sub")).unwrap();
             write(&root.join("secret"), b"secret");
@@ -2585,7 +2578,7 @@ mod files {
         #[cfg(unix)]
         #[test]
         fn a_fifo_is_refused_at_once() {
-            let dir = scratch("fifo");
+            let dir = TempDir::new("fifo");
             let p = dir.join("pipe");
             let status = std::process::Command::new("mkfifo").arg(&p).status();
             if !status.is_ok_and(|s| s.success()) {
@@ -2599,7 +2592,7 @@ mod files {
         #[cfg(unix)]
         #[test]
         fn a_link_to_a_directory_is_not_a_directory() {
-            let root = scratch("dir-link");
+            let root = TempDir::new("dir-link");
             let slide = root.join("slide");
             std::fs::create_dir_all(slide.join("sub")).unwrap();
             std::fs::create_dir_all(root.join("outside")).unwrap();
@@ -2625,7 +2618,7 @@ mod files {
         #[cfg(unix)]
         #[test]
         fn the_slides_own_link_to_a_directory_is_a_directory() {
-            let root = scratch("own-dir-link");
+            let root = TempDir::new("own-dir-link");
             std::fs::create_dir_all(root.join("mnt/case1")).unwrap();
             write(&root.join("mnt/case1/x.dcm"), b"x");
             std::os::unix::fs::symlink(root.join("mnt/case1"), root.join("case1")).unwrap();

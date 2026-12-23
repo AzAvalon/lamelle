@@ -20,6 +20,7 @@ use lamelle_testkit::{
         open_failed, read_file, replay,
         table::{self, Table},
     },
+    slides::TempDir,
 };
 
 /// How the slide is read.
@@ -198,15 +199,6 @@ impl DzSource for SlideDz {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
-        .join(format!("lamelle-golden-{}", std::process::id()))
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../lamelle-testkit/golden")
 }
@@ -251,9 +243,9 @@ fn check_with(place: Place, format: &str, at_least: usize, store: &crate::store:
         if expected.get("format").and_then(|f| f.as_str()) != Some(format) {
             continue;
         }
+        let dir = TempDir::new(s.name);
         let (loc, shown) = match place {
             Place::Local => {
-                let dir = scratch(s.name);
                 let path = s.write_to(&dir).unwrap();
                 (Location::Path(path), dir.display().to_string())
             }
@@ -441,7 +433,7 @@ fn refused_slides_are_refused_as_recorded() {
         let Some(recorded) = expected.get("open_error") else {
             continue;
         };
-        let dir = scratch(s.name);
+        let dir = TempDir::new(s.name);
         let shown = dir.display().to_string();
         #[cfg_attr(not(feature = "object-store"), allow(unused_mut))]
         let mut locs = vec![Location::Path(s.write_to(&dir).unwrap())];
@@ -573,11 +565,11 @@ fn through_s3(format: &str, at_least: usize) {
     check_with(Place::S3, format, at_least, &StoreOptions::default());
     // its two read modes with every policy of the adapter on: the disk tier, open traces,
     // readahead and hedges (the defaults), each slide opened again in the same engine
-    let disk = scratch(&format!("s3-disk-{format}"));
-    let traces = scratch(&format!("s3-traces-{format}"));
+    let disk = TempDir::new(&format!("s3-disk-{format}"));
+    let traces = TempDir::new(&format!("s3-traces-{format}"));
     let opts = StoreOptions::default()
-        .disk_cache(Some(DiskCache::new(&disk)))
-        .open_traces(Some(traces.clone()));
+        .disk_cache(Some(DiskCache::new(&*disk)))
+        .open_traces(Some(traces.to_path_buf()));
     check_with(Place::S3, format, at_least, &opts);
     check_with(
         Place::S3,
@@ -585,8 +577,6 @@ fn through_s3(format: &str, at_least: usize) {
         at_least,
         &opts.clone().block_cache_bytes(ByteSize::ZERO),
     );
-    let _ = std::fs::remove_dir_all(disk);
-    let _ = std::fs::remove_dir_all(traces);
 }
 
 /// The local S3 server of [`generic_tiff_through_a_local_s3_server`].

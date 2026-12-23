@@ -270,24 +270,14 @@ impl Dir for MemDir {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        pin::pin,
-        task::{Context, Poll, Waker},
-    };
-
     use super::*;
-    use crate::core::{
-        error::ErrorKind,
-        io::{Advice, ProfileId, read, read_many},
+    use crate::{
+        core::{
+            error::ErrorKind,
+            io::{Advice, ProfileId, read, read_many},
+        },
+        test_support::now,
     };
-
-    /// The output of `f`, which completes on its first poll.
-    fn now<F: Future>(f: F) -> F::Output {
-        match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(v) => v,
-            Poll::Pending => panic!("the future waited"),
-        }
-    }
 
     #[test]
     fn blobs_answer_every_range_within_them() {

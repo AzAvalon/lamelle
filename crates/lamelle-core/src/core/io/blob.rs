@@ -266,21 +266,10 @@ fn short(detail: impl Into<BoxError>) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        pin::pin,
-        sync::atomic::{AtomicUsize, Ordering},
-        task::{Context, Poll, Waker},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    /// The output of `f` when it completes on its first poll; a panic when it would wait.
-    fn now<F: Future>(f: F) -> F::Output {
-        match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(v) => v,
-            Poll::Pending => panic!("the future waited"),
-        }
-    }
+    use crate::test_support::now;
 
     /// A blob over bytes, answering `try_get` for the ranges starting at an even offset only,
     /// and counting its calls; or answering a fixed batch.

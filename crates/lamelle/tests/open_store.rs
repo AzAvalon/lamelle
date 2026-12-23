@@ -1,7 +1,7 @@
 //! `Slide::open_store`: slides in an object store the caller built read the pixels of the same
 //! files on disk, slides of several files included.
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use lamelle::{
     ByteSize, Error, OpenOptions, ReadRequest,
@@ -9,15 +9,7 @@ use lamelle::{
     config::Limits,
     object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath},
 };
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("open-store-{}", std::process::id()))
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use lamelle_testkit::slides::TempDir;
 
 /// A store in memory holding `files` under `prefix`.
 fn store_of(prefix: &str, files: &[(String, Vec<u8>)]) -> Arc<dyn ObjectStore> {
@@ -111,7 +103,7 @@ fn slides_of_a_callers_store_read_as_on_disk() {
     let mut compared = 0;
     let mut several = 0;
     for s in lamelle_testkit::corpus::synthetic() {
-        let dir = scratch(s.name);
+        let dir = TempDir::new(s.name);
         let path = s.write_to(&dir).unwrap();
         let Ok(on_disk) = Slide::open(&path) else {
             continue;
