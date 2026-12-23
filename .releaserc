@@ -80,7 +80,12 @@
         "message": "chore(release): ${nextRelease.version}\n\n[skip ci]"
       }
     ],
-    "@semantic-release/github",
+    [
+      "@semantic-release/github",
+      {
+        "successCommentCondition": false
+      }
+    ],
     [
       "@saithodev/semantic-release-backmerge",
       {
