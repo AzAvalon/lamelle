@@ -6,7 +6,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::Ordering,
-        mpsc::{SyncSender, sync_channel},
+        mpsc::{Sender, channel},
     },
     thread::JoinHandle,
 };
@@ -21,8 +21,9 @@ use crate::core::sync::lock;
 /// Most bytes waiting for the disk: past it, the bytes fetched are not kept.
 pub(super) const MAX_UNWRITTEN: u64 = 256 << 20;
 
-/// Writes waiting in the channel: past it, a fetch writes its bytes itself.
-const QUEUE: usize = 4096;
+/// What a write waiting for the disk takes besides its bytes, more or less: counted with them, so
+/// that many small writes are bounded as a few large ones are.
+pub(super) const WRITE_COST: u64 = 256;
 
 /// Bytes for the disk: (object, offset, number of the write in the object, bytes).
 pub(super) type Write = (Arc<Mirror>, u64, u64, Bytes);
@@ -34,8 +35,8 @@ pub(super) type Write = (Arc<Mirror>, u64, u64, Bytes);
 pub(super) fn spawn(
     writing: Arc<Mutex<()>>,
     #[cfg(test)] ending: Ending,
-) -> Option<(SyncSender<Write>, JoinHandle<()>)> {
-    let (tx, rx) = sync_channel::<Write>(QUEUE);
+) -> Option<(Sender<Write>, JoinHandle<()>)> {
+    let (tx, rx) = channel::<Write>();
     let handle = std::thread::Builder::new()
         .name("lamelle-disk-write".into())
         .spawn(move || {
@@ -89,7 +90,7 @@ impl Mirror {
         self.forget(offset, seq);
         self.disk
             .unwritten
-            .fetch_sub(data.len() as u64, Ordering::Relaxed);
+            .fetch_sub(data.len() as u64 + WRITE_COST, Ordering::Relaxed);
         if let Err(e) = wrote {
             self.disk.write_failed(&e);
         }

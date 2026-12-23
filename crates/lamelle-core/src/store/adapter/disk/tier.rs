@@ -12,7 +12,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, Weak,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
-        mpsc::SyncSender,
+        mpsc::Sender,
     },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
@@ -122,7 +122,7 @@ pub(crate) struct Disk {
     /// its place.
     lock_seen: AtomicI64,
     /// The disk writer, once the tier is on (unset if its thread could not start).
-    pub(super) writer: OnceLock<SyncSender<Write>>,
+    pub(super) writer: OnceLock<Sender<Write>>,
     /// Last uses of objects count up on it.
     clock: AtomicU64,
     /// Bytes on disk, all objects.
@@ -130,7 +130,8 @@ pub(crate) struct Disk {
     /// Requests served from disk, and their bytes.
     pub(super) hits: AtomicU64,
     pub(super) hit_bytes: AtomicU64,
-    /// Bytes handed to the disk writer and not on disk yet, every object together.
+    /// Bytes handed to the disk writer and not on disk yet, every object together, with
+    /// [`WRITE_COST`](super::writer::WRITE_COST) for each write.
     pub(super) unwritten: AtomicU64,
     /// Bytes not kept because the disk was behind.
     pub(super) skipped: AtomicU64,

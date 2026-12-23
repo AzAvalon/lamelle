@@ -612,6 +612,7 @@ mod tests {
         },
         store::{
             Claimed, DiskObject, DiskStats, DiskTier, OnDisk, StoreOptions,
+            backend::Remote,
             blob::RemoteDir,
             blocks::CHUNK_BYTES,
             mem::{Inline, Parked, Rig, pattern},
@@ -1426,7 +1427,12 @@ mod tests {
         let gate = Arc::new(Gate::default());
         rig.store.set_disk(Arc::new(GatedDisk(gate.clone())));
         rig.mem.put("f", pattern((16 * MIB) as usize));
-        let dir = RemoteDir::new(rig.store.inner().clone(), rig.mem.clone(), "").named("mem://x");
+        let dir = RemoteDir::new(
+            rig.store.inner().clone(),
+            Remote::Handed(rig.mem.clone()),
+            "",
+        )
+        .named("mem://x");
         let f = block_on(dir.open_remote("f")).unwrap();
         let a = f.ahead_of(f.blocks()).expect("readahead on");
         let (entered, go) = gate.arm();
@@ -1504,7 +1510,12 @@ mod tests {
         let rig = Rig::new();
         rig.store.set_disk(Arc::new(BusyDisk));
         rig.mem.put("f", pattern((16 * MIB) as usize));
-        let dir = RemoteDir::new(rig.store.inner().clone(), rig.mem.clone(), "").named("mem://x");
+        let dir = RemoteDir::new(
+            rig.store.inner().clone(),
+            Remote::Handed(rig.mem.clone()),
+            "",
+        )
+        .named("mem://x");
         let f = block_on(dir.open_remote("f")).unwrap();
         assert!(f.ahead_of(f.blocks()).is_some(), "readahead on");
         block_on(f.get(&[2 * MIB..2 * MIB + 10], Access::Tiles)).unwrap();
@@ -1524,7 +1535,12 @@ mod tests {
         let rig = Rig::new();
         rig.store.set_disk(Arc::new(NoDisk));
         rig.mem.put("f", pattern(64 << 10));
-        let dir = RemoteDir::new(rig.store.inner().clone(), rig.mem.clone(), "").named("mem://x");
+        let dir = RemoteDir::new(
+            rig.store.inner().clone(),
+            Remote::Handed(rig.mem.clone()),
+            "",
+        )
+        .named("mem://x");
         let mut f = block_on(dir.open_remote("f")).unwrap();
         Arc::get_mut(&mut f).unwrap().len = 1 << 62;
         f.advise(Advice::Sequential);

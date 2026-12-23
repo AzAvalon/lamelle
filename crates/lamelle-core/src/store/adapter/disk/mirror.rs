@@ -11,7 +11,7 @@ use std::{
     sync::{
         Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicU64, Ordering},
-        mpsc::TrySendError,
+        mpsc::SendError,
     },
     task::{Context, Poll, Waker},
 };
@@ -23,7 +23,7 @@ use super::{
     record::{Kept, Record},
     spans::Spans,
     tier::Disk,
-    writer::MAX_UNWRITTEN,
+    writer::{MAX_UNWRITTEN, WRITE_COST},
 };
 use crate::core::{cursor::saturating_usize, sync::lock};
 
@@ -251,10 +251,15 @@ impl Mirror {
             (pieces, self.generation.load(Ordering::Acquire))
         };
         if let [(o, b)] = pieces.as_slice() {
-            // all of it in one piece: a slice
+            // all of it in one piece: the piece, or a copy of its part, which may be kept much
+            // longer than the piece
             if *o <= r.start && o + b.len() as u64 >= r.end {
-                let (a, z) = (saturating_usize(r.start - o), saturating_usize(r.end - o));
-                return Ok(Some(b.slice(a..z)));
+                let part = saturating_usize(r.start - o)..saturating_usize(r.end - o);
+                return Ok(Some(if part.len() == b.len() {
+                    b.clone()
+                } else {
+                    Bytes::copy_from_slice(&b[part])
+                }));
             }
         }
         // past the address space (32-bit targets): no buffer holds it, a miss
@@ -346,7 +351,7 @@ impl Mirror {
     }
 
     /// Keeps bytes fetched at `offset`: hands them to the disk writer (or, past
-    /// [`MAX_UNWRITTEN`], writes them), then makes room if the cache is over budget.
+    /// [`MAX_UNWRITTEN`], drops them), then makes room if the cache is over budget.
     pub(crate) fn write(self: &Arc<Self>, offset: u64, data: &Bytes) {
         let end = offset.saturating_add(data.len() as u64).min(self.len);
         if end <= offset {
@@ -354,6 +359,7 @@ impl Mirror {
         }
         let data = data.slice(..saturating_usize(end - offset));
         let n = data.len() as u64;
+        let cost = n + WRITE_COST;
         let disk = &self.disk;
         if disk.is_off() {
             return;
@@ -365,7 +371,7 @@ impl Mirror {
             match disk
                 .unwritten
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
-                    let next = now.saturating_add(n);
+                    let next = now.saturating_add(cost);
                     (next <= MAX_UNWRITTEN).then_some(next)
                 }) {
                 Ok(_) => true,
@@ -393,7 +399,7 @@ impl Mirror {
                 // kept already, on disk or on its way there. Listed again, a short run would
                 // take the place of a longer one still in memory at its offset, and the reads
                 // of the rest would find the holes of the file.
-                disk.unwritten.fetch_sub(n, Ordering::Relaxed);
+                disk.unwritten.fetch_sub(cost, Ordering::Relaxed);
                 return;
             }
             let added = have.add(offset..end);
@@ -406,7 +412,7 @@ impl Mirror {
             if held {
                 // Its start was unlisted when another write of it failed. It is written still,
                 // and the reads of its rest find their bytes nowhere else.
-                disk.unwritten.fetch_sub(n, Ordering::Relaxed);
+                disk.unwritten.fetch_sub(cost, Ordering::Relaxed);
             } else {
                 unwritten.insert(offset, (seq, data.clone()));
             }
@@ -427,11 +433,10 @@ impl Mirror {
             added
         };
         if let Some(tx) = writer.filter(|_| queued && !held)
-            && let Err(e) = tx.try_send((Arc::clone(self), offset, seq, data))
+            && let Err(SendError((_, offset, seq, data))) =
+                tx.send((Arc::clone(self), offset, seq, data))
         {
-            // the writer is behind by thousands of writes, or gone: this one here
-            let (TrySendError::Full((_, offset, seq, data))
-            | TrySendError::Disconnected((_, offset, seq, data))) = e;
+            // the writer is gone: this one here
             self.write_out(offset, seq, &data);
         }
         self.touch();
@@ -567,7 +572,7 @@ mod tests {
         // the first write ended: only the second one's bytes are with the writer
         wait_until(|| {
             lock(&disk.faults.after_pwrite).is_none()
-                && disk.unwritten.load(Ordering::Relaxed) == 300
+                && disk.unwritten.load(Ordering::Relaxed) == 300 + WRITE_COST
         });
         assert_eq!(
             m.read(&(0..300)).as_deref(),
@@ -636,7 +641,11 @@ mod tests {
             Some(&[7u8; 300][..]),
             "holes served as bytes"
         );
-        assert_eq!(disk.unwritten.load(Ordering::Relaxed), 300, "counted once");
+        assert_eq!(
+            disk.unwritten.load(Ordering::Relaxed),
+            300 + WRITE_COST,
+            "counted once"
+        );
         // a longer run at the offset does take the place of a shorter one
         m.write(0, &Bytes::from(vec![7u8; 400]));
         assert_eq!(m.read(&(0..400)).as_deref(), Some(&[7u8; 400][..]));

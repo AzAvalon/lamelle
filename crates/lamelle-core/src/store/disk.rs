@@ -10,8 +10,13 @@ use std::ops::Range;
 use bytes::{Bytes, BytesMut};
 use futures_util::future::{join, join_all, try_join_all};
 
-use super::{limiter::Target, state::Inner};
+use super::{
+    backend::{WHOLE, in_blocks, whole},
+    limiter::Target,
+    state::Inner,
+};
 use crate::core::{
+    cursor::wide,
     error::Result,
     io::{BoxFut, MaybeSend, MaybeSync, Version},
 };
@@ -92,19 +97,35 @@ impl Inner {
     /// the parts missing from disk are fetched (in parallel, holes under [`BRIDGE`] bridged)
     /// and written there.
     pub(super) async fn fetch(&self, t: &Target, r: Range<u64>) -> Result<Bytes> {
+        self.fetch_blocks(t, r, WHOLE).await.map(whole)
+    }
+
+    /// [`Inner::fetch`] in blocks of `block` bytes (the last one may be shorter), each a buffer
+    /// of its own. The body of a request for all of `r` fills them as it arrives, and they are
+    /// what the disk tier writes.
+    pub(super) async fn fetch_blocks(
+        &self,
+        t: &Target,
+        r: Range<u64>,
+        block: usize,
+    ) -> Result<Vec<Bytes>> {
         let Some(d) = &t.disk else {
-            return self.limiter.get(t, r).await;
+            return self.limiter.get_blocks(t, r, block).await;
         };
         if let Some(b) = read_disk(d.as_ref(), &r).await {
-            return Ok(b);
+            return Ok(in_blocks(&b, block));
         }
         let Claimed { gaps, guard, waits } = d.claim(&r, BRIDGE);
         if waits.is_empty()
             && let [g] = gaps.as_slice()
             && *g == r
         {
-            let got = self.limiter.get(t, r).await?;
-            d.write(g.start, &got);
+            let got = self.limiter.get_blocks(t, r, block).await?;
+            let mut at = g.start;
+            for b in &got {
+                d.write(at, b);
+                at += wide(b.len());
+            }
             drop(guard);
             return Ok(got);
         }
@@ -116,7 +137,11 @@ impl Inner {
         }
         drop(guard);
         if let Some(b) = read_disk(d.as_ref(), &r).await {
-            return Ok(b);
+            return Ok(in_blocks(&b, block));
+        }
+        if gaps.is_empty() {
+            // the other requests brought it all, and the disk does not have it
+            return self.limiter.get_blocks(t, r, block).await;
         }
         // Not all on disk: dropped again before the read, or never kept (the disk is behind).
         // The parts fetched here are not fetched again, only those between them that the disk
@@ -145,15 +170,12 @@ impl Inner {
             .map(|p| p.start)
             .zip(got.into_iter().chain(rest))
             .collect();
-        if parts.len() == 1 {
-            return Ok(parts.remove(0).1);
-        }
         parts.sort_unstable_by_key(|(at, _)| *at);
-        let mut whole = BytesMut::new();
+        let mut joined = BytesMut::new();
         for (_, b) in &parts {
-            whole.extend_from_slice(b);
+            joined.extend_from_slice(b);
         }
-        Ok(whole.freeze())
+        Ok(in_blocks(&joined.freeze(), block))
     }
 
     /// The bytes of `r` put on disk for a whole-object prefetch: only the parts not on disk and
@@ -194,7 +216,7 @@ mod tests {
     use super::*;
     use crate::{
         core::task::block_on,
-        store::mem::{Rig, pattern},
+        store::mem::{MemDisk, Rig, pattern},
     };
 
     /// A disk that holds the bytes 100..200 of an object and keeps nothing more.
@@ -246,5 +268,27 @@ mod tests {
         let got = block_on(rig.store.inner().fetch(&t, 50..400)).unwrap();
         assert_eq!(&got[..], &data[50..400]);
         assert_eq!((rig.mem.gets(), rig.mem.bytes()), (2, 50 + 200));
+    }
+
+    /// A request in blocks writes each block at its place on disk, whether it is sent for all
+    /// of its range or for the parts the disk misses, and the bytes read back are the object's.
+    #[test]
+    fn blocks_are_written_at_their_places() {
+        let data = pattern(1_000);
+        let rig = Rig::new();
+        rig.mem.put("f", data.clone());
+        let f = rig.open("f");
+        let mut t = f.target.clone();
+        let copy = MemDisk::default().object("b", "f", 1_000, t.version.as_ref().unwrap());
+        t.disk = copy.clone();
+        let store = rig.store.inner();
+        for (asked, gets) in [(300..650, 1), (300..650, 1), (200..1_000, 3), (0..1_000, 4)] {
+            let got = block_on(store.fetch_blocks(&t, asked.clone(), 100)).unwrap();
+            let want = &data[asked.start as usize..asked.end as usize];
+            assert_eq!(got, want.chunks(100).collect::<Vec<_>>(), "{asked:?}");
+            assert_eq!(rig.mem.gets(), gets, "{asked:?}");
+        }
+        let kept = copy.unwrap().read_nowait(&[0..1_000]).remove(0).unwrap();
+        assert_eq!(&kept.unwrap()[..], &data[..]);
     }
 }

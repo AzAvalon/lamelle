@@ -697,7 +697,8 @@ mod tests {
             task::block_on,
         },
         store::{
-            Backend, StoreOptions,
+            StoreOptions,
+            backend::Remote,
             mem::{Inline, Parked, Rig, pattern},
             state::Store,
             trace::TraceFiles,
@@ -2069,11 +2070,9 @@ mod tests {
         let rig = Rig::new();
         let data = pattern(saturating_usize(12 * BLOCK));
         rig.mem.put("s/a", data.clone());
-        let backend: Arc<dyn Backend> = rig.mem.clone();
+        let backend = Remote::Handed(rig.mem.clone());
         let r = [3 * BLOCK..5 * BLOCK + 17];
-        let (dir, s) = rig
-            .store
-            .traced_dir(Arc::clone(&backend), "mem://x", "s", "s");
+        let (dir, s) = rig.store.traced_dir(backend.clone(), "mem://x", "s", "s");
         let f = block_on(dir.open("a")).unwrap();
         f.advise(Advice::Profile(ProfileId::ISYNTAX));
         block_on(f.get(&r, Access::Metadata)).unwrap();
@@ -2117,7 +2116,7 @@ mod tests {
         let one = Rig::new();
         one.store.set_trace_files(shelf.clone());
         one.mem.put("s/a", pattern(saturating_usize(12 * BLOCK)));
-        let backend: Arc<dyn Backend> = one.mem.clone();
+        let backend = Remote::Handed(one.mem.clone());
         let short = [
             3 * MIB..3 * MIB + 64 * KIB,
             3 * MIB + 64 * KIB..3 * MIB + 128 * KIB,
@@ -2133,7 +2132,7 @@ mod tests {
         let two = Rig::on(Arc::clone(&one.mem), store.unwrap());
         two.store.set_trace_files(shelf);
         let before = saturating_usize(two.mem.gets());
-        let backend: Arc<dyn Backend> = two.mem.clone();
+        let backend = Remote::Handed(two.mem.clone());
         let (dir, s) = two.store.traced_dir(backend, "mem://x", "s", "s");
         let _f = block_on(dir.open("a")).unwrap();
         let asked: Vec<Range<u64>> = two.mem.asked()[before..]

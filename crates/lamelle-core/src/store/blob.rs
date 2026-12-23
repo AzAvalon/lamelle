@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures_util::future::{AbortHandle, Abortable, FutureExt, Shared, join_all, pending, select};
 
 use super::{
-    backend::{Backend, ObjectMeta, Opened},
+    backend::{ObjectMeta, Opened, Remote},
     blocks::{Blocks, block_key, block_size},
     disk::read_disk,
     fetch::META_BLOCK_BYTES,
@@ -35,7 +35,7 @@ use crate::core::{
 #[derive(Clone)]
 pub(super) struct RemoteDir {
     store: Arc<Inner>,
-    backend: Arc<dyn Backend>,
+    backend: Remote,
     /// Without a slash at its end; "" for the whole back-end.
     prefix: String,
     /// The back-end's request slots, when back-ends have a cap of their own.
@@ -50,7 +50,7 @@ pub(super) struct RemoteDir {
 }
 
 impl RemoteDir {
-    pub(super) fn new(store: Arc<Inner>, backend: Arc<dyn Backend>, prefix: &str) -> RemoteDir {
+    pub(super) fn new(store: Arc<Inner>, backend: Remote, prefix: &str) -> RemoteDir {
         let slots = store.limiter.backend_slots(&backend);
         RemoteDir {
             store,
@@ -154,7 +154,7 @@ impl RemoteDir {
         let ask = |unless: Option<Version>| async move {
             let _slot = store.limiter.slot(self.slots.as_ref()).await;
             let get = store.limiter.meter().get(block);
-            let opened = backend.open(asked, block, unless.as_ref()).await;
+            let opened = backend.backend().open(asked, block, unless.as_ref()).await;
             match &opened {
                 Ok(Opened::Fresh { first, .. }) => get.answered(wide(first.len())),
                 // not modified: no body
@@ -211,7 +211,7 @@ impl RemoteDir {
             // (If-Match, the caches' keys)
             (Err(_), _) => {
                 let _slot = store.limiter.slot(self.slots.as_ref()).await;
-                (backend.head(&key).await?, Bytes::new())
+                (backend.backend().head(&key).await?, Bytes::new())
             }
         };
         // the first block, within what was asked: a longer reply is never cached
@@ -288,7 +288,10 @@ impl RemoteDir {
         let key = self.key(path)?;
         let listed = {
             let _slot = self.store.limiter.slot(self.slots.as_ref()).await;
-            self.backend.list(&key, max.saturating_add(1)).await?
+            self.backend
+                .backend()
+                .list(&key, max.saturating_add(1))
+                .await?
         };
         if listed.len() > max {
             return Err(corrupt(
@@ -321,7 +324,7 @@ impl RemoteDir {
         let key = self.key(path)?;
         let listed = {
             let _slot = self.store.limiter.slot(self.slots.as_ref()).await;
-            self.backend.list(&key, 1).await?
+            self.backend.backend().list(&key, 1).await?
         };
         for e in &listed {
             if self.relative(&e.path).is_none() {
@@ -508,7 +511,7 @@ impl Blob for RemoteBlob {
 
     /// The back-end's name of the object (a binding's URL), when it gives one.
     fn place(&self) -> Option<String> {
-        self.target.backend.place(&self.target.key)
+        self.target.backend.backend().place(&self.target.key)
     }
 
     /// The bytes of `range` when every block holding them is cached, or every readahead chunk:
@@ -603,7 +606,8 @@ mod tests {
             task::block_on,
         },
         store::{
-            Backend, Session, StoreOptions,
+            Session, StoreOptions,
+            backend::Remote,
             mem::{Inline, MemBackend, Rig, pattern},
             state::Store,
         },
@@ -1078,10 +1082,8 @@ mod tests {
     fn a_replay_given_up(rig: &Rig) -> (std::sync::Weak<dyn Dir>, std::sync::Weak<Session>) {
         rig.mem.put("s/a", pattern(1000));
         rig.mem.put("s/b", pattern(1000));
-        let backend: Arc<dyn Backend> = rig.mem.clone();
-        let (dir, s) = rig
-            .store
-            .traced_dir(Arc::clone(&backend), "mem://x", "s", "s");
+        let backend = Remote::Handed(rig.mem.clone());
+        let (dir, s) = rig.store.traced_dir(backend.clone(), "mem://x", "s", "s");
         block_on(dir.open("a")).unwrap();
         block_on(dir.open("b")).unwrap();
         s.finish(true);

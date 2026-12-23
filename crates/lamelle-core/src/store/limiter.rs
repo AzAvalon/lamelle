@@ -22,13 +22,12 @@ use bytes::Bytes;
 use futures_util::future::{Either, select};
 
 use super::{
-    backend::Backend,
+    backend::{Backend, Remote, WHOLE, whole},
     disk::DiskObject,
     flights::error_of_one,
-    request::{exact, joins},
+    request::joins,
     stats::{Meter, Seen},
     sync::{Permit, Semaphore, Sender, oneshot},
-    version::address,
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
@@ -43,7 +42,7 @@ use crate::core::{
 /// versions in the caches, under the old version's key.
 #[derive(Clone)]
 pub(super) struct Target {
-    pub backend: Arc<dyn Backend>,
+    pub backend: Remote,
     pub key: Arc<str>,
     pub version: Option<Version>,
     /// The back-end's request slots, when it has a cap of its own.
@@ -58,14 +57,16 @@ pub(super) struct Target {
 /// same version merge: they share its `If-Match`).
 type Key = (usize, Arc<str>, Option<Version>);
 
-/// What a queued request is given: its bytes, or the error of the request that took it along.
-type Answer = Result<Bytes, Arc<Error>>;
+/// What a queued request is given: its bytes in the blocks it asked for, or the error of the request
+/// that took it along.
+type Answer = Result<Vec<Bytes>, Arc<Error>>;
 
 /// A request waiting for a slot.
 struct Waiting {
     id: u64,
     range: Range<u64>,
-    /// Its bytes, or the error of the request that took it along.
+    /// The size of the blocks it asks for.
+    block: usize,
     tx: Sender<Answer>,
 }
 
@@ -161,15 +162,15 @@ impl Limiter {
     }
 
     /// The request slots of `backend`, `None` when back-ends have no cap of their own.
-    pub(super) fn backend_slots(&self, backend: &Arc<dyn Backend>) -> Option<Arc<Semaphore>> {
+    pub(super) fn backend_slots(&self, backend: &Remote) -> Option<Arc<Semaphore>> {
         if self.per_backend == 0 || self.per_backend >= self.max {
             return None;
         }
         let mut all = lock(&self.backends);
         all.retain(|_, (b, _)| b.strong_count() > 0);
         let (_, slots) = all
-            .entry(address(backend))
-            .or_insert_with(|| (Arc::downgrade(backend), Semaphore::new(self.per_backend)));
+            .entry(backend.address())
+            .or_insert_with(|| (backend.downgrade(), Semaphore::new(self.per_backend)));
         Some(slots.clone())
     }
 
@@ -257,10 +258,22 @@ impl Limiter {
     /// One ranged GET of `r`, merged with the requests queued for nearby bytes of the same
     /// object when it has to wait for a slot.
     pub(super) async fn get(&self, t: &Target, r: Range<u64>) -> Result<Bytes> {
+        self.get_blocks(t, r, WHOLE).await.map(whole)
+    }
+
+    /// [`Limiter::get`] in blocks of `block` bytes (the last one may be shorter), each a buffer
+    /// of its own: filled as the body arrives, or copied from the reply when the GET serves
+    /// requests that are not cut at the same places ([`split`]).
+    pub(super) async fn get_blocks(
+        &self,
+        t: &Target,
+        r: Range<u64>,
+        block: usize,
+    ) -> Result<Vec<Bytes>> {
         if let Some(_slot) = self.try_slot(t.slots.as_ref()) {
-            return self.send(t, r).await;
+            return self.send(t, r, block).await;
         }
-        let key: Key = (address(&t.backend), t.key.clone(), t.version.clone());
+        let key: Key = (t.backend.address(), t.key.clone(), t.version.clone());
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let since = Stamp::now();
         let (tx, rx) = oneshot();
@@ -270,6 +283,7 @@ impl Limiter {
             .push(Waiting {
                 id,
                 range: r.clone(),
+                block,
                 tx,
             });
         let queued = Queued {
@@ -293,7 +307,7 @@ impl Limiter {
         };
         if let Some(slot) = slot {
             match self.take_along(&key, id, &r) {
-                Some(along) => return self.lead(t, r, along, slot).await,
+                Some(along) => return self.lead(t, r, block, along, slot).await,
                 // taken along between the slot and the lock: its bytes are on their way
                 None => {
                     drop(slot);
@@ -305,22 +319,23 @@ impl Limiter {
         }
         drop(queued);
         let _slot = self.slot(t.slots.as_ref()).await;
-        self.send(t, r).await
+        self.send(t, r, block).await
     }
 
-    /// One ranged GET of the version `t`, counted and timed; the caller holds a request slot.
-    /// The reply must be the range asked, whole: another one is never cached nor sliced.
-    pub(super) async fn send(&self, t: &Target, r: Range<u64>) -> Result<Bytes> {
-        self.count(r.end - r.start);
-        let get = self.meter.get(r.end - r.start);
+    /// One ranged GET of the version `t` in blocks of `block` bytes, counted and timed; the
+    /// caller holds a request slot. The reply must be the range asked, whole: another one is
+    /// never cached nor sliced.
+    async fn send(&self, t: &Target, r: Range<u64>, block: usize) -> Result<Vec<Bytes>> {
+        let want = r.end - r.start;
+        self.count(want);
+        let get = self.meter.get(want);
         let got = t
             .backend
-            .get_ranges(&t.key, t.version.as_ref(), std::slice::from_ref(&r))
-            .await
-            .and_then(|reply| exact(reply, &r, &t.key));
+            .get_blocks(&t.key, t.version.as_ref(), r.clone(), block)
+            .await;
         match &got {
-            Ok(b) => {
-                get.answered(wide(b.len()));
+            Ok(_) => {
+                get.answered(want);
                 if let Some(seen) = &t.seen {
                     self.meter.refetched(seen.fetched(&r));
                 }
@@ -378,31 +393,34 @@ impl Limiter {
     }
 
     /// Sends one GET for `r` and the requests taken along, on the slot `r` got; hands each
-    /// its slice, or the error of the GET.
+    /// its bytes, or the error of the GET.
     async fn lead(
         &self,
         t: &Target,
         r: Range<u64>,
+        block: usize,
         along: Vec<Waiting>,
         _slot: Slot,
-    ) -> Result<Bytes> {
+    ) -> Result<Vec<Bytes>> {
         if along.is_empty() {
-            return self.send(t, r).await;
+            return self.send(t, r, block).await;
         }
         let m = along.iter().fold(r.clone(), |m, w| {
             m.start.min(w.range.start)..m.end.max(w.range.end)
         });
-        // positions in the merged response; checked against its length before slicing
-        let at = |p: u64| saturating_usize(p - m.start);
-        match self.send(t, m.clone()).await {
-            Ok(b) => {
+        // when they are all cut at the same places, the body fills the blocks each of them keeps
+        let fills = along
+            .iter()
+            .map(|w| (&w.range, w.block))
+            .chain([(&r, block)])
+            .all(|(x, b)| b == block && at_blocks(&m, x, block));
+        let size = if fills { block } else { WHOLE };
+        match self.send(t, m.clone(), size).await {
+            Ok(reply) => {
                 for w in along {
-                    // `send` checked that the reply is all of `m`, which holds every range
-                    let (a, z) = (at(w.range.start), at(w.range.end));
-                    let _ = w.tx.send(Ok(b.slice(a.min(b.len())..z.min(b.len()))));
+                    let _ = w.tx.send(Ok(split(&reply, size, &m, &w.range, w.block)));
                 }
-                let (a, z) = (at(r.start), at(r.end));
-                Ok(b.slice(a.min(b.len())..z.min(b.len())))
+                Ok(split(&reply, size, &m, &r, block))
             }
             Err(e) => {
                 let e = Arc::new(e);
@@ -413,6 +431,31 @@ impl Limiter {
             }
         }
     }
+}
+
+/// Whether `r`, inside `m`, is made of whole blocks of `m` cut every `block` bytes from its start.
+fn at_blocks(m: &Range<u64>, r: &Range<u64>, block: usize) -> bool {
+    let whole = |p: u64| (p - m.start).is_multiple_of(wide(block));
+    whole(r.start) && (r.end == m.end || whole(r.end))
+}
+
+/// The bytes `r` in blocks of `block` bytes, from the reply to a GET of `m` in blocks of `size`:
+/// blocks of the reply when it was cut as `r` is, else copies, so that a block kept does not keep a
+/// reply of many. A request for one buffer ([`WHOLE`]) gets a slice: nothing keeps it.
+fn split(reply: &[Bytes], size: usize, m: &Range<u64>, r: &Range<u64>, block: usize) -> Vec<Bytes> {
+    // the reply is all of `m`, which holds `r`; checked against what is there all the same
+    let at = |p: u64| saturating_usize(p - m.start);
+    if size == block && at_blocks(m, r, block) {
+        let (a, z) = (at(r.start) / size, at(r.end).div_ceil(size));
+        return reply.get(a..z).unwrap_or_default().to_vec();
+    }
+    let part = reply.first().map_or_else(Bytes::new, |b| {
+        b.slice(at(r.start).min(b.len())..at(r.end).min(b.len()))
+    });
+    if block == WHOLE {
+        return vec![part];
+    }
+    part.chunks(block).map(Bytes::copy_from_slice).collect()
 }
 
 #[cfg(test)]
@@ -434,7 +477,7 @@ mod tests {
 
     fn target(mem: &Arc<MemBackend>, key: &str) -> Target {
         Target {
-            backend: mem.clone(),
+            backend: Remote::Handed(mem.clone()),
             key: Arc::from(key),
             version: None,
             slots: None,
@@ -452,7 +495,7 @@ mod tests {
     }
 
     fn key_of(t: &Target) -> Key {
-        (address(&t.backend), t.key.clone(), t.version.clone())
+        (t.backend.address(), t.key.clone(), t.version.clone())
     }
 
     fn queue_len(l: &Limiter, key: &Key) -> usize {
@@ -530,10 +573,44 @@ mod tests {
         assert_eq!(l.counts().2, 2);
     }
 
+    /// Requests in blocks that share a GET get blocks of their own, which keep nothing of the others,
+    /// whether they are all cut at the same places or not.
+    #[rstest]
+    #[case::the_same_places(&[(0..2_000, 1_000), (3_000..4_000, 1_000), (5_000..5_500, 1_000)])]
+    #[case::other_places(&[(0..2_000, 1_000), (2_500..4_100, 1_000)])]
+    #[case::one_block_at_another_place(&[(0..2_000, 1_000), (2_500..3_500, 1_000)])]
+    #[case::other_sizes(&[(0..2_000, 1_000), (2_000..2_500, 250), (4_000..4_010, WHOLE)])]
+    fn blocks_of_a_shared_reply_are_their_own(#[case] asked: &[(Range<u64>, usize)]) {
+        let data = data(5_500);
+        let mem = Arc::new(MemBackend::default());
+        mem.put("q", data.clone());
+        let l = Limiter::new(1, 0, MERGE_GAP);
+        let t = target(&mem, "q");
+        let held = l.try_slot(None).unwrap();
+        let mut tasks: Vec<_> = asked
+            .iter()
+            .map(|(r, block)| Box::pin(l.get_blocks(&t, r.clone(), *block)))
+            .collect();
+        let mut cx = Context::from_waker(Waker::noop());
+        for task in &mut tasks {
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+        }
+        drop(held);
+        let got = block_on(join_all(tasks));
+        assert_eq!(mem.gets(), 1);
+        for ((r, block), got) in asked.iter().zip(got) {
+            let got = got.unwrap();
+            assert_eq!(got, cut(&data, r).chunks(*block).collect::<Vec<_>>());
+            if *block != WHOLE {
+                assert!(got.iter().all(Bytes::is_unique), "{r:?}");
+            }
+        }
+    }
+
     /// A queue of its own: the key of an object nobody reads.
     fn queue_of(l: &Limiter, ranges: &[(u64, u64)]) -> (Key, Vec<Receiver<Answer>>) {
-        let mem: Arc<dyn Backend> = Arc::new(MemBackend::default());
-        let key: Key = (address(&mem), Arc::from("take-along"), None);
+        let mem = Remote::Handed(Arc::new(MemBackend::default()));
+        let key: Key = (mem.address(), Arc::from("take-along"), None);
         let mut rxs = Vec::new();
         let mut q = lock(&l.queued);
         for (i, &(a, b)) in ranges.iter().enumerate() {
@@ -541,6 +618,7 @@ mod tests {
             q.entry(key.clone()).or_default().push(Waiting {
                 id: i as u64,
                 range: a..b,
+                block: WHOLE,
                 tx,
             });
             rxs.push(rx);
@@ -612,8 +690,8 @@ mod tests {
     /// back-ends' do not; without a cap of its own (the default) a back-end has none.
     #[test]
     fn requests_to_one_store_wait_for_its_slots() {
-        let a: Arc<dyn Backend> = Arc::new(MemBackend::default());
-        let b: Arc<dyn Backend> = Arc::new(MemBackend::default());
+        let a = Remote::Handed(Arc::new(MemBackend::default()));
+        let b = Remote::Handed(Arc::new(MemBackend::default()));
         assert!(limiter().backend_slots(&a).is_none());
         assert!(Limiter::new(64, 64, MERGE_GAP).backend_slots(&a).is_none());
         let l = Limiter::new(64, 1, MERGE_GAP);
