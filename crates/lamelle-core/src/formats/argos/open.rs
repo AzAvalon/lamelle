@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use crate::core::{
     error::{CorruptKind, Result, corrupt},
-    geom::Region,
     io::ProfileId,
     source::{Container, Vendor},
 };
 
 use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    properties::{Properties, tiff_resolution_mpp},
+    properties::{Properties, set_bounds, tiff_description, tiff_resolution_mpp, tiff_scanner},
+    regions::union,
     tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
 };
 
@@ -109,7 +109,6 @@ impl Format for Argos {
             ));
         }
 
-        props.insert("openslide.vendor".into(), "argos".into());
         if let Some(p) = props
             .get("argos.ObjectiveMagnification")
             .and_then(|v| parse_int(v))
@@ -121,29 +120,14 @@ impl Format for Argos {
         }
         let i0 = levels[0].ifd;
         let ifd0 = &tiff.ifds[i0];
-        for (t, k) in [
-            (tag::IMAGE_DESCRIPTION, "tiff.ImageDescription"),
-            (tag::MAKE, "tiff.Make"),
-            (tag::MODEL, "tiff.Model"),
-            (tag::SOFTWARE, "tiff.Software"),
-            (tag::DATE_TIME, "tiff.DateTime"),
-        ] {
-            if let Some(v) = cx.tiff_string(&tiff, i0, t).await? {
-                props.insert(k.into(), v.to_string());
-            }
-        }
-        if let Some(d) = props.get("tiff.ImageDescription").cloned() {
-            props.insert("openslide.comment".into(), d);
-        }
+        tiff_scanner(cx, &tiff, i0, &mut props).await?;
+        tiff_description(cx, &tiff, i0, &mut props).await?;
         tiff_resolution_mpp(&tiff, blob, ifd0, &mut props).await?;
         // scans are sparse: the rectangle of the level-0 tiles present (reads that tile table)
         if let Some(regions) = levels[0].regions_now(&tiff, blob, cx.limits()).await?
-            && let Some(b) = region_bounds(&regions)
+            && let Some(b) = regions.into_iter().reduce(union)
         {
-            props.insert("openslide.bounds-x".into(), b.x.to_string());
-            props.insert("openslide.bounds-y".into(), b.y.to_string());
-            props.insert("openslide.bounds-width".into(), b.width.to_string());
-            props.insert("openslide.bounds-height".into(), b.height.to_string());
+            set_bounds(&mut props, b);
         }
 
         Ok(SlideParts {
@@ -152,45 +136,5 @@ impl Format for Argos {
             associated,
             icc: tiff.icc(main, levels[0].ifd),
         })
-    }
-}
-
-/// The box around `regions`, `None` when there are none.
-fn region_bounds(regions: &[Region]) -> Option<Region> {
-    let x0 = regions.iter().map(|r| r.x).min()?;
-    let y0 = regions.iter().map(|r| r.y).min()?;
-    let x1 = regions.iter().map(|r| r.x + r.width as i64).max()?;
-    let y1 = regions.iter().map(|r| r.y + r.height as i64).max()?;
-    Some(Region {
-        x: x0,
-        y: y0,
-        width: (x1 - x0) as u64,
-        height: (y1 - y0) as u64,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rstest::rstest;
-
-    fn r(x: i64, y: i64, width: u64, height: u64) -> Region {
-        Region {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-
-    #[rstest]
-    #[case::none(&[], None)]
-    #[case::one(&[r(3, 4, 5, 6)], Some(r(3, 4, 5, 6)))]
-    #[case::two_apart(&[r(100, 0, 10, 10), r(0, 50, 20, 5)], Some(r(0, 0, 110, 55)))]
-    #[case::nested(&[r(0, 0, 100, 100), r(10, 10, 5, 5)], Some(r(0, 0, 100, 100)))]
-    #[case::negative(&[r(-10, -20, 5, 5), r(0, 0, 1, 1)], Some(r(-10, -20, 11, 21)))]
-    #[case::empty_region(&[r(7, 8, 0, 0)], Some(r(7, 8, 0, 0)))]
-    fn bounds_of_regions(#[case] regions: &[Region], #[case] want: Option<Region>) {
-        assert_eq!(region_bounds(regions), want);
     }
 }

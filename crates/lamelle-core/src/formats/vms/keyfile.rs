@@ -6,7 +6,7 @@ use crate::{
         error::{CorruptKind, Result, bail, corrupt},
         io::path::child,
     },
-    formats::properties::{Properties, fmt_f64},
+    formats::properties::{Properties, fmt_f64, set_mpp_each},
 };
 
 /// Key files are small: larger files are not VMS or VMU (OpenSlide's limit).
@@ -245,11 +245,10 @@ impl KeyFile {
         self.string("MacroImage").map(|m| self.path(&m))
     }
 
-    /// `openslide.vendor`, `hamamatsu.<key>` for every key (raw values), the objective power and
+    /// `hamamatsu.<key>` for every key (raw values), the objective power and
     /// the pixel size from the level-0 size.
     pub(super) fn properties(&self, width0: u64, height0: u64) -> Properties {
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "hamamatsu".into());
         for (k, v) in &self.kv {
             props.insert(format!("hamamatsu.{k}"), v.clone());
         }
@@ -261,18 +260,11 @@ impl KeyFile {
         {
             props.insert("openslide.objective-power".into(), fmt_f64(l));
         }
-        for (k, size, p) in [
-            ("PhysicalWidth", width0, "openslide.mpp-x"),
-            ("PhysicalHeight", height0, "openslide.mpp-y"),
-        ] {
-            let nm = self.int(k);
-            if nm > 0 {
-                // as OpenSlide, in floating point
-                #[allow(clippy::cast_precision_loss, reason = "OpenSlide's arithmetic")]
-                let mpp = nm as f64 / (1000.0 * size as f64);
-                props.insert(p.into(), fmt_f64(mpp));
-            }
-        }
+        // as OpenSlide, in floating point
+        #[allow(clippy::cast_precision_loss, reason = "OpenSlide's arithmetic")]
+        let mpp = |k: &str, size: u64| self.int(k) as f64 / (1000.0 * size as f64);
+        let size = (mpp("PhysicalWidth", width0), mpp("PhysicalHeight", height0));
+        set_mpp_each(&mut props, size);
         props
     }
 }
@@ -416,7 +408,6 @@ mod tests {
     #[case::raw_value(&[("Weird", "  v ")], "hamamatsu.Weird", Some("  v "))]
     fn properties(#[case] kv: &[(&str, &str)], #[case] key: &str, #[case] want: Option<&str>) {
         let p = key_file(Kind::Vms, kv).properties(1000, 500);
-        assert_eq!(p["openslide.vendor"], "hamamatsu");
         assert_eq!(p.get(key).map(String::as_str), want);
     }
 

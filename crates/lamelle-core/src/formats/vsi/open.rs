@@ -16,7 +16,7 @@ use crate::{
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, fails_the_open, optional,
-        properties::{Properties, fmt_f64},
+        properties::{Properties, set_mpp},
         tiff::{Tiff, tiff_image},
     },
 };
@@ -242,8 +242,7 @@ impl Format for Vsi {
             device.unwrap_or_else(|| "Olympus VS".into()),
         );
         if let Some((x, y)) = meta.as_ref().and_then(|m| m.mpp) {
-            props.insert("openslide.mpp-x".into(), fmt_f64(x));
-            props.insert("openslide.mpp-y".into(), fmt_f64(y));
+            set_mpp(&mut props, (x, y));
         }
         let [r, g, b] = e.background;
         props.insert(

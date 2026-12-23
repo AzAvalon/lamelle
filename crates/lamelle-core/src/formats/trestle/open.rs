@@ -14,7 +14,7 @@ use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
     associated::jpeg_image,
     check_level_count, fails_the_open, mean_downsample,
-    properties::{Properties, fmt_f64},
+    properties::{Properties, fmt_f64, tiff_description, tiff_scanner},
     tiff::{Tiff, TiffImage, tag},
 };
 
@@ -86,7 +86,6 @@ impl Format for Trestle {
         let main_blob = cx.blob(main)?;
         let blob = main_blob.as_ref();
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "trestle".into());
         // "Background Color=FFFFFF;White Balance=...;Objective Power=10;...;OverlapsXY=64 64 32 32 ..."
         for item in desc.split(';') {
             if let Some((k, v)) = item.split_once('=') {
@@ -251,12 +250,9 @@ async fn tiff_properties(
     props: &mut Properties,
 ) -> Result<()> {
     let d0 = &tiff.ifds[0];
+    tiff_scanner(cx, tiff, 0, props).await?;
+    tiff_description(cx, tiff, 0, props).await?;
     for (t, k) in [
-        (tag::IMAGE_DESCRIPTION, "tiff.ImageDescription"),
-        (tag::MAKE, "tiff.Make"),
-        (tag::MODEL, "tiff.Model"),
-        (tag::SOFTWARE, "tiff.Software"),
-        (tag::DATE_TIME, "tiff.DateTime"),
         (ARTIST, "tiff.Artist"),
         (HOST_COMPUTER, "tiff.HostComputer"),
         (COPYRIGHT, "tiff.Copyright"),
@@ -265,9 +261,6 @@ async fn tiff_properties(
         if let Some(v) = cx.tiff_string(tiff, 0, t).await? {
             props.insert(k.into(), v.to_string());
         }
-    }
-    if let Some(d) = props.get("tiff.ImageDescription").cloned() {
-        props.insert("openslide.comment".into(), d);
     }
     for (t, k) in [
         (tag::X_RESOLUTION, "tiff.XResolution"),

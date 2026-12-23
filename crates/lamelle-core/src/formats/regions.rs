@@ -69,7 +69,19 @@ pub(crate) fn grid_regions(present: &[bool], grid: &Grid) -> Vec<Region> {
     in_pixels(cell_groups(present, grid.cols()), grid)
 }
 
-#[allow(dead_code, reason = "DICOM has sparse frames")]
+/// The box around `a` and `b`.
+pub(crate) fn union(a: Region, b: Region) -> Region {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let right = |r: Region| r.x.saturating_add_unsigned(r.width);
+    let bottom = |r: Region| r.y.saturating_add_unsigned(r.height);
+    Region {
+        x,
+        y,
+        width: right(a).max(right(b)).abs_diff(x),
+        height: bottom(a).max(bottom(b)).abs_diff(y),
+    }
+}
+
 /// [`sparse_cell_groups`] of a level's tile grid, in its pixels (clipped to the level).
 pub(crate) fn sparse_grid_regions(cells: &[u64], grid: &Grid) -> Vec<Region> {
     in_pixels(sparse_cell_groups(cells, grid.cols(), grid.rows()), grid)
@@ -92,7 +104,6 @@ fn in_pixels(groups: Vec<CellBox>, grid: &Grid) -> Vec<Region> {
         .collect()
 }
 
-#[allow(dead_code, reason = "DICOM has sparse frames")]
 /// [`cell_groups`] of the cells listed in `cells` (row-major indices, sorted, distinct, inside a
 /// `cols` x `rows` grid): memory follows the cells held, not the grid, which a header declares
 /// (a DICOM file of a few frames may claim a matrix of 2^62 one-pixel tiles).
@@ -414,5 +425,25 @@ mod tests {
                 height: 10
             }]
         );
+    }
+
+    #[rstest]
+    #[case::apart((100, 0, 10, 10), (0, 50, 20, 5), (0, 0, 110, 55))]
+    #[case::nested((0, 0, 100, 100), (10, 10, 5, 5), (0, 0, 100, 100))]
+    #[case::negative((-10, -20, 5, 5), (0, 0, 1, 1), (-10, -20, 11, 21))]
+    #[case::empty((7, 8, 0, 0), (7, 8, 0, 0), (7, 8, 0, 0))]
+    fn the_box_around_two(
+        #[case] a: (i64, i64, u64, u64),
+        #[case] b: (i64, i64, u64, u64),
+        #[case] want: (i64, i64, u64, u64),
+    ) {
+        let region = |(x, y, width, height)| Region {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(union(region(a), region(b)), region(want));
+        assert_eq!(union(region(b), region(a)), region(want));
     }
 }

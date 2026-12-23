@@ -11,7 +11,7 @@ use crate::{
             CodecName, CorruptKind, Error, ErrorKind, Feature, Result, bail, corrupt, decode_err,
             unsupported,
         },
-        geom::{Extent, Size},
+        geom::{Extent, Region, Size},
         io::{
             Access, ProfileId,
             path::{child, strip_extension},
@@ -21,7 +21,7 @@ use crate::{
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
         associated::{WholeFormat, broken, failed, sized_on_read},
-        properties::Properties,
+        properties::{self, Properties, set_mpp_each},
     },
 };
 
@@ -159,10 +159,14 @@ pub(super) fn set_bounds(
     if (x0, y0, x1, y1) == (0, 0, lw, lh) {
         return;
     }
-    let (w, h) = ((x1 - x0).max(0), (y1 - y0).max(0));
-    for (k, v) in [("x", x0), ("y", y0), ("width", w), ("height", h)] {
-        props.insert(format!("openslide.bounds-{k}"), v.to_string());
-    }
+    let side = |from: i64, to: i64| u64::try_from(to - from).unwrap_or(0);
+    let bounds = Region {
+        x: x0,
+        y: y0,
+        width: side(x0, x1),
+        height: side(y0, y1),
+    };
+    properties::set_bounds(props, bounds);
 }
 
 /// The whole companion file `rel`, at most `max` bytes.
@@ -700,18 +704,12 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
     }
 
     let mut props = Properties::new();
-    props.insert("openslide.vendor".into(), "mirax".into());
     for (g, kv) in &ini {
         for (k, val) in kv {
             props.insert(format!("mirax.{g}.{k}"), val.clone());
         }
     }
-    // NaN, infinite, zero or negative: no pixel size
-    for (k, v) in [("openslide.mpp-x", p0.mpp.0), ("openslide.mpp-y", p0.mpp.1)] {
-        if v.is_finite() && v > 0.0 {
-            props.insert(k.into(), format!("{v}"));
-        }
-    }
+    set_mpp_each(&mut props, p0.mpp);
     props.insert(
         "openslide.background-color".into(),
         format!("{:06X}", p0.fill),

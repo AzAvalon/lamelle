@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::core::{
     error::{CorruptKind, corrupt},
-    geom::{Point, Rect, Size},
+    geom::{Point, Rect, Region, Size},
     plan::{Need, PlanError, Tables},
     source::{ChunkIndex, Loc, Placed},
 };
@@ -19,6 +19,18 @@ pub(super) struct Area {
     pub(super) image: TiffImage,
     pub(super) x: i64,
     pub(super) y: i64,
+}
+
+impl Area {
+    /// The area on its level.
+    pub(super) fn region(&self) -> Region {
+        Region {
+            x: self.x,
+            y: self.y,
+            width: self.image.width,
+            height: self.image.height,
+        }
+    }
 }
 
 /// Bits of a chunk number below the area number: the tile's index in its area's grid. An area

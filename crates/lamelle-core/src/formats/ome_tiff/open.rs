@@ -147,7 +147,6 @@ impl Format for OmeTiff {
         }
 
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "ome-tiff".into());
         props.insert("openslide.comment".into(), desc.to_string());
         add_openslide_properties(&ome, chosen, &mut props);
         ome.add_properties(&mut props);

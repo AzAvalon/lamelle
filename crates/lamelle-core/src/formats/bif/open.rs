@@ -13,7 +13,7 @@ use crate::core::{
 use crate::formats::{
     Format, FormatInfo, MAX_LEVEL_SIDE, OpenCtx, Paths, Probe, SlideParts, check_level_count,
     placed::Regions,
-    properties::Properties,
+    properties::{Properties, set_mpp, set_region, tiff_description},
     tiff::{Tiff, TiffImage, tag, tiff_image},
     xml::{MAX_XML_NESTING, parse_xml},
 };
@@ -144,7 +144,6 @@ impl Format for Bif {
         levels.sort_by_key(|l| std::cmp::Reverse(l.img.width));
 
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "ventana".into());
         if let Some(x) = tiff.bytes(blob, &tiff.ifds[0], tag::XMP).await? {
             let x = xml_text(&x);
             if let Ok(doc) = parse_xml(&x, "BIF XMP", MAX_XML_NESTING, Default::default()) {
@@ -172,27 +171,14 @@ impl Format for Bif {
         if let Some(r) = props
             .get("ventana.ScanRes")
             .and_then(|m| m.parse::<f64>().ok())
-            .filter(|r| r.is_finite() && *r > 0.0)
         {
-            props.insert("openslide.mpp-x".into(), format!("{r}"));
-            props.insert("openslide.mpp-y".into(), format!("{r}"));
+            set_mpp(&mut props, (r, r));
         }
-        if let Some(d) = cx.tiff_string(tiff, ifd0, tag::IMAGE_DESCRIPTION).await? {
-            props.insert("openslide.comment".into(), d.to_string());
-            props.insert("tiff.ImageDescription".into(), d.to_string());
-        }
+        tiff_description(cx, tiff, ifd0, &mut props).await?;
         // the scanned areas where level 0 paints them (OpenSlide's `set_region_props` puts them on
         // the tile grid, leaving out the stage positions its own pixels follow)
         for (n, (a, &extent)) in areas.iter().zip(&extents).enumerate() {
-            let r = a.rect(extent, 1.0);
-            for (k, v) in [
-                ("x", r.x),
-                ("y", r.y),
-                ("width", i64::try_from(r.width).unwrap_or(i64::MAX)),
-                ("height", i64::try_from(r.height).unwrap_or(i64::MAX)),
-            ] {
-                props.insert(format!("openslide.region[{n}].{k}"), v.to_string());
-            }
+            set_region(&mut props, n, a.rect(extent, 1.0));
         }
 
         let mut sources = Vec::with_capacity(levels.len());

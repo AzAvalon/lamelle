@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::core::{error::Result, io::Blob};
+use crate::core::{error::Result, geom::Region, io::Blob};
 
-use super::tiff::{Ifd, Tiff, tag};
+use super::{
+    OpenCtx,
+    tiff::{Ifd, Tiff, tag},
+};
 
 /// Properties of a slide, by name (`openslide.mpp-x`, `aperio.AppMag`...).
 pub(crate) type Properties = BTreeMap<String, String>;
@@ -44,9 +47,80 @@ pub(crate) async fn tiff_resolution_mpp(
     Ok(())
 }
 
+/// The `tiff.*` strings about the scanner in directory `ifd`.
+pub(crate) async fn tiff_scanner(
+    cx: &OpenCtx<'_>,
+    tiff: &Tiff,
+    ifd: usize,
+    props: &mut Properties,
+) -> Result<()> {
+    for (t, k) in [
+        (tag::MAKE, "tiff.Make"),
+        (tag::MODEL, "tiff.Model"),
+        (tag::SOFTWARE, "tiff.Software"),
+        (tag::DATE_TIME, "tiff.DateTime"),
+    ] {
+        if let Some(v) = cx.tiff_string(tiff, ifd, t).await? {
+            props.insert(k.into(), v.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The description of directory `ifd`: `tiff.ImageDescription` and `openslide.comment`.
+pub(crate) async fn tiff_description(
+    cx: &OpenCtx<'_>,
+    tiff: &Tiff,
+    ifd: usize,
+    props: &mut Properties,
+) -> Result<()> {
+    if let Some(d) = cx.tiff_string(tiff, ifd, tag::IMAGE_DESCRIPTION).await? {
+        props.insert("tiff.ImageDescription".into(), d.to_string());
+        props.insert("openslide.comment".into(), d.to_string());
+    }
+    Ok(())
+}
+
+/// `openslide.mpp-x` and `openslide.mpp-y`: the width and the height of a pixel in micrometres,
+/// when both are sizes.
+pub(crate) fn set_mpp(props: &mut Properties, (x, y): (f64, f64)) {
+    if is_size(x) && is_size(y) {
+        set_mpp_each(props, (x, y));
+    }
+}
+
+/// [`set_mpp`] of a format that states each axis apart: each one that is a size.
+pub(crate) fn set_mpp_each(props: &mut Properties, (x, y): (f64, f64)) {
+    for (k, v) in [("openslide.mpp-x", x), ("openslide.mpp-y", y)] {
+        if is_size(v) {
+            props.insert(k.into(), fmt_f64(v));
+        }
+    }
+}
+
+fn is_size(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
+/// `openslide.bounds-*`: the part of level 0 that holds the scan.
+pub(crate) fn set_bounds(props: &mut Properties, r: Region) {
+    set_box(props, "openslide.bounds-", r);
+}
+
+/// `openslide.region[n].*`: a scanned area of level 0.
+pub(crate) fn set_region(props: &mut Properties, n: usize, r: Region) {
+    set_box(props, &format!("openslide.region[{n}]."), r);
+}
+
+fn set_box(props: &mut Properties, prefix: &str, r: Region) {
+    props.insert(format!("{prefix}x"), r.x.to_string());
+    props.insert(format!("{prefix}y"), r.y.to_string());
+    props.insert(format!("{prefix}width"), r.width.to_string());
+    props.insert(format!("{prefix}height"), r.height.to_string());
+}
+
 pub(crate) fn fmt_f64(v: f64) -> String {
-    let s = format!("{v}");
-    s
+    format!("{v}")
 }
 
 #[cfg(test)]
@@ -55,6 +129,21 @@ mod tests {
     use crate::core::task::block_on;
     use crate::formats::tiff::testutil::{self, V};
     use rstest::rstest;
+
+    /// The two axes together, or each apart.
+    #[rstest]
+    #[case::both((0.25, 0.5), 2, 2)]
+    #[case::x_alone((0.25, 0.0), 0, 1)]
+    #[case::y_alone((f64::NAN, 0.5), 0, 1)]
+    #[case::neither((-0.25, f64::INFINITY), 0, 0)]
+    fn pixel_sizes(#[case] size: (f64, f64), #[case] together: usize, #[case] each: usize) {
+        let mut props = Properties::new();
+        set_mpp(&mut props, size);
+        assert_eq!(props.len(), together);
+        props.clear();
+        set_mpp_each(&mut props, size);
+        assert_eq!(props.len(), each);
+    }
 
     /// `openslide.mpp-*` from the resolution tags: inch (default) and centimetre units only,
     /// positive finite resolutions only.

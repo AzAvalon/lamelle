@@ -17,7 +17,7 @@ use crate::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
         associated::{broken, jpeg_image},
         check_level_count, mean_downsample,
-        properties::{Properties, fmt_f64, tiff_resolution_mpp},
+        properties::{Properties, fmt_f64, tiff_description, tiff_resolution_mpp, tiff_scanner},
         restart::restart_codec,
         tiff::{Tiff, tag},
     },
@@ -128,22 +128,9 @@ impl Format for Ndpi {
         }
 
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "hamamatsu".into());
         let d0 = &tiff.ifds[0];
-        for (t, k) in [
-            (tag::IMAGE_DESCRIPTION, "tiff.ImageDescription"),
-            (tag::MAKE, "tiff.Make"),
-            (tag::MODEL, "tiff.Model"),
-            (tag::SOFTWARE, "tiff.Software"),
-            (tag::DATE_TIME, "tiff.DateTime"),
-        ] {
-            if let Some(v) = cx.tiff_string(tiff, 0, t).await? {
-                props.insert(k.into(), v.to_string());
-            }
-        }
-        if let Some(d) = props.get("tiff.ImageDescription").cloned() {
-            props.insert("openslide.comment".into(), d);
-        }
+        tiff_scanner(cx, tiff, 0, &mut props).await?;
+        tiff_description(cx, tiff, 0, &mut props).await?;
         tiff_resolution_mpp(tiff, file, d0, &mut props).await?;
         if let Some(l) = tiff.f64_any(file, d0, SOURCE_LENS).await? {
             props.insert("hamamatsu.SourceLens".into(), fmt_f64(l));

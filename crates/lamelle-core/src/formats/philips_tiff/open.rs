@@ -12,7 +12,7 @@ use crate::core::{
 
 use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, mean_downsample,
-    properties::Properties,
+    properties::{Properties, set_mpp},
     tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
     xml::{MAX_XML_NESTING, parse_xml},
 };
@@ -109,7 +109,7 @@ impl Format for Philips {
     async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
         let Found {
             tiff,
-            props: philips,
+            mut props,
             spacings,
             images,
         } = found;
@@ -175,15 +175,11 @@ impl Format for Philips {
             l.downsample = ds;
         }
 
-        let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "philips".into());
-        props.extend(philips);
         if let Some((w, h)) = props
             .get("philips.DICOM_PIXEL_SPACING")
             .and_then(|s| spacing(s))
         {
-            props.insert("openslide.mpp-x".into(), format!("{}", 1e3 * w));
-            props.insert("openslide.mpp-y".into(), format!("{}", 1e3 * h));
+            set_mpp(&mut props, (1e3 * w, 1e3 * h));
         }
         if let Some(p) = props
             .get("philips.DICOM_DERIVATION_DESCRIPTION")
