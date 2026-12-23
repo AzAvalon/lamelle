@@ -115,14 +115,37 @@ pub(crate) fn fuzz_driver(target: &str) -> Option<(&'static dyn Driver, &'static
 /// Bytes of the main file every probe sees without awaiting.
 const HEAD: u64 = 64 << 10;
 
-/// The awaited requests of one open, against [`Limits::open_requests`]: a hostile file cannot
-/// make an open walk forever.
+/// Reads of bytes already held (a mapped file, a warm cache) an open may make for each of its
+/// [`Limits::open_requests`]. A whole open of a real slide in local files makes 47 at most (28
+/// slides of 15 formats), so one request's worth covers it: only a walk that does not end meets
+/// this bound.
+const HELD_READS: u64 = 64;
+
+/// The requests of one open, against [`Limits::open_requests`]: a hostile file cannot make an
+/// open walk forever, even one of a local file, whose reads wait for nothing.
 struct Requests {
+    /// Requests awaited.
     made: AtomicU64,
+    /// Reads answered from bytes already held.
+    held: AtomicU64,
     max: Limits,
 }
 
 impl Requests {
+    fn new(max: &Limits) -> Requests {
+        Requests {
+            made: AtomicU64::new(0),
+            held: AtomicU64::new(0),
+            max: *max,
+        }
+    }
+
+    /// Counts a read of bytes already held; whether it is still free, or a request as any other.
+    fn free(&self) -> bool {
+        let free = self.max.open_requests.saturating_mul(HELD_READS);
+        self.held.fetch_add(1, Ordering::Relaxed) < free
+    }
+
     fn charge(&self) -> Result<()> {
         let n = self.made.fetch_add(1, Ordering::Relaxed).saturating_add(1);
         self.max.within(Limit::OpenRequests, n)
@@ -130,7 +153,7 @@ impl Requests {
 }
 
 /// A blob of the slide as the drivers see it during the open: each awaited fetch is counted.
-/// What it already holds (`try_get`) costs nothing.
+/// A read of what it already holds (`try_get`) costs nothing up to a bound, then is a request.
 struct Counted {
     inner: Arc<dyn Blob>,
     requests: Arc<Requests>,
@@ -146,11 +169,18 @@ impl Blob for Counted {
     }
 
     fn try_get(&self, range: Range<u64>) -> Option<Bytes> {
-        self.inner.try_get(range)
+        self.requests
+            .free()
+            .then(|| self.inner.try_get(range))
+            .flatten()
     }
 
     fn try_get_batch(&self, ranges: &[Range<u64>], why: Access) -> Vec<Option<Bytes>> {
-        self.inner.try_get_batch(ranges, why)
+        if self.requests.free() {
+            self.inner.try_get_batch(ranges, why)
+        } else {
+            vec![None; ranges.len()]
+        }
     }
 
     fn place(&self) -> Option<String> {
@@ -686,10 +716,7 @@ pub(crate) async fn open_in(
     path: &str,
     limits: &Limits,
 ) -> Result<SlideDesc> {
-    let requests = Arc::new(Requests {
-        made: AtomicU64::new(0),
-        max: *limits,
-    });
+    let requests = Arc::new(Requests::new(limits));
     // opening the main file is a request on a store (a HEAD)
     requests.charge()?;
     let main = match dir.open(path).await {
@@ -830,10 +857,7 @@ pub(crate) fn test_cx<'a>(dir: &'a dyn Dir, path: &'a str, limits: &'a Limits) -
         limits,
         dir,
         path,
-        requests: Arc::new(Requests {
-            made: AtomicU64::new(0),
-            max: *limits,
-        }),
+        requests: Arc::new(Requests::new(limits)),
         profile: ProfileId::DEFAULT,
         lazy: LazyFiles::Now,
         held: Mutex::new(Vec::new()),
@@ -1123,10 +1147,7 @@ mod tests {
             limits: &limits,
             dir: &dir,
             path: "s/slide.tif",
-            requests: Arc::new(Requests {
-                made: AtomicU64::new(0),
-                max: limits,
-            }),
+            requests: Arc::new(Requests::new(&limits)),
             profile: ProfileId::GENERIC_TIFF,
             lazy: LazyFiles::Now,
             held: Mutex::new(Vec::new()),
@@ -1164,10 +1185,7 @@ mod tests {
             limits,
             dir: &dir,
             path: "s/slide.tif",
-            requests: Arc::new(Requests {
-                made: AtomicU64::new(0),
-                max: *limits,
-            }),
+            requests: Arc::new(Requests::new(limits)),
             profile: ProfileId::GENERIC_TIFF,
             lazy: LazyFiles::Now,
             held: Mutex::new(Vec::new()),
@@ -1412,6 +1430,26 @@ mod tests {
         let seen = lock(&main.seen);
         assert!(seen.contains(&BATCH.to_vec()), "main: {seen:?}");
         assert_eq!(*lock(&comp.seen), [BATCH.to_vec()], "companion");
+    }
+
+    /// Reads of bytes in memory are free up to their bound, then requests as any other.
+    #[test]
+    fn endless_reads_of_a_local_file_are_bounded() {
+        let limits = Limits {
+            open_requests: 3,
+            ..Limits::DEFAULT
+        };
+        let blob = Counted {
+            inner: Arc::new(MemBlob::new(vec![7; 16])),
+            requests: Arc::new(Requests::new(&limits)),
+        };
+        let done = (0..1000)
+            .map(|_| block_on(read(&blob, 0..4, Access::Metadata)))
+            .take_while(|r| r.is_ok())
+            .count();
+        assert_eq!(done as u64, 3 * HELD_READS + 3);
+        let e = block_on(read_many(&blob, &[0..4, 8..9], Access::Metadata)).unwrap_err();
+        assert!(e.to_string().contains("open_requests"), "{e}");
     }
 
     /// A piece of metadata past `read_bytes` names that limit; one past the bound of every slide,
