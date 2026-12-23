@@ -5,6 +5,7 @@ import email.utils
 import struct
 import http.server
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import MappingProxyType
@@ -217,7 +218,23 @@ def server(grid: Path) -> Iterator[tuple[str, list[str]]]:
     srv.shutdown()
 
 
-def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) -> None:
+def _wait_until_on_disk(engine: lamelle.Engine, size: int) -> None:
+    """Waits until the disk cache holds an object of `size` bytes and no request is left.
+
+    A small object is fetched whole onto disk in the background from its open on. A request counts
+    as soon as it is sent, and its size when its answer comes.
+    """
+    give_up = time.monotonic() + 60
+    while True:
+        st = engine.stats()["store"]
+        assert st is not None
+        if st["disk_bytes"] >= size and st["in_flight"] == st["waiting"] == 0:
+            return
+        assert time.monotonic() < give_up, f"{size} bytes not on disk within a minute: {st}"
+        time.sleep(0.001)
+
+
+def test_store_and_disk_counters(server: tuple[str, list[str]], grid: Path, tmp_path: Path) -> None:
     url, requests = server
     engine = lamelle.Engine(store=lamelle.StoreOptions(
         disk_cache=lamelle.DiskCache(directory=tmp_path), hedge=False
@@ -225,10 +242,10 @@ def test_store_and_disk_counters(server: tuple[str, list[str]], tmp_path: Path) 
     assert engine.stats()["store"] is None
     s = engine.open(url)
     np.testing.assert_array_equal(s.read(level=0, location=(3, 4), size=300), expected(3, 4, 300, 300))
+    _wait_until_on_disk(engine, grid.stat().st_size)
     first = engine.stats()["store"]
     assert first is not None
     assert first["requests"] > 0 and first["bytes_requested"] > 0
-    # a small object is fetched whole onto disk at its open: reads may already find it there
     # the block cache emptied: the same read is served from disk, without a request
     engine.clear()
     sent = len(requests)
