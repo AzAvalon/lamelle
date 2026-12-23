@@ -100,20 +100,21 @@ pub(crate) fn decode_scaled(
 }
 
 /// [`decode_scaled`] of `region` of the scaled frame only: the tile of the region cut to the
-/// frame, with the scaled frame's size. The decoder's crop widens the region's left edge to a
-/// whole iMCU ([`Header::cropped_rect`]) and writes the whole image's pixels there, its rows
-/// and height those of the region: the columns left of the region are dropped in place, each
-/// row moved down the one buffer. `None` for a stream that does not crop (lossless) or a region
-/// outside the frame: the caller decodes it whole.
+/// frame, with the scaled frame's size; `declared` as for [`decode_scaled`]. The decoder's crop
+/// widens the region's left edge to a whole iMCU ([`Header::cropped_rect`]) and writes the whole
+/// image's pixels there, its rows and height those of the region: the columns left of the region
+/// are dropped in place, each row moved down the one buffer. `None` for a stream that does not
+/// crop (lossless) or a region outside the frame: the caller decodes it whole.
 pub(super) fn decode_scaled_region(
     env: Env<'_>,
     stream: &[u8],
     denom: u32,
     color: JpegColor,
+    declared: Option<(u32, u32)>,
     (x, y, w, h): (u32, u32, u32, u32),
 ) -> Result<Option<(Tile, (u32, u32))>> {
     DECODER.with_borrow_mut(|d| {
-        let hd = header(env, d, stream, None)?;
+        let hd = header(env, d, stream, declared)?;
         if hd.coding == Coding::Lossless {
             return Ok(None);
         }

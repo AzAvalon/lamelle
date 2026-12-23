@@ -11,9 +11,8 @@ use crate::core::{
 
 use super::{
     super::env::{Env, Tile},
-    decode::decode_scaled_region,
+    decode::decode_scaled_part,
     header::{markers, patch_size},
-    rust::decode_scaled,
 };
 
 /// Decodes `parts`, the segments of a block of `rj`'s image in decode order (consecutive ones
@@ -77,12 +76,5 @@ pub(crate) fn decode_block(
         }
     }
     // the frame size is the one written into the header above
-    match region {
-        Some(r) => decode_scaled_region(env, &buf, denom, JpegColor::Auto, r),
-        None => {
-            let t = decode_scaled(env, &buf, denom, JpegColor::Auto, None)?;
-            let full = (t.width, t.height);
-            Ok((t, full))
-        }
-    }
+    decode_scaled_part(env, &buf, denom, JpegColor::Auto, None, region)
 }

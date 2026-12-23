@@ -71,12 +71,14 @@ impl CodecSet {
             } => {
                 let declared = Some(declared(*frame, expect));
                 let tables = tables.as_deref();
-                let mut t = jpeg::decode(env, data, tables, *color, shift, declared)?;
+                // with a region, the whole frame's size is checked and the part returned
+                let (mut t, whole) =
+                    jpeg::decode(env, data, tables, *color, shift, declared, req.region)?;
                 if *invert {
                     // white is zero
                     t.data.iter_mut().for_each(|v| *v = 255 - *v);
                 }
-                fits(*frame, (t.width, t.height), req, name)?;
+                fits(*frame, whole, req, name)?;
                 t
             }
             Codec::JpegDeep {
@@ -480,6 +482,7 @@ mod tests {
     use crate::core::{
         buf::BufPool,
         error::{ChunkAt, ErrorKind},
+        geom::Rect,
         limits::Limits,
         source::{JpegColor, RawLayout},
     };
@@ -586,6 +589,28 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(e.kind(), ErrorKind::Caller);
+    }
+
+    /// A JPEG tile cut short decodes in part above the damage, to the pixels of the sound tile,
+    /// while the tile whole, or a part that reaches the damage, is an error.
+    #[test]
+    fn a_part_does_not_see_the_damage_below_it() {
+        let sound = jpeg444();
+        let cut = [sound.slice(..sound.len() * 3 / 4)];
+        let codec = jpeg(FrameRule::Exact);
+        let part = |parts: &[Bytes], h| {
+            let mut r = req(64, 64, 0);
+            r.region = Some(Rect::new(8, 0, 16, h));
+            decode(&codec, parts, &r)
+        };
+        assert!(decode(&codec, &cut, &req(64, 64, 0)).is_err());
+        assert!(part(&cut, 64).is_err());
+        let (Chunk::U8 { data: got, .. }, Chunk::U8 { data: want, .. }) =
+            (part(&cut, 16).unwrap(), part(&[sound], 16).unwrap())
+        else {
+            panic!("RGB8 chunks");
+        };
+        assert_eq!(got[..], want[..]);
     }
 
     /// A chunk stored in several ranges decodes as their bytes joined; none is an error.

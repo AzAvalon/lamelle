@@ -33,7 +33,7 @@ fn run(f: impl FnOnce(Env<'_>) -> Result<Tile>) {
 }
 
 pub(crate) fn jpeg(data: &[u8], tables: Option<&[u8]>, coding: JpegColor) {
-    run(|e| jpeg::decode(e, data, tables, coding, 0, None));
+    run(|e| jpeg::decode(e, data, tables, coding, 0, None, None).map(|(t, _)| t));
 }
 
 pub(crate) fn jpeg_scaled(data: &[u8], denom: u32) {

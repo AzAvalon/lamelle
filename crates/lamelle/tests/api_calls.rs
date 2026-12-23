@@ -343,8 +343,9 @@ fn opened_paths_are_normalised() {
     assert!(Slide::open(Location::Dir(mem, "a/../x.svs".into())).is_err());
 }
 
-/// The JPEG 2000 and JPEG XR slides of the synthetic corpus (64 x 64 Aperio tiles, a CZI
-/// subblock of 390 x 393 placed off the level's corner) read with every chunk a window paints in
+/// The JPEG, JPEG 2000 and JPEG XR slides of the synthetic corpus (tiles of 64 x 64, 4:2:0 and
+/// 4:4:4 for JPEG; a CZI subblock of 390 x 393 placed off the level's
+/// corner) read with every chunk a window paints in
 /// part decoded in part give the pixels of the reads that decode chunks whole: windows of 1 to
 /// 70 pixels a side on a lattice over each level and past its edges. The parts are decoded:
 /// those reads claim fewer chunks.
@@ -362,11 +363,19 @@ fn part_decodes_change_no_pixel_of_the_corpus() {
             .unwrap()
     };
     let (whole, part) = (engine(RegionDecode::Off), engine(RegionDecode::Always));
+    let names = [
+        "tiff-jpeg420",
+        "tiff-jpeg444",
+        "tiff-aperio-j2k-ycc",
+        "tiff-aperio-j2k-rgb",
+        "czi-jxr",
+    ];
     let mut compared = 0;
-    for s in lamelle_testkit::corpus::synthetic()
-        .into_iter()
-        .filter(|s| ["tiff-aperio-j2k-ycc", "tiff-aperio-j2k-rgb", "czi-jxr"].contains(&s.name))
-    {
+    for name in names {
+        let s = lamelle_testkit::corpus::synthetic()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap();
         let dir = TempDir::new(&format!("parts-{}", s.name));
         let path = s.write_to(&dir).unwrap();
         let (a, b) = (whole.open(&path).unwrap(), part.open(&path).unwrap());
@@ -409,11 +418,12 @@ fn part_decodes_change_no_pixel_of_the_corpus() {
     assert!(compared > 50, "{compared}");
 }
 
-/// The JPEG 2000 and JPEG XR test slides read with chunks decoded in part (`region_decode`
+/// The JPEG (a DICOM series, a BIF), JPEG 2000 and JPEG XR test slides read with chunks decoded in part (`region_decode`
 /// `Always`: every chunk a window paints in part; `Large`, the default: the first read of a
 /// quarter or less of a chunk of 1 Mpx or more) give the pixels of the reads that decode every
 /// chunk whole (`Off`): windows at odd places and of odd sizes inside chunks, across their
-/// edges and the level's, on every level, at 1/1 to 1/8 where the level reduces (JPEG 2000).
+/// edges and the level's, on every level, at 1/1 to 1/8 where the level reduces (not
+/// JPEG XR).
 /// The parts are decoded: the reads that decode them claim fewer chunks (misses) than those
 /// that do not.
 #[test]
@@ -430,7 +440,12 @@ fn region_decodes_read_the_whole_decodes_pixels() {
             .build()
             .unwrap()
     };
-    for rel in ["aperio-j2k/JP2K-33003-1.svs", "czi/Zeiss-5-JXR.czi"] {
+    for rel in [
+        "fmt/dcm0",
+        "fmt/bif0.bif",
+        "aperio-j2k/JP2K-33003-1.svs",
+        "czi/Zeiss-5-JXR.czi",
+    ] {
         let path = lamelle_testkit::slides::slide(rel);
         let engines = [
             engine(RegionDecode::Off),
@@ -488,8 +503,8 @@ fn region_decodes_read_the_whole_decodes_pixels() {
         );
         assert!(compared > 20, "{rel}: {compared}");
         assert!(misses[2] < misses[0], "{rel}: no part decoded: {misses:?}");
-        if rel.ends_with(".czi") {
-            // camera tiles of 2056 x 2464: small windows decode parts
+        if !rel.ends_with(".svs") {
+            // tiles of 1 Mpx or more: small windows decode parts
             assert!(misses[1] < misses[0], "{rel}: {misses:?}");
         }
     }
