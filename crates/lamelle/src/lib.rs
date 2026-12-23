@@ -30,7 +30,7 @@
 //!
 //! # WebAssembly
 //!
-//! In the browser, use the `lamelle-wasm` package: this crate builds for `wasm32` but cannot
+//! In the browser, use the `lamelle` package of npm: this crate builds for `wasm32` but cannot
 //! start an engine there ([`Engine::global`] panics, [`EngineBuilder::build`] fails).
 
 #![doc(html_logo_url = "https://raw.githubusercontent.com/AzAvalon/lamelle/main/assets/logo.svg")]

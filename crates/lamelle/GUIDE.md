@@ -185,7 +185,7 @@ from `lamelle`; on native targets, the synchronous `Slide` and `DeepZoom` are in
 `lamelle::blocking`, opened with `engine.open_blocking(path)` or
 `engine.open_with_blocking(path, options)`. Both modes share the engine's resources, requests,
 images and errors. In the browser, use the
-[`lamelle-wasm`](https://github.com/AzAvalon/lamelle/blob/main/lamelle-wasm/README.md) package:
+[`lamelle`](https://github.com/AzAvalon/lamelle/blob/main/lamelle-wasm/README.md) package of npm:
 this crate builds for `wasm32` but cannot start an engine there, since a browser engine needs
 the spawner its binding provides.
 

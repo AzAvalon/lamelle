@@ -508,3 +508,43 @@ fn truncated_and_flipped_files_never_panic() {
 fn write_fuzz_seed() {
     crate::fuzzing::write_fuzz_seed("kfb", "sample.kfb", &kfb_sample().bytes());
 }
+
+/// 256 tiles of 1 x 1 pixel by their entries, each a JPEG of 2048 x 2040, a whole cell: a
+/// decode gives the stream's pixels, not the entry's, and 2^30 of them are refused.
+#[test]
+fn tiles_whose_jpegs_are_far_larger_than_their_entries_are_bounded() {
+    let jpeg = grey_jpeg(2048, 2040, |_, _| 7);
+    let tile = |x: u32, y: u32, w: u32, h: u32| KfbTile {
+        mag: 20.0,
+        x,
+        y,
+        w,
+        h,
+        jpeg: jpeg.clone(),
+    };
+    let mut tiles: Vec<KfbTile> = (0..256).map(|x| tile(x, 1, 1, 1)).collect();
+    tiles.push(tile(2048, 0, 2048, 2040));
+    let k = Kfb {
+        width: 4096,
+        height: 2040,
+        tile_size: 2048,
+        tiles,
+        ..kfb_sample()
+    };
+    let s = open(k.bytes()).unwrap();
+    let e = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 256, 256))
+        .unwrap_err();
+    assert!(
+        matches!(
+            e.root(),
+            Error::LimitExceeded {
+                limit: Limit::DecodePixels,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    let few = s.read(crate::ReadRequest::at_level(0, 0, 0, 4, 4)).unwrap();
+    assert_eq!(few.as_bytes().len(), 48);
+}

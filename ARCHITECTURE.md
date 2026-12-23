@@ -97,6 +97,13 @@ bytes are missing, `resolve` returns one `PlanError::Need` naming all of them; t
 fetches them and calls again. Claiming comes before locating, so a read whose chunks are all
 cached never calls `resolve`, and a warm read on a store fetches no table.
 
+Each read has a `Meter` (`core/exec/meter.rs`), shared by its bands, its nested reads and its
+producer. It counts the pixels of a chunk before the chunk is decoded, those the read decodes in
+all and those it holds at once, and refuses the read past its budget. The budget depends on the
+window asked for and on `Limits`, never on what the file declares. A refusal is private to the
+read: its claims are abandoned, and the reads that wait for them claim them again. An associated
+image has the same kind of budget, from its own size.
+
 ## Formats are data
 
 A driver does not read pixels. It detects a family of files and returns a description of the

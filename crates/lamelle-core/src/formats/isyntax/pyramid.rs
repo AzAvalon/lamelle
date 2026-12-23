@@ -312,6 +312,11 @@ fn coeffs(c: &Chunk) -> &[i16] {
 }
 
 impl ChunkDecoder for HulskenUnit {
+    /// A unit holds the coefficients of up to three subbands of three channels, 16 bits each.
+    fn held_per_pixel(&self) -> u64 {
+        6
+    }
+
     /// A unit holds the coefficients of a 128 x 128 cell; nothing in its codeblocks says more.
     fn probe(&self, _parts: &[Bytes]) -> Result<FrameInfo> {
         Ok(FrameInfo {

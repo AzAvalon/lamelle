@@ -67,13 +67,13 @@ weezl = { version = "0.2", default-features = false, features = ["alloc"] }
 # The decoders, published on crates.io, one repository each (pure Rust; vector kernels chosen at
 # run time)
 # JPEG: byte-exact with libjpeg-turbo, DCT-scaled decodes, 12-bit and lossless streams
-lamelle-jpeg = "0.2.0"
+lamelle-jpeg = "0.2.1"
 # JPEG 2000 and HTJ2K (DICOM 1.2.840.10008.1.2.4.201-203), reduced resolutions by wavelet level
 lamelle-j2k = "0.1.1"
 # JPEG XR (Zeiss CZI): jxrlib's pixels
 lamelle-jxr = "0.1.0"
 # Zstandard TIFF samples (compression 50000) and CZI subblocks: libzstd's bytes
-lamelle-zstd = "0.1.0"
+lamelle-zstd = "0.1.1"
 # iSyntax: the base64 tables and images of the header
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 # iSyntax: the XML header

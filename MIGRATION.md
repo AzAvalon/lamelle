@@ -56,7 +56,8 @@ still does.
   otherwise.
 
 `Location`, `slide_path`, the in-memory sources (`MemDir`, `MemBlob`, `ReadAtBlob`) and the
-file-system traits (`Dir`, `Blob`, `Entry`, `ReadAt`, `Access`) are no longer public. To read
+file-system traits and types (`Dir`, `Blob`, `Entry`, `ReadAt`, `Access`, `Advice`, `Version`,
+`BoxFut`, `MaybeSend`, `MaybeSync`) are no longer public. To read
 bytes you hold, or a source of your own, put them behind an `ObjectStore` of
 `lamelle::object_store`, then open it with `Engine::open_store` or `Slide::open_store` (feature
 `object-store`). For bytes in memory, use its `InMemory` store:
@@ -473,6 +474,18 @@ changed) instead of `Other`, and no longer show the body of the reply, only its 
 Reads that wait for the same request all fail with its error. The disk cache turns off when its
 `.lock` file is removed, and keeps less when the disk is full. In a browser, the cached bytes of a
 URL with a query are fetched again once.
+
+**Files that cost far more than they show.** A read is refused with a `decode_pixels` limit error
+when the chunks under its window hold far more pixels than the window: more than about 540 million
+at once, or about 4.3 billion in all, plus a share of the window. So is an associated image stored
+in chunks far larger than itself. 0.2 decoded them, and a file of a few KiB could take gigabytes.
+A very tall window over strips as wide as a very large slide can pass these bounds too: read it in
+several windows.
+
+**Slow links.** A read takes its bytes from requests of up to 8 MiB. When such a request fails, the
+read fails; 0.2 then asked for the exact bytes of the read. Each request must end within the request
+timeout (30 seconds by default): on a link slower than about 3 Mbit/s, raise it with `request_timeout`
+in Rust and Python, `store.requestTimeoutMs` in JavaScript.
 
 **Errors.** Reading an associated image whose pixels are not 8-bit RGB is an error of the request's
 format. A defect in lamelle met during an async read is reported as an internal error; 0.2 reported

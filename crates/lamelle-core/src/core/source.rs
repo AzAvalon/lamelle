@@ -313,6 +313,11 @@ pub trait ChunkDecoder: Send + Sync {
     fn heavy_pixels(&self) -> Option<u64> {
         None
     }
+    /// How much a decoded chunk holds for a pixel of its size, in 8-bit RGB pixels (3 bytes),
+    /// at most.
+    fn held_per_pixel(&self) -> u64 {
+        1
+    }
     /// The codec of its chunks, for errors and statistics ([`Decoders::name`]).
     fn name(&self) -> CodecName;
     /// [`Decoders::decodes_regions`] for its chunks.
