@@ -57,11 +57,11 @@ pub use crate::{
 };
 /// What a binding plugs in: the requests of a store over its own client (a browser's `fetch`),
 /// where the futures nobody awaits run (its event loop), parsed tables shared with other engines
-/// (a browser page's workers), and locations and messages without the secrets of their URLs. Not
-/// for applications.
+/// (a browser page's workers), locations and messages without the secrets of their URLs, and the
+/// form of the paths a caller gives. Not for applications.
 pub use crate::{
     core::{
-        io::{redact, redact_urls},
+        io::{normalize, redact, redact_urls},
         plan::SharedTables,
         task::Spawn,
     },

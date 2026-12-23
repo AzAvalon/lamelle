@@ -26,4 +26,5 @@ pub use self::{
     read_at::{ReadAt, ReadAtBlob},
 };
 // for the browser binding too, whose errors name URLs
+pub use path::normalize;
 pub use redact::{redact, redact_urls};

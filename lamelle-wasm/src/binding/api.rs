@@ -120,16 +120,12 @@ impl JsEngine {
         if let Some(n) = num_field(&options, "maxRetries")? {
             store.max_retries = usize::try_from(n).unwrap_or(usize::MAX);
         }
-        // the engine checks these as the store options it builds with (the core's bounds)
-        let mut how = Requests {
-            timeout: store.request_timeout,
-            tries: super::rules::tries(store.max_retries),
-            ..Requests::default()
-        };
-        b = b.store(store);
         if Reflect::get(&options, &"hedge".into()).is_ok_and(|v| v.as_bool() == Some(false)) {
-            how.hedge = None;
+            store = store.hedge(false);
         }
+        // the engine checks these as the store options it builds with (the core's bounds)
+        let how = Requests::of(&store);
+        b = b.store(store);
         if let Some(n) = mib(&options, "maxRegionMiB")? {
             let mut limits = lamelle::Limits::default();
             limits.read_bytes = lamelle::ByteSize::bytes(n);

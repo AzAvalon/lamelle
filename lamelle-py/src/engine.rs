@@ -205,15 +205,14 @@ impl PyStore {
         if let Some(t) = request_timeout {
             store = store.request_timeout(seconds(t, "request_timeout")?);
         }
-        match (retries, retry_timeout) {
-            (None, None) => {}
-            (Some(n), t) => {
-                let n = n.count("retries")?;
-                store = store.retries(n, seconds(t.unwrap_or(30.0), "retry_timeout")?);
-            }
-            (None, Some(_)) => {
-                return Err(PyValueError::new_err("retry_timeout needs retries"));
-            }
+        if retries.is_none() && retry_timeout.is_some() {
+            return Err(PyValueError::new_err("retry_timeout needs retries"));
+        }
+        if let Some(n) = retries {
+            store.max_retries = n.count("retries")?;
+        }
+        if let Some(t) = retry_timeout {
+            store.retry_timeout = seconds(t, "retry_timeout")?;
         }
         if let Some(v) = block_cache {
             store = store.block_cache_bytes(ByteSize::bytes(bytes(&v, "block_cache")?));

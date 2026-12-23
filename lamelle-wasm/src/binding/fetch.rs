@@ -7,7 +7,7 @@ use std::{ops::Range, rc::Rc, time::Duration};
 use bytes::Bytes;
 use futures_util::future::{Either, select, try_join_all};
 use js_sys::{Object, Promise, Reflect};
-use lamelle::{BoxFut, Error, ObjectMeta, Opened, Spawn, StorageClass, Version};
+use lamelle::{BoxFut, Error, ObjectMeta, Opened, Spawn, StorageClass, StoreOptions, Version};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::Response;
@@ -17,7 +17,7 @@ use super::{
     hedge::Hedge,
     http::{NO_ANSWER, Request, cancel, content_range, global_fn, read_body},
     rules::{
-        TRIES, again, etag_of, failure, first_final, refused, retry_pause_ms, same_version,
+        again, etag_of, failure, first_final, refused, retry_pause_ms, same_version, tries,
         version, worth_again,
     },
 };
@@ -32,13 +32,13 @@ pub(crate) struct Requests {
     pub(crate) hedge: Option<Rc<Hedge>>,
 }
 
-impl Default for Requests {
-    /// The defaults: the store's (30 s, three retries), hedged.
-    fn default() -> Requests {
+impl Requests {
+    /// The requests of a store with the settings `store`, whose client is the browser.
+    pub(crate) fn of(store: &StoreOptions) -> Requests {
         Requests {
-            timeout: Duration::from_secs(30),
-            tries: TRIES,
-            hedge: Some(Rc::new(Hedge::new())),
+            timeout: store.request_timeout,
+            tries: tries(store.max_retries),
+            hedge: store.hedge.then(|| Rc::new(Hedge::new())),
         }
     }
 }

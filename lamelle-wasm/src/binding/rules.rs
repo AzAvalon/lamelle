@@ -6,10 +6,6 @@ use std::{future::Future, sync::Arc};
 use futures_util::future::{Either, select};
 use lamelle::{Error, StorageClass, StorageError, Version};
 
-/// Tries of a request that met no answer, throttling or a server error: one more than the
-/// store's default retries.
-pub(super) const TRIES: u32 = 4;
-
 /// The tries of a request for the store's `max_retries` (the page's `maxRetries`, which the
 /// engine bounds): one more than the retries.
 pub(super) fn tries(retries: usize) -> u32 {
@@ -130,6 +126,9 @@ pub(super) fn same_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tries of a request with three retries.
+    const TRIES: u32 = 4;
 
     /// Asked again: no answer is an error marked retryable; throttling and server errors are
     /// statuses. Four tries in all; other errors and statuses are not asked again.
@@ -295,11 +294,11 @@ mod tests {
         assert_eq!(retry_pause_ms(u32::MAX), 6400);
     }
 
-    /// `maxRetries` gives one try more than its retries; the default is the store's.
+    /// `maxRetries` gives one try more than its retries.
     #[test]
     fn tries_are_one_more_than_retries() {
         assert_eq!(tries(0), 1);
-        assert_eq!(tries(lamelle::StoreOptions::default().max_retries), TRIES);
+        assert_eq!(tries(3), TRIES);
         assert_eq!(tries(usize::MAX), u32::MAX);
         let t = tries(3);
         assert!(again(Ok(503), t - 1, t));
