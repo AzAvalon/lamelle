@@ -93,3 +93,19 @@ jobs:
         with:
           name: fuzz-${{ matrix.target }}
           path: crates/lamelle-core/fuzz/artifacts/${{ matrix.target }}/
+
+  # the damaged slides of the format conformance test, far more than `make test` runs
+  conformance:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 120
+    runs-on: ubuntu-26.04
+    container: ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev@sha256:e374b0597f8f0ffe875a2be5f36915a7bc03d5381f93f2806c1bffaefa3e9ec7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: conformance
+      - name: Conformance
+        run: make conformance-full

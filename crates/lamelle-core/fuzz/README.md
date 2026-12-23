@@ -28,8 +28,9 @@ cargo +nightly fuzz run -a aperio fuzz/corpus/aperio fuzz/seeds/aperio -- \
 ```
 
 `-a` keeps debug assertions and overflow checks in the optimised build. The driver targets'
-seeds are in `fuzz/seeds/<target>/`, in each target's layout. Ignored tests write them, and a
-test checks that one of each target opens:
+seeds are in `fuzz/seeds/<target>/`, in each target's layout; `tests/format_conformance.rs`
+damages each of them. Ignored tests write most of them, and a test checks that one of each target
+opens:
 
 ```sh
 LAMELLE_FUZZ_SEEDS=<dir> cargo nextest run -p lamelle-core --features fuzzing \

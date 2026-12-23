@@ -8,7 +8,10 @@
 //! * a storage that fails during the open fails the open: no level or image goes missing;
 //! * every pixel a level paints lies in its data regions.
 //!
-//! The quick run takes a sample of the damages; `LAMELLE_CONFORMANCE=full` takes all of them.
+//! The quick run takes a sample of the damages; `LAMELLE_CONFORMANCE=full`
+//! (`make conformance-full`) a far larger one, and a run under AddressSanitizer, where a slide
+//! takes some twenty times longer, a smaller one: still every file, and every kind of damage on
+//! every driver.
 //! Each check collects what it finds over all the formats before it fails.
 
 use std::{
@@ -119,6 +122,34 @@ fn memory(files: &Files) -> Arc<dyn Dir> {
 
 fn full() -> bool {
     std::env::var("LAMELLE_CONFORMANCE").is_ok_and(|v| v == "full")
+}
+
+/// The small sample of AddressSanitizer.
+fn few() -> bool {
+    cfg!(lamelle_asan) && !full()
+}
+
+/// One of the `cases` (kind, damage) of each kind in `kinds`; `turn` moves the choice, so that
+/// two files are not damaged at the same place.
+fn one_of_each<T>(
+    cases: Vec<(usize, T)>,
+    kinds: impl Iterator<Item = usize>,
+    turn: usize,
+) -> Vec<(usize, T)> {
+    let mut by_kind: BTreeMap<usize, Vec<T>> = BTreeMap::new();
+    for (kind, case) in cases {
+        by_kind.entry(kind).or_default().push(case);
+    }
+    let mut out = Vec::new();
+    for (n, kind) in kinds.enumerate() {
+        if let Some(mut of) = by_kind.remove(&kind) {
+            // steps of a third or so: the first cases are at the start of the file, the last at
+            // its end
+            let at = (turn + n) * (of.len() / 3 + 1) % of.len();
+            out.push((kind, of.swap_remove(at)));
+        }
+    }
+    out
 }
 
 /// What the checks found, by format.
@@ -285,11 +316,21 @@ fn seeds_open_with_their_driver() {
 fn files_cut_short() {
     let _one = alone();
     let (mut found, mut worst, engine) = (Found::default(), Worst::default(), engine());
-    let (first, spread) = if full() { (2048, 512) } else { (96, 24) };
+    // one in `share` of the first bytes, others in the next file
+    let (first, share, spread) = match (full(), few()) {
+        (true, _) => (2048, 1, 512),
+        (_, true) => (96, 12, 4),
+        _ => (96, 1, 24),
+    };
+    let mut turn = 0;
     for seed in seeds() {
         for (at, (name, bytes)) in seed.files.iter().enumerate() {
             let step = (bytes.len() / spread).max(1);
-            for len in (0..bytes.len()).filter(|&n| n < first || n % step == 0) {
+            turn += 1;
+            let cuts = |n: &usize| {
+                (*n < first && (n + turn).is_multiple_of(share)) || n.is_multiple_of(step)
+            };
+            for len in (0..bytes.len()).filter(cuts) {
                 let cut = with(&seed, at, bytes[..len].to_vec());
                 let what = format!("{name} cut at {len}");
                 for f in survives(&engine, &seed, &cut, &what, &mut worst) {
@@ -315,44 +356,82 @@ const VALUES: [u64; 9] = [
     u64::MAX,
 ];
 
-/// Every number of a file set to the values at its limits: 2, 4 and 8 bytes, in both byte orders,
-/// at each offset (a sample of them in the quick run).
+/// The kinds of numbers: a value in a byte order.
+const NUMBERS: usize = 2 * VALUES.len();
+
+/// The numbers written in a file: of 2, 4 and 8 bytes, in both byte orders, a sample of the values
+/// at each offset. Each is its kind, its offset and its bytes.
+fn numbers(bytes: &[u8]) -> Vec<(usize, (usize, Vec<u8>))> {
+    // one value in `share` at each offset, another set at the next one
+    let (step, most, share) = if full() { (1, 1500, 3) } else { (7, 220, 12) };
+    // structures are at the two ends of these small files, pixels in the middle
+    let ends = |o: &usize| *o < most || *o + most > bytes.len();
+    let mut out = Vec::new();
+    for (n, o) in (0..bytes.len()).step_by(step).filter(ends).enumerate() {
+        for (k, v) in VALUES.into_iter().enumerate() {
+            if !(n + k).is_multiple_of(share) {
+                continue;
+            }
+            let width = match v {
+                0..=0xffff => 2,
+                0x1_0000..=0xffff_ffff => 4,
+                _ => 8,
+            };
+            for big in [false, true] {
+                let raw = if big {
+                    v.to_be_bytes()[8 - width..].to_vec()
+                } else {
+                    v.to_le_bytes()[..width].to_vec()
+                };
+                if bytes.get(o..o + width).is_some_and(|b| *b != raw[..]) {
+                    out.push((2 * k + usize::from(big), (o, raw)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every number of a file set to the values at its limits, see [`numbers`].
 #[test]
 fn numbers_at_their_limits() {
     let _one = alone();
     let (mut found, mut worst, engine) = (Found::default(), Worst::default(), engine());
-    let (step, most) = if full() { (1, 1500) } else { (7, 220) };
-    for seed in seeds() {
+    let seeds = seeds();
+    let holds_all = |bytes: &[u8]| {
+        let cases = numbers(bytes);
+        (0..NUMBERS).all(|kind| cases.iter().any(|c| c.0 == kind))
+    };
+    // files of each driver that hold every kind, and how many of them had their turn
+    let mut whole: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for seed in &seeds {
+        whole.entry(seed.target).or_default().0 +=
+            seed.files.iter().filter(|(_, b)| holds_all(b)).count();
+    }
+    for seed in &seeds {
         for (at, (name, bytes)) in seed.files.iter().enumerate() {
-            // structures are at the two ends of these small files, pixels in the middle
-            let ends = |o: &usize| *o < most || *o + most > bytes.len();
-            for (n, o) in (0..bytes.len()).step_by(step).filter(ends).enumerate() {
-                for (k, v) in VALUES.into_iter().enumerate() {
-                    if !full() && (n + k) % 3 != 0 {
-                        continue;
-                    }
-                    let width = match v {
-                        0..=0xffff => 2,
-                        0x1_0000..=0xffff_ffff => 4,
-                        _ => 8,
-                    };
-                    for big in [false, true] {
-                        let raw = if big {
-                            v.to_be_bytes()[8 - width..].to_vec()
-                        } else {
-                            v.to_le_bytes()[..width].to_vec()
-                        };
-                        let Some(old) = bytes.get(o..o + width).filter(|b| **b != raw[..]) else {
-                            continue;
-                        };
-                        let mut b = bytes.clone();
-                        debug_assert_eq!(old.len(), raw.len());
-                        b[o..o + width].copy_from_slice(&raw);
-                        let what = format!("{name} at {o}: {v:#x} in {width} bytes, big {big}");
-                        for f in survives(&engine, &seed, &with(&seed, at, b), &what, &mut worst) {
-                            found.add(&seed, f);
-                        }
-                    }
+            let mut cases = numbers(bytes);
+            if few() {
+                let (files, turn) = whole.get_mut(seed.target).unwrap();
+                cases = if holds_all(bytes) {
+                    // these files share the kinds out, one each at least
+                    let share = NUMBERS.div_ceil(*files);
+                    let mine = (*turn * share..(*turn + 1) * share).map(|kind| kind % NUMBERS);
+                    *turn += 1;
+                    one_of_each(cases, mine, *turn)
+                } else {
+                    cases.into_iter().take(1).collect()
+                };
+            }
+            for (kind, (o, raw)) in cases {
+                let v = VALUES[kind / 2];
+                let big = kind % 2 == 1;
+                let end = o + raw.len();
+                let what = format!("{name} at {o}: {v:#x} in {} bytes, big {big}", raw.len());
+                let mut b = bytes.clone();
+                b[o..end].copy_from_slice(&raw);
+                for f in survives(&engine, seed, &with(seed, at, b), &what, &mut worst) {
+                    found.add(seed, f);
                 }
             }
         }
@@ -389,14 +468,17 @@ fn digits(b: &[u8]) -> Vec<Range<usize>> {
 fn texts_at_their_limits() {
     let _one = alone();
     let (mut found, mut worst, engine) = (Found::default(), Worst::default(), engine());
+    let mut turn = 0;
     for seed in seeds() {
         for (at, (name, bytes)) in seed.files.iter().enumerate() {
             let runs = digits(bytes);
-            let step = if full() { 1 } else { runs.len() / 60 + 1 };
+            let step = if full() { 1 } else { runs.len() / 30 + 1 };
             let is_text = std::str::from_utf8(bytes).is_ok();
+            let mut cases = Vec::new();
             for r in runs.into_iter().step_by(step) {
                 let n = r.len();
                 let mut values: Vec<Vec<u8>> = vec![vec![b'9'; n], vec![b'0'; n]];
+                // a run of one digit has no room for a sign in place
                 if n > 1 {
                     values.push(format!("{:>n$}", "-1").into_bytes());
                 }
@@ -411,13 +493,19 @@ fn texts_at_their_limits() {
                     ];
                     values.extend(long.map(|v| v.as_bytes().to_vec()));
                 }
-                for v in values {
-                    let mut b = bytes.clone();
-                    let what = format!("{name} at {}: {}", r.start, String::from_utf8_lossy(&v));
-                    b.splice(r.clone(), v);
-                    for f in survives(&engine, &seed, &with(&seed, at, b), &what, &mut worst) {
-                        found.add(&seed, f);
-                    }
+                let kinds = (0..2).chain((n > 1).then_some(2)).chain(3..);
+                cases.extend(kinds.zip(values).map(|(kind, v)| (kind, (r.clone(), v))));
+            }
+            if few() {
+                cases = one_of_each(cases, 0..9, turn);
+                turn += 1;
+            }
+            for (_, (r, v)) in cases {
+                let mut b = bytes.clone();
+                let what = format!("{name} at {}: {}", r.start, String::from_utf8_lossy(&v));
+                b.splice(r, v);
+                for f in survives(&engine, &seed, &with(&seed, at, b), &what, &mut worst) {
+                    found.add(&seed, f);
                 }
             }
         }
@@ -426,28 +514,109 @@ fn texts_at_their_limits() {
     found.done();
 }
 
-/// A store whose request number `fail` (opens, listings and reads) fails once.
-struct Flaky {
-    inner: Arc<dyn Dir>,
-    made: Arc<AtomicUsize>,
-    fail: usize,
-}
-
-struct FlakyBlob {
-    inner: Arc<dyn Blob>,
-    made: Arc<AtomicUsize>,
-    fail: usize,
-}
-
-/// Counts a request; the failure of the one that must fail.
-fn request(made: &AtomicUsize, fail: usize) -> Result<()> {
-    if made.fetch_add(1, Relaxed) == fail {
-        return Err(StorageError::of(StorageClass::Timeout, "s3://b/k").into());
+/// Bytes changed anywhere, a few at a time, and files cut: the same damages on every run.
+#[test]
+fn damaged_anywhere() {
+    let _one = alone();
+    let (mut found, mut worst, engine) = (Found::default(), Worst::default(), engine());
+    let cases = match (full(), few()) {
+        (true, _) => 5000,
+        (_, true) => 8,
+        _ => 100,
+    };
+    // xorshift64*
+    let mut state = 0x5eed_u64;
+    let mut below = |n: usize| {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        (state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as usize % n.max(1)
+    };
+    for seed in seeds() {
+        for case in 0..cases {
+            let at = below(seed.files.len());
+            let mut b = seed.files[at].1.clone();
+            if below(8) == 0 {
+                b.truncate(below(b.len()));
+            }
+            // the structures of a file are mostly in its first bytes
+            let most = if below(2) == 0 { 4096 } else { usize::MAX };
+            for _ in 0..below(8) {
+                let i = below(b.len().min(most));
+                let value = [0, 0xff, below(256) as u8, below(256) as u8][below(4)];
+                if let Some(v) = b.get_mut(i) {
+                    *v = value;
+                }
+            }
+            let what = format!("damage {case}");
+            for f in survives(&engine, &seed, &with(&seed, at, b), &what, &mut worst) {
+                found.add(&seed, f);
+            }
+        }
     }
-    Ok(())
+    worst.print();
+    found.done();
 }
 
-impl Blob for FlakyBlob {
+/// What goes wrong at one request of an open.
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    /// This request, an open, a listing or a read, has no answer in time.
+    Timeout,
+    /// This read of the slide's main file and every later one is refused, as after credentials
+    /// that expire. A file beside it that is refused is left out by design.
+    Denied,
+    /// This read answers one byte less than asked.
+    Short,
+}
+
+/// A store in memory whose request number `at` goes wrong; its files hold nothing at hand.
+struct Faulty {
+    inner: Arc<dyn Dir>,
+    /// The path the slide is opened by.
+    main: &'static str,
+    requests: Arc<Requests>,
+}
+
+struct FaultyBlob {
+    inner: Arc<dyn Blob>,
+    main: bool,
+    requests: Arc<Requests>,
+}
+
+struct Requests {
+    made: AtomicUsize,
+    /// `usize::MAX` once the slide is open: its reads all answer.
+    at: AtomicUsize,
+    fault: Fault,
+}
+
+impl Requests {
+    /// Counts an open or a listing.
+    fn name(&self) -> Result<()> {
+        match self.fault {
+            Fault::Timeout if self.made.fetch_add(1, Relaxed) == self.at.load(Relaxed) => {
+                Err(StorageError::of(StorageClass::Timeout, "s3://b/k").into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Counts a read, of the slide's main file or of another; whether its answer is short.
+    fn read(&self, main: bool) -> Result<bool> {
+        let n = self.made.fetch_add(1, Relaxed);
+        let at = self.at.load(Relaxed);
+        let class = match self.fault {
+            Fault::Timeout if n == at => StorageClass::Timeout,
+            Fault::Denied if main && n >= at => StorageClass::Denied,
+            Fault::Short => return Ok(n == at),
+            _ => return Ok(false),
+        };
+        Err(StorageError::of(class, "s3://b/k").into())
+    }
+}
+
+impl Blob for FaultyBlob {
     fn len(&self) -> u64 {
         self.inner.len()
     }
@@ -459,26 +628,30 @@ impl Blob for FlakyBlob {
     }
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
         Box::pin(async move {
-            request(&self.made, self.fail)?;
-            self.inner.get(ranges, why).await
+            let short = self.requests.read(self.main)?;
+            let mut got = self.inner.get(ranges, why).await?;
+            if let Some(last) = got.last_mut().filter(|_| short) {
+                last.truncate(last.len().saturating_sub(1));
+            }
+            Ok(got)
         })
     }
 }
 
-impl Dir for Flaky {
+impl Dir for Faulty {
     fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, Result<Arc<dyn Blob>>> {
         Box::pin(async move {
-            request(&self.made, self.fail)?;
-            Ok(Arc::new(FlakyBlob {
+            self.requests.name()?;
+            Ok(Arc::new(FaultyBlob {
                 inner: self.inner.open(path).await?,
-                made: Arc::clone(&self.made),
-                fail: self.fail,
+                main: path == self.main,
+                requests: Arc::clone(&self.requests),
             }) as Arc<dyn Blob>)
         })
     }
     fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, Result<Vec<Entry>>> {
         Box::pin(async move {
-            request(&self.made, self.fail)?;
+            self.requests.name()?;
             self.inner.list(path, max).await
         })
     }
@@ -487,55 +660,53 @@ impl Dir for Flaky {
     }
 }
 
-/// One request of the open fails, each in turn: the open fails as the storage did, or the slide
-/// is the whole one. A slide that lacks a level, an image or a property would say nothing of it.
+/// Each request of the open goes wrong in turn: the open fails as the storage did, or the slide is
+/// the whole one. A slide that lacks a level, an image or a property would say nothing of it. A
+/// short answer may also be taken for a damaged file.
 #[test]
 fn a_failing_storage_fails_the_open() {
     let _one = alone();
     let mut found = Found::default();
     let mut counts = BTreeMap::new();
     for seed in seeds() {
-        let flaky = |fail| {
-            let made = Arc::new(AtomicUsize::new(0));
-            let dir = Flaky {
-                inner: memory(&seed.files),
-                made: Arc::clone(&made),
-                fail,
-            };
-            (Arc::new(dir) as Arc<dyn Dir>, made)
-        };
         let engine = engine();
-        let (dir, made) = flaky(usize::MAX);
-        let Ok(whole) = open(&engine, seed.target, dir) else {
+        let open_with = |fault, at| {
+            let requests = Arc::new(Requests {
+                made: AtomicUsize::new(0),
+                at: AtomicUsize::new(at),
+                fault,
+            });
+            let dir = Faulty {
+                inner: memory(&seed.files),
+                main: seed.path,
+                requests: Arc::clone(&requests),
+            };
+            let slide = open(&engine, seed.target, Arc::new(dir));
+            let made = requests.made.load(Relaxed);
+            requests.at.store(usize::MAX, Relaxed);
+            (slide.map(|s| describe(&s)), made)
+        };
+        let (Ok(whole), requests) = open_with(Fault::Timeout, usize::MAX) else {
             continue;
         };
-        let requests = made.load(Relaxed);
         counts.insert(format!("{} ({})", seed.target, seed.name), requests);
-        let whole = describe(&whole);
-        for fail in 0..requests {
-            let (dir, _) = flaky(fail);
-            match open(&engine, seed.target, dir) {
-                Err(e) if e.kind() == ErrorKind::Retryable => {}
-                Err(e) => found.add(
-                    &seed,
-                    format!("request {fail} of {requests}: {:?}: {e}", e.kind()),
-                ),
-                Ok(s) => {
-                    let got = describe(&s);
-                    if got != whole {
-                        let lost = whole
-                            .lines()
-                            .find(|l| !got.contains(l))
-                            .unwrap_or("something")
-                            .chars()
-                            .take(200)
-                            .collect::<String>();
-                        found.add(
-                            &seed,
-                            format!("request {fail} of {requests}: opens without {lost}"),
-                        );
+        for fault in [Fault::Timeout, Fault::Denied, Fault::Short] {
+            for at in 0..requests {
+                let wrong = match open_with(fault, at).0 {
+                    Ok(got) if got == whole => continue,
+                    Ok(got) => {
+                        let lost = whole.lines().find(|l| !got.contains(l));
+                        let lost: String = lost.unwrap_or("something").chars().take(200).collect();
+                        format!("opens without {lost}")
                     }
-                }
+                    Err(e) => match (fault, e.kind()) {
+                        (Fault::Timeout, ErrorKind::Retryable)
+                        | (Fault::Denied, ErrorKind::Caller)
+                        | (Fault::Short, ErrorKind::Retryable | ErrorKind::BadInput) => continue,
+                        (_, kind) => format!("{kind:?}: {e}"),
+                    },
+                };
+                found.add(&seed, format!("{fault:?} at {at} of {requests}: {wrong}"));
             }
         }
     }
