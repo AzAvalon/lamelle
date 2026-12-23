@@ -135,7 +135,7 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | `workerUrl` | the package's `worker.js` | where the worker script is |
 | `store.diskCacheMiB` | 1024 | ranges of files on HTTP servers kept across visits in the browser's private storage (files with a strong `ETag` only); 0 turns it off |
 | `store.requestTimeoutMs` | 30000 | the longest wait for one request; more than 0, at most 120000 |
-| `store.maxRetries` | 3 (at most 3) | tries again of a request that got no answer, a 429 or a 5xx |
+| `store.maxRetries` | 3 (at most 3) | tries again of a request that got no answer, a 429 or a 5xx. No time limit covers the tries together: by default a store that does not answer fails after 4 tries of `requestTimeoutMs`, about 120 s |
 | `store.maxRequests` | 64 | requests in flight at once, per worker |
 | `store.hedge` | true | a second request for a slow one |
 | `maxRegionMiB` | 1024 | the largest read |

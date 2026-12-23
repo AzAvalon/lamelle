@@ -47,8 +47,12 @@ pub struct StoreOptions {
     pub request_timeout: Duration,
     /// Retries of a failed request (default 3, and at most 3; 0 for none).
     pub max_retries: usize,
-    /// Longest time a request is retried for, from its first try (default 30 s, at most 120 s):
-    /// past it the read fails.
+    /// How long a request is tried again for, from its first try, at most 240 s. No try begins
+    /// after it, and one that began before has its whole `request_timeout`: a read of a store that
+    /// does not answer fails after the two together at most. Default 0: twice `request_timeout`,
+    /// 30 s at least, so that a request that runs into its deadline is tried again
+    /// ([`StoreOptions::retry_window`]). With the default settings that is 60 s, and such a read
+    /// fails after 60 to 90 s.
     pub retry_timeout: Duration,
     /// Clients kept, one per bucket or host (default 256, 1 to 256): past it, the clients no open slide
     /// uses are dropped.
@@ -127,8 +131,8 @@ const MAX_BLOCK: u64 = 64 << 20;
 /// The byte budget of a disk cache nobody set one for.
 pub(crate) const DISK_CACHE_BYTES: ByteSize = ByteSize::gib(16);
 
-/// The longest a request or its retries may be given (`request_timeout`, `retry_timeout`):
-/// a request covers its body, and blocks are up to 64 MiB.
+/// The longest a request may be given (`request_timeout`), and half the longest its retries may
+/// (`retry_timeout`): a request covers its body, and blocks are up to 64 MiB.
 const MAX_TIMEOUT: Duration = Duration::from_secs(120);
 /// The most threads of the request runtime: four times the default request slots.
 const MAX_IO_THREADS: usize = 256;
@@ -144,7 +148,7 @@ impl Default for StoreOptions {
             max_requests_per_backend: 0,
             request_timeout: Duration::from_secs(30),
             max_retries: 3,
-            retry_timeout: Duration::from_secs(30),
+            retry_timeout: Duration::ZERO,
             max_clients: 256,
             max_listed: MAX_LISTED,
             // a 32-bit target's whole address space is 4 GiB at most
@@ -217,12 +221,26 @@ impl StoreOptions {
         self
     }
 
-    /// Retries of a failed request (at most 3), and how long they may go on for (at most 120 s).
+    /// Retries of a failed request (at most 3), and how long they may go on for (at most 240 s; 0
+    /// for twice the deadline of one request, 30 s at least).
     #[must_use]
     pub fn retries(mut self, n: usize, within: Duration) -> StoreOptions {
         self.max_retries = n;
         self.retry_timeout = within;
         self
+    }
+
+    /// How long a request is tried again for, from its first try: `retry_timeout`, or what it
+    /// stands for when it is 0 (twice `request_timeout`, 30 s at least).
+    #[must_use]
+    pub fn retry_window(&self) -> Duration {
+        if self.retry_timeout.is_zero() {
+            self.request_timeout
+                .saturating_mul(2)
+                .max(Duration::from_secs(30))
+        } else {
+            self.retry_timeout
+        }
     }
 
     /// Clients kept, one per bucket or host (1 to 256).
@@ -324,8 +342,8 @@ impl StoreOptions {
         if self.request_timeout.is_zero() || self.request_timeout > MAX_TIMEOUT {
             return refuse("a request is given more than 0 and at most 120 s (request_timeout)");
         }
-        if self.retry_timeout.is_zero() || self.retry_timeout > MAX_TIMEOUT {
-            return refuse("retries go on for more than 0 and at most 120 s (retry_timeout)");
+        if self.retry_timeout > 2 * MAX_TIMEOUT {
+            return refuse("retries go on for at most 240 s (retry_timeout)");
         }
         if self.max_retries > d.max_retries {
             return refuse("a request is retried 3 times at most (max_retries)");
@@ -351,6 +369,8 @@ impl StoreOptions {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     /// The defaults.
@@ -370,8 +390,8 @@ mod tests {
         assert_eq!(o.io_threads, 4);
         assert_eq!(o.request_timeout, Duration::from_secs(30));
         assert_eq!(
-            (o.max_retries, o.retry_timeout),
-            (3, Duration::from_secs(30))
+            (o.max_retries, o.retry_window()),
+            (3, Duration::from_secs(60))
         );
         assert_eq!((o.max_clients, o.max_listed), (256, 10_000));
         assert!(o.hedge && o.readahead);
@@ -436,7 +456,6 @@ mod tests {
             StoreOptions::default().max_listed(usize::MAX),
             StoreOptions::default().request_timeout(Duration::ZERO),
             // the checks
-            StoreOptions::default().retries(3, Duration::ZERO),
             StoreOptions::default().disk_cache(Some(DiskCache::new(""))),
             StoreOptions::default().open_traces(Some(PathBuf::new())),
             // bounds raised
@@ -446,7 +465,7 @@ mod tests {
             StoreOptions::default().request_timeout(MAX_TIMEOUT + Duration::from_nanos(1)),
             StoreOptions::default().request_timeout(Duration::MAX),
             StoreOptions::default().retries(4, Duration::from_secs(30)),
-            StoreOptions::default().retries(3, MAX_TIMEOUT + Duration::from_nanos(1)),
+            StoreOptions::default().retries(3, 2 * MAX_TIMEOUT + Duration::from_nanos(1)),
             StoreOptions::default().retries(usize::MAX, Duration::MAX),
             StoreOptions::default().io_threads(257),
             StoreOptions::default().io_threads(100_000),
@@ -516,11 +535,11 @@ mod tests {
             .io_threads(1);
         assert!(low.check().is_ok());
         assert!(StoreOptions::default().io_threads(256).check().is_ok());
-        // the timeouts go up to 120 s, not past
+        // the timeouts go up to 120 s and 240 s, not past
         assert!(
             StoreOptions::default()
                 .request_timeout(MAX_TIMEOUT)
-                .retries(3, MAX_TIMEOUT)
+                .retries(3, 2 * MAX_TIMEOUT)
                 .check()
                 .is_ok()
         );
@@ -531,6 +550,20 @@ mod tests {
                 .check()
                 .is_ok()
         );
+    }
+
+    /// Retries nobody bounded go on for as long as two requests that run into their deadline.
+    #[rstest]
+    #[case::the_default(30, 0, 60)]
+    #[case::short_requests(5, 0, 30)]
+    #[case::the_longest_requests(120, 0, 240)]
+    #[case::given(60, 10, 10)]
+    fn retries_go_on_for(#[case] request: u64, #[case] given: u64, #[case] want: u64) {
+        let o = StoreOptions::default()
+            .request_timeout(Duration::from_secs(request))
+            .retries(3, Duration::from_secs(given));
+        assert!(o.check().is_ok());
+        assert_eq!(o.retry_window(), Duration::from_secs(want));
     }
 
     /// The listing cap can be lowered down to one object, and kept at the library's.

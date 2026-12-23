@@ -41,7 +41,7 @@ def test_defaults() -> None:
         64 << 20,
     )
     assert cfg["threads"] >= 1
-    assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (30.0, 3, 30.0)
+    assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (30.0, 3, 60.0)
     assert (cfg["io_threads"], cfg["max_requests"], cfg["max_requests_per_backend"]) == (4, 64, 0)
     assert (cfg["block_cache"], cfg["hedge"], cfg["readahead"]) == (1 << 30, True, True)
     assert cfg["max_block"] == 0
