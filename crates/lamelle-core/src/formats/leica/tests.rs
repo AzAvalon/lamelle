@@ -322,9 +322,9 @@ fn collections_refused(#[case] edit: fn(&mut Vec<Img>), #[case] want: &str) {
 /// A collection whose size makes a level of no pixel, or of more than a TIFF image's side, is
 /// refused: such a level would read nothing.
 #[rstest]
-#[case::empty(0, "SCN: a level of 0 pixels")]
-#[case::negative(-64000, "SCN: a level of -256 pixels")]
-#[case::huge(i64::MAX, "SCN: a level of")]
+#[case::empty(0, "a level of 0 pixels")]
+#[case::negative(-64000, "a level of -256 pixels")]
+#[case::huge(i64::MAX, "a level of 36893488147419100 pixels")]
 fn collection_sizes_are_bounded(#[case] w: i64, #[case] want: &str) {
     let images = [
         Img {

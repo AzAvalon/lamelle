@@ -6,12 +6,15 @@ use std::ops::Range;
 
 use bytes::Bytes;
 
-use crate::core::{
-    cursor::to_usize,
-    error::{CorruptKind, Error, Feature, Result, bail, corrupt, unsupported},
-    io::{Access, Blob, read},
-    log,
-    source::Container,
+use crate::{
+    core::{
+        cursor::to_usize,
+        error::{CorruptKind, Error, Feature, Result, bail, corrupt, unsupported},
+        io::{Access, Blob, read},
+        log,
+        source::Container,
+    },
+    formats::MAX_METADATA,
 };
 
 /// Segment header: a 16-byte identifier, the allocated and the used size of the data after it.
@@ -31,9 +34,6 @@ const _: () = assert!(FIXED_DATA_LEN as u64 == FIXED_DATA);
 
 /// Dimensions a directory entry may have: more is no real file (they have 4 to 9).
 const MAX_DIMENSIONS: u32 = 64;
-/// The subblock directory, the metadata XML and the attachment directory are read whole: none
-/// is this large in a real file (a 100,000-subblock slide has a 5 MiB directory).
-const MAX_SEGMENT: u64 = 256 << 20;
 
 pub(super) const PIXEL_BGR24: i32 = 3;
 pub(super) const PIXEL_BGR48: i32 = 4;
@@ -199,7 +199,7 @@ pub(super) async fn directory(f: &dyn Blob, hdr: &FileHeader) -> Result<Vec<Subb
         .ok()
         .filter(|&n| u64::from(n) <= len / ENTRY_DV as u64);
     let Some(entries) = entries
-        .filter(|_| len <= MAX_SEGMENT && start.checked_add(len).is_some_and(|e| e <= f.len()))
+        .filter(|_| len <= MAX_METADATA && start.checked_add(len).is_some_and(|e| e <= f.len()))
     else {
         bail!(
             OutOfRange,
@@ -327,7 +327,7 @@ pub(super) async fn metadata_xml(f: &dyn Blob, hdr: &FileHeader) -> Result<Strin
     let pos = absolute(f, hdr.base, hdr.metadata, "metadata")?;
     let (h, _) = segment(f, pos, "ZISRAWMETADATA").await?;
     let len = i32_at(&h, 32)?;
-    let Some(n) = u64::try_from(len).ok().filter(|&n| n <= MAX_SEGMENT) else {
+    let Some(n) = u64::try_from(len).ok().filter(|&n| n <= MAX_METADATA) else {
         bail!(OutOfRange, "CZI: metadata of {len} bytes");
     };
     // `pos` is within the file
@@ -348,7 +348,7 @@ pub(super) async fn attachments(f: &dyn Blob, hdr: &FileHeader) -> Result<Vec<At
     let Some(len) = u64::try_from(count)
         .ok()
         .map(|n| n * ENTRY_A1 as u64)
-        .filter(|&len| len <= MAX_SEGMENT && start + len <= f.len())
+        .filter(|&len| len <= MAX_METADATA && start + len <= f.len())
     else {
         bail!(OutOfRange, "CZI: attachment directory of {count} entries");
     };

@@ -14,6 +14,11 @@ const MAX_LEVELS: usize = 64;
 /// No level is wider or taller.
 pub(crate) const MAX_LEVEL_SIDE: u64 = 1 << 31;
 
+/// Most bytes of metadata an open reads in one piece (an index, a tile table, an XML document).
+/// The largest real ones are megabytes: the directory of a CZI of 100,000 subblocks takes 5 MiB,
+/// the tile table of a VSI under 1 MiB.
+pub(crate) const MAX_METADATA: u64 = 256 << 20;
+
 /// Fails past [`MAX_LEVELS`] levels: a TIFF driver asks as it finds them, for a file may list
 /// thousands of directories naming one image, and each level reads its tags and holds its tiles.
 pub(crate) fn check_level_count(n: usize) -> Result<()> {
@@ -24,6 +29,28 @@ pub(crate) fn check_level_count(n: usize) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// `side`, a computed length in pixels, rounded up.
+///
+/// # Errors
+///
+/// It is not a side a level may have, 1 to [`MAX_LEVEL_SIDE`].
+pub(crate) fn level_side(side: f64) -> Result<u64> {
+    let v = side.ceil();
+    if !(v >= 1.0 && v <= MAX_LEVEL_SIDE as f64) {
+        return Err(corrupt(
+            CorruptKind::Other,
+            format!("a level of {v} pixels"),
+        ));
+    }
+    // a whole number within 1..=2^31: exact as a u64
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked above"
+    )]
+    Ok(v as u64)
 }
 
 /// Checks that an image has 1 to [`MAX_LEVELS`] levels of sides 1 to [`MAX_LEVEL_SIDE`], of tiles
@@ -67,6 +94,21 @@ mod tests {
         core::geom::{Extent, Size},
         formats::associated::failed,
     };
+
+    /// Computed sides, rounded up: at least a pixel, at most the largest side.
+    #[rstest]
+    #[case::whole(256.0, Some(256))]
+    #[case::part_of_a_pixel(256.004, Some(257))]
+    #[case::under_a_pixel(0.004, Some(1))]
+    #[case::zero(0.0, None)]
+    #[case::negative(-0.02, None)]
+    #[case::infinite(f64::INFINITY, None)]
+    #[case::nan(f64::NAN, None)]
+    #[case::largest(2_147_483_648.0, Some(1 << 31))]
+    #[case::too_large(2_147_483_649.0, None)]
+    fn computed_sides(#[case] side: f64, #[case] want: Option<u64>) {
+        assert_eq!(level_side(side).ok(), want);
+    }
 
     #[rstest]
     #[case::one_pixel(1, [1, 1], [1, 1], 1.0, true)]

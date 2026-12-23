@@ -28,7 +28,7 @@ pub struct Limits {
     /// codeblocks stay within 64 MiB as well.
     pub tile_bytes: ByteSize,
     /// Most compressed bytes of an image read whole, over all its chunks, and most decoded ones:
-    /// an associated image, a DICOM frame of one (default 1 GiB, ceiling 4 GiB). VMS and Trestle macro JPEGs stay within 64 MiB as well.
+    /// an associated image, a DICOM frame of one (default 1 GiB, ceiling 4 GiB).
     pub image_bytes: ByteSize,
     /// Largest image a decoder writes, in pixels (default 2²⁷, 384 MiB of RGB; ceiling 2²⁹): far
     /// above any tile or associated image, and the largest NDPI JPEG without restart markers. A

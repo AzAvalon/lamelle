@@ -116,7 +116,7 @@ mod vms;
 mod vsi;
 mod xml;
 
-pub(crate) use check::{MAX_LEVEL_SIDE, check_level_count};
+pub(crate) use check::{MAX_LEVEL_SIDE, MAX_METADATA, check_level_count, level_side};
 pub use format::Sample;
 pub(crate) use format::{Format, FormatInfo, Paths, SlideParts};
 pub use paths::slide_path;

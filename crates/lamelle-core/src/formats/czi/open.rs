@@ -99,6 +99,7 @@ impl Format for Czi {
             list: SmallVec::new(),
         };
         // at most 2^32 subblocks: the directory's count is a u32
+        cx.charge_table(wide(subblocks.len() * size_of::<Option<Segment>>()))?;
         let mut segments: Vec<Option<Segment>> = vec![None; subblocks.len()];
         let mut levels = Vec::new();
         for ds in downsamples {

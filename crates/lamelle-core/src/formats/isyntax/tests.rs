@@ -19,7 +19,7 @@ use crate::{
         source::{BlobId, Container, Layout, SlideDesc, Synthesize, Vendor},
         task::block_on,
     },
-    formats,
+    formats::{self, placed::least_table_budget},
 };
 
 use super::{
@@ -532,34 +532,20 @@ fn codeblocks_over_the_limit_are_refused() {
     assert_eq!(s.levels().len(), 2);
 }
 
-/// The label and macro text, kept from the header read for the life of the slide,
-/// is charged to `tile_table_bytes` at open: one byte under the two texts fails the open.
+/// What the slide keeps of its header, the map of its codeblocks and the label and macro text, is
+/// charged to `tile_table_bytes` at open: a byte less fails the open.
 #[test]
-fn kept_label_and_macro_text_is_charged_to_the_tables() {
-    let kept = 2 * enc(JPEG).len() as u64;
-    let under = Limits {
-        tile_table_bytes: ByteSize::bytes(kept - 1),
-        ..Limits::DEFAULT
-    };
-    let Err(e) = open_with(tiny().bytes(), under) else {
-        panic!("the open passed");
-    };
-    assert!(
-        matches!(
-            e,
-            Error::LimitExceeded {
-                limit: Limit::TileTableBytes,
-                value,
-                ..
-            } if value == kept
-        ),
-        "{e:?}"
-    );
-    let at = Limits {
-        tile_table_bytes: ByteSize::bytes(kept),
-        ..Limits::DEFAULT
-    };
-    let s = open_with(tiny().bytes(), at).unwrap();
+fn what_a_slide_keeps_of_its_header_is_charged_to_the_tables() {
+    let (least, s) = least_table_budget(|max| {
+        let limits = Limits {
+            tile_table_bytes: ByteSize::bytes(max),
+            ..Limits::DEFAULT
+        };
+        open_with(tiny().bytes(), limits)
+    });
+    let text = 2 * enc(JPEG).len() as u64;
+    // the codeblocks beside the text
+    assert!(least > text, "{least}");
     assert_eq!(s.read_associated("label").unwrap().width(), 24);
 }
 

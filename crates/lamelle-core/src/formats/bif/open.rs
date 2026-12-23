@@ -11,7 +11,7 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Format, FormatInfo, MAX_LEVEL_SIDE, OpenCtx, Paths, Probe, SlideParts, check_level_count,
+    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, level_side,
     placed::Regions,
     properties::{Properties, set_mpp, set_region, tiff_description},
     tiff::{Tiff, TiffImage, tag, tiff_image},
@@ -125,7 +125,7 @@ impl Format for Bif {
                     right = right.max((a.start_col + a.across - 1) as f64 * ax + off_x + sw);
                     bottom = bottom.max((a.start_row + a.down - 1) as f64 * ay + off_y + sh);
                 }
-                (side(right)?, side(bottom)?)
+                (level_side(right)?, level_side(bottom)?)
             };
             levels.push(BifLevel {
                 // within 1..=65536 (checked above): a whole number of level-0 tiles a tile
@@ -256,21 +256,6 @@ fn parse_level_desc(d: &str) -> Option<(i64, f64)> {
         }
     }
     Some((level?, mag?))
-}
-
-/// A level side from the stitching arithmetic: at least 1, at most a TIFF image's side.
-fn side(v: f64) -> Result<u64> {
-    let v = v.ceil();
-    if !(v >= 1.0 && v <= MAX_LEVEL_SIDE as f64) {
-        return Err(damaged(format!("BIF: a level of {v} pixels")));
-    }
-    // a whole number within 1..=2^31: exact as a u64
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "checked above"
-    )]
-    Ok(v as u64)
 }
 
 #[cfg(test)]

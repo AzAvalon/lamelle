@@ -14,7 +14,7 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Format, FormatInfo, MAX_LEVEL_SIDE, OpenCtx, Paths, Probe, SlideParts, check_level_count,
+    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, level_side,
     mean_downsample,
     placed::Regions,
     properties::{Properties, set_bounds, set_region, tiff_resolution_mpp, tiff_scanner},
@@ -221,7 +221,10 @@ impl Format for Leica {
         }
         let mut sizes = Vec::with_capacity(nm_per_px.len());
         for &nm in &nm_per_px {
-            sizes.push((level_side(nm_across, nm)?, level_side(nm_down, nm)?));
+            sizes.push((
+                level_side(nm_across as f64 / nm)?,
+                level_side(nm_down as f64 / nm)?,
+            ));
         }
 
         let mut macros = images.iter().filter(|i| i.macro_).filter(brightfield);
@@ -380,24 +383,6 @@ fn text(n: roxmltree::Node, path: &[&str]) -> Option<String> {
     n.text().map(str::to_string)
 }
 
-/// Pixels of a level spanning `nm` nanometres at `per_px` nanometres a pixel: at least 1, at
-/// most a TIFF image's side.
-fn level_side(nm: i64, per_px: f64) -> Result<u64> {
-    let v = (nm as f64 / per_px).ceil();
-    if !(v >= 1.0 && v <= MAX_LEVEL_SIDE as f64) {
-        return Err(damaged(format!(
-            "SCN: a level of {v} pixels across {nm} nm"
-        )));
-    }
-    // a whole number within 1..=2^31: exact as a u64
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "checked above"
-    )]
-    Ok(v as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,21 +465,5 @@ mod tests {
         assert_eq!(text(image, &["creationDate"]), None, "no text");
         assert_eq!(text(image, &[]), None, "the element's own text");
         assert!(child(image, "pixels").is_none());
-    }
-
-    /// Level sides from the collection: at least a pixel, at most a TIFF image's side.
-    #[rstest]
-    #[case(64000, 250.0, Some(256))]
-    #[case(64001, 250.0, Some(257))]
-    #[case(1, 250.0, Some(1))]
-    #[case(0, 250.0, None)]
-    #[case(-5, 250.0, None)]
-    #[case(64000, 0.0, None)]
-    #[case(64000, f64::NAN, None)]
-    #[case(i64::MAX, 1.0, None)]
-    #[case(1 << 31, 1.0, Some(1 << 31))]
-    #[case((1 << 31) + 1, 1.0, None)]
-    fn level_sides(#[case] nm: i64, #[case] per_px: f64, #[case] want: Option<u64>) {
-        assert_eq!(level_side(nm, per_px).ok(), want);
     }
 }
