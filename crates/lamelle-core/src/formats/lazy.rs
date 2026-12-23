@@ -118,13 +118,28 @@ impl LazyBlob {
             }
         }
     }
+
+    /// Refuses ranges past the end of the file, once it is open.
+    fn check(&self, blob: &dyn Blob, ranges: &[Range<u64>]) -> Result<()> {
+        let len = blob.len();
+        match ranges.iter().find(|r| r.start > r.end || r.end > len) {
+            None => Ok(()),
+            Some(r) => Err(corrupt(
+                CorruptKind::OutOfRange,
+                format!(
+                    "{}: bytes {}..{} past the end of a file of {len} bytes",
+                    self.path, r.start, r.end
+                ),
+            )),
+        }
+    }
 }
 
 /// An error that says something of the file, the same at every open; not a failed request of
 /// the storage, an I/O error (no file descriptor left, a fault of the disk) or a cancelled one.
 pub(super) fn lasting(e: &Error) -> bool {
     match e {
-        Error::Storage(_) | Error::Io(_) | Error::Cancelled => false,
+        Error::Storage(_) | Error::Io(_) | Error::Cancelled | Error::NotAdmitted => false,
         Error::Shared(e) => lasting(e),
         _ => true,
     }
@@ -157,17 +172,21 @@ impl Blob for LazyBlob {
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
         Box::pin(async move {
             let blob = self.opened().await?;
-            let len = blob.len();
-            if let Some(r) = ranges.iter().find(|r| r.start > r.end || r.end > len) {
-                return Err(corrupt(
-                    CorruptKind::OutOfRange,
-                    format!(
-                        "{}: bytes {}..{} past the end of a file of {len} bytes",
-                        self.path, r.start, r.end
-                    ),
-                ));
-            }
+            self.check(blob.as_ref(), ranges)?;
             read_many(blob.as_ref(), ranges, why).await
+        })
+    }
+
+    fn get_spare<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+        why: Access,
+    ) -> BoxFut<'a, Result<Vec<Bytes>>> {
+        Box::pin(async move {
+            // opening a file sends a read's request: the first read that needs the file opens it
+            let blob = self.open.get().ok_or(Error::NotAdmitted)?;
+            self.check(blob.as_ref(), ranges)?;
+            blob.get_spare(ranges, why).await
         })
     }
 

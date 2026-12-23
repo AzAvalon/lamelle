@@ -332,6 +332,10 @@ requests for nearby bytes, `blocks/` is the block cache, `readahead/` fetches ah
 walk a file, and `trace.rs` records what an open read so the next open fetches it at once.
 Every GET of a versioned object carries `If-Match`.
 
+Speculation goes through `Blob::get_spare` (`fetch/spare/`): it sends a request only when no read
+waits for a slot, on three quarters of the slots at most, and is not in the table of flights before
+it has its slot, so no read waits behind it.
+
 The adapter (`store/adapter/`, feature `object-store`) builds `object_store` clients from URLs
 and runs their requests on a private tokio runtime (`adapter/remotes/`). Its futures can be polled by any executor,
 so a caller never has to be inside tokio. Every request has a deadline. Slow GETs are hedged

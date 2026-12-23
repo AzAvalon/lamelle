@@ -1,12 +1,16 @@
 //! What the store waits on without a runtime: a fair semaphore for request slots, and a channel
 //! that carries one value from the request that fetched some bytes to a request that waited for
 //! them. Both wake their waiter through its `Waker`, so they work on any executor and in a
-//! browser.
+//! browser. [`Changes`] wakes the fetches that wait without a place in the queue for slots.
 
 use std::{
     collections::VecDeque,
+    ops::Range,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
     task::{Context, Poll, Waker},
 };
 
@@ -15,6 +19,8 @@ use crate::core::sync::lock;
 /// A counted set of slots, handed out in the order they were asked for.
 pub(super) struct Semaphore {
     state: Mutex<State>,
+    /// Told of every slot that becomes free.
+    freed: Arc<Changes>,
 }
 
 struct State {
@@ -33,8 +39,9 @@ struct Waiter {
 }
 
 impl Semaphore {
-    pub(super) fn new(slots: usize) -> Arc<Semaphore> {
+    pub(super) fn new(slots: usize, freed: Arc<Changes>) -> Arc<Semaphore> {
         Arc::new(Semaphore {
+            freed,
             state: Mutex::new(State {
                 free: slots,
                 next: 0,
@@ -79,13 +86,14 @@ impl Semaphore {
             }
         };
         // woken once the lock is released: a waiter woken at once does not find it held
-        if let Some(w) = waker {
-            w.wake();
+        match waker {
+            Some(w) => w.wake(),
+            None => self.freed.freed(),
         }
     }
 
-    #[cfg(test)]
-    fn free(&self) -> usize {
+    /// The slots free now: none while somebody waits for one.
+    pub(super) fn free(&self) -> usize {
         lock(&self.state).free
     }
 }
@@ -159,6 +167,151 @@ impl Drop for Acquire {
         };
         if granted {
             self.sem.release();
+        }
+    }
+}
+
+/// What spare fetches wait for: a slot that becomes free, or a request for bytes they want. A free
+/// slot wakes one of them, the first that was not woken for one already; a request wakes those
+/// whose bytes it brings some of. One that is woken for a slot and does not take it passes the turn
+/// on, dropped or not, so that no free slot is left while one of them could take it.
+#[derive(Default)]
+pub(super) struct Changes {
+    /// How many wait: a change nobody waits for costs one load.
+    count: AtomicUsize,
+    waiting: Mutex<Listening>,
+}
+
+#[derive(Default)]
+struct Listening {
+    next: u64,
+    /// In arrival order.
+    all: Vec<Waits>,
+}
+
+struct Waits {
+    id: u64,
+    waker: Waker,
+    /// The bytes wanted: a range of the object of this id.
+    object: u64,
+    range: Range<u64>,
+    /// Woken for a slot since it last listened.
+    turn: bool,
+}
+
+impl Changes {
+    /// A slot is free. It was given back before, so that who is woken finds it.
+    fn freed(&self) {
+        self.turn_from(0);
+    }
+
+    /// Gives the turn to the first that has none, from the one of id `from` on.
+    fn turn_from(&self, from: u64) {
+        if self.count.load(SeqCst) == 0 {
+            return;
+        }
+        let waker = {
+            let mut waiting = lock(&self.waiting);
+            let next = waiting.all.iter_mut().find(|w| w.id >= from && !w.turn);
+            next.map(|w| {
+                w.turn = true;
+                w.waker.clone()
+            })
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    /// Requests for the bytes `ranges` of the object `object` are recorded as on their way.
+    pub(super) fn recorded(&self, object: u64, ranges: impl Iterator<Item = Range<u64>> + Clone) {
+        if self.count.load(SeqCst) == 0 {
+            return;
+        }
+        let brings = |w: &&Waits| {
+            w.object == object
+                && ranges
+                    .clone()
+                    .any(|r| r.start < w.range.end && w.range.start < r.end)
+        };
+        let wakers: Vec<Waker> = lock(&self.waiting)
+            .all
+            .iter()
+            .filter(brings)
+            .map(|w| w.waker.clone())
+            .collect();
+        for w in wakers {
+            w.wake();
+        }
+    }
+
+    /// The wait for the bytes `range` of the object `object`, told of nothing until it first
+    /// listens.
+    pub(super) fn listener(self: &Arc<Self>, object: u64, range: Range<u64>) -> Listener {
+        Listener {
+            changes: self.clone(),
+            object,
+            range,
+            id: None,
+        }
+    }
+}
+
+/// One wait of [`Changes`], until it is dropped.
+pub(super) struct Listener {
+    changes: Arc<Changes>,
+    object: u64,
+    range: Range<u64>,
+    id: Option<u64>,
+}
+
+impl Listener {
+    /// Wakes the task of `cx` from now on, at the changes that are for it. To call before each look
+    /// at what may change. Whether it was woken for a free slot: if it takes none, it owes a
+    /// [`Listener::pass`].
+    pub(super) fn listen(&mut self, cx: &Context<'_>) -> bool {
+        let mut waiting = lock(&self.changes.waiting);
+        let known = self
+            .id
+            .and_then(|id| waiting.all.iter_mut().find(|w| w.id == id));
+        if let Some(w) = known {
+            w.waker.clone_from(cx.waker());
+            return std::mem::take(&mut w.turn);
+        }
+        let id = waiting.next;
+        waiting.next += 1;
+        waiting.all.push(Waits {
+            id,
+            waker: cx.waker().clone(),
+            object: self.object,
+            range: self.range.clone(),
+            turn: false,
+        });
+        self.changes.count.store(waiting.all.len(), SeqCst);
+        self.id = Some(id);
+        false
+    }
+
+    /// Leaves the free slot it was woken for to the next one. Those before it looked, or will,
+    /// after the slot was free.
+    pub(super) fn pass(&self) {
+        if let Some(id) = self.id {
+            self.changes.turn_from(id + 1);
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let turn = {
+            let mut waiting = lock(&self.changes.waiting);
+            let at = waiting.all.iter().position(|w| Some(w.id) == self.id);
+            let gone = at.map(|at| waiting.all.remove(at));
+            self.changes.count.store(waiting.all.len(), SeqCst);
+            gone.is_some_and(|w| w.turn)
+        };
+        if turn {
+            self.pass();
         }
     }
 }
@@ -269,7 +422,7 @@ mod tests {
     /// Slots are taken while free, and come back when their permits drop.
     #[test]
     fn slots_are_counted() {
-        let sem = Semaphore::new(2);
+        let sem = Semaphore::new(2, Arc::default());
         let a = sem.try_acquire().unwrap();
         let b = block_on(sem.acquire());
         assert!(sem.try_acquire().is_none());
@@ -284,7 +437,7 @@ mod tests {
     /// not taken past it.
     #[test]
     fn waiters_are_served_in_order() {
-        let sem = Semaphore::new(1);
+        let sem = Semaphore::new(1, Arc::default());
         let held = sem.try_acquire().unwrap();
         let wakes = Arc::new(Count::default());
         let (mut first, mut second) = (pin!(sem.acquire()), pin!(sem.acquire()));
@@ -309,7 +462,7 @@ mod tests {
     /// hands it to the next.
     #[test]
     fn waiters_that_give_up_lose_no_slot() {
-        let sem = Semaphore::new(1);
+        let sem = Semaphore::new(1, Arc::default());
         let held = sem.try_acquire().unwrap();
         let wakes = Arc::new(Count::default());
         {
@@ -338,7 +491,7 @@ mod tests {
     /// it does not wait behind a waiter that needs nothing more.
     #[test]
     fn a_free_slot_is_taken_past_a_waiter_that_has_its_own() {
-        let sem = Semaphore::new(2);
+        let sem = Semaphore::new(2, Arc::default());
         let (a, b) = (sem.try_acquire().unwrap(), sem.try_acquire().unwrap());
         let wakes = Arc::new(Count::default());
         let mut w = pin!(sem.acquire());
@@ -356,10 +509,72 @@ mod tests {
         assert!(poll(w.as_mut(), &wakes).is_ready());
     }
 
+    /// Counts of the wakes of listeners of 10 bytes each of the object 7, one after the other, and
+    /// the listeners, which have listened.
+    fn listening(changes: &Arc<Changes>, n: u64) -> (Vec<Arc<Count>>, Vec<Listener>) {
+        let counts: Vec<Arc<Count>> = (0..n).map(|_| Arc::default()).collect();
+        let mut listeners: Vec<Listener> = (0..n)
+            .map(|i| changes.listener(7, i * 10..(i + 1) * 10))
+            .collect();
+        for (l, c) in listeners.iter_mut().zip(&counts) {
+            for _ in 0..2 {
+                assert!(!l.listen(&Context::from_waker(&Waker::from(c.clone()))));
+            }
+        }
+        (counts, listeners)
+    }
+
+    fn told(counts: &[Arc<Count>]) -> Vec<usize> {
+        counts.iter().map(|c| c.0.load(Ordering::Relaxed)).collect()
+    }
+
+    /// A slot that becomes free wakes one listener, the first without a turn, and none when it goes
+    /// to a waiter of the semaphore. A listener that leaves or takes no slot passes its turn on.
+    #[test]
+    fn a_free_slot_wakes_one_listener() {
+        let changes = Arc::new(Changes::default());
+        let sem = Semaphore::new(1, changes.clone());
+        let (counts, mut listeners) = listening(&changes, 5);
+        let held = sem.try_acquire().unwrap();
+        let mut next = pin!(sem.acquire());
+        assert!(poll(next.as_mut(), &Arc::default()).is_pending());
+        drop(held);
+        assert_eq!(told(&counts), [0; 5], "the slot went to the waiter");
+        drop(poll(next.as_mut(), &Arc::default()));
+        assert_eq!(told(&counts), [1, 0, 0, 0, 0]);
+        drop(sem.try_acquire());
+        assert_eq!(told(&counts), [1, 1, 0, 0, 0]);
+        // the first looks, and takes none
+        let waker = Waker::from(counts[0].clone());
+        assert!(listeners[0].listen(&Context::from_waker(&waker)));
+        listeners[0].pass();
+        assert_eq!(told(&counts), [1, 1, 1, 0, 0]);
+        // the third leaves before it looks, the last without a turn
+        drop(listeners.remove(2));
+        assert_eq!(told(&counts), [1, 1, 1, 1, 0]);
+        drop(listeners.pop());
+        assert_eq!(told(&counts), [1, 1, 1, 1, 0]);
+        // the first listens again: it comes before those that were not woken
+        drop(sem.try_acquire());
+        assert_eq!(told(&counts), [2, 1, 1, 1, 0]);
+    }
+
+    /// A request recorded wakes those that want some of its bytes, in its object only.
+    #[test]
+    fn a_request_wakes_those_that_want_its_bytes() {
+        let changes = Arc::new(Changes::default());
+        let (counts, _listeners) = listening(&changes, 4);
+        changes.recorded(7, [9..11, 30..31].into_iter());
+        assert_eq!(told(&counts), [1, 1, 0, 1]);
+        changes.recorded(8, std::iter::once(0..40));
+        changes.recorded(7, std::iter::once(40..50));
+        assert_eq!(told(&counts), [1, 1, 0, 1]);
+    }
+
     /// Threads taking and giving back slots never hold more than there are, and none is lost.
     #[test]
     fn slots_hold_under_threads() {
-        let sem = Semaphore::new(3);
+        let sem = Semaphore::new(3, Arc::default());
         let held = Arc::new(AtomicUsize::new(0));
         thread::scope(|s| {
             for _ in 0..8 {
@@ -367,9 +582,9 @@ mod tests {
                 s.spawn(move || {
                     for _ in 0..200 {
                         let p = block_on(sem.acquire());
-                        assert!(held.fetch_add(1, Ordering::SeqCst) < 3);
+                        assert!(held.fetch_add(1, SeqCst) < 3);
                         thread::yield_now();
-                        held.fetch_sub(1, Ordering::SeqCst);
+                        held.fetch_sub(1, SeqCst);
                         drop(p);
                     }
                 });

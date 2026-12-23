@@ -397,7 +397,12 @@ fn cached_blocks_are_served_without_the_flights_lock() {
         s.spawn(move || {
             let blob = rig2.blob(&f2);
             let parts = blob
-                .blocks_of(blob.blocks(), std::slice::from_ref(&r), Access::Tiles)
+                .blocks_of(
+                    &blob.target,
+                    blob.blocks(),
+                    std::slice::from_ref(&r),
+                    Access::Tiles,
+                )
                 .pop()
                 .flatten();
             let _ = tx.send(parts.is_some_and(|p| p.iter().all(Result::is_ok)));

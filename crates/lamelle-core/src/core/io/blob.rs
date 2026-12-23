@@ -32,6 +32,23 @@ pub trait Blob: MaybeSend + MaybeSync + 'static {
     /// The engine's own threads may poll the future, outside any async runtime of the
     /// application: one that needs its runtime enters it, or hands the work to a task there.
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>>;
+    /// [`Blob::get`] for speculation: bytes nobody waits for yet. A store sends the requests it
+    /// needs only while no read waits for a request slot, on some of the slots only, and waits for
+    /// its turn before it records them as on their way: a read of the same bytes meanwhile sends
+    /// its own request, which this then uses. Bytes in memory, on disk or on their way are given
+    /// as `get` gives them. Dropped while it waits, it leaves nothing behind; dropped after, it is
+    /// `get` dropped. Once woken it must be polled or dropped: it keeps its turn for a slot until
+    /// then, and the other fetches wait. A store with no slot to spare answers
+    /// [`Error::NotAdmitted`] at once.
+    /// Lamelle's own sources only.
+    #[doc(hidden)]
+    fn get_spare<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+        why: Access,
+    ) -> BoxFut<'a, Result<Vec<Bytes>>> {
+        self.get(ranges, why)
+    }
     /// A hint. Sources may ignore it.
     fn advise(&self, _advice: Advice) {}
     /// [`Blob::try_get`] of every range of one read's batch, in the order asked: one answer per
