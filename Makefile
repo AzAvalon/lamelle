@@ -44,7 +44,7 @@ HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 .PHONY: fmt lint rules hack pre-commit semver \
         test test-baseline-cpu test-32bit python fuzz-build fuzz \
         wasm-build wasm-test wasm-pack \
-        pull-slides check-slides slides-manifest test-slides non-regression-pixels parity parity-fastslide \
+        conformance-full pull-slides check-slides slides-manifest test-slides non-regression-pixels parity parity-fastslide \
         bench-compare bench-self coverage miri asan
 
 ## Formats the code (`make lint` checks it).
@@ -125,6 +125,11 @@ test-32bit:
 		--no-default-features --features $(LAMELLE_32BIT_FEATURES) -E 'not test(/^api::golden::/)'
 	cargo test $(LAMELLE_PACKAGES) --doc --target i686-unknown-linux-gnu \
 		--no-default-features --features $(LAMELLE_32BIT_FEATURES)
+
+## The damaged slides of every format, far more than those of `make test`; fuzz.yml runs it
+## each night. Optimized, with the overflow checks and the debug assertions of a test build.
+conformance-full:
+	LAMELLE_CONFORMANCE=full CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo test -p lamelle-core --all-features --test format_conformance
 
 ## The Python package built in place by maturin, then pytest, on Python PYTHON with the
 ## RESOLUTION of uv (highest, or lowest-direct for the oldest versions pyproject.toml allows).
