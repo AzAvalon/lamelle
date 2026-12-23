@@ -760,81 +760,16 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
 #[cfg(test)]
 mod tests {
     use crate::formats::stored::Stored;
-    use bytes::Bytes;
     use rstest::rstest;
 
     use super::{
         super::testutil::{X, enc, full_table, seektable, short_table, x},
         *,
     };
-
-    /// A blob over `bytes` that answers from memory (`at_hand`, a mapped local file) or never
-    /// (a store), and records the ranges of each read and of each advice.
-    struct Seen {
-        mem: crate::core::io::MemBlob,
-        at_hand: bool,
-        /// A local file's version (a file read with positional reads when not `at_hand`).
-        local: bool,
-        reads: std::sync::Mutex<Vec<Vec<Range<u64>>>>,
-        advised: std::sync::atomic::AtomicUsize,
-    }
-
-    impl Seen {
-        fn new(bytes: Vec<u8>, at_hand: bool) -> Seen {
-            Seen {
-                mem: crate::core::io::MemBlob::new(bytes),
-                at_hand,
-                local: false,
-                reads: Default::default(),
-                advised: Default::default(),
-            }
-        }
-
-        fn reads(&self) -> Vec<Vec<Range<u64>>> {
-            self.reads.lock().unwrap().clone()
-        }
-    }
-
-    impl Blob for Seen {
-        fn len(&self) -> u64 {
-            self.mem.len()
-        }
-
-        fn version(&self) -> Option<crate::core::io::Version> {
-            self.local.then_some(crate::core::io::Version::Local {
-                dev: 1,
-                ino: 2,
-                len: self.mem.len(),
-                mtime: 0,
-                ctime: 0,
-            })
-        }
-
-        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-            self.at_hand.then(|| self.mem.try_get(r)).flatten()
-        }
-
-        fn try_get_batch(&self, ranges: &[Range<u64>], _why: Access) -> Vec<Option<Bytes>> {
-            if self.at_hand {
-                self.reads.lock().unwrap().push(ranges.to_vec());
-            }
-            ranges.iter().map(|r| self.try_get(r.clone())).collect()
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> crate::core::io::BoxFut<'a, Result<Vec<Bytes>>> {
-            self.reads.lock().unwrap().push(ranges.to_vec());
-            self.mem.get(ranges, why)
-        }
-
-        fn advise(&self, _: crate::core::io::Advice) {
-            self.advised
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
+    use crate::{
+        core::io::{MemBlob, Version},
+        formats::watched::Watched,
+    };
 
     const MIB: u64 = 1 << 20;
 
@@ -863,10 +798,10 @@ mod tests {
         #[case] want: &[&[Range<u64>]],
     ) {
         let bytes = long_header(pad);
-        let blob = Seen::new(bytes.clone(), false);
-        let h = crate::core::task::block_on(parse(&blob)).unwrap();
+        let blob = Watched::store(bytes);
+        let h = crate::core::task::block_on(parse(blob.as_ref())).unwrap();
         assert_eq!(h.version, 1);
-        let reads = blob.reads();
+        let reads = blob.reads(Access::Metadata);
         let header: Vec<&Vec<Range<u64>>> = reads.iter().take(want.len()).collect();
         assert_eq!(
             header,
@@ -883,52 +818,33 @@ mod tests {
                 .all(|r| r.iter().all(|r| r.end - r.start <= 64 << 10)),
             "{reads:?}"
         );
-        assert_eq!(blob.advised.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(blob.advice().is_empty());
     }
 
-    /// A blob holding the bytes at hand (a mapped local file) is read one window at a time.
-    #[test]
+    /// A local file is read one window at a time, not four: a mapped one, whose bytes are at
+    /// hand, and one read with positional reads, known by its version.
+    #[rstest]
     #[allow(
         clippy::single_range_in_vec_init,
         reason = "each read is a batch of one range"
     )]
-    fn a_blob_at_hand_reads_the_header_one_window_at_a_time() {
+    fn a_local_file_reads_the_header_one_window_at_a_time(#[values(true, false)] at_hand: bool) {
         let bytes = long_header(9 << 20);
-        let blob = Seen::new(bytes, true);
-        crate::core::task::block_on(parse(&blob)).unwrap();
-        let reads = blob.reads();
-        assert_eq!(
-            reads[..3],
-            [
-                vec![0..4 * MIB],
-                vec![4 * MIB..8 * MIB],
-                vec![8 * MIB..12 * MIB]
-            ]
-        );
-    }
-
-    /// A local file read with positional reads (not mapped: nothing at hand) is
-    /// read one window at a time too, not four.
-    #[test]
-    #[allow(
-        clippy::single_range_in_vec_init,
-        reason = "each read is a batch of one range"
-    )]
-    fn a_local_file_not_mapped_reads_the_header_one_window_at_a_time() {
-        let bytes = long_header(9 << 20);
-        let blob = Seen {
-            local: true,
-            ..Seen::new(bytes, false)
+        let version = Version::Local {
+            dev: 1,
+            ino: 2,
+            len: bytes.len() as u64,
+            mtime: 0,
+            ctime: 0,
         };
+        let blob = Watched::new(MemBlob::new(bytes).with_version(version), at_hand);
         crate::core::task::block_on(parse(&blob)).unwrap();
-        let reads = blob.reads();
+        // what is at hand is looked at once before it is read
+        let mut reads = blob.reads(Access::Metadata);
+        reads.dedup();
         assert_eq!(
-            reads[..3],
-            [
-                vec![0..4 * MIB],
-                vec![4 * MIB..8 * MIB],
-                vec![8 * MIB..12 * MIB]
-            ]
+            reads[..3].concat(),
+            [0..4 * MIB, 4 * MIB..8 * MIB, 8 * MIB..12 * MIB]
         );
     }
 

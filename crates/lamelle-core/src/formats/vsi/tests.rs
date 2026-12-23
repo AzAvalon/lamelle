@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use lamelle_testkit::slides::{Dir, TempDir, pixel, tiff_dirs};
 use rstest::rstest;
 
-use crate::{ByteSize, Error, api::Engine, core::geom::Region};
+use crate::{ByteSize, Error, api::Engine, core::geom::Region, formats::watched::WatchedDir};
 
 /// An image as the adapter returns it.
 #[derive(Debug)]
@@ -1177,39 +1177,6 @@ fn two_stacks_of_one_grid_claim_two_images() {
     assert_eq!(gold.dimensions(), (12, 8));
 }
 
-/// A directory in memory whose opens of the file `fail` fail with `error`.
-struct FailOpen {
-    inner: crate::core::io::MemDir,
-    fail: &'static str,
-    error: fn() -> std::io::Error,
-}
-
-impl crate::core::io::Dir for FailOpen {
-    fn open<'a>(
-        &'a self,
-        path: &'a str,
-    ) -> crate::core::io::BoxFut<'a, crate::Result<std::sync::Arc<dyn crate::core::io::Blob>>> {
-        Box::pin(async move {
-            if path == self.fail {
-                return Err(Error::Io((self.error)()));
-            }
-            self.inner.open(path).await
-        })
-    }
-
-    fn list<'a>(
-        &'a self,
-        path: &'a str,
-        max: usize,
-    ) -> crate::core::io::BoxFut<'a, crate::Result<Vec<crate::core::io::Entry>>> {
-        self.inner.list(path, max)
-    }
-
-    fn is_dir<'a>(&'a self, path: &'a str) -> crate::core::io::BoxFut<'a, crate::Result<bool>> {
-        self.inner.is_dir(path)
-    }
-}
-
 /// The ETS file of an overview stack the storage cannot open (a
 /// fault of the disk, no descriptor left) fails the open, as the slide's stack does; skipped,
 /// the slide would open or not by chance. One that is gone is skipped.
@@ -1221,15 +1188,8 @@ fn an_overview_stack_the_storage_cannot_open_fails_the_open(
     #[case] error: fn() -> std::io::Error,
     #[case] opens: bool,
 ) {
-    let mut inner = crate::core::io::MemDir::new();
-    for (n, b) in two_stacks() {
-        inner = inner.with(n, b).unwrap();
-    }
-    let dir = FailOpen {
-        inner,
-        fail: "_s_/stack1/frame_t.ets",
-        error,
-    };
+    let dir = WatchedDir::new(two_stacks())
+        .refusing(move |path, _| (path == "_s_/stack1/frame_t.ets").then(|| Error::Io(error())));
     let got = engine().open(crate::Location::Dir(
         std::sync::Arc::new(dir),
         "s.vsi".into(),

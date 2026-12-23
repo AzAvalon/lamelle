@@ -11,16 +11,14 @@ use base64::Engine as _;
 use lamelle_testkit::slides::TempDir;
 use rstest::rstest;
 
-use super::{
-    tests::Fetched,
-    testutil::{X, enc, seektable, short_table, tiny},
-};
+use super::testutil::{X, enc, seektable, short_table, tiny};
 use crate::{
     api::{Engine, Location, Slide},
     core::{
         error::{Error, ErrorKind},
         io::{Blob, MemBlob},
     },
+    formats::watched::Watched,
 };
 
 /// A codeblock entry of the block header table: (x, y, colour, scale, coefficient), offset in
@@ -724,7 +722,7 @@ fn damaged_files_fail_cleanly() {
 fn the_open_holds_its_request_budget() {
     let bytes = seektable_file();
     let open = |n| {
-        let blob: Arc<dyn Blob> = Arc::new(Fetched(MemBlob::new(bytes.clone())));
+        let blob = Watched::store(bytes.clone());
         let limits = crate::core::limits::Limits {
             open_requests: n,
             ..crate::core::limits::Limits::DEFAULT

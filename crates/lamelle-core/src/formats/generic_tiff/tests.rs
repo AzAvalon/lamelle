@@ -1,11 +1,7 @@
 //! The generic TIFF driver, opened through the registry from files built in memory.
 
-use std::{
-    ops::Range,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 
-use bytes::Bytes;
 use lamelle_testkit::tiff::{Ent, Val, W};
 use rstest::rstest;
 
@@ -15,7 +11,7 @@ use crate::{
         chunk::SlideId,
         error::{Error, Limit, Result},
         geom::{Extent, Region, Size},
-        io::{Access, Advice, Blob, BoxFut, Dir, Entry, MemBlob, MemDir, ProfileId, Version},
+        io::{Access, Advice, Dir, MemBlob, MemDir, ProfileId, Version},
         limits::Limits,
         plan::{MetaCache, Tables},
         source::{Container, IccSource, Layout, SlideDesc},
@@ -28,6 +24,7 @@ use crate::{
             tag,
             testutil::{self, V},
         },
+        watched::Watched,
     },
 };
 
@@ -384,87 +381,32 @@ fn ndpi_is_left_to_its_driver() {
     }
 }
 
-/// A blob that has nothing at hand, as on a store, and records the advice it is given.
-struct Remote {
-    bytes: MemBlob,
-    advice: Mutex<Vec<Advice>>,
-    /// The ranges of every `get`.
-    gets: Mutex<Vec<Range<u64>>>,
-}
-
-impl Blob for Remote {
-    fn len(&self) -> u64 {
-        self.bytes.len()
-    }
-
-    fn version(&self) -> Option<Version> {
-        Some(Version::Tag("v1".into()))
-    }
-
-    fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-        None
-    }
-
-    fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-        self.gets.lock().unwrap().extend(ranges.iter().cloned());
-        self.bytes.get(ranges, why)
-    }
-
-    fn advise(&self, advice: Advice) {
-        self.advice.lock().unwrap().push(advice);
-    }
-}
-
-/// A directory of one [`Remote`] file.
-struct RemoteDir(Arc<Remote>);
-
-impl Dir for RemoteDir {
-    fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, Result<Arc<dyn Blob>>> {
-        let got: Result<Arc<dyn Blob>> = if path == "slide.tif" {
-            Ok(Arc::clone(&self.0) as Arc<dyn Blob>)
-        } else {
-            Err(Error::not_found(path))
-        };
-        Box::pin(std::future::ready(got))
-    }
-
-    fn list<'a>(&'a self, _: &'a str, _: usize) -> BoxFut<'a, Result<Vec<Entry>>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
-    }
-
-    fn is_dir<'a>(&'a self, _: &'a str) -> BoxFut<'a, Result<bool>> {
-        Box::pin(std::future::ready(Ok(false)))
-    }
-}
-
-fn remote_slide() -> Arc<Remote> {
+/// A slide of a store, `slide.tif` in a directory of its own.
+fn remote_slide() -> (Arc<Watched>, MemDir) {
     let d = testutil::tiled_rgb(32, 24, 16, 16, vec![testutil::TILE; 4]);
     let d = set(d, tag::IMAGE_DESCRIPTION, Some(V::Ascii("x".repeat(300))));
     let (f, _) = testutil::build(&[d], &[0u8; 1024]);
-    Arc::new(Remote {
-        bytes: MemBlob::new(f),
-        advice: Mutex::new(Vec::new()),
-        gets: Mutex::new(Vec::new()),
-    })
+    let version = Version::Tag("v1".into());
+    let blob = Arc::new(Watched::new(MemBlob::new(f).with_version(version), false));
+    let mut dir = MemDir::new();
+    dir.insert("slide.tif", blob.clone()).unwrap();
+    (blob, dir)
 }
 
 /// The description the probes read (the Aperio probe reads every
 /// TIFF's first one) is kept for the open: a generic TIFF reads it once, not twice.
 #[test]
 fn the_description_is_read_once() {
-    let blob = remote_slide();
-    let dir = RemoteDir(Arc::clone(&blob));
+    let (blob, dir) = remote_slide();
     let d = open_with(&dir, "slide.tif", &Limits::DEFAULT).unwrap();
     assert_eq!(d.properties["tiff.ImageDescription"], "x".repeat(300));
     assert_eq!(d.identity.driver, "generic-tiff");
     let desc: Vec<_> = blob
-        .gets
-        .lock()
-        .unwrap()
-        .iter()
+        .reads(Access::Metadata)
+        .into_iter()
+        .flatten()
         // the description, 300 bytes and its NUL (the head and the directories are read too)
         .filter(|r| r.end - r.start == 301)
-        .cloned()
         .collect();
     assert_eq!(desc.len(), 1, "{desc:?}");
 }
@@ -474,7 +416,7 @@ fn the_description_is_read_once() {
 fn opens_are_bounded_by_open_requests() {
     let mut needed = None;
     for max in 1..64 {
-        let dir = RemoteDir(remote_slide());
+        let (_, dir) = remote_slide();
         let limits = Limits {
             open_requests: max,
             ..Limits::DEFAULT
@@ -501,21 +443,14 @@ fn opens_are_bounded_by_open_requests() {
 /// not open requests. The fetch profile is advised once, and the identity has the version.
 #[test]
 fn the_slide_keeps_its_own_blobs() {
-    let blob = remote_slide();
-    let dir = RemoteDir(Arc::clone(&blob));
+    let (blob, dir) = remote_slide();
     let Ok(d) = open_with(&dir, "slide.tif", &Limits::DEFAULT) else {
         panic!("opened");
     };
     let kept = Arc::as_ptr(&blob).cast::<()>();
     assert_eq!(Arc::as_ptr(&d.blobs[0]).cast::<()>(), kept);
-    let profiles: Vec<Advice> = blob
-        .advice
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|a| matches!(a, Advice::Profile(_)))
-        .cloned()
-        .collect();
+    let mut profiles = blob.advice();
+    profiles.retain(|a| matches!(a, Advice::Profile(_)));
     assert_eq!(profiles, [Advice::Profile(ProfileId::GENERIC_TIFF)]);
     assert_eq!(d.identity.versions, [Some(Version::Tag("v1".into()))]);
     assert_eq!(d.images[0].levels[0].extent, Extent { w: 32, h: 24 });

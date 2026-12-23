@@ -688,20 +688,15 @@ pub(super) fn merged(mut wants: Vec<(BlobId, Range<u64>)>) -> Vec<(BlobId, Range
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use rstest::rstest;
 
     use super::*;
     use crate::{
-        core::{
-            chunk::SlideId,
-            io::{BoxFut, MemBlob, Version},
-            plan::MetaCache,
-            size::ByteSize,
-            task::block_on,
+        core::{chunk::SlideId, io::MemBlob, plan::MetaCache, size::ByteSize, task::block_on},
+        formats::{
+            tiff::testutil::{self, V},
+            watched::{Sparse, Watched},
         },
-        formats::tiff::testutil::{self, V},
     };
 
     /// `f` with the tables of one read over `blob`, blob 0 of the slide.
@@ -736,39 +731,6 @@ mod tests {
         level: 0,
         tag: MCU_STARTS as u32,
     };
-
-    /// A file of `len` zero bytes that holds nothing (a sparse file, or with `at_hand` false,
-    /// one on a store), counting the bytes it hands out.
-    struct Holes {
-        len: u64,
-        at_hand: bool,
-        read: AtomicU64,
-    }
-
-    impl Blob for Holes {
-        fn len(&self) -> u64 {
-            self.len
-        }
-
-        fn version(&self) -> Option<Version> {
-            None
-        }
-
-        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-            if !self.at_hand {
-                return None;
-            }
-            self.read.fetch_add(r.end - r.start, Ordering::Relaxed);
-            Some(Bytes::from(vec![0; saturating_usize(r.end - r.start)]))
-        }
-
-        fn get<'a>(&'a self, _: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            Box::pin(std::future::ready(Err(corrupt(
-                CorruptKind::Other,
-                "no fetch in a plan",
-            ))))
-        }
-    }
 
     /// A strip of `segs.0` x `segs.1` segments of `seg` x `seg` pixels at `offset`, `len`
     /// bytes, its header `hlen` bytes.
@@ -810,23 +772,15 @@ mod tests {
         // the first chunk instead of reading the strip's length
         let mut s = strip(0, 1 << 40, 0, (1 << 9, 1 << 11), 8, Starts::Scan);
         s.seg_w = 64;
-        let file = Arc::new(Holes {
-            len: 1 << 40,
-            at_hand: true,
-            read: AtomicU64::new(0),
-        });
+        let file = Sparse::new(Vec::new(), 1 << 40, true);
         let e = with_tables(file.clone(), |t| {
             fails(s.scan(1 << 20, t, BlobId(0), TABLE))
         });
         assert!(e.contains("no restart marker"), "{e}");
-        assert!(file.read.load(Ordering::Relaxed) <= 4 << 20);
+        assert!(file.given() <= 4 << 20);
         // on a store: the first round of chunks asked for (16 of 4 MiB under the default
         // limits), not the strip
-        let file = Arc::new(Holes {
-            len: 1 << 40,
-            at_hand: false,
-            read: AtomicU64::new(0),
-        });
+        let file = Sparse::new(Vec::new(), 1 << 40, false);
         let need = with_tables(file, |t| match s.scan(1 << 20, t, BlobId(0), TABLE) {
             Err(PlanError::Need(n)) => n.wants.to_vec(),
             _ => panic!("a need"),
@@ -884,30 +838,6 @@ mod tests {
         );
     }
 
-    /// A file none of whose bytes are at hand (on a store): the test's rounds fetch them.
-    struct Cold(Vec<u8>);
-
-    impl Blob for Cold {
-        fn len(&self) -> u64 {
-            wide(self.0.len())
-        }
-
-        fn version(&self) -> Option<Version> {
-            None
-        }
-
-        fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-            None
-        }
-
-        fn get<'a>(&'a self, _: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            Box::pin(std::future::ready(Err(corrupt(
-                CorruptKind::Other,
-                "no fetch in a plan",
-            ))))
-        }
-    }
-
     /// The marker of `scans_find_markers_across_chunks` (its 0xFF the
     /// last byte of the first 4 MiB chunk) on a source with nothing at hand, under a
     /// `tile_table_bytes` of 8 MiB: one chunk a round, so the scan resumes from the first
@@ -921,7 +851,8 @@ mod tests {
         b[CHUNK + 6] = 0xff;
         b[CHUNK + 7] = 0xd9;
         let s = strip(0, (CHUNK + 8) as u64, 0, (2, 1), 1024, Starts::Scan);
-        let file = Arc::new(Cold(b));
+        let b = Bytes::from(b);
+        let file = Watched::store(b.clone());
         let blobs: Vec<Arc<dyn Blob>> = vec![file.clone()];
         let cache = MetaCache::new(1 << 30);
         let limits = Limits {
@@ -940,8 +871,8 @@ mod tests {
                     let scans = ok(t.begin_round(&mut wants, |_, _, _| {}));
                     for ((blob, r), missed) in wants.iter().zip(scans) {
                         assert!(missed.is_some(), "a scan piece");
-                        let bytes = &file.0[saturating_usize(r.start)..saturating_usize(r.end)];
-                        ok(t.hold(*blob, r.clone(), Bytes::copy_from_slice(bytes)));
+                        let piece = b.slice(saturating_usize(r.start)..saturating_usize(r.end));
+                        ok(t.hold(*blob, r.clone(), piece));
                         asked.push(r.clone());
                     }
                 }
@@ -975,32 +906,6 @@ mod tests {
         s.row_ranges(starts, base, c0, r0, kx, ky, &mut ranges);
         let got: Vec<(u64, u64)> = ranges.iter().map(|r| (r.start, r.end)).collect();
         assert_eq!(got, want);
-    }
-
-    /// A file at hand counting the bytes it hands out.
-    struct Counted(Vec<u8>, AtomicU64);
-
-    impl Blob for Counted {
-        fn len(&self) -> u64 {
-            wide(self.0.len())
-        }
-
-        fn version(&self) -> Option<Version> {
-            None
-        }
-
-        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-            self.1.fetch_add(r.end - r.start, Ordering::Relaxed);
-            let at = |p| usize::try_from(p).unwrap();
-            Some(Bytes::copy_from_slice(self.0.get(at(r.start)..at(r.end))?))
-        }
-
-        fn get<'a>(&'a self, _: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            Box::pin(std::future::ready(Err(corrupt(
-                CorruptKind::Other,
-                "no fetch in a plan",
-            ))))
-        }
     }
 
     /// 4 rows of 2^18 segments of 2 bytes, McuStarts naming each (a table of 4 MiB): a block of
@@ -1038,7 +943,7 @@ mod tests {
             .map(|a| (a, a + 4))
             .collect();
         let pairs = |r: &Ranges| r.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>();
-        let counted = Arc::new(Counted(file(None), AtomicU64::new(0)));
+        let counted = Arc::new(Watched::new(MemBlob::new(file(None)), true));
         let (ranges, size) = with_tables(counted.clone(), |t| {
             ok(s.block(t, BlobId(0), TABLE, 5, 0, 2, sy))
         });
@@ -1046,8 +951,14 @@ mod tests {
             (pairs(&ranges), size),
             (want.clone(), Size { w: 16, h: 32 })
         );
-        assert_eq!(counted.1.load(Ordering::Relaxed), 4 * 3 * 4);
-        let needs = with_tables(Arc::new(Cold(file(None))), |t| {
+        let read: u64 = counted
+            .reads(Access::Metadata)
+            .iter()
+            .flatten()
+            .map(|r| r.end - r.start)
+            .sum();
+        assert_eq!(read, 4 * 3 * 4);
+        let needs = with_tables(Watched::store(file(None)), |t| {
             match s.block(t, BlobId(0), TABLE, 5, 0, 2, sy) {
                 Err(PlanError::Need(n)) => n.wants.len(),
                 _ => panic!("a need"),

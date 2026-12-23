@@ -1103,7 +1103,7 @@ mod fragment_tests {
     use super::*;
     use crate::{
         core::{chunk::SlideId, io::MemDir, limits::Limits, plan::MetaCache, task::block_on},
-        formats::test_cx,
+        formats::{test_cx, watched::Watched},
     };
 
     /// The frame ranges (from the first item after the offset table) the walk of a file of
@@ -1178,29 +1178,15 @@ mod fragment_tests {
         assert!(e.contains("2 fragments for 3 frames"), "{e}");
     }
 
-    /// A blob with nothing at hand, as on a store.
-    struct Cold(Arc<dyn Blob>);
-
-    impl Blob for Cold {
-        fn len(&self) -> u64 {
-            self.0.len()
-        }
-
-        fn version(&self) -> Option<crate::core::io::Version> {
-            self.0.version()
-        }
-
-        fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
-            None
-        }
-
-        fn get<'a>(
-            &'a self,
-            r: &'a [Range<u64>],
-            why: Access,
-        ) -> crate::core::io::BoxFut<'a, Result<Vec<Bytes>>> {
-            self.0.get(r, why)
-        }
+    /// The DICOM file `blob`, as blob 0 of its slide.
+    fn parsed(blob: &Arc<dyn Blob>, limits: &Limits) -> DcmFile {
+        let dir = MemDir::new();
+        let cx = test_cx(&dir, "a.dcm", limits);
+        let mut f = block_on(parse_file(&cx, Arc::clone(blob), None, "a.dcm"))
+            .unwrap()
+            .unwrap();
+        f.blob = BlobId(0);
+        f
     }
 
     /// Builds the frame index of `f` as the executor does, in need rounds over `blob`, its scan
@@ -1280,16 +1266,9 @@ mod fragment_tests {
             b.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         }
         b.extend_from_slice(&[0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0]);
-        let dir = MemDir::new().with("a.dcm", b).unwrap();
+        let cold: Arc<dyn Blob> = Watched::store(b);
         let limits = Limits::default();
-        let cx = test_cx(&dir, "a.dcm", &limits);
-        let id = block_on(cx.open("a.dcm")).unwrap();
-        let mem = cx.blob(id).unwrap();
-        let mut f = block_on(parse_file(&cx, Arc::clone(&mem), None, "a.dcm"))
-            .unwrap()
-            .unwrap();
-        f.blob = BlobId(0);
-        let cold: Arc<dyn Blob> = Arc::new(Cold(mem));
+        let f = parsed(&cold, &limits);
         let blobs = vec![Arc::clone(&cold)];
         for (budget, a_piece, b_piece) in [
             (8_000_000u64, 2u64 << 20, 3u64 << 19),
@@ -1336,20 +1315,13 @@ mod fragment_tests {
         }
         b.extend_from_slice(&[0xfe, 0xff, 0xdd, 0xe0, 0, 0, 0, 0]);
         let len = b.len() as u64;
-        let dir = MemDir::new().with("a.dcm", b).unwrap();
+        let cold: Arc<dyn Blob> = Watched::store(b);
         let limits = Limits::default();
-        let cx = test_cx(&dir, "a.dcm", &limits);
-        let id = block_on(cx.open("a.dcm")).unwrap();
-        let mem = cx.blob(id).unwrap();
-        let mut f = block_on(parse_file(&cx, Arc::clone(&mem), None, "a.dcm"))
-            .unwrap()
-            .unwrap();
-        f.blob = BlobId(0);
+        let f = parsed(&cold, &limits);
         let PixelData::Encapsulated { first, .. } = &f.pixel else {
             panic!("not encapsulated")
         };
         let first = *first;
-        let cold: Arc<dyn Blob> = Arc::new(Cold(mem));
         let blobs = vec![Arc::clone(&cold)];
         for k in 1..=16u64 {
             let meta = MetaCache::new(8_000_000);
@@ -1373,7 +1345,7 @@ mod fragment_tests {
 /// probes it: keyed by the file's place, so two files with one entity tag do not share.
 #[cfg(test)]
 mod shared_between_engines {
-    use std::{collections::HashMap, ops::Range, sync::Mutex};
+    use std::{collections::HashMap, sync::Mutex};
 
     use lamelle_testkit::dicom::{Dcm, RLE};
 
@@ -1382,13 +1354,13 @@ mod shared_between_engines {
         core::{
             chunk::SlideId,
             error::Error,
-            io::{BoxFut, MemBlob, MemDir, Version},
+            io::{MemBlob, MemDir, Version},
             limits::Limits,
             plan::{MetaCache, SharedTables},
             size::ByteSize,
             task::block_on,
         },
-        formats::test_cx,
+        formats::{test_cx, watched::Watched},
     };
 
     #[derive(Default)]
@@ -1402,35 +1374,6 @@ mod shared_between_engines {
         fn give(&self, key: &str, bytes: Bytes) {
             *self.1.lock().unwrap() += 1;
             self.0.lock().unwrap().insert(key.to_string(), bytes);
-        }
-    }
-
-    /// A memory blob at a URL.
-    struct Placed(MemBlob, &'static str);
-
-    impl Blob for Placed {
-        fn len(&self) -> u64 {
-            self.0.len()
-        }
-
-        fn version(&self) -> Option<Version> {
-            self.0.version()
-        }
-
-        fn try_get(&self, range: Range<u64>) -> Option<Bytes> {
-            self.0.try_get(range)
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            self.0.get(ranges, why)
-        }
-
-        fn place(&self) -> Option<String> {
-            Some(self.1.into())
         }
     }
 
@@ -1488,7 +1431,7 @@ mod shared_between_engines {
             .unwrap();
         f.blob = id;
         let mem = MemBlob::new(bytes).with_version(version.clone());
-        let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Placed(mem, place))];
+        let blobs: Vec<Arc<dyn Blob>> = vec![Arc::new(Watched::new(mem, true).at(place))];
         let shared: Arc<dyn SharedTables> = page.clone();
         let meta = MetaCache::new(1 << 20).with_shared(Some(shared));
         let t = Tables::new(&blobs, &meta, SlideId(1), limits);

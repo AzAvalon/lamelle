@@ -938,6 +938,7 @@ mod tests {
                 tag,
                 testutil::{self, V},
             },
+            watched::Watched,
         },
     };
     use rstest::rstest;
@@ -1085,42 +1086,13 @@ mod tests {
         }
     }
 
-    /// A file at a place (a binding's URL).
-    struct Placed(MemBlob);
-
-    impl Blob for Placed {
-        fn len(&self) -> u64 {
-            self.0.len()
-        }
-
-        fn version(&self) -> Option<Version> {
-            self.0.version()
-        }
-
-        fn try_get(&self, range: Range<u64>) -> Option<Bytes> {
-            self.0.try_get(range)
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            self.0.get(ranges, why)
-        }
-
-        fn place(&self) -> Option<String> {
-            Some("http://h/s/a.bin".into())
-        }
-    }
-
     /// The blobs an open reads through (counting its requests) keep their file's place, as the
     /// slide's blobs do: a table parsed through them is shared between engines.
     #[test]
     fn the_open_sees_each_file_at_its_place() {
         let mut dir = MemDir::new();
-        dir.insert("s/a.bin", Arc::new(Placed(MemBlob::new(b"abc".to_vec()))))
-            .unwrap();
+        let file = Watched::new(MemBlob::new(b"abc".to_vec()), true).at("http://h/s/a.bin");
+        dir.insert("s/a.bin", Arc::new(file)).unwrap();
         let limits = Limits::default();
         let cx = test_cx(&dir, "s/slide.tif", &limits);
         let id = block_on(cx.open("a.bin")).unwrap();
@@ -1319,48 +1291,6 @@ mod tests {
     /// The ranges [`ReadsBatches`] reads in one `OpenCtx::read_many`.
     const BATCH: &[Range<u64>] = &[10..12, 20..24, 30..31];
 
-    /// A blob in memory that keeps each batch asked of it from memory.
-    struct Batches {
-        inner: MemBlob,
-        seen: Mutex<Vec<Vec<Range<u64>>>>,
-    }
-
-    impl Batches {
-        fn new(bytes: Vec<u8>) -> Arc<Batches> {
-            Arc::new(Batches {
-                inner: MemBlob::new(bytes),
-                seen: Mutex::new(Vec::new()),
-            })
-        }
-    }
-
-    impl Blob for Batches {
-        fn len(&self) -> u64 {
-            self.inner.len()
-        }
-
-        fn version(&self) -> Option<Version> {
-            self.inner.version()
-        }
-
-        fn try_get(&self, range: Range<u64>) -> Option<Bytes> {
-            self.inner.try_get(range)
-        }
-
-        fn try_get_batch(&self, ranges: &[Range<u64>], why: Access) -> Vec<Option<Bytes>> {
-            lock(&self.seen).push(ranges.to_vec());
-            self.inner.try_get_batch(ranges, why)
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> BoxFut<'a, Result<Vec<Bytes>>> {
-            self.inner.get(ranges, why)
-        }
-    }
-
     /// A driver whose open reads [`BATCH`] of the main file and of the companion `a.bin`, each
     /// in one `OpenCtx::read_many`.
     struct ReadsBatches;
@@ -1413,13 +1343,11 @@ mod tests {
     /// main file and a companion each get `BATCH` as one `try_get_batch`.
     #[test]
     fn an_open_passes_a_batch_on_whole() {
-        let main = Batches::new(vec![1; 64]);
-        let comp = Batches::new(vec![7; 64]);
+        let file = || Arc::new(Watched::new(MemBlob::new(vec![1; 64]), true));
+        let (main, comp) = (file(), file());
         let mut dir = MemDir::new();
-        dir.insert("s/slide.tif", Arc::clone(&main) as Arc<dyn Blob>)
-            .unwrap();
-        dir.insert("s/a.bin", Arc::clone(&comp) as Arc<dyn Blob>)
-            .unwrap();
+        dir.insert("s/slide.tif", main.clone()).unwrap();
+        dir.insert("s/a.bin", comp.clone()).unwrap();
         block_on(open_with(
             &[&ReadsBatches],
             &dir,
@@ -1427,9 +1355,9 @@ mod tests {
             &Limits::default(),
         ))
         .unwrap();
-        let seen = lock(&main.seen);
+        let seen = main.reads(Access::Metadata);
         assert!(seen.contains(&BATCH.to_vec()), "main: {seen:?}");
-        assert_eq!(*lock(&comp.seen), [BATCH.to_vec()], "companion");
+        assert_eq!(comp.reads(Access::Metadata), [BATCH.to_vec()], "companion");
     }
 
     /// Reads of bytes in memory are free up to their bound, then requests as any other.

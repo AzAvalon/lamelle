@@ -621,82 +621,16 @@ fn a_bottom_block_decodes_with_the_strip_height() {
 /// feature object-store).
 #[cfg(feature = "object-store")]
 mod recorded {
-    use std::{
-        ops::Range,
-        sync::{Arc, Mutex},
-    };
-
-    use bytes::Bytes;
+    use std::{ops::Range, sync::Arc};
 
     use super::*;
-    use crate::core::{
-        io::{Access, Blob, BoxFut, Dir, MemBlob, Version},
-        task::block_on,
+    use crate::{
+        core::{
+            io::{Access, Blob, MemBlob, MemDir},
+            task::block_on,
+        },
+        formats::watched::{Sparse, Watched},
     };
-
-    /// The NDPI of [`restart_ndpi`] (McuStarts), with nothing at hand, as on a store: records the
-    /// ranges of every metadata `get`, one entry a call. With `at_hand`, a mapped file: records
-    /// every range it hands out at once.
-    struct Recorded {
-        bytes: MemBlob,
-        at_hand: bool,
-        ranges: Mutex<Vec<Vec<Range<u64>>>>,
-    }
-
-    impl Blob for Recorded {
-        fn len(&self) -> u64 {
-            self.bytes.len()
-        }
-
-        fn version(&self) -> Option<Version> {
-            Some(Version::Tag("v1".into()))
-        }
-
-        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-            if !self.at_hand {
-                return None;
-            }
-            self.ranges.lock().unwrap().push(vec![r.clone()]);
-            self.bytes.try_get(r)
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            why: Access,
-        ) -> BoxFut<'a, crate::Result<Vec<Bytes>>> {
-            if why == Access::Metadata {
-                self.ranges.lock().unwrap().push(ranges.to_vec());
-            }
-            self.bytes.get(ranges, why)
-        }
-    }
-
-    /// A directory of one file, `slide.ndpi`.
-    struct RecordedDir(Arc<dyn Blob>);
-
-    impl Dir for RecordedDir {
-        fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, crate::Result<Arc<dyn Blob>>> {
-            let got: crate::Result<Arc<dyn Blob>> = if path == "slide.ndpi" {
-                Ok(Arc::clone(&self.0))
-            } else {
-                Err(crate::Error::not_found(path))
-            };
-            Box::pin(std::future::ready(got))
-        }
-
-        fn list<'a>(
-            &'a self,
-            _: &'a str,
-            _: usize,
-        ) -> BoxFut<'a, crate::Result<Vec<crate::Entry>>> {
-            Box::pin(std::future::ready(Ok(Vec::new())))
-        }
-
-        fn is_dir<'a>(&'a self, _: &'a str) -> BoxFut<'a, crate::Result<bool>> {
-            Box::pin(std::future::ready(Ok(false)))
-        }
-    }
 
     /// Where the McuStarts values of [`restart_ndpi`] are: the third blob of the file.
     fn mcu_starts_range(bytes: &[u8]) -> Range<u64> {
@@ -724,16 +658,12 @@ mod recorded {
     fn a_read_takes_only_the_offsets_of_its_blocks(#[case] at_hand: bool) {
         let bytes = restart_ndpi(Offsets::Tags);
         let table = mcu_starts_range(&bytes);
-        let file = Arc::new(Recorded {
-            bytes: MemBlob::new(bytes),
-            at_hand,
-            ranges: Mutex::new(Vec::new()),
-        });
-        let s = open_recorded(&file);
-        file.ranges.lock().unwrap().clear();
+        let file = Arc::new(Watched::new(MemBlob::new(bytes), at_hand));
+        let s = open_file(file.clone());
+        file.reads(Access::Metadata);
         s.read(crate::ReadRequest::at_level(0, 130, 520, 16, 16))
             .unwrap();
-        let got = file.ranges.lock().unwrap().clone();
+        let got = file.reads(Access::Metadata);
         let in_table: Vec<Range<u64>> = got
             .iter()
             .flatten()
@@ -749,10 +679,10 @@ mod recorded {
         // decodes it whole and caches it; the next one reads nothing
         s.read(crate::ReadRequest::at_level(0, 130, 520, 16, 16))
             .unwrap();
-        file.ranges.lock().unwrap().clear();
+        file.reads(Access::Metadata);
         s.read(crate::ReadRequest::at_level(0, 130, 520, 16, 16))
             .unwrap();
-        assert!(file.ranges.lock().unwrap().is_empty());
+        assert!(file.reads(Access::Metadata).is_empty());
     }
 
     /// A read over two blocks of different block rows (block column 1,
@@ -765,16 +695,12 @@ mod recorded {
     fn a_read_of_two_blocks_takes_the_offsets_of_each(#[case] at_hand: bool) {
         let bytes = restart_ndpi(Offsets::Tags);
         let table = mcu_starts_range(&bytes);
-        let file = Arc::new(Recorded {
-            bytes: MemBlob::new(bytes),
-            at_hand,
-            ranges: Mutex::new(Vec::new()),
-        });
-        let s = open_recorded(&file);
-        file.ranges.lock().unwrap().clear();
+        let file = Arc::new(Watched::new(MemBlob::new(bytes), at_hand));
+        let s = open_file(file.clone());
+        file.reads(Access::Metadata);
         s.read(crate::ReadRequest::at_level(0, 130, 500, 16, 30))
             .unwrap();
-        let got = file.ranges.lock().unwrap().clone();
+        let got = file.reads(Access::Metadata);
         let in_table: Vec<Range<u64>> = got
             .iter()
             .flatten()
@@ -788,59 +714,11 @@ mod recorded {
         }
     }
 
-    fn open_recorded(file: &Arc<Recorded>) -> Slide {
-        block_on(engine().open_as_local(Arc::new(RecordedDir(Arc::clone(file) as _)), "slide.ndpi"))
-            .unwrap()
-    }
-
-    /// `bytes` followed by zeros up to `len` bytes, all at hand (a sparse file).
-    struct Padded {
-        bytes: MemBlob,
-        len: u64,
-    }
-
-    impl Padded {
-        fn range(&self, r: &Range<u64>) -> Option<Bytes> {
-            if r.start > r.end || r.end > self.len {
-                return None;
-            }
-            let mut v = vec![0u8; usize::try_from(r.end - r.start).ok()?];
-            let n = self.bytes.len();
-            if r.start < n {
-                let got = self.bytes.try_get(r.start..r.end.min(n))?;
-                v[..got.len()].copy_from_slice(&got);
-            }
-            Some(Bytes::from(v))
-        }
-    }
-
-    impl Blob for Padded {
-        fn len(&self) -> u64 {
-            self.len
-        }
-
-        fn version(&self) -> Option<Version> {
-            Some(Version::Tag("v1".into()))
-        }
-
-        fn try_get(&self, r: Range<u64>) -> Option<Bytes> {
-            self.range(&r)
-        }
-
-        fn get<'a>(
-            &'a self,
-            ranges: &'a [Range<u64>],
-            _: Access,
-        ) -> BoxFut<'a, crate::Result<Vec<Bytes>>> {
-            let got = ranges
-                .iter()
-                .map(|r| {
-                    self.range(r)
-                        .ok_or_else(|| crate::Error::not_found("past the end"))
-                })
-                .collect();
-            Box::pin(std::future::ready(got))
-        }
+    /// The slide of a directory holding `file` alone.
+    fn open_file(file: Arc<dyn Blob>) -> Slide {
+        let mut dir = MemDir::new();
+        dir.insert("slide.ndpi", file).unwrap();
+        block_on(engine().open_as_local(Arc::new(dir), "slide.ndpi")).unwrap()
     }
 
     /// A macro strip of more than 256 MiB, within the file (a sparse
@@ -864,12 +742,7 @@ mod recorded {
             };
             vec![level(20.0, jpeg.len() as u32), level(-1.0, (256 << 20) + 1)]
         });
-        let file: Arc<dyn Blob> = Arc::new(Padded {
-            bytes: MemBlob::new(bytes),
-            len: 300 << 20,
-        });
-        let s =
-            block_on(engine().open_as_local(Arc::new(RecordedDir(file)), "slide.ndpi")).unwrap();
+        let s = open_file(Sparse::new(bytes, 300 << 20, true));
         let names: Vec<_> = s.associated().iter().map(|a| a.name.clone()).collect();
         assert_eq!(names, ["macro"]);
         let e = s.read_associated("macro").unwrap_err().to_string();

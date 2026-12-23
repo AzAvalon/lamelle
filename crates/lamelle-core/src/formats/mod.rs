@@ -115,6 +115,8 @@ pub(crate) mod tiff;
 mod trestle;
 mod vms;
 mod vsi;
+#[cfg(test)]
+mod watched;
 mod xml;
 
 pub(crate) use check::{MAX_LEVEL_SIDE, MAX_METADATA, check_level_count, level_side};
