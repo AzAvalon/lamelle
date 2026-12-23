@@ -50,6 +50,7 @@ impl Format for Isyntax {
         let main = cx.main();
         let blob = cx.blob(main)?;
         let header = Arc::new(parse(blob.as_ref()).await?);
+        cx.charge_table(header.kept_bytes())?;
         let max_codeblock = MAX_CODEBLOCK.min(cx.limits().tile_bytes.as_bytes());
         let levels = header
             .dims
@@ -83,14 +84,6 @@ impl Format for Isyntax {
                 }
             })
             .collect();
-        // the label and macro text is kept from the header read for the life of the slide: bytes
-        // of the slide held from its open, as the tables MRXS builds at open, charged to the
-        // slide's `tile_table_bytes`
-        let kept = header
-            .associated
-            .iter()
-            .fold(0u64, |n, (_, text)| n.saturating_add(text.len() as u64));
-        cx.charge_table(kept)?;
         let associated = header
             .associated
             .iter()

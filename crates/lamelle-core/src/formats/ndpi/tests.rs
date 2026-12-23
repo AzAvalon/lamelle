@@ -873,7 +873,7 @@ mod recorded {
         let names: Vec<_> = s.associated().iter().map(|a| a.name.clone()).collect();
         assert_eq!(names, ["macro"]);
         let e = s.read_associated("macro").unwrap_err().to_string();
-        assert!(e.contains("NDPI macro of 268435457 bytes"), "{e}");
+        assert!(e.contains("limits.tile_bytes of 268435457"), "{e}");
         s.read(crate::ReadRequest::at_level(0, 0, 0, 24, 16))
             .unwrap();
     }

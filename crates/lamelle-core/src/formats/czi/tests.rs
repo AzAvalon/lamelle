@@ -1178,14 +1178,18 @@ fn overlapping_tiles() -> Vec<u8> {
     czi_bytes(&blocks, &czi_xml(46, 28, None), &[])
 }
 
-/// The items of each level and their spatial index are charged against `tile_table_bytes` before
-/// they are built (from positions read from the file): the least budget that opens is what they are
+/// The segments of the subblocks, then the items of each level and their spatial index, are charged
+/// against `tile_table_bytes` before they are built: the least budget that opens is what they are
 /// charged, one byte less is refused.
 #[rstest]
-#[case::quad(quad_bytes(), 1)]
-#[case::two_scenes(two_scenes(), 2)]
-#[case::overlapping_tiles(overlapping_tiles(), 2)]
-fn the_spatial_indices_are_charged(#[case] bytes: Vec<u8>, #[case] levels: usize) {
+#[case::quad(quad_bytes(), 4, 1)]
+#[case::two_scenes(two_scenes(), 6, 2)]
+#[case::overlapping_tiles(overlapping_tiles(), 13, 2)]
+fn the_tables_of_the_subblocks_are_charged(
+    #[case] bytes: Vec<u8>,
+    #[case] subblocks: u64,
+    #[case] levels: usize,
+) {
     use crate::formats::placed::{least_table_budget, placed_charge};
     let (least, s) = least_table_budget(|b| {
         open_bytes(
@@ -1198,7 +1202,8 @@ fn the_spatial_indices_are_charged(#[case] bytes: Vec<u8>, #[case] levels: usize
     });
     let (charge, placed) = placed_charge(&s);
     assert_eq!(placed, levels);
-    assert_eq!(least, charge);
+    let segment = size_of::<Option<super::reader::Segment>>() as u64;
+    assert_eq!(least, subblocks * segment + charge);
 }
 
 /// A slide has at most 64 levels: subblocks of more downsamples are refused before the levels

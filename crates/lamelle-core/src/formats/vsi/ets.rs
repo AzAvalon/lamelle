@@ -4,7 +4,7 @@ use crate::{
     core::{
         cursor::to_usize,
         error::CorruptKind,
-        error::{Limit, Result, bail, corrupt},
+        error::{Result, bail, corrupt},
         source::BlobId,
     },
     formats::{
@@ -85,9 +85,8 @@ pub(super) async fn parse_ets(cx: &OpenCtx<'_>, id: BlobId) -> Result<Ets> {
     if table.checked_add(table_len).is_none_or(|end| end > flen) {
         bail!(OutOfRange, "ETS: tile table past the end of the file");
     }
-    // the table is read whole at open: a tile table of the slide, and one read
+    // read whole at open
     cx.charge_table(table_len)?;
-    cx.limits().within(Limit::ReadBytes, table_len)?;
     let t = cx.read(id, table..table + table_len).await?;
     let mut records = Vec::with_capacity(t.len() / rs);
     let mut l0 = (0, 0);
@@ -160,7 +159,7 @@ mod tests {
     use super::*;
     use crate::{
         core::{
-            error::Error,
+            error::{Error, Limit},
             io::{Access, Blob, BoxFut, MemBlob, MemDir, Version},
             limits::Limits,
             size::ByteSize,
@@ -472,16 +471,18 @@ mod tests {
     #[test]
     fn tile_tables_are_within_read_bytes() {
         let limits = Limits {
-            read_bytes: ByteSize::bytes(35),
+            read_bytes: ByteSize::bytes(300 * 36 - 1),
             ..Limits::DEFAULT
         };
-        let r = parse_with(Arc::new(MemBlob::new(f().bytes())), limits);
+        let mut file = f();
+        file.records = vec![file.records[0].clone(); 300];
+        let r = parse_with(Arc::new(MemBlob::new(file.bytes())), limits);
         assert!(
             matches!(
                 r,
                 Err(Error::LimitExceeded {
                     limit: Limit::ReadBytes,
-                    value: 36,
+                    value: 10_800,
                     ..
                 })
             ),

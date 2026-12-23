@@ -16,7 +16,7 @@ use futures_util::future::join_all;
 #[cfg(test)]
 use crate::core::source::Container;
 use crate::core::{
-    error::{CorruptKind, Error, ErrorKind, Limit, Result, corrupt},
+    error::{CorruptKind, Error, ErrorKind, Limit, Result, corrupt, exceeded},
     io::{
         Access, Advice, Blob, BoxFut, Dir, Entry, ProfileId, Version,
         path::{jail, join, parent},
@@ -34,7 +34,7 @@ use super::Paths;
 use super::Sample;
 use super::{
     Format, FormatInfo, SlideParts, aperio, argos, bif,
-    check::check_levels,
+    check::{MAX_METADATA, check_levels},
     czi, dicom, generic_tiff, huron, isyntax, kfb,
     lazy::{LazyBlob, lasting},
     leica, mrxs, ndpi, ome_tiff, philips_tiff,
@@ -582,12 +582,29 @@ impl OpenCtx<'_> {
         self.dir.list(&path, LIST_MAX).await
     }
 
+    /// The bytes `range` of a file.
+    ///
+    /// # Errors
+    ///
+    /// The read fails, or is of more than [`Limits::read_bytes`] or [`MAX_METADATA`].
     pub async fn read(&self, id: BlobId, range: Range<u64>) -> Result<Bytes> {
+        self.within_metadata(&range)?;
         read(self.blob(id)?.as_ref(), range, Access::Metadata).await
     }
 
+    /// [`OpenCtx::read`] of several ranges at once.
     pub async fn read_many(&self, id: BlobId, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
+        ranges.iter().try_for_each(|r| self.within_metadata(r))?;
         read_many(self.blob(id)?.as_ref(), ranges, Access::Metadata).await
+    }
+
+    fn within_metadata(&self, range: &Range<u64>) -> Result<()> {
+        let len = range.end.saturating_sub(range.start);
+        self.limits.within(Limit::ReadBytes, len)?;
+        if len > MAX_METADATA {
+            return Err(exceeded(Limit::MetadataBytes, len, MAX_METADATA));
+        }
+        Ok(())
     }
 
     /// A blob of the slide made over blob `of` (as the slide reads it after the open, not
@@ -882,6 +899,7 @@ mod tests {
             error::{StorageClass, StorageError},
             geom::{Extent, Size},
             io::{MemBlob, MemDir},
+            size::ByteSize,
             source::LevelSource,
             task::block_on,
         },
@@ -1390,6 +1408,28 @@ mod tests {
         let seen = lock(&main.seen);
         assert!(seen.contains(&BATCH.to_vec()), "main: {seen:?}");
         assert_eq!(*lock(&comp.seen), [BATCH.to_vec()], "companion");
+    }
+
+    /// A piece of metadata past `read_bytes` names that limit; one past the bound of every slide,
+    /// which no setting raises, names that bound.
+    #[test]
+    fn a_metadata_read_names_the_bound_it_passes() {
+        let dir = MemDir::new();
+        let past = |read_bytes: ByteSize| {
+            let limits = Limits {
+                read_bytes,
+                ..Limits::DEFAULT
+            };
+            let e = test_cx(&dir, "a.tif", &limits)
+                .within_metadata(&(1..MAX_METADATA + 2))
+                .unwrap_err();
+            match e {
+                Error::LimitExceeded { limit, max, .. } => (limit, max),
+                e => panic!("{e}"),
+            }
+        };
+        assert_eq!(past(ByteSize::mib(1)), (Limit::ReadBytes, 1 << 20));
+        assert_eq!(past(ByteSize::gib(1)), (Limit::MetadataBytes, MAX_METADATA));
     }
 
     /// Each companion open, existence check and listing is a request of the open: past

@@ -8,14 +8,15 @@ use smallvec::smallvec;
 
 use crate::{
     core::{
-        error::{CorruptKind, Error, Feature, Limit, Result, bail, corrupt, unsupported},
+        error::{CorruptKind, Error, Feature, Result, bail, corrupt, unsupported},
         geom::{Extent, Grid, Point, Size},
         io::{Access, Blob, MemBlob, ProfileId},
         log,
         source::{BlobId, ChunkIndex, Codec, Container, Layout, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, fails_the_open, optional,
+        Format, FormatInfo, MAX_METADATA, OpenCtx, Paths, Probe, SlideParts, fails_the_open,
+        optional,
         properties::{Properties, set_mpp},
         tiff::{Tiff, tiff_image},
     },
@@ -26,9 +27,6 @@ use super::{
     reader::{EtsLevel, VsiIndex, VsiRegions},
     tags::{VsiImage, parse_tree},
 };
-
-/// Most bytes of the `.vsi` file read for its tag tree.
-const TREE_BYTES: u64 = 256 << 20;
 
 /// Olympus VSI: a `.vsi` slide (the extension decides: its pixels are in other files).
 pub(crate) struct Vsi;
@@ -88,8 +86,8 @@ impl Format for Vsi {
 
         let main = cx.main();
         let vsi = cx.blob(main)?;
-        let n = vsi.len().min(TREE_BYTES);
-        cx.limits().within(Limit::ReadBytes, n)?;
+        // its tag tree, from the start of the file
+        let n = vsi.len().min(MAX_METADATA);
         let whole = cx.read(main, 0..n).await?;
         let (images, device) = parse_tree(&whole);
         // the macro and the label are directories of the .vsi TIFF: parsed from the bytes just read

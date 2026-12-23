@@ -300,18 +300,20 @@ fn a_storage_fault_on_the_macro_fails_the_open(
     }
 }
 
-/// A macro file larger than the image limit is no macro image.
+/// A macro file larger than `tile_bytes` is listed, and each read of it fails on the limit.
 #[test]
-fn a_macro_past_the_image_limit_is_left_out() {
+fn a_macro_past_the_tile_limit_fails_when_read() {
     let (p, d) = write_slide("big-macro", &trestle("MedScan", "OverlapsXY=0 0", 0, 0));
     std::fs::write(d.0.join("slide.Full"), MACRO_JPEG).unwrap();
     let limits = Limits {
-        image_bytes: ByteSize::bytes(MACRO_JPEG.len() as u64 - 1),
+        tile_bytes: ByteSize::bytes(MACRO_JPEG.len() as u64 - 1),
         ..Limits::DEFAULT
     };
     let e = Engine::builder().limits(limits).build().unwrap();
     let s = e.open(&p).unwrap();
-    assert!(s.associated().is_empty());
+    assert_eq!(names(&s), ["macro"]);
+    let e = s.read_associated("macro").unwrap_err();
+    assert!(e.to_string().contains("limits.tile_bytes"), "{e}");
 }
 
 /// A 64 x 48 level of 16-pixel tiles with `tags` and its 32 x 24 half.

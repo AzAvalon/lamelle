@@ -222,23 +222,14 @@ impl Format for Ndpi {
             let first = |v: Option<Vec<u64>>| v.and_then(|v| v.first().copied());
             let off = first(tiff.u64s(file, d, tag::STRIP_OFFSETS).await?);
             let len = first(tiff.u64s(file, d, tag::STRIP_BYTE_COUNTS).await?);
-            let image = match (off, len) {
-                (Some(_), Some(len)) if len > MACRO_BYTES => Err(corrupt(
-                    CorruptKind::Other,
-                    format!("NDPI macro of {len} bytes"),
-                )),
-                (Some(off), Some(len)) => match off.checked_add(len) {
-                    Some(end) => Ok(off..end),
-                    None => Err(corrupt(
-                        CorruptKind::OutOfRange,
-                        format!("NDPI macro of {len} bytes at {off}"),
-                    )),
-                },
-                _ => Err(corrupt(CorruptKind::Other, "NDPI macro: no strip")),
-            };
-            associated.push(match image {
-                Ok(range) => jpeg_image(cx, "macro", main, range).await?,
-                Err(e) => broken("macro", &e),
+            associated.push(match off.zip(len) {
+                Some((off, len)) => {
+                    jpeg_image(cx, "macro", main, off..off.saturating_add(len)).await?
+                }
+                None => broken(
+                    "macro",
+                    &corrupt(CorruptKind::Other, "NDPI macro: no strip"),
+                ),
             });
         }
         Ok(SlideParts {
@@ -249,9 +240,6 @@ impl Format for Ndpi {
         })
     }
 }
-
-/// Largest macro strip read.
-const MACRO_BYTES: u64 = 256 << 20;
 
 #[cold]
 fn too_many(n: usize) -> crate::core::error::Error {

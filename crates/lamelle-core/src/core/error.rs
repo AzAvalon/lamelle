@@ -715,7 +715,7 @@ impl fmt::Display for InvalidRequest {
 }
 
 /// A bound a value went past: a field of [`Limits`](super::limits::Limits), the size of a
-/// thumbnail, or the address space of the platform.
+/// thumbnail, of a piece of metadata, or the address space of the platform.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Limit {
@@ -748,13 +748,16 @@ pub enum Limit {
     /// The most pixels of a Deep Zoom or slide thumbnail, 2^24 (4096 x 4096). It is not a field
     /// of `Limits`: ask for a smaller thumbnail.
     ThumbnailPixels,
+    /// The most bytes of metadata an open reads in one piece, 2^28 (256 MiB). It is fixed: it is
+    /// not a field of `Limits`, and no setting raises it. A slide past it does not open.
+    MetadataBytes,
     /// `usize` of this platform: a size past 4 GiB on a 32-bit target.
     AddressSpace,
 }
 
 impl Limit {
-    /// The name of the field of `Limits`, or "thumbnail pixels" or "address space", which are
-    /// not fields of it.
+    /// The name of the field of `Limits`, or "thumbnail pixels", "metadata bytes" or "address
+    /// space", which are not fields of it.
     pub fn name(self) -> &'static str {
         match self {
             Limit::ReadBytes => "read_bytes",
@@ -771,6 +774,7 @@ impl Limit {
             Limit::DeriveDepth => "derive_depth",
             Limit::OpenRequests => "open_requests",
             Limit::ThumbnailPixels => "thumbnail pixels",
+            Limit::MetadataBytes => "metadata bytes",
             Limit::AddressSpace => "address space",
         }
     }
@@ -779,7 +783,9 @@ impl Limit {
 impl fmt::Display for Limit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Limit::ThumbnailPixels | Limit::AddressSpace => f.write_str(self.name()),
+            Limit::ThumbnailPixels | Limit::MetadataBytes | Limit::AddressSpace => {
+                f.write_str(self.name())
+            }
             _ => write!(f, "limits.{}", self.name()),
         }
     }
@@ -925,6 +931,10 @@ mod tests {
         exceeded(Limit::TileBytes, 300, 256),
         "limits.tile_bytes of 300 is over its limit of 256"
     )]
+    #[case::metadata(
+        exceeded(Limit::MetadataBytes, 300, 256),
+        "metadata bytes of 300 is over its limit of 256"
+    )]
     #[case::address_space(exceeded(Limit::AddressSpace, 1 << 32, u64::from(u32::MAX)), "4294967296 does not fit the address space of this platform")]
     #[case::feature(
         Error::FeatureDisabled("s3"),
@@ -966,6 +976,7 @@ mod tests {
     #[case::read_bytes(exceeded(Limit::ReadBytes, 2, 1), ErrorKind::Caller)]
     #[case::planned_tiles(exceeded(Limit::PlannedTiles, 2, 1), ErrorKind::Caller)]
     #[case::thumbnail(exceeded(Limit::ThumbnailPixels, 2, 1), ErrorKind::Caller)]
+    #[case::metadata(exceeded(Limit::MetadataBytes, 2, 1), ErrorKind::BadInput)]
     #[case::tile_bytes(exceeded(Limit::TileBytes, 2, 1), ErrorKind::BadInput)]
     #[case::address_space(exceeded(Limit::AddressSpace, 2, 1), ErrorKind::BadInput)]
     #[case::request(InvalidRequest::Reduce { shift: 1 }.into(), ErrorKind::Caller)]

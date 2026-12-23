@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use bytes::Bytes;
 
-use crate::formats::properties::Properties;
+use crate::{core::cursor::wide, formats::properties::Properties};
 
 use super::{codeblocks::TileCbs, envelopes::Polygon};
 
@@ -26,4 +26,14 @@ pub(super) struct Header {
     /// The base64 text of each associated JPEG, from the XML header.
     pub(super) associated: Vec<(String, Bytes)>,
     pub(super) properties: Properties,
+}
+
+impl Header {
+    /// Bytes the slide holds of the header for its life: the map of the codeblocks and the text
+    /// of the associated images.
+    pub(super) fn kept_bytes(&self) -> u64 {
+        let tiles = self.tiles.len() * size_of::<(u64, TileCbs)>();
+        let text: usize = self.associated.iter().map(|(_, text)| text.len()).sum();
+        wide(tiles + text)
+    }
 }

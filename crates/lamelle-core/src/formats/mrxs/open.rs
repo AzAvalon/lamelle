@@ -19,7 +19,7 @@ use crate::{
         source::{AssociatedDesc, BlobId, Container, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        Format, FormatInfo, MAX_METADATA, OpenCtx, Paths, Probe, SlideParts,
         associated::{WholeFormat, broken, failed, sized_on_read},
         properties::{self, Properties, set_mpp_each},
     },
@@ -47,9 +47,6 @@ const TILE_BYTES: u64 = 5 * size_of::<MTile>() as u64;
 
 /// Most bytes of `Slidedat.ini`.
 const MAX_INI: u64 = 1 << 20;
-
-/// Most bytes of `Index.dat`, read whole (the bound on a companion read whole).
-const MAX_INDEX: u64 = 256 << 20;
 
 /// 3DHISTECH MIRAX: a `.mrxs` file beside a directory of the same name holding `Slidedat.ini`,
 /// `Index.dat` and the data files.
@@ -412,7 +409,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
         })
     };
 
-    let (_, index) = read_whole(cx, &child(dir, &index_name)?, MAX_INDEX).await?;
+    let (_, index) = read_whole(cx, &child(dir, &index_name)?, MAX_METADATA).await?;
     let header_end = 5usize.saturating_add(slide_id.len());
     if index.get(..5) != Some(b"01.02") || index.get(5..header_end) != Some(slide_id.as_bytes()) {
         bail!(

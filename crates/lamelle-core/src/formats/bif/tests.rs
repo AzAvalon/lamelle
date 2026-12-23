@@ -513,7 +513,7 @@ fn placed_items_are_bounded_by_the_table_limit() {
 #[case::far_position(
     encode_info(&[("NumCols=\"1\" NumRows=\"1\" Pos-X=\"1e300\" Pos-Y=\"0\"", "")], &["OriginX=\"0\" OriginY=\"0\""]),
     ErrorKind::BadInput,
-    "BIF: a level of"
+    "a level of 9223372036854776000 pixels"
 )]
 #[case::areas_of_too_many_tiles(
     encode_info(&[("NumCols=\"1048576\" NumRows=\"5\" Pos-X=\"0\" Pos-Y=\"0\"", "")], &["OriginX=\"0\" OriginY=\"0\""]),

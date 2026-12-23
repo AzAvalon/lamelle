@@ -27,10 +27,6 @@ const ARTIST: u16 = 315;
 const HOST_COMPUTER: u16 = 316;
 const COPYRIGHT: u16 = 33432;
 
-/// The macro image is a JPEG file of at most this size, and of
-/// [`Limits::image_bytes`](crate::core::limits::Limits::image_bytes).
-const MAX_MACRO_BYTES: u64 = 64 << 20;
-
 /// Trestle (MedScan): OpenSlide's test, `Software` of the first directory starts with
 /// `MedScan`, that directory has a description, and every directory is tiled.
 pub(crate) struct Trestle;
@@ -222,9 +218,8 @@ fn damaged(detail: String) -> Error {
     corrupt(CorruptKind::Other, detail)
 }
 
-/// The macro image: `full` beside the slide, a JPEG. A file that is absent, larger than
-/// [`MAX_MACRO_BYTES`] or the image limit, or that does not start as a JPEG is no macro image; a
-/// failure of the storage or a limit fails the open.
+/// The macro image: `full` beside the slide, a JPEG. A file that is absent or does not start as a
+/// JPEG is no macro image; a failure of the storage or a limit fails the open.
 async fn macro_image(cx: &OpenCtx<'_>, full: &str) -> Result<Option<AssociatedDesc>> {
     let (file, head) = match cx.sniff(full, 2).await {
         Ok(f) => f,
@@ -232,9 +227,7 @@ async fn macro_image(cx: &OpenCtx<'_>, full: &str) -> Result<Option<AssociatedDe
         Err(_) => return Ok(None),
     };
     let len = file.view().len();
-    if len > MAX_MACRO_BYTES.min(cx.limits().image_bytes.as_bytes())
-        || head.as_ref() != [0xff, 0xd8]
-    {
+    if head.as_ref() != [0xff, 0xd8] {
         return Ok(None);
     }
     let id = cx.keep(file);

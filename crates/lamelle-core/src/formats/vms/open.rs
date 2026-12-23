@@ -9,17 +9,14 @@ use smallvec::SmallVec;
 
 use crate::{
     core::{
-        error::{CorruptKind, Error, Feature, Result, bail, corrupt, unsupported},
+        error::{Error, Feature, Result, bail, unsupported},
         geom::{Extent, Grid, Point, Size},
         io::{Access, ProfileId},
         source::{AssociatedDesc, Codec, Container, Layout, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
-        associated::{broken, jpeg_image},
-        mean_downsample,
-        placed::ITEM_BYTES,
-        restart::restart_codec,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, associated::jpeg_image,
+        mean_downsample, placed::ITEM_BYTES, restart::restart_codec,
     },
 };
 
@@ -317,10 +314,6 @@ async fn open_vms(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Opened> {
     Ok((levels, props, associated))
 }
 
-/// Largest macro JPEG read (a few hundred KiB on scanners), within
-/// [`Limits::image_bytes`](crate::core::limits::Limits::image_bytes) too.
-const MAX_MACRO_BYTES: u64 = 64 << 20;
-
 /// The `macro` associated image: the whole `MacroImage` JPEG (VMS and VMU), when the key file
 /// names one and it exists (an associated image: the levels do not need it).
 pub(super) async fn macro_image(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Option<AssociatedDesc>> {
@@ -333,10 +326,6 @@ pub(super) async fn macro_image(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Option
         Err(e) => return Err(e),
     };
     let len = cx.blob(id)?.len();
-    if len > MAX_MACRO_BYTES.min(cx.limits().image_bytes.as_bytes()) {
-        let e = corrupt(CorruptKind::Other, format!("macro JPEG of {len} bytes"));
-        return Ok(Some(broken("macro", &e)));
-    }
     jpeg_image(cx, "macro", id, 0..len).await.map(Some)
 }
 
