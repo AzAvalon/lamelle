@@ -367,12 +367,7 @@ mod decode_tests {
     /// is allocated for it.
     #[test]
     fn huge_frames_are_refused_before_decoding() {
-        let (mut j, _) = jpeg444();
-        let sof = (0..j.len() - 1)
-            .find(|&i| j[i] == 0xff && j[i + 1] == 0xc0)
-            .unwrap();
-        // SOF0: FF C0, length, precision, height, width
-        j[sof + 5..sof + 9].copy_from_slice(&[0xea, 0x60, 0xea, 0x60]);
+        let j = with_frame_size(jpeg444().0, 60000, 60000);
         let e = decode_stream(&j, None).err().unwrap().to_string();
         assert!(e.contains("60000x60000"), "{e}");
     }
@@ -459,8 +454,6 @@ mod decode_tests {
         // a shift past 1/8 is 1/8
         let t = decode_reduced(&j, None, Coding::Auto, 7, None).unwrap();
         assert_eq!((t.width, t.height), (8, 8));
-        // a stream that does not decode fails at any scale
-        assert!(decode_reduced(&j[..j.len() / 3], None, Coding::Auto, 2, None).is_err());
     }
 
     #[test]
@@ -502,42 +495,44 @@ mod decode_tests {
         );
     }
 
-    /// A frame header of height 0 (DNL, which the decoder does not read) or width 0 is a clean
-    /// decode error, at any scale.
-    #[rstest::rstest]
-    #[case::height_0(0, 64)]
-    #[case::width_0(48, 0)]
-    #[case::both_0(0, 0)]
-    fn empty_frames_are_errors(#[case] h: u16, #[case] w: u16) {
-        let (mut j, _) = jpeg444();
-        let sof = (0..j.len() - 1)
-            .find(|&i| j[i] == 0xff && j[i + 1] == 0xc0)
-            .unwrap();
+    /// `j` with a frame header of `w` x `h` pixels.
+    fn with_frame_size(mut j: Vec<u8>, w: u16, h: u16) -> Vec<u8> {
+        // SOF0: FF C0, length, precision, height, width
+        let sof = parse_header(&j).unwrap().unwrap().sof;
         j[sof + 5..sof + 9].copy_from_slice(&[h.to_be_bytes(), w.to_be_bytes()].concat());
-        for d in [1, 2, 8] {
-            match decode_scaled(&j, d, None) {
-                Err(Error::Decode {
-                    codec: CodecName::Jpeg,
-                    ..
-                }) => {}
-                other => panic!("1/{d}: {:?}", other.map(|t| (t.width, t.height))),
-            }
-        }
+        j
     }
 
-    /// A stream cut inside its scan is an error: lamelle-jpeg in strict mode refuses it.
-    #[test]
-    fn streams_cut_mid_scan_are_errors() {
-        let (j, _) = jpeg444();
-        let scan = parse_header(&j).unwrap().unwrap().len;
-        let k = &j[..scan + (j.len() - 2 - scan) / 2];
-        for d in [1, 2, 8] {
-            match decode_scaled(k, d, None) {
-                Err(Error::Decode {
-                    codec: CodecName::Jpeg,
-                    ..
-                }) => {}
-                other => panic!("1/{d}: {:?}", other.map(|t| (t.width, t.height))),
+    /// The first `len` bytes of the scan of `j`, ended by `end`.
+    fn with_scan_cut(j: &[u8], len: usize, end: &[u8]) -> Vec<u8> {
+        let scan = parse_header(j).unwrap().unwrap().len;
+        [&j[..scan + len], end].concat()
+    }
+
+    /// A stream that does not hold its frame is a clean decode error at any scale: no size
+    /// (height 0 is DNL, which the decoder does not read), no whole scan (the decoder is strict:
+    /// it does not fill what is missing), no scan, no header.
+    #[rstest::rstest]
+    #[case::height_0(with_frame_size(jpeg444().0, 64, 0))]
+    #[case::width_0(with_frame_size(jpeg444().0, 0, 48))]
+    #[case::both_0(with_frame_size(jpeg444().0, 0, 0))]
+    #[case::cut_mid_scan(with_scan_cut(&jpeg444().0, 400, &[]))]
+    #[case::eoi_mid_scan(with_scan_cut(&jpeg444().0, 16, &[0xff, 0xd9]))]
+    #[case::eoi_mid_scan_420(with_scan_cut(&jpeg420(), 16, &[0xff, 0xd9]))]
+    #[case::no_scan(without_scan(&jpeg444().0))]
+    #[case::header_cut(jpeg444().0[..20].to_vec())]
+    #[case::garbage(vec![0xff, 0xd8, 1, 2, 3])]
+    #[case::no_soi(vec![0, 1, 2])]
+    fn streams_that_do_not_hold_their_frame_are_errors(#[case] j: Vec<u8>) {
+        for shift in 0..=3 {
+            for coding in [Coding::Auto, Coding::Rgb] {
+                match decode_reduced(&j, None, coding, shift, None) {
+                    Err(Error::Decode {
+                        codec: CodecName::Jpeg,
+                        ..
+                    }) => {}
+                    other => panic!("1/2^{shift}: {:?}", other.map(|t| (t.width, t.height))),
+                }
             }
         }
     }
@@ -571,27 +566,6 @@ mod decode_tests {
         let j = &input[1..];
         let e = decode_stream(j, None).err().unwrap();
         assert!(e.to_string().contains("scan data ends early"), "{e}");
-    }
-
-    /// A scan cut to a few bytes then ended by an EOI: refused, not decoded with zeros after the
-    /// cut, in 4:4:4 and 4:2:0. The intact streams pass.
-    #[test]
-    fn scans_cut_before_an_eoi_are_refused() {
-        for j in [jpeg444().0, jpeg420()] {
-            assert!(decode_stream(&j, None).is_ok());
-            let scan = parse_header(&j).unwrap().unwrap().len;
-            let cut = [&j[..scan + 16], &[0xff, 0xd9][..]].concat();
-            match decode_stream(&cut, None) {
-                Err(e) => assert!(e.to_string().contains("scan data ends early"), "{e}"),
-                Ok(t) => panic!("{}x{}", t.width, t.height),
-            }
-        }
-    }
-
-    #[test]
-    fn garbage_is_an_error() {
-        assert!(decode_stream(&[0xff, 0xd8, 1, 2, 3], None).is_err());
-        assert!(decode(&[0, 1, 2], None, Coding::Rgb, None).is_err());
     }
 
     /// `j` cut before its scan, ended by an EOI: a frame header and no scan.
@@ -644,60 +618,6 @@ mod decode_tests {
         })
         .join()
         .unwrap();
-    }
-
-    /// A frame header without a scan, or a header cut short, is refused.
-    #[test]
-    fn frames_without_a_scan_are_refused() {
-        let (j, _) = jpeg444();
-        match decode_stream(&without_scan(&j), None) {
-            Err(Error::Decode {
-                codec: CodecName::Jpeg,
-                ..
-            }) => {}
-            other => panic!("{:?}", other.map(|t| (t.width, t.height))),
-        }
-        assert!(decode_stream(&j[..20], None).is_err());
-    }
-
-    /// A part of a decode holds the pixels the whole decode has there, whatever the stream's
-    /// sampling (4:4:4, 4:2:0, grey), the scale or the part's place (its left edge is widened
-    /// to a whole iMCU inside the decoder), with the frame's size; a part past the frame is the
-    /// part of it inside.
-    #[test]
-    fn a_region_is_the_whole_decodes_pixels() {
-        let t = TestEnv::new();
-        let (j444, _) = jpeg444();
-        // a grey MCU of its own in each 8 x 8 square
-        let grey = lamelle_testkit::restart::grey_jpeg(72, 40, |x, y| (x * 29 + y * 53) as u8);
-        for (name, j) in [("444", j444), ("420", jpeg420()), ("grey", grey)] {
-            for denom in [1, 2, 4, 8] {
-                let whole = decode_scaled(&j, denom, None).unwrap();
-                for (x, y, w, h) in [
-                    (0, 0, 5, 5),
-                    (3, 7, 9, 4),
-                    (17, 1, 1, 30),
-                    (9, 9, 100, 100),
-                    (0, 0, whole.width, whole.height),
-                    (whole.width - 1, whole.height - 1, 1, 1),
-                ] {
-                    let r = Rect::new(i64::from(x), i64::from(y), w, h);
-                    let (part, full) =
-                        decode_scaled_region(t.env(), &j, denom, Coding::Auto, r).unwrap();
-                    let (cx, cy) = (x.min(whole.width), y.min(whole.height));
-                    let (cw, ch) = (w.min(whole.width - cx), h.min(whole.height - cy));
-                    let case = format!("{name} 1/{denom} {r:?}");
-                    assert_eq!(full, (whole.width, whole.height), "{case}");
-                    assert_eq!((part.width, part.height), (cw, ch), "{case}");
-                    let mut want = Vec::new();
-                    for row in cy..cy + ch {
-                        let at = (row * whole.width + cx) as usize * 3;
-                        want.extend_from_slice(&whole.data[at..at + cw as usize * 3]);
-                    }
-                    assert!(part.data[..] == want[..], "{case}: pixels differ");
-                }
-            }
-        }
     }
 
     /// `j` with `marker` as its only segment on colour: its JFIF segment replaced.

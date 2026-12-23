@@ -435,11 +435,11 @@ mod tests {
     use super::*;
     use crate::codecs::{
         env::{TestEnv, TestTile},
-        expand::best_us,
+        streams::compress,
         ycbcr::Tables,
     };
 
-    fn old_to_8_bits(raw: &[u8], row_len: usize, s: Samples) -> Vec<u8> {
+    fn one_by_one_to_8_bits(raw: &[u8], row_len: usize, s: Samples) -> Vec<u8> {
         let spp = s.per_pixel as usize;
         let mut out = Vec::with_capacity(raw.len() / 2);
         let mut row = vec![0u16; row_len];
@@ -486,9 +486,10 @@ mod tests {
     }
 
     /// Rows of every width up to 64 and odd ones, both byte orders, grey and RGB, with and
-    /// without the predictor, a trailing partial row: the former loop's bytes.
+    /// without the predictor, a trailing partial row: each sample
+    /// reduced on its own.
     #[test]
-    fn to_8_bits_matches_the_former_loop() {
+    fn rows_of_16_bits_are_reduced_sample_by_sample() {
         let raw = noise(64 * 3 * 2 * 3 + 5);
         for row_len in (1..=64).chain([127, 255, 301]) {
             for (big_endian, photometric, predictor, per_pixel) in [
@@ -511,7 +512,7 @@ mod tests {
                 let n = n.min(row_len * 2 * 7 + 1);
                 assert_eq!(
                     to_8_bits(&raw[..n], row_len, s),
-                    old_to_8_bits(&raw[..n], row_len, s),
+                    one_by_one_to_8_bits(&raw[..n], row_len, s),
                     "row {row_len} {big_endian} {photometric} {predictor}"
                 );
             }
@@ -538,51 +539,9 @@ mod tests {
                     ..RGB
                 };
                 let n = edges.len();
-                assert_eq!(to_8_bits(&edge, n, s), old_to_8_bits(&edge, n, s));
+                assert_eq!(to_8_bits(&edge, n, s), one_by_one_to_8_bits(&edge, n, s));
             }
         }
-    }
-
-    /// The old loops against the new on a 512 x 512 tile. Run, not asserted.
-    #[test]
-    #[ignore = "timing"]
-    fn timing() {
-        let n = 512 * 512;
-        let raw = noise(n * 6);
-        for (name, big_endian, photometric, per_pixel) in [
-            ("16-bit rgb LE", false, 2u16, 3u16),
-            ("16-bit rgb BE", true, 2, 3),
-            ("16-bit grey LE", false, 1, 1),
-        ] {
-            let s = Samples {
-                big_endian,
-                photometric,
-                per_pixel,
-                bits: 16,
-                ..RGB
-            };
-            let r = &raw[..n * 2 * usize::from(per_pixel)];
-            let row = 512 * usize::from(per_pixel);
-            let t = best_us(|| {
-                std::hint::black_box(old_to_8_bits(std::hint::black_box(r), row, s));
-            });
-            let u = best_us(|| {
-                std::hint::black_box(to_8_bits(std::hint::black_box(r), row, s));
-            });
-            println!("{name} old {t:.1} new {u:.1} us");
-        }
-        let r = &raw[..n * 4];
-        let t = best_us(|| {
-            let mut out = Vec::with_capacity(n * 3);
-            for p in std::hint::black_box(r).as_chunks::<4>().0 {
-                out.extend_from_slice(&p[..3]);
-            }
-            std::hint::black_box(out);
-        });
-        let u = best_us(|| {
-            std::hint::black_box(drop_extra_samples(std::hint::black_box(r), 4));
-        });
-        println!("drop alpha old {t:.1} new {u:.1} us");
     }
 
     /// The decode with the codec tests' arguments, on buffers and limits of its own.
@@ -735,59 +694,79 @@ mod tests {
         assert!(got.len() <= cap);
     }
 
-    #[test]
-    fn uncompressed_rgb_passes_through() {
-        let d = rgb_ramp(5, 3);
-        assert_eq!(decode_tiff_samples(1, &d, 5, 3, RGB).unwrap().data, d);
-    }
-
-    #[test]
+    /// Every compression gives the samples it was made from, of 8 bits and of 16 in both byte
+    /// orders, with predictor 2 (on the 16-bit values, wrapping, not on bytes) and without.
+    #[rstest::rstest]
     #[cfg_attr(
         miri,
         ignore = "zlib-rs 0.6.8's compressor (test data) is undefined behaviour under Miri (Stacked and Tree Borrows)"
     )]
-    fn lzw_and_deflate_round_trip() {
-        let d = rgb_ramp(64, 16);
-        let lzw = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
-            .encode(&d)
-            .unwrap();
-        assert_eq!(decode_tiff_samples(5, &lzw, 64, 16, RGB).unwrap().data, d);
-        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        z.write_all(&d).unwrap();
-        let z = z.finish().unwrap();
-        assert_eq!(decode_tiff_samples(8, &z, 64, 16, RGB).unwrap().data, d);
-        assert_eq!(decode_tiff_samples(32946, &z, 64, 16, RGB).unwrap().data, d);
-        let zs = zstd::bulk::compress(&d, 3).unwrap();
-        assert_eq!(
-            decode_tiff_samples(50000, &zs, 64, 16, RGB).unwrap().data,
-            d
-        );
-        assert!(decode_tiff_samples(50000, &zs[..zs.len() / 2], 64, 16, RGB).is_err());
-    }
-
-    /// A deflate stream longer than the tile is cut at its bytes, one cut short in its input or
-    /// corrupt is refused (a complete one that holds fewer bytes is padded, as every codec's).
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "zlib-rs 0.6.8's compressor (test data) is undefined behaviour under Miri (Stacked and Tree Borrows)"
-    )]
-    fn deflate_streams_past_short_or_damaged() {
-        let deflate = |d: &[u8]| {
-            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-            z.write_all(d).unwrap();
-            z.finish().unwrap()
+    fn every_compression_gives_its_samples(
+        #[values(1, 5, 8, 32946, 32773, 50000)] compression: u16,
+        #[values(1, 2)] predictor: u16,
+        #[values(None, Some(false), Some(true))] wide_big_endian: Option<bool>,
+    ) {
+        let (w, h) = (37u32, 5u32);
+        let values: Vec<u16> = (0..w * h * 3).map(|i| (i * 40503 % 65536) as u16).collect();
+        let mut stored = values.clone();
+        if predictor == 2 {
+            for row in stored.chunks_exact_mut(w as usize * 3) {
+                for i in (3..row.len()).rev() {
+                    row[i] = row[i].wrapping_sub(row[i - 3]);
+                }
+            }
+        }
+        let (bits, data, want): (u16, Vec<u8>, Vec<u8>) = match wide_big_endian {
+            // the low bytes, whose differences are those of the values
+            None => (
+                8,
+                stored.iter().map(|&v| v as u8).collect(),
+                values.iter().map(|&v| v as u8).collect(),
+            ),
+            Some(big_endian) => (
+                16,
+                bytes16(&stored, big_endian),
+                values
+                    .iter()
+                    .map(|&v| ((u32::from(v) + 128) / 257) as u8)
+                    .collect(),
+            ),
         };
+        let s = Samples {
+            bits,
+            predictor,
+            big_endian: wide_big_endian.unwrap_or(false),
+            ..RGB
+        };
+        let t = decode_tiff_samples(compression, &compress(compression, &data), w, h, s).unwrap();
+        assert_eq!(t.data, want);
+    }
+
+    /// Compressed data cut in half is refused where its codec can tell.
+    #[rstest::rstest]
+    #[case::deflate(8)]
+    #[case::zstd(50000)]
+    #[cfg_attr(miri, ignore = "zstd is C: Miri cannot call it")]
+    fn compressed_streams_cut_short_are_refused(#[case] compression: u16) {
+        let z = compress(compression, &rgb_ramp(64, 16));
+        assert!(decode_tiff_samples(compression, &z[..z.len() / 2], 64, 16, RGB).is_err());
+    }
+
+    /// A deflate stream longer than the tile is cut at its bytes; a corrupt one is refused, or
+    /// does not give the tile's pixels.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "zlib-rs 0.6.8's compressor (test data) is undefined behaviour under Miri (Stacked and Tree Borrows)"
+    )]
+    fn deflate_streams_past_the_tile_or_damaged() {
         let d = rgb_ramp(64, 16);
         // a stream of twice the tile: the tile's bytes come out, the rest is dropped
         let long = rgb_ramp(64, 32);
-        let t = decode_tiff_samples(8, &deflate(&long), 64, 16, RGB).unwrap();
+        let t = decode_tiff_samples(8, &compress(8, &long), 64, 16, RGB).unwrap();
         assert_eq!(t.data, &long[..d.len()]);
-        // cut short: not the tile's bytes
-        let z = deflate(&d);
-        assert!(decode_tiff_samples(8, &z[..z.len() / 2], 64, 16, RGB).is_err());
         // damaged in the middle of the data
-        let mut bad = z.clone();
+        let mut bad = compress(8, &d);
         let m = bad.len() / 2;
         bad[m] ^= 0xff;
         assert!(decode_tiff_samples(8, &bad, 64, 16, RGB).map_or(true, |t| t.data != d));
@@ -850,12 +829,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "too slow under Miri (large inputs)")]
     fn bombs_stop_at_the_tile() {
         let zeros = vec![0u8; 16 << 20];
-        let lz = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
-            .encode(&zeros)
-            .unwrap();
-        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-        z.write_all(&zeros).unwrap();
-        let z = z.finish().unwrap();
+        let (lz, z) = (compress(5, &zeros), compress(8, &zeros));
         // runs of 128 bytes, 1 MiB worth
         let pb: Vec<u8> = [0x81u8, 7].repeat(1 << 13);
         for (c, data) in [(5, &lz), (8, &z), (32773, &pb)] {
@@ -884,55 +858,23 @@ mod tests {
         );
     }
 
-    #[test]
-    fn horizontal_predictor_is_undone() {
-        // per row: first pixel absolute, then differences
-        let d = [10, 20, 30, 1, 2, 3, 1, 2, 3];
-        let t = decode_tiff_samples(
-            1,
-            &d,
-            3,
-            1,
-            Samples {
-                predictor: 2,
-                ..RGB
-            },
-        )
-        .unwrap();
-        assert_eq!(t.data, [10, 20, 30, 11, 22, 33, 12, 24, 36]);
-    }
-
-    #[test]
-    fn grey_and_extra_samples_become_rgb() {
-        let grey = Samples {
-            per_pixel: 1,
-            photometric: 1,
-            ..RGB
-        };
-        assert_eq!(
-            decode_tiff_samples(1, &[0, 200], 2, 1, grey).unwrap().data,
-            [0, 0, 0, 200, 200, 200]
-        );
-        let white_is_zero = Samples {
-            photometric: 0,
-            ..grey
-        };
-        assert_eq!(
-            decode_tiff_samples(1, &[0], 1, 1, white_is_zero)
-                .unwrap()
-                .data,
-            [255, 255, 255]
-        );
-        let rgba = Samples {
-            per_pixel: 4,
-            ..RGB
-        };
-        assert_eq!(
-            decode_tiff_samples(1, &[1, 2, 3, 4, 5, 6, 7, 8], 2, 1, rgba)
-                .unwrap()
-                .data,
-            [1, 2, 3, 5, 6, 7]
-        );
+    /// Small tiles of one row and their pixels: each layout, and data that ends early.
+    #[rstest::rstest]
+    #[case::rgb(RGB, &[1, 2, 3, 4, 5, 6], &[1, 2, 3, 4, 5, 6])]
+    // the first pixel, then differences
+    #[case::predictor_2(Samples { predictor: 2, ..RGB }, &[10, 20, 30, 1, 2, 3, 1, 2, 3], &[10, 20, 30, 11, 22, 33, 12, 24, 36])]
+    #[case::grey(Samples { per_pixel: 1, photometric: 1, ..RGB }, &[0, 200], &[0, 0, 0, 200, 200, 200])]
+    #[case::white_is_zero(Samples { per_pixel: 1, photometric: 0, ..RGB }, &[0, 200], &[255, 255, 255, 55, 55, 55])]
+    #[case::rgba(Samples { per_pixel: 4, ..RGB }, &[1, 2, 3, 4, 5, 6, 7, 8], &[1, 2, 3, 5, 6, 7])]
+    #[case::rgba_16(Samples { per_pixel: 4, ..RGB16 }, &bytes16(&[0xffff, 0x8080, 0, 7, 257, 514, 771, 0], false), &[255, 128, 0, 1, 2, 3])]
+    #[case::cut(RGB, &[9], &[9, 0, 0])]
+    // 0xffff, 0x00ff (the odd byte, then zeros), 0
+    #[case::cut_16(RGB16, &[0xff, 0xff, 0xff], &[255, 1, 0, 0, 0, 0])]
+    // 16 and 235 are black and white
+    #[case::studio_ycbcr(Samples { ycbcr: Ycbcr { subsampling: [1, 1], reference: [16.0, 235.0, 128.0, 240.0, 128.0, 240.0], ..Ycbcr::DEFAULT }, ..YCBCR }, &[16, 128, 128, 235, 128, 128], &[0, 0, 0, 255, 255, 255])]
+    fn layouts_become_rgb(#[case] s: Samples, #[case] data: &[u8], #[case] want: &[u8]) {
+        let w = want.len() as u32 / 3;
+        assert_eq!(decode_tiff_samples(1, data, w, 1, s).unwrap().data, want);
     }
 
     /// JPEG (7) is not a sample codec, nor is an unknown compression.
@@ -946,14 +888,6 @@ mod tests {
             }
             other => panic!("{:?}", other.map(|t| t.data.len())),
         }
-    }
-
-    #[test]
-    fn truncated_rgb_is_padded() {
-        assert_eq!(
-            decode_tiff_samples(1, &[9], 1, 1, RGB).unwrap().data,
-            [9, 0, 0]
-        );
     }
 
     /// Libtiff's conversion of the default tags (the unit tests of `ycbcr.rs` check the tables).
@@ -1015,10 +949,7 @@ mod tests {
             let d: Vec<u8> = (0..across * down * (uh * uv + 2))
                 .map(|i| (i * 89 % 256) as u8)
                 .collect();
-            let lz = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
-                .encode(&d)
-                .unwrap();
-            let t = decode_tiff_samples(5, &lz, w as u32, h as u32, s).unwrap();
+            let t = decode_tiff_samples(5, &compress(5, &d), w as u32, h as u32, s).unwrap();
             for y in 0..h {
                 for x in 0..w {
                     let u = &d[(y / uv * across + x / uh) * (uh * uv + 2)..];
@@ -1040,22 +971,6 @@ mod tests {
         let t = decode_tiff_samples(1, &[100, 120, 140, 5, 250, 1], 2, 1, s).unwrap();
         assert_eq!(t.data[..3], rgb(100, 120, 140));
         assert_eq!(t.data[3..], rgb(105, 114, 141));
-    }
-
-    /// Studio-range ReferenceBlackWhite through the decode: 16 and 235 are black and white.
-    #[test]
-    fn ycbcr_reference_black_white_is_honoured() {
-        let studio = Samples {
-            ycbcr: Ycbcr {
-                subsampling: [1, 1],
-                reference: [16.0, 235.0, 128.0, 240.0, 128.0, 240.0],
-                ..Ycbcr::DEFAULT
-            },
-            ..YCBCR
-        };
-        studio.check().unwrap();
-        let t = decode_tiff_samples(1, &[16, 128, 128, 235, 128, 128], 2, 1, studio).unwrap();
-        assert_eq!(t.data, [0, 0, 0, 255, 255, 255]);
     }
 
     /// Short or empty data pads the units with zeros.
@@ -1119,80 +1034,11 @@ mod tests {
             let want: Vec<u8> = grey.iter().flat_map(|&v| [255 - v; 3]).collect();
             assert_eq!(t.data, want, "big endian {big_endian}");
         }
-        // extra samples dropped after the reduction
-        let rgba = Samples {
-            per_pixel: 4,
-            ..RGB16
-        };
-        let d = bytes16(&[0xffff, 0x8080, 0, 7, 257, 514, 771, 0], false);
-        assert_eq!(
-            decode_tiff_samples(1, &d, 2, 1, rgba).unwrap().data,
-            [255, 128, 0, 1, 2, 3]
-        );
     }
 
-    /// Predictor 2 adds 16-bit values (wrapping), not bytes, before the reduction.
+    /// The raw size bound counts every sample, two bytes one of 16 bits.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "zlib-rs 0.6.8's compressor (test data) is undefined behaviour under Miri (Stacked and Tree Borrows)"
-    )]
-    fn sixteen_bit_predictor_and_codecs() {
-        let (w, h) = (37u32, 5u32);
-        let vals: Vec<u16> = (0..w * h * 3).map(|i| (i * 40503 % 65536) as u16).collect();
-        let want: Vec<u8> = vals
-            .iter()
-            .map(|&v| ((u32::from(v) + 128) / 257) as u8)
-            .collect();
-        let mut diff = vals.clone();
-        for row in diff.chunks_exact_mut(w as usize * 3) {
-            for i in (3..row.len()).rev() {
-                row[i] = row[i].wrapping_sub(row[i - 3]);
-            }
-        }
-        for big_endian in [false, true] {
-            for (predictor, v) in [(1, &vals), (2, &diff)] {
-                let s = Samples {
-                    predictor,
-                    big_endian,
-                    ..RGB16
-                };
-                let d = bytes16(v, big_endian);
-                let lzw = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
-                    .encode(&d)
-                    .unwrap();
-                let mut z =
-                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-                z.write_all(&d).unwrap();
-                let z = z.finish().unwrap();
-                let zs = zstd::bulk::compress(&d, 3).unwrap();
-                // PackBits literal runs of at most 128 bytes
-                let pb: Vec<u8> = d
-                    .chunks(128)
-                    .flat_map(|c| [&[c.len() as u8 - 1][..], c].concat())
-                    .collect();
-                for (c, data) in [(1, &d), (5, &lzw), (8, &z), (50000, &zs), (32773, &pb)] {
-                    let t = decode_tiff_samples(c, data, w, h, s).unwrap();
-                    assert_eq!(
-                        t.data, want,
-                        "compression {c} predictor {predictor} big endian {big_endian}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// Short 16-bit data is padded with zeros like 8-bit data, odd byte counts included; the raw
-    /// size bound counts two bytes per sample.
-    #[test]
-    fn sixteen_bit_bounds() {
-        assert_eq!(
-            decode_tiff_samples(1, &[0xff, 0xff, 0xff], 2, 1, RGB16)
-                .unwrap()
-                .data,
-            // 0xffff, 0x00ff (the odd byte, then zeros), 0
-            [255, 1, 0, 0, 0, 0]
-        );
+    fn tiles_of_too_many_sample_bytes_are_refused() {
         let side = 1u32 << 13;
         let big = Samples {
             per_pixel: 4,
@@ -1236,15 +1082,7 @@ mod tests {
         #[case] h: u32,
         #[values(1, 8)] compression: u16,
     ) {
-        let data = match compression {
-            1 => Vec::new(),
-            _ => {
-                let mut z =
-                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-                z.write_all(&[]).unwrap();
-                z.finish().unwrap()
-            }
-        };
+        let data = compress(compression, &[]);
         let t = decode_tiff_samples(compression, &data, w, h, s).unwrap();
         assert_eq!((t.width, t.height, t.data.len()), (w, h, 0));
     }

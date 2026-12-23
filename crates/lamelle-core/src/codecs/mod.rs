@@ -17,6 +17,8 @@ mod j2k;
 mod jpeg;
 mod jpegxr;
 mod png;
+#[cfg(test)]
+mod properties;
 mod raw;
 mod rle;
 mod samples;

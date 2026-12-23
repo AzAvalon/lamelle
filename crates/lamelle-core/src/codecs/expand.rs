@@ -56,25 +56,8 @@ pub(super) fn interleave(r: &[u8], g: &[u8], b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Best of 30 runs of `f`, in microseconds: the codec loops' A/B timing, `cargo test --release
-/// -- --ignored --nocapture`.
-#[cfg(test)]
-pub(super) fn best_us(mut f: impl FnMut()) -> f64 {
-    let mut best = f64::MAX;
-    for _ in 0..30 {
-        let t = std::time::Instant::now();
-        for _ in 0..20 {
-            f();
-        }
-        best = best.min(t.elapsed().as_secs_f64() * 1e6 / 20.0);
-    }
-    best
-}
-
 #[cfg(test)]
 mod tests {
-    use std::hint::black_box;
-
     use super::*;
     use crate::core::test_rng::Rng;
 
@@ -92,9 +75,9 @@ mod tests {
             .collect()
     }
 
-    /// Every length up to 64 and a few odd ones, plain and inverted: the former `flat_map`.
+    /// Every length up to 64 and a few odd ones, plain and inverted.
     #[test]
-    fn gray_to_rgb_matches_flat_map() {
+    fn each_grey_is_written_three_times() {
         let src: Vec<u8> = (0..300u32).map(|i| (i * 37 + 11) as u8).collect();
         for n in (0..=64).chain([127, 255, 299]) {
             for flip in [0u8, 255] {
@@ -112,9 +95,9 @@ mod tests {
         }
     }
 
-    /// Every length up to 64 and odd ones around the block size, every shift: the former chain.
+    /// Every length up to 64 and odd ones around the block size, every shift.
     #[test]
-    fn wide_gray_to_rgb8_matches_chain() {
+    fn each_wide_grey_is_shifted_and_written_three_times() {
         for n in (0..=64).chain([127, 255, 256, 257, 301, 600]) {
             let src = wide_src(n);
             for shift in 0..=8u32 {
@@ -131,7 +114,7 @@ mod tests {
 
     /// The alpha (or extra samples) dropped, for pixel counts 0 to 64.
     #[test]
-    fn drop_extra_samples_matches_chunks() {
+    fn the_first_three_samples_are_kept() {
         let mut rng = Rng::new(7);
         let raw: Vec<u8> = (0..70 * 7).map(|_| rng.next_u64() as u8).collect();
         for n in 4..=7 {
@@ -141,40 +124,5 @@ mod tests {
                 assert_eq!(drop_extra_samples(r, n), want, "{px} pixels of {n}");
             }
         }
-    }
-
-    /// Old chain against the new loop on a 512 x 512 tile, the output zero-filled as in use.
-    /// Run, not asserted.
-    #[test]
-    #[ignore = "timing"]
-    fn timing() {
-        let n = 512 * 512;
-        let g: Vec<u8> = (0..n).map(|i| (i * 7) as u8).collect();
-        let w = wide_src(n);
-        let mut o = vec![0u8; n * 3];
-        let t = best_us(|| {
-            o.clear();
-            o.extend(black_box(&g).iter().flat_map(|&v| [v; 3]));
-        });
-        let u = best_us(|| {
-            o.clear();
-            o.resize(n * 3, 0);
-            gray_to_rgb(black_box(&g), 0, &mut o);
-        });
-        println!("gray8->rgb old {t:.1} new {u:.1} us");
-        let t = best_us(|| {
-            o.clear();
-            o.extend(
-                black_box(&w)
-                    .iter()
-                    .flat_map(|&v| [(v >> 4).min(255) as u8; 3]),
-            );
-        });
-        let u = best_us(|| {
-            o.clear();
-            o.resize(n * 3, 0);
-            wide_gray_to_rgb8(black_box(&w), 4, &mut o);
-        });
-        println!("wide grey->rgb old {t:.1} new {u:.1} us");
     }
 }
