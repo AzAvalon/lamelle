@@ -37,6 +37,8 @@ mod request;
 mod state;
 mod stats;
 mod sync;
+#[cfg(test)]
+mod tests;
 mod trace;
 mod tuning;
 mod version;

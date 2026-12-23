@@ -8,6 +8,7 @@ use std::{
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{Receiver, Sender, channel},
     },
     task::{Poll, Waker},
 };
@@ -64,10 +65,14 @@ impl Parked {
 
     /// Runs the futures given so far.
     pub(crate) fn run(&self) {
-        let all = std::mem::take(&mut *lock(&self.0));
-        for f in all {
+        for f in self.take() {
             block_on(f);
         }
+    }
+
+    /// The futures given so far, for the caller to run.
+    pub(crate) fn take(&self) -> Vec<BoxFut<'static, ()>> {
+        std::mem::take(&mut *lock(&self.0))
     }
 }
 
@@ -493,22 +498,63 @@ impl Backend for MemBackend {
     }
 }
 
-/// A disk tier in memory: it keeps what it is given, until told to forget it.
+/// A disk tier in memory. It keeps what it is given, unless told otherwise.
 #[derive(Default)]
 pub(crate) struct MemDisk {
     objects: Mutex<BTreeMap<String, Arc<MemCopy>>>,
+    ways: Arc<Ways>,
 }
 
-/// The copy of one object: the pieces written, by offset.
+/// How a [`MemDisk`] answers.
 #[derive(Default)]
-pub(crate) struct MemCopy(Mutex<BTreeMap<u64, Bytes>>);
+struct Ways {
+    /// Writes are not kept: the disk is behind.
+    behind: AtomicBool,
+    /// The spans are locked: what is there cannot be told without waiting.
+    busy: AtomicBool,
+    /// The bytes are not in the system's memory: a read of them may block.
+    cold: AtomicBool,
+    /// The next look at the spans says so to the first, and goes on when the second says so.
+    stop: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+}
+
+/// The copy of one object: its pieces, by offset, none overlapping.
+#[derive(Default)]
+pub(crate) struct MemCopy {
+    pieces: Mutex<BTreeMap<u64, Bytes>>,
+    ways: Arc<Ways>,
+}
 
 impl MemDisk {
     /// Forgets the bytes of every object, as an eviction does.
     pub(crate) fn evict(&self) {
         for copy in lock(&self.objects).values() {
-            lock(&copy.0).clear();
+            lock(&copy.pieces).clear();
         }
+    }
+
+    /// Keeps nothing of what is written from now on, as a disk that is behind, or keeps it again.
+    pub(crate) fn fall_behind(&self, on: bool) {
+        self.ways.behind.store(on, Ordering::SeqCst);
+    }
+
+    /// Cannot tell what is there from now on: another thread has the spans.
+    pub(crate) fn be_busy(&self) {
+        self.ways.busy.store(true, Ordering::SeqCst);
+    }
+
+    /// Answers that its bytes are on disk, not in memory, from now on, or gives them at once.
+    pub(crate) fn be_cold(&self, on: bool) {
+        self.ways.cold.store(on, Ordering::SeqCst);
+    }
+
+    /// The next look at the spans waits, as one waits while an eviction removes the file: told by
+    /// the first when it does, to be told by the second to go on.
+    pub(crate) fn stop_next_look(&self) -> (Receiver<()>, Sender<()>) {
+        let (entered, told) = channel();
+        let (go, wait) = channel();
+        *lock(&self.ways.stop) = Some((entered, wait));
+        (told, go)
     }
 }
 
@@ -521,7 +567,13 @@ impl DiskTier for MemDisk {
         version: &Version,
     ) -> Option<Arc<dyn DiskObject>> {
         let name = format!("{backend} {key} {len} {version:?}");
-        let copy: Arc<dyn DiskObject> = lock(&self.objects).entry(name).or_default().clone();
+        let new = || {
+            Arc::new(MemCopy {
+                pieces: Mutex::default(),
+                ways: self.ways.clone(),
+            })
+        };
+        let copy: Arc<dyn DiskObject> = lock(&self.objects).entry(name).or_insert_with(new).clone();
         Some(copy)
     }
 
@@ -535,7 +587,7 @@ impl MemCopy {
     fn gaps(&self, r: &Range<u64>) -> Vec<Range<u64>> {
         let mut gaps = Vec::new();
         let mut at = r.start;
-        for (&start, b) in lock(&self.0).range(..r.end) {
+        for (&start, b) in lock(&self.pieces).range(..r.end) {
             if start > at {
                 gaps.push(at..start);
             }
@@ -552,7 +604,7 @@ impl MemCopy {
             return None;
         }
         let mut out = Vec::new();
-        for (&start, b) in lock(&self.0).range(..r.end) {
+        for (&start, b) in lock(&self.pieces).range(..r.end) {
             let at = r.start + wide(out.len());
             let from = saturating_usize(at.saturating_sub(start));
             let to = saturating_usize(r.end - start).min(b.len());
@@ -564,14 +616,26 @@ impl MemCopy {
 
 impl DiskObject for MemCopy {
     fn has(&self, r: &Range<u64>) -> Option<bool> {
-        Some(self.gaps(r).is_empty())
+        let stop = lock(&self.ways.stop).take();
+        if let Some((entered, go)) = stop {
+            let _ = entered.send(());
+            let _ = go.recv();
+        }
+        (!self.ways.busy.load(Ordering::SeqCst)).then(|| self.gaps(r).is_empty())
     }
 
     fn read_nowait(
         &self,
         ranges: &[Range<u64>],
     ) -> Vec<std::result::Result<Option<Bytes>, OnDisk>> {
-        ranges.iter().map(|r| Ok(self.bytes(r))).collect()
+        let cold = self.ways.cold.load(Ordering::SeqCst);
+        ranges
+            .iter()
+            .map(|r| match self.bytes(r) {
+                Some(_) if cold => Err(OnDisk),
+                read => Ok(read),
+            })
+            .collect()
     }
 
     fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
@@ -588,11 +652,29 @@ impl DiskObject for MemCopy {
     }
 
     fn write(&self, offset: u64, data: &Bytes) {
-        let mut pieces = lock(&self.0);
-        // a longer piece already there holds these bytes too
-        if pieces.get(&offset).is_none_or(|b| b.len() < data.len()) {
-            pieces.insert(offset, data.clone());
+        if self.ways.behind.load(Ordering::SeqCst) {
+            return;
         }
+        let mut pieces = lock(&self.pieces);
+        // the bytes take the place of those there, as in a file: no two pieces overlap
+        let end = offset + wide(data.len());
+        let over: Vec<u64> = pieces
+            .range(..end)
+            .filter(|(start, b)| *start + wide(b.len()) > offset)
+            .map(|(start, _)| *start)
+            .collect();
+        for start in over {
+            let Some(b) = pieces.remove(&start) else {
+                continue;
+            };
+            if start < offset {
+                pieces.insert(start, b.slice(..saturating_usize(offset - start)));
+            }
+            if start + wide(b.len()) > end {
+                pieces.insert(end, b.slice(saturating_usize(end - start)..));
+            }
+        }
+        pieces.insert(offset, data.clone());
     }
 }
 

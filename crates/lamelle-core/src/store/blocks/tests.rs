@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bytes::Bytes;
 use quick_cache::Weighter;
 use rstest::rstest;
@@ -7,6 +9,13 @@ use super::{
     *,
 };
 
+use crate::{
+    core::{limits::Limits, size::ByteSize},
+    store::{
+        StoreOptions,
+        mem::{Inline, Rig, pattern},
+    },
+};
 const KIB: u64 = 1 << 10;
 const MIB: u64 = 1 << 20;
 
@@ -363,4 +372,35 @@ fn cached_blocks_count_towards_the_prefetch_cap() {
     let b = uncached_blocks(&[0..100 * MIB], 1 << 30, MIB, |k| k % 2 == 0);
     assert_eq!(b, (0..64).filter(|k| k % 2 == 1).collect::<Vec<u64>>());
     assert!(uncached_blocks(&[0..100 * MIB], 1 << 30, MIB, |_| true).is_empty());
+}
+
+/// The cached blocks at the ends of a range serve them; one evicted after the look for it is asked
+/// for with what is left.
+#[rstest]
+#[case::both(None, 4_096..12_288)]
+#[case::the_first_gone(Some(0), 100..12_288)]
+#[case::the_last_gone(Some(3), 4_096..16_000)]
+fn ends_evicted_after_the_look(#[case] gone: Option<u64>, #[case] left: Range<u64>) {
+    let opts = StoreOptions::default().max_block_bytes(ByteSize::kib(4));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
+    let data = pattern(16_384);
+    rig.mem.put("f", data.clone());
+    let f = rig.open("f");
+    let (at, blocks) = (f.blocks(), &rig.store.inner().blocks);
+    for k in [0, 3] {
+        let from = k as usize * 4_096;
+        blocks.insert(at.id, k, data[from..from + 4_096].to_vec().into());
+    }
+    let r = 100..16_000;
+    let looked = f.uncached(at, &r);
+    assert_eq!(looked, 4_096..12_288);
+    if let Some(k) = gone {
+        blocks.remove(at.id, k);
+    }
+    let (head, rest, tail) = f.read_ends(at, &r, looked);
+    assert_eq!(rest, left);
+    let part =
+        |r: Range<u64>| (!r.is_empty()).then(|| data[r.start as usize..r.end as usize].to_vec());
+    assert_eq!(head.map(Vec::from), part(r.start..left.start));
+    assert_eq!(tail.map(Vec::from), part(left.end..r.end));
 }
