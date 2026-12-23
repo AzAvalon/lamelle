@@ -325,7 +325,6 @@ async fn open(cx: &OpenCtx<'_>, path: &str, file: bool) -> Result<SlideParts> {
     });
 
     let mut props = Properties::new();
-    props.insert("openslide.vendor".into(), "dicom".into());
     props.extend(levels[0].parts[0].props.clone());
     let limits = cx.limits();
     let base = (levels[0].grid.extent.w, levels[0].grid.extent.h);

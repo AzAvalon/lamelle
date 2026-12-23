@@ -18,7 +18,7 @@ pub(crate) struct FormatInfo {
     pub name: &'static str,
     pub container: Container,
     pub vendor: Option<Vendor>,
-    /// The name of the reader, as OpenSlide's `openslide.vendor`.
+    /// The name of the reader: the property `openslide.vendor`, unless the driver gives another.
     pub flavor: &'static str,
     /// How the files of a slide are fetched, set before the open reads further.
     pub profile: ProfileId,

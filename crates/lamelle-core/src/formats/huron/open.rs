@@ -11,7 +11,7 @@ use crate::core::{
 
 use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    properties::{Properties, tiff_resolution_mpp},
+    properties::{Properties, tiff_resolution_mpp, tiff_scanner},
     tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
 };
 
@@ -74,7 +74,6 @@ impl Format for Huron {
         }
 
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "huron".into());
         // OpenSlide keeps the description out of the properties: its lines are the huron.* ones
         let desc = cx
             .tiff_string(tiff, 0, tag::IMAGE_DESCRIPTION)
@@ -84,16 +83,7 @@ impl Format for Huron {
             props.insert(format!("huron.{k}"), v.to_string());
         }
         let d0 = &tiff.ifds[0];
-        for (t, k) in [
-            (tag::MAKE, "tiff.Make"),
-            (tag::MODEL, "tiff.Model"),
-            (tag::SOFTWARE, "tiff.Software"),
-            (tag::DATE_TIME, "tiff.DateTime"),
-        ] {
-            if let Some(v) = cx.tiff_string(tiff, 0, t).await? {
-                props.insert(k.into(), v.to_string());
-            }
-        }
+        tiff_scanner(cx, tiff, 0, &mut props).await?;
         // no objective power: the description gives the resolution only (OpenSlide sets none either)
         tiff_resolution_mpp(tiff, blob, d0, &mut props).await?;
 

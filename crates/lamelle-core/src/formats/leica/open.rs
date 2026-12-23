@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use crate::core::{
     error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
-    geom::{Extent, Region, Size},
+    geom::{Extent, Size},
     io::{Access, ProfileId},
     source::{Container, Layout, LevelSource, Missing, Vendor},
 };
@@ -17,7 +17,8 @@ use crate::formats::{
     Format, FormatInfo, MAX_LEVEL_SIDE, OpenCtx, Paths, Probe, SlideParts, check_level_count,
     mean_downsample,
     placed::Regions,
-    properties::{Properties, tiff_resolution_mpp},
+    properties::{Properties, set_bounds, set_region, tiff_resolution_mpp, tiff_scanner},
+    regions::union,
     tiff::{Tiff, TiffImage, tag, tiff_image},
     xml::{MAX_XML_NESTING, parse_xml},
 };
@@ -231,7 +232,6 @@ impl Format for Leica {
         };
 
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "leica".into());
         if let Some(b) = barcode {
             props.insert("leica.barcode".into(), b.clone());
             props.insert("openslide.barcode".into(), b);
@@ -258,41 +258,15 @@ impl Format for Leica {
         }
         let ifd0_index = levels[0][0].image.ifd;
         let ifd0 = &tiff.ifds[ifd0_index];
-        for (t, k) in [
-            (tag::MAKE, "tiff.Make"),
-            (tag::MODEL, "tiff.Model"),
-            (tag::SOFTWARE, "tiff.Software"),
-            (tag::DATE_TIME, "tiff.DateTime"),
-        ] {
-            if let Some(v) = cx.tiff_string(tiff, ifd0_index, t).await? {
-                props.insert(k.into(), v.to_string());
-            }
-        }
+        tiff_scanner(cx, tiff, ifd0_index, &mut props).await?;
         tiff_resolution_mpp(tiff, blob, ifd0, &mut props).await?;
-        let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
-        for (n, a) in levels[0].iter().enumerate() {
-            // at most 2^31 (`MAX_LEVEL_SIDE`), and the far corner checked above
-            let (w, h) = (
-                i64::try_from(a.image.width).unwrap_or(i64::MAX),
-                i64::try_from(a.image.height).unwrap_or(i64::MAX),
-            );
-            props.insert(format!("openslide.region[{n}].x"), a.x.to_string());
-            props.insert(format!("openslide.region[{n}].y"), a.y.to_string());
-            props.insert(format!("openslide.region[{n}].width"), w.to_string());
-            props.insert(format!("openslide.region[{n}].height"), h.to_string());
-            (x0, y0) = (x0.min(a.x), y0.min(a.y));
-            (x1, y1) = (x1.max(a.x.saturating_add(w)), y1.max(a.y.saturating_add(h)));
+        let areas = levels[0].iter().map(Area::region);
+        for (n, area) in areas.clone().enumerate() {
+            set_region(&mut props, n, area);
         }
-        props.insert("openslide.bounds-x".into(), x0.to_string());
-        props.insert("openslide.bounds-y".into(), y0.to_string());
-        props.insert(
-            "openslide.bounds-width".into(),
-            x1.saturating_sub(x0).to_string(),
-        );
-        props.insert(
-            "openslide.bounds-height".into(),
-            y1.saturating_sub(y0).to_string(),
-        );
+        if let Some(b) = areas.reduce(union) {
+            set_bounds(&mut props, b);
+        }
 
         let base = sizes[0];
         let mut sources = Vec::with_capacity(levels.len());
@@ -328,15 +302,7 @@ impl Format for Leica {
                 codecs.extend(src.codecs);
                 indices.push(index);
             }
-            let regions = areas
-                .iter()
-                .map(|a| Region {
-                    x: a.x,
-                    y: a.y,
-                    width: a.image.width,
-                    height: a.image.height,
-                })
-                .collect();
+            let regions = areas.iter().map(Area::region).collect();
             let tile_hint = areas[0].image.tile;
             sources.push(LevelSource {
                 extent: Extent { w, h },

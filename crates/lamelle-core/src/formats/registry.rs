@@ -759,7 +759,12 @@ impl<'a> Opening<'a> {
     }
 
     /// The slide of what the driver `info` found, its levels checked.
-    fn describe(&self, info: &FormatInfo, cx: OpenCtx<'_>, parts: SlideParts) -> Result<SlideDesc> {
+    fn describe(
+        &self,
+        info: &FormatInfo,
+        cx: OpenCtx<'_>,
+        mut parts: SlideParts,
+    ) -> Result<SlideDesc> {
         check_levels(&parts.levels)?;
         let blobs: Vec<Arc<dyn Blob>> = cx
             .held
@@ -768,6 +773,10 @@ impl<'a> Opening<'a> {
             .into_iter()
             .map(|h| h.blob)
             .collect();
+        parts
+            .properties
+            .entry("openslide.vendor".into())
+            .or_insert_with(|| info.flavor.into());
         let meta = info.metadata(&parts.properties);
         Ok(SlideDesc {
             identity: SlideIdentity {

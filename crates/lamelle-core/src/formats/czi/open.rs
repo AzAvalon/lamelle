@@ -17,8 +17,11 @@ use crate::{
         },
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, associated::jpeg_image,
-        check_level_count, optional, properties::Properties,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::jpeg_image,
+        check_level_count, optional,
+        properties::{Properties, set_region},
+        regions::union,
     },
 };
 
@@ -60,7 +63,6 @@ impl Format for Czi {
         let subblocks = directory(f, &hdr).await?;
         let meta = xml::parse(&metadata_xml(f, &hdr).await?, cx.limits())?;
         let mut props = meta.props;
-        props.insert("openslide.vendor".into(), "zeiss".into());
 
         // coordinates from the top-left of every subblock (they may be negative)
         let Some(x0) = subblocks.iter().map(|s| i64::from(s.x)).min() else {
@@ -304,7 +306,7 @@ fn scenes(
         );
     };
     let mut max_ds = vec![0u32; n];
-    let mut bounds = vec![(i64::MAX, i64::MAX, i64::MIN, i64::MIN); n];
+    let mut bounds: Vec<Option<Region>> = vec![None; n];
     for s in subblocks {
         let Some(i) = usize::try_from(s.scene).ok().filter(|&i| i < n) else {
             bail!(
@@ -315,30 +317,22 @@ fn scenes(
         };
         max_ds[i] = max_ds[i].max(s.downsample);
         if s.downsample == 1 {
-            let (x, y) = (i64::from(s.x) - x0, i64::from(s.y) - y0);
-            let b = &mut bounds[i];
-            *b = (
-                b.0.min(x),
-                b.1.min(y),
-                b.2.max(x + i64::from(s.w)),
-                b.3.max(y + i64::from(s.h)),
-            );
+            let r = Region {
+                x: i64::from(s.x) - x0,
+                y: i64::from(s.y) - y0,
+                width: s.w.into(),
+                height: s.h.into(),
+            };
+            bounds[i] = Some(bounds[i].map_or(r, |b| union(b, r)));
         }
     }
-    for (i, (&ds, &(x1, y1, x2, y2))) in max_ds.iter().zip(&bounds).enumerate() {
+    for (i, (&ds, bounds)) in max_ds.iter().zip(bounds).enumerate() {
         if ds == 0 {
             bail!(Inconsistent, "CZI: no subblocks for scene {i}");
         }
         // a scene without level-0 subblocks has no bounds to give
-        if x1 <= x2 {
-            for (k, v) in [
-                ("x", x1),
-                ("y", y1),
-                ("width", x2 - x1),
-                ("height", y2 - y1),
-            ] {
-                props.insert(format!("openslide.region[{i}].{k}"), v.to_string());
-            }
+        if let Some(r) = bounds {
+            set_region(props, i, r);
         }
     }
     Ok(max_ds.into_iter().min().unwrap_or(1))
@@ -371,30 +365,20 @@ fn extent(starts: &[u64], s: &Subblock) -> u64 {
 fn scene_boxes(tiles: &[Tile], subblocks: &[Subblock], scenes: u64) -> Vec<Region> {
     // at most the subblocks' count (`scenes` checked it)
     let n = usize::try_from(scenes).unwrap_or(0);
-    let mut boxes = vec![(i64::MAX, i64::MAX, i64::MIN, i64::MIN); n];
+    let mut boxes: Vec<Option<Region>> = vec![None; n];
     for t in tiles {
         let s = &subblocks[t.sb as usize];
-        let (w, h) = (i64::from(s.w), i64::from(s.h));
-        let Some(b) = usize::try_from(s.scene).ok().and_then(|i| boxes.get_mut(i)) else {
-            continue;
+        let r = Region {
+            x: t.x,
+            y: t.y,
+            width: s.w.into(),
+            height: s.h.into(),
         };
-        *b = (
-            b.0.min(t.x),
-            b.1.min(t.y),
-            b.2.max(t.x + w),
-            b.3.max(t.y + h),
-        );
+        if let Some(b) = usize::try_from(s.scene).ok().and_then(|i| boxes.get_mut(i)) {
+            *b = Some(b.map_or(r, |b| union(b, r)));
+        }
     }
-    boxes
-        .into_iter()
-        .filter(|b| b.0 < b.2)
-        .map(|(x1, y1, x2, y2)| Region {
-            x: x1,
-            y: y1,
-            width: x2.abs_diff(x1),
-            height: y2.abs_diff(y1),
-        })
-        .collect()
+    boxes.into_iter().flatten().collect()
 }
 
 /// A JPEG attachment, or an embedded CZI of one subblock lamelle reads; `None` when it is

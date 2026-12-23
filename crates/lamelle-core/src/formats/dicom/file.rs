@@ -15,7 +15,10 @@ use crate::{
         plan::{PlanError, TableId, Tables},
         source::{self, BlobId, Container, FrameRule, J2kColor, JpegColor, RawLayout},
     },
-    formats::{OpenCtx, properties::Properties},
+    formats::{
+        OpenCtx,
+        properties::{Properties, set_mpp},
+    },
 };
 
 use super::{
@@ -500,9 +503,9 @@ pub(super) async fn parse_file(
             .split('\\')
             .filter_map(|x| x.trim().replace(',', ".").parse().ok())
             .collect();
-        if v.len() == 2 && v.iter().all(|s| s.is_finite() && *s > 0.0) {
-            props.insert("openslide.mpp-x".into(), format!("{}", v[1] * 1000.0));
-            props.insert("openslide.mpp-y".into(), format!("{}", v[0] * 1000.0));
+        // the rows' distance, then the columns'
+        if let [y, x] = v[..] {
+            set_mpp(&mut props, (x * 1000.0, y * 1000.0));
         }
     }
     if let Some(p) = get_seq(&elems, tags::OPTICAL_PATH)

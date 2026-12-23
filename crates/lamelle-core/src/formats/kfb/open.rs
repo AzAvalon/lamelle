@@ -295,9 +295,9 @@ fn level(
 /// unset is not listed.
 fn properties(h: &Header, levels: usize) -> Properties {
     let mut p = Properties::new();
-    p.insert("openslide.vendor".into(), "kfbio".into());
     if h.mpp.is_finite() && h.mpp > 0.0 {
-        // one pixel size for both axes: the file states one
+        // one pixel size for both axes: the file states one. Written from its `f32`: 0.2465, not
+        // the digits of the `f64` nearest to it
         p.insert("openslide.mpp-x".into(), h.mpp.to_string());
         p.insert("openslide.mpp-y".into(), h.mpp.to_string());
     }
@@ -350,6 +350,16 @@ mod tests {
             codec: "JPEG".into(),
             tags: Vec::new(),
         }
+    }
+
+    /// The pixel size is the shortest text of the `f32` the file holds.
+    #[test]
+    fn the_pixel_size_is_written_as_stated() {
+        let mut h = head();
+        h.mpp = 0.2465;
+        let p = properties(&h, 1);
+        assert_eq!(p["openslide.mpp-x"], "0.2465");
+        assert_eq!(p["openslide.mpp-y"], "0.2465");
     }
 
     #[test]

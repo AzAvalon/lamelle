@@ -72,7 +72,6 @@ impl Format for Aperio {
             associated.extend(tiff_image(name, main, blob, tiff, i).await?);
         }
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "aperio".into());
         props.insert("openslide.comment".into(), desc.clone());
         // "Aperio Image Library v10.0.50\r\n<size> [...] JPEG/RGB Q=70|AppMag = 20|MPP = 0.499"
         for item in desc.split('|').skip(1) {

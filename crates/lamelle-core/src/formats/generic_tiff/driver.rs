@@ -11,7 +11,7 @@ use crate::core::{
 
 use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, optional,
-    properties::{Properties, tiff_resolution_mpp},
+    properties::{Properties, tiff_description, tiff_resolution_mpp},
     tiff::{Tiff, TiffImage, tag, tiff_levels},
 };
 
@@ -54,17 +54,10 @@ impl Format for GenericTiff {
         };
         levels.sort_by_key(|l| std::cmp::Reverse(l.width));
         let mut props = Properties::new();
-        props.insert("openslide.vendor".into(), "generic-tiff".into());
         // both kinds of levels found at least one image; its description is the one the probes
         // read (directory 0, most often): not read again
         let first = &tiff.ifds[levels[0].ifd];
-        if let Some(d) = cx
-            .tiff_string(tiff, levels[0].ifd, tag::IMAGE_DESCRIPTION)
-            .await?
-        {
-            props.insert("tiff.ImageDescription".into(), d.to_string());
-            props.insert("openslide.comment".into(), d.to_string());
-        }
+        tiff_description(cx, tiff, levels[0].ifd, &mut props).await?;
         tiff_resolution_mpp(tiff, blob, first, &mut props).await?;
         Ok(SlideParts {
             properties: props,

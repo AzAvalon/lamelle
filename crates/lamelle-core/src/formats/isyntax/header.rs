@@ -15,7 +15,7 @@ use crate::{
     },
     formats::{
         fields::{le_u16, le_u32, le_u64},
-        properties::Properties,
+        properties::{Properties, set_bounds, set_mpp},
         xml::{MAX_XML_NESTING, parse_xml},
     },
 };
@@ -672,15 +672,11 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
         ));
     }
     let mut props = Properties::new();
-    props.insert("openslide.vendor".into(), "philips".into());
     // the box around the envelopes, as the Philips SDK and fastslide report the slide's bounds
     if let Some(b) = envelopes::bounds(&envelopes, width, height)
         && (b.x, b.y, b.width as i64, b.height as i64) != (0, 0, width, height)
     {
-        props.insert("openslide.bounds-x".into(), b.x.to_string());
-        props.insert("openslide.bounds-y".into(), b.y.to_string());
-        props.insert("openslide.bounds-width".into(), b.width.to_string());
-        props.insert("openslide.bounds-height".into(), b.height.to_string());
+        set_bounds(&mut props, b);
     }
     let dims_attr = attr(gh, "UFS_IMAGE_DIMENSIONS")
         .map(|a| objects(a).collect::<Vec<_>>())
@@ -691,12 +687,8 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
             .and_then(|d| attr(*d, "UFS_IMAGE_DIMENSION_SCALE_FACTOR"))
             .and_then(|a| text(a).trim().parse::<f64>().ok())
     };
-    if let (Some(mx), Some(my)) = (scale_factor(0), scale_factor(1))
-        && mx > 0.0
-        && my > 0.0
-    {
-        props.insert("openslide.mpp-x".into(), format!("{mx}"));
-        props.insert("openslide.mpp-y".into(), format!("{my}"));
+    if let (Some(mx), Some(my)) = (scale_factor(0), scale_factor(1)) {
+        set_mpp(&mut props, (mx, my));
     }
     for (name, key) in [
         ("DICOM_MANUFACTURER", "philips.DICOM_MANUFACTURER"),
