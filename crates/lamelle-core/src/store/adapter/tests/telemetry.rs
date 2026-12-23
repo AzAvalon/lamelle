@@ -5,10 +5,10 @@
 use std::{
     pin::pin,
     task::{Context, Waker},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use lamelle_testkit::slides::tiff_bytes;
+use lamelle_testkit::{faults::wait_for, slides::tiff_bytes};
 
 use crate::{
     ReadRequest,
@@ -24,18 +24,12 @@ fn stats(engine: &Engine) -> StoreStats {
     engine.stats().store.unwrap_or_default()
 }
 
-/// Waits until `done` holds; fails past a minute.
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(60);
-    while !done() {
-        assert!(Instant::now() < end, "{what}: not within a minute");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+/// How long a test waits for a state of the store before it fails.
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// Waits for active GETs and requests waiting for slots to drain.
 fn settle(engine: &Engine, store: &Faulty) {
-    wait_for("the store at rest", || {
+    wait_for(LIMIT, "the store at rest", || {
         let s = stats(engine);
         store.flying() == 0 && s.waiting == 0 && s.in_flight == 0
     });
@@ -119,7 +113,7 @@ fn prefetched_blocks_are_used_or_unused() {
     assert!(st.prefetch_used_bytes + st.prefetch_unused_bytes <= st.prefetched_bytes);
     // A GET is over before its blocks are in the cache: those of the last one may arrive after
     // the cache was emptied, so it is emptied until none is left.
-    wait_for("every prefetched block used or unused", || {
+    wait_for(LIMIT, "every prefetched block used or unused", || {
         engine.clear();
         let st = stats(&engine);
         st.prefetch_used_bytes + st.prefetch_unused_bytes == st.prefetched_bytes
@@ -141,10 +135,12 @@ fn a_request_waiting_for_a_slot_is_counted_and_timed() {
     store.arm(Fault::Hang, 1);
     let e = engine.clone();
     let a = std::thread::spawn(move || e.open("mem://b/a.tif").map(|_| ()));
-    wait_for("the first open's GET hung", || store.hanging() == 1);
+    wait_for(LIMIT, "the first open's GET hung", || store.hanging() == 1);
     let e = engine.clone();
     let b = std::thread::spawn(move || e.open("mem://b/b.tif").map(|_| ()));
-    wait_for("the other open waiting", || stats(&engine).waiting == 1);
+    wait_for(LIMIT, "the other open waiting", || {
+        stats(&engine).waiting == 1
+    });
     assert_eq!(stats(&engine).in_flight, 1);
     std::thread::sleep(Duration::from_millis(20));
     store.release();
@@ -178,7 +174,7 @@ fn joined_reads_share_a_producer_but_not_an_outcome() {
     let mut first = pin!(slide.read_async(request));
     let mut second = pin!(slide.read_async(request));
     let mut cx = Context::from_waker(Waker::noop());
-    wait_for("tile GET", || {
+    wait_for(LIMIT, "tile GET", || {
         assert!(first.as_mut().poll(&mut cx).is_pending());
         store.hanging() == 1
     });
@@ -207,7 +203,7 @@ fn dropped_reads_and_failed_gets_are_counted() {
     {
         let mut read = pin!(s.read_async(ReadRequest::at_level(0, 900, 700, 300, 200)));
         let mut cx = Context::from_waker(Waker::noop());
-        wait_for("the read's GET hung", || {
+        wait_for(LIMIT, "the read's GET hung", || {
             assert!(read.as_mut().poll(&mut cx).is_pending());
             store.hanging() == 1
         });
