@@ -4,12 +4,24 @@
 use std::{future::Future, sync::Arc};
 
 use futures_util::future::{Either, select};
-use lamelle::{Error, StorageClass, StorageError, Version};
+use lamelle::{Error, StorageClass, StorageError, StoreOptions, Version};
 
 /// The tries of a request for the store's `max_retries` (the page's `maxRetries`, which the
 /// engine bounds): one more than the retries.
 pub(super) fn tries(retries: usize) -> u32 {
     u32::try_from(retries).unwrap_or(u32::MAX).saturating_add(1)
+}
+
+/// The requests one of `workers` workers has in flight at once. `total` is the page's
+/// `maxRequests`, divided between them, one each at least (0 is left for the engine to refuse).
+/// Without one, they share the engine's default, 8 each at least, so that many workers on one slide
+/// still read ahead.
+pub(super) fn requests_of_a_worker(total: Option<usize>, workers: usize) -> usize {
+    let workers = workers.max(1);
+    match total {
+        Some(total) => (total / workers).max(total.min(1)),
+        None => (StoreOptions::default().max_requests / workers).max(8),
+    }
 }
 
 /// A failed request at `location`. Its class says whether it is asked again
@@ -292,6 +304,29 @@ mod tests {
         assert_eq!(retry_pause_ms(2), 400);
         assert_eq!(retry_pause_ms(6), 6400);
         assert_eq!(retry_pause_ms(u32::MAX), 6400);
+    }
+
+    #[test]
+    fn requests_are_shared_between_the_workers() {
+        for (total, workers, each) in [
+            (None, 1, 64),
+            (None, 4, 16),
+            (None, 7, 9),
+            (None, 32, 8),
+            (None, 0, 64),
+            (Some(64), 4, 16),
+            (Some(16), 4, 4),
+            (Some(10), 4, 2),
+            (Some(3), 4, 1),
+            (Some(1), 1, 1),
+            (Some(0), 4, 0),
+        ] {
+            assert_eq!(
+                requests_of_a_worker(total, workers),
+                each,
+                "{total:?} by {workers}"
+            );
+        }
     }
 
     /// `maxRetries` gives one try more than its retries.

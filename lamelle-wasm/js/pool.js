@@ -69,7 +69,14 @@ export class Pool {
     // ranges of URLs kept across visits in the browser's private storage (`diskCacheMiB`, 0: off):
     // every worker gets the whole budget, not a share, as every worker's sweep lists the one
     // directory all of them write (opfs.js), so the budget bounds their ranges together
-    this.options = { ...budget(memoryMiB, this.size), shareBytes: this.size > 1, diskCacheMiB: DISK_CACHE_MIB, ...rest };
+    // `workers`: each worker sends its part of `maxRequests`
+    this.options = {
+      ...budget(memoryMiB, this.size),
+      workers: this.size,
+      shareBytes: this.size > 1,
+      diskCacheMiB: DISK_CACHE_MIB,
+      ...rest,
+    };
     /** Per file of the workers' ranges: pieces kept, ranges being fetched, asks waiting. */
     this.files = new Map();
     this.bytesSize = 0;
