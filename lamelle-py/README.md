@@ -193,8 +193,10 @@ Credentials and endpoints come from the usual environment variables (`AWS_ACCESS
 `max_block`, `readahead`, `hedge`, `request_timeout`, `retries`, `retry_timeout`, `disk_cache`
 (a `DiskCache`) and `open_traces_dir`. Reads fetch whole blocks,
 1 MiB for most formats, which suits a store close by. On a slow link with random reads,
-`max_block="64KiB"` fetches much less. `request_timeout` and `retry_timeout` default to
-30 seconds and go up to 120 for large reads on a slow link.
+`max_block="64KiB"` fetches much less. `request_timeout` defaults to 30 seconds and goes up to 120
+for large reads on a slow link. A request is not tried again once `retry_timeout` is over, twice
+`request_timeout` by default and at most 240: by default, a read of a store that does not answer
+fails after 60 to 90 seconds.
 
 ## Coming from openslide-python
 

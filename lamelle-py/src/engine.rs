@@ -255,7 +255,7 @@ impl PyStore {
                 s.max_requests_per_backend,
                 s.request_timeout.as_secs_f64(),
                 s.max_retries,
-                s.retry_timeout.as_secs_f64(),
+                s.retry_window().as_secs_f64(),
                 s.block_cache_bytes.as_bytes(),
                 s.max_block_bytes.as_bytes(),
                 s.hedge,
@@ -448,7 +448,7 @@ impl Engine {
         d.set_item("max_requests_per_backend", st.max_requests_per_backend)?;
         d.set_item("request_timeout", st.request_timeout.as_secs_f64())?;
         d.set_item("retries", st.max_retries)?;
-        d.set_item("retry_timeout", st.retry_timeout.as_secs_f64())?;
+        d.set_item("retry_timeout", st.retry_window().as_secs_f64())?;
         d.set_item("block_cache", st.block_cache_bytes.as_bytes())?;
         d.set_item("max_block", st.max_block_bytes.as_bytes())?;
         d.set_item("hedge", st.hedge)?;

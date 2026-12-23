@@ -175,9 +175,10 @@ class StoreOptions:
         flight for the whole store (64). ``max_requests_per_backend``: requests in flight to
         one bucket or host, 0 for no cap of its own (at most ``max_requests``).
         ``request_timeout``: longest wait for one request (30 s, at most 120). ``retries``:
-        retries of a failed request (3); ``retry_timeout``: how long a request is retried for,
-        from its first try (30 s, at most 120; needs ``retries``). ``block_cache``: the
-        in-memory cache of fetched blocks (1 GiB). ``max_block``: the largest block a remote
+        retries of a failed request (3); ``retry_timeout``: how long after its first try a
+        request may be tried again (at most 240 s; default 0: twice ``request_timeout``, 30 s at
+        least; needs ``retries``): a read of a store that does not answer fails after 60 to 90 s
+        by default. ``block_cache``: the in-memory cache of fetched blocks (1 GiB). ``max_block``: the largest block a remote
         read fetches, 0 for each format's own size (1 MiB for most), else 4 KiB to 64 MiB,
         rounded down to a power of two; ``"64KiB"`` fetches much less on a slow link when
         reads are random. ``hedge``: a slow request sends a second, identical one (on).

@@ -28,7 +28,7 @@ fn retry(opts: &StoreOptions) -> object_store::RetryConfig {
     object_store::RetryConfig {
         backoff: object_store::BackoffConfig::default(),
         max_retries: opts.max_retries,
-        retry_timeout: opts.retry_timeout,
+        retry_timeout: opts.retry_window(),
     }
 }
 
