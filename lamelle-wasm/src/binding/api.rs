@@ -74,6 +74,8 @@ pub struct JsEngine {
     disk: Option<Rc<Disk>>,
     /// How requests are sent.
     how: Requests,
+    /// Bytes an open keeps for the other workers at most.
+    seed_bytes: u64,
 }
 
 #[wasm_bindgen(js_class = Engine)]
@@ -85,7 +87,8 @@ impl JsEngine {
     /// and at most 120000, default 30000), `maxRetries` (tries again of a request that met no
     /// answer, throttling or a server error, default 3, at most 10), `maxRequests` (requests in
     /// flight at once, every worker's together, default 64), `workers` (how many workers share
-    /// them, default 1), `logLevel` (lamelle's records on
+    /// them, default 1), `seedMiB` (what an open keeps for the other workers at most, default 0),
+    /// `logLevel` (lamelle's records on
     /// the console, default "warn"), `hedge` (false: no twin of a slow request),
     /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a
     /// read fetches, 4 to 65536, rounded down to a power of two; absent or 0: each format's
@@ -144,6 +147,7 @@ impl JsEngine {
             page,
             disk,
             how,
+            seed_bytes: mib(&options, "seedMiB")?.unwrap_or(0),
         })
     }
 
@@ -162,6 +166,7 @@ impl JsEngine {
         let share = self.share;
         let disk = self.disk.clone();
         let how = self.how.clone();
+        let seed_bytes = self.seed_bytes;
         future_to_promise(async move {
             let signal = signal_of(&options);
             let (files, path) = sources::of(&source)?;
@@ -181,7 +186,7 @@ impl JsEngine {
             }
             let keep = Reflect::get(&options, &"keepSeed".into()).is_ok_and(|v| v.is_truthy());
             if keep {
-                src.record();
+                src.record(seed_bytes);
             }
             let dir = engine.backend_dir(src.clone(), "").map_err(err)?;
             let opened = cancellable(signal.as_ref(), async {

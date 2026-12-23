@@ -16,8 +16,16 @@ const MAX_SHARED_BYTES = 64 << 20;
 /** Byte ranges of files the workers fetched, kept for the others: a share of `memoryMiB`. */
 const BYTES_SHARE = 0.1;
 
-/** How long a worker waits for another fetching the same range before it fetches it too, ms. */
-const BYTES_WAIT_MS = 5000;
+/**
+ * The default `store.requestTimeoutMs`. Also how long a worker waits for another fetching the same
+ * range before it fetches it too: as long as that request may take, so that a slow link does not
+ * carry the same range twice.
+ */
+const REQUEST_TIMEOUT_MS = 30000;
+
+/** Bytes an open hands to the other workers at most, MiB, and the share of `memoryMiB` they take. */
+const MAX_SEED_MIB = 128;
+const SEED_SHARE = 1 / 8;
 
 /** Restarts of a worker in a row, without an answer between them, before it leaves the pool. */
 const MAX_RESTARTS = 3;
@@ -72,9 +80,11 @@ export class Pool {
     // `workers`: each worker sends its part of `maxRequests`
     this.options = {
       ...budget(memoryMiB, this.size),
+      seedMiB: Math.max(1, Math.min(MAX_SEED_MIB, Math.floor(memoryMiB * SEED_SHARE))),
       workers: this.size,
       shareBytes: this.size > 1,
       diskCacheMiB: DISK_CACHE_MIB,
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
       ...rest,
     };
     /** Per file of the workers' ranges: pieces kept, ranges being fetched, asks waiting. */
@@ -218,7 +228,7 @@ export class Pool {
    * Byte ranges shared between the workers (src/binding/page_bytes.rs, bytes.js). Per file: the
    * pieces kept, the ranges being fetched (by which worker), the asks waiting. An ask is
    * answered with the bytes when kept pieces cover its range; it waits while a range being
-   * fetched overlaps it (at most `BYTES_WAIT_MS`); else the asker fetches it (answer `null`).
+   * fetched overlaps it (at most `requestTimeoutMs`); else the asker fetches it (answer `null`).
    */
   #bytes(w, msg) {
     const f = this.#file(msg.file);
@@ -298,7 +308,7 @@ export class Pool {
    * Answers ask `a` of file `f`: covered, waiting behind an overlapping fetch, or to fetch. A
    * worker that holds a fetch (of any file) never waits: it fetches once every ask of its batch
    * is answered (page_bytes.rs), so another worker waiting for that fetch while it waits for the
-   * other's would stall both until `BYTES_WAIT_MS`. Only a worker that holds none waits, and a
+   * other's would stall both until `requestTimeoutMs`. Only a worker that holds none waits, and a
    * fetch it takes later started after the one it waits for: no cycle of waits.
    */
   #ask(f, a) {
@@ -308,7 +318,7 @@ export class Pool {
       a.timer = setTimeout(() => {
         f.waiting = f.waiting.filter((x) => x !== a);
         this.#answer(a, null);
-      }, BYTES_WAIT_MS);
+      }, this.options.requestTimeoutMs);
       f.waiting.push(a);
       return;
     }
