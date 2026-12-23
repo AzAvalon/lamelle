@@ -262,10 +262,10 @@ never run more decodes than the pool has threads. In `Pool` mode every decode is
 ### Bands and the canvas
 
 A large read is cut into bands: runs of whole chunk rows whose decoded bytes fit
-`Tuning::band_bytes` (128 MiB: two 37 MB strips of a 6,000 px wide image are one band, so
-they decode at once). The read produces one band, paints it, and drops its chunks, so
-it never holds much more than one band. Later bands are announced with `Advice::WillNeed` so a
-store fetches ahead.
+`Tuning::band_bytes` (half the tile cache, between 16 and 128 MiB; at 128 MiB, two 37 MB strips
+of a 6,000 px wide image are one band, so they decode at once). The read produces one band,
+paints it, and drops its chunks, so it never holds much more than one band. Later bands are
+announced with `Advice::WillNeed` so a store fetches ahead.
 
 The canvas (`core/exec/canvas.rs`) paints in plan order; a later paint is on top. Each output
 byte is written once, by the paint on top or by the background, and nothing is zeroed first. A

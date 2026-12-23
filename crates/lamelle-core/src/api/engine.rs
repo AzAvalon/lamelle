@@ -99,7 +99,8 @@ pub struct EngineBuilder {
     spawner: Option<Arc<dyn Spawn>>,
     /// A binding's connection to other engines' parsed tables.
     shared: Option<Arc<dyn SharedTables>>,
-    tuning: Tuning,
+    /// A benchmark's switches; the defaults when `None`, the bands following the tile cache.
+    tuning: Option<Tuning>,
 }
 
 /// 4 GiB of address space at most on 32-bit targets: every cache and buffer of a process (of a
@@ -110,6 +111,13 @@ const fn native_or_32bit(native: u64, small: u64) -> u64 {
     } else {
         native
     }
+}
+
+/// The decoded bytes of one band of a read, for a tile cache of `tile_cache` bytes: half of it, so
+/// that an engine given little memory does not hold a large band beside a small cache. At least
+/// 16 MiB, a few rows of tiles, and at most [`Tuning::band_bytes`]'s default.
+fn band_bytes(tile_cache: u64) -> u64 {
+    (tile_cache / 2).clamp(16 << 20, Tuning::default().band_bytes)
 }
 
 impl Default for EngineBuilder {
@@ -125,7 +133,7 @@ impl Default for EngineBuilder {
             store: StoreOptions::default(),
             spawner: None,
             shared: None,
-            tuning: Tuning::default(),
+            tuning: None,
         }
     }
 }
@@ -148,7 +156,8 @@ impl std::fmt::Debug for EngineBuilder {
 }
 
 impl EngineBuilder {
-    /// Bytes of decoded tiles kept.
+    /// Bytes of decoded tiles kept. It also sets how much a large read decodes at once: half of it,
+    /// between 16 and 128 MiB.
     #[must_use]
     pub fn tile_cache(mut self, bytes: u64) -> EngineBuilder {
         self.tile_cache = bytes;
@@ -238,7 +247,7 @@ impl EngineBuilder {
     #[doc(hidden)]
     #[must_use]
     pub fn tuning(mut self, tuning: Tuning) -> EngineBuilder {
-        self.tuning = tuning;
+        self.tuning = Some(tuning);
         self
     }
 
@@ -275,7 +284,10 @@ impl EngineBuilder {
                 threads,
                 decoders: Arc::new(CodecSet::new()),
                 spawner,
-                tuning: self.tuning,
+                tuning: self.tuning.unwrap_or_else(|| Tuning {
+                    band_bytes: band_bytes(self.tile_cache),
+                    ..Tuning::default()
+                }),
             },
             self.shared,
         )?;
