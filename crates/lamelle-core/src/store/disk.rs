@@ -206,50 +206,11 @@ pub(super) async fn read_disk(d: &dyn DiskObject, r: &Range<u64>) -> Option<Byte
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::{
         core::task::block_on,
         store::mem::{MemDisk, Rig, pattern},
     };
-
-    /// A disk that holds the bytes 100..200 of an object and keeps nothing more.
-    struct Behind(Bytes);
-
-    const HELD: Range<u64> = 100..200;
-
-    impl DiskObject for Behind {
-        fn has(&self, r: &Range<u64>) -> Option<bool> {
-            Some(HELD.start <= r.start && r.end <= HELD.end)
-        }
-
-        fn read_nowait(
-            &self,
-            ranges: &[Range<u64>],
-        ) -> Vec<std::result::Result<Option<Bytes>, OnDisk>> {
-            let held = |r: &Range<u64>| self.0.slice(r.start as usize..r.end as usize);
-            ranges
-                .iter()
-                .map(|r| Ok((self.has(r) == Some(true)).then(|| held(r))))
-                .collect()
-        }
-
-        fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
-            let read = self.read_nowait(&[r]).remove(0).unwrap();
-            Box::pin(async move { read })
-        }
-
-        fn claim(&self, r: &Range<u64>, _: u64) -> Claimed {
-            Claimed {
-                gaps: vec![r.start..HELD.start, HELD.end..r.end],
-                guard: None,
-                waits: Vec::new(),
-            }
-        }
-
-        fn write(&self, _: u64, _: &Bytes) {}
-    }
 
     /// The bytes a request fetched are not fetched again when the disk did not keep them.
     #[test]
@@ -259,7 +220,13 @@ mod tests {
         rig.mem.put("f", data.clone());
         let f = rig.open("f");
         let mut t = f.target.clone();
-        t.disk = Some(Arc::new(Behind(data.clone().into())));
+        let disk = MemDisk::default();
+        let copy = disk.object("b", "f", 1_000, t.version.as_ref().unwrap());
+        copy.as_ref()
+            .unwrap()
+            .write(100, &data[100..200].to_vec().into());
+        disk.fall_behind(true);
+        t.disk = copy;
         let got = block_on(rig.store.inner().fetch(&t, 50..400)).unwrap();
         assert_eq!(&got[..], &data[50..400]);
         assert_eq!((rig.mem.gets(), rig.mem.bytes()), (2, 50 + 200));

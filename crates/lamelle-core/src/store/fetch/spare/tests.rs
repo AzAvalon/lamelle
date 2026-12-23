@@ -462,6 +462,32 @@ fn memory_comes_before_the_disk() {
     assert!(got[0][..] == cut(&data(1), &r)[..]);
 }
 
+/// A spare fetch reads from disk the bytes it wants, not the blocks holding them, which would be
+/// asked for without a slot if they left the disk meanwhile. A read brings the blocks to memory.
+#[test]
+fn bytes_on_disk_are_read_alone() {
+    let opts = StoreOptions::default().readahead(false);
+    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let bytes = data(4);
+    rig.mem.put("f", bytes.clone());
+    let disk = Arc::new(MemDisk::default());
+    rig.store.set_disk(disk.clone());
+    disk.be_cold(true);
+    let f = rig.open("f");
+    f.advise(Advice::Profile(ProfileId::NDPI));
+    let copy = f.target.disk.as_ref().unwrap();
+    copy.write(0, &bytes.clone().into());
+    let (before, at) = (rig.mem.gets(), Blocks::of(f.id, &f.policy()));
+    let r = range(1);
+    let spare = block_on(f.get_spare(&r, Access::Tiles)).unwrap();
+    assert!(spare[0][..] == cut(&bytes, &r[0])[..]);
+    assert_eq!(f.in_memory(at, &r[0]), None);
+    let read = block_on(f.get(&r, Access::Tiles)).unwrap();
+    assert_eq!(read, spare);
+    assert_eq!(f.in_memory(at, &r[0]), Some(read[0].clone()));
+    assert_eq!(rig.mem.gets(), before);
+}
+
 /// Reads and spare fetches of many threads at once all end, with the right bytes, and give every
 /// slot back.
 #[test]

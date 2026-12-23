@@ -1,21 +1,12 @@
 use std::{
     ops::Range,
-    pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     task::{Context, Waker},
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
-use futures_util::stream::BoxStream;
-use object_store::{
-    CopyOptions, GetOptions, GetRange, GetResult, ListResult, MultipartUpload, ObjectMeta,
-    ObjectStore, ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult,
-    memory::InMemory, path::Path as ObjPath,
-};
+use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
 
 use super::{
     IoRuntime, ObjectBackend,
@@ -29,7 +20,11 @@ use crate::{
         sync::lock,
         task::block_on,
     },
-    store::{Backend, Opened, backend::FillBlocks},
+    store::{
+        Backend, Opened,
+        adapter::faulty::{Fault, Faulty},
+        backend::FillBlocks,
+    },
 };
 
 /// Objects a listing reads at most, by default.
@@ -368,29 +363,17 @@ fn one_large_subdirectory_is_one_entry() {
     );
 }
 
-/// A store whose listing is not in key order (`ObjectStore::list` does
-/// not promise one; `list_with_offset`'s default filters that listing) still lists
-/// every entry of a prefix.
+/// A listing that is not in key order (`ObjectStore::list` does not promise one) still gives every
+/// entry of a prefix.
 #[test]
-fn review3_an_unordered_listing_loses_no_entry() {
+fn an_unordered_listing_loses_no_entry() {
     let rt = IoRuntime::new(4).unwrap();
-    let store = Liar {
-        inner: InMemory::new(),
-        lie: Lie::Reversed,
-        hung: Arc::default(),
-    };
+    let store = Faulty::new();
+    store.list_reversed();
     for k in ["s/a.txt", "s/b/1", "s/b/2", "s/c/1"] {
-        rt.handle
-            .block_on(store.inner.put(&ObjPath::from(k), pattern(3).into()))
-            .unwrap();
+        Faulty::put(&store, k, pattern(3));
     }
-    let b = ObjectBackend {
-        store: Arc::new(store),
-        runtime: rt.handle(),
-        name: "mem://unordered".into(),
-        listed: LISTED_OBJECTS,
-        hedge: None,
-    };
+    let b = over(&rt, &store);
     let got: Vec<(String, bool)> = block_on(b.list("s", 10))
         .unwrap()
         .into_iter()
@@ -414,196 +397,16 @@ fn requests_after_the_runtime_fail() {
     ));
 }
 
-/// How [`Liar`] answers a GET of a range.
-#[derive(Clone, Copy, Debug)]
-enum Lie {
-    /// The bytes one further on, and the range they are.
-    Shifted,
-    /// One byte fewer than asked, said to be the range asked.
-    Short,
-    /// No answer ever: the request waits until it is dropped.
-    Hang,
-    /// GETs answered honestly, listings in reverse key order (the order
-    /// of `ObjectStore::list` is not guaranteed; a WebDAV server answers in its own).
-    Reversed,
-}
-
-/// What a hanging request of [`Liar`] did: started, then dropped.
-#[derive(Debug, Default)]
-struct Hung {
-    started: AtomicBool,
-    dropped: AtomicBool,
-}
-
-/// Marks its request dropped.
-struct DropFlag(Arc<Hung>);
-
-impl Drop for DropFlag {
-    fn drop(&mut self) {
-        self.0.dropped.store(true, Ordering::SeqCst);
-    }
-}
-
-/// A store in memory whose ranged GETs lie (a server or a store of another kind that
-/// does not answer what was asked). Written out by hand: `object_store`'s trait is
-/// `async_trait`, which this crate does not depend on.
-#[derive(Debug)]
-struct Liar {
-    inner: InMemory,
-    lie: Lie,
-    hung: Arc<Hung>,
-}
-
-impl std::fmt::Display for Liar {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Liar({:?})", self.lie)
-    }
-}
-
-type Fut<'a, T> = Pin<Box<dyn Future<Output = object_store::Result<T>> + Send + 'a>>;
-
-impl ObjectStore for Liar {
-    fn put_opts<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        location: &'life1 ObjPath,
-        payload: PutPayload,
-        opts: PutOptions,
-    ) -> Fut<'async_trait, PutResult>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        self.inner.put_opts(location, payload, opts)
-    }
-
-    fn put_multipart_opts<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        location: &'life1 ObjPath,
-        opts: PutMultipartOptions,
-    ) -> Fut<'async_trait, Box<dyn MultipartUpload>>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        self.inner.put_multipart_opts(location, opts)
-    }
-
-    fn get_opts<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        location: &'life1 ObjPath,
-        mut options: GetOptions,
-    ) -> Fut<'async_trait, GetResult>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let asked = match &options.range {
-                Some(GetRange::Bounded(r)) => Some(r.clone()),
-                _ => None,
-            };
-            match (self.lie, asked) {
-                (Lie::Hang, _) => {
-                    let _flag = DropFlag(Arc::clone(&self.hung));
-                    self.hung.started.store(true, Ordering::SeqCst);
-                    std::future::pending::<()>().await;
-                    unreachable!("a pending future never ends")
-                }
-                (Lie::Shifted, Some(r)) => {
-                    options.range = Some((r.start + 1..r.end + 1).into());
-                    self.inner.get_opts(location, options).await
-                }
-                (Lie::Short, Some(r)) => {
-                    options.range = Some((r.start..r.end - 1).into());
-                    let mut got = self.inner.get_opts(location, options).await?;
-                    got.range = r;
-                    Ok(got)
-                }
-                (_, None) | (Lie::Reversed, _) => self.inner.get_opts(location, options).await,
-            }
-        })
-    }
-
-    fn delete_stream(
-        &self,
-        locations: BoxStream<'static, object_store::Result<ObjPath>>,
-    ) -> BoxStream<'static, object_store::Result<ObjPath>> {
-        self.inner.delete_stream(locations)
-    }
-
-    fn list(
-        &self,
-        prefix: Option<&ObjPath>,
-    ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        use futures_util::StreamExt;
-        let listed = self.inner.list(prefix);
-        if !matches!(self.lie, Lie::Reversed) {
-            return listed;
-        }
-        Box::pin(
-            futures_util::stream::once(async move {
-                let mut all: Vec<_> = listed.collect().await;
-                all.reverse();
-                futures_util::stream::iter(all)
-            })
-            .flatten(),
-        )
-    }
-
-    fn list_with_delimiter<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        prefix: Option<&'life1 ObjPath>,
-    ) -> Fut<'async_trait, ListResult>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        self.inner.list_with_delimiter(prefix)
-    }
-
-    fn copy_opts<'life0, 'life1, 'life2, 'async_trait>(
-        &'life0 self,
-        from: &'life1 ObjPath,
-        to: &'life2 ObjPath,
-        options: CopyOptions,
-    ) -> Fut<'async_trait, ()>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        Self: 'async_trait,
-    {
-        self.inner.copy_opts(from, to, options)
-    }
-}
-
-/// A back-end over a [`Liar`] holding `a/x.bin` (1000 bytes).
-fn liar(rt: &IoRuntime, lie: Lie) -> (ObjectBackend, Arc<Hung>) {
-    let hung = Arc::new(Hung::default());
-    let store = Liar {
-        inner: InMemory::new(),
-        lie,
-        hung: Arc::clone(&hung),
-    };
-    rt.handle
-        .block_on(
-            store
-                .inner
-                .put(&ObjPath::from("a/x.bin"), pattern(1000).into()),
-        )
-        .unwrap();
-    let b = ObjectBackend {
-        store: Arc::new(store),
+/// A back-end over `store`, which holds `a/x.bin` (1000 bytes) then.
+fn over(rt: &IoRuntime, store: &Arc<Faulty>) -> ObjectBackend {
+    Faulty::put(store, "a/x.bin", pattern(1000));
+    ObjectBackend {
+        store: store.clone(),
         runtime: rt.handle(),
-        name: "mem://liar".into(),
+        name: "mem://faulty".into(),
         listed: LISTED_OBJECTS,
         hedge: None,
-    };
-    (b, hung)
+    }
 }
 
 fn is_short_read<T: std::fmt::Debug>(r: Result<T>) -> bool {
@@ -619,27 +422,29 @@ fn is_short_read<T: std::fmt::Debug>(r: Result<T>) -> bool {
 #[test]
 fn a_store_that_lies_is_refused() {
     let rt = IoRuntime::new(4).unwrap();
-    let (shifted, _) = liar(&rt, Lie::Shifted);
+    let store = Faulty::new();
+    let b = over(&rt, &store);
+    store.sticky(Some(Fault::Shift(1)));
     // the store answers 101..111: never sliced as 100..110
-    assert!(is_short_read(block_on(shifted.get_ranges(
+    assert!(is_short_read(block_on(b.get_ranges(
         "a/x.bin",
         None,
         &[100..110]
     ))));
     // its first block from byte 1
-    assert!(is_short_read(block_on(shifted.open("a/x.bin", 256, None))));
-    let (short, _) = liar(&rt, Lie::Short);
+    assert!(is_short_read(block_on(b.open("a/x.bin", 256, None))));
+    store.sticky(Some(Fault::Short(1)));
     // 9 bytes said to be 100..110
-    assert!(is_short_read(block_on(short.get_ranges(
+    assert!(is_short_read(block_on(b.get_ranges(
         "a/x.bin",
         None,
         &[0..10, 100..110]
     ))));
-    assert!(is_short_read(block_on(short.open("a/x.bin", 256, None))));
+    assert!(is_short_read(block_on(b.open("a/x.bin", 256, None))));
     // the store itself, asked honestly, answers: the lies are the only failures above
-    let (honest, _) = backend(&rt);
+    store.disarm();
     assert_eq!(
-        block_on(honest.get_ranges("a/x.bin", None, &[100..110])).unwrap()[0].as_ref(),
+        block_on(b.get_ranges("a/x.bin", None, &[100..110])).unwrap()[0].as_ref(),
         &pattern(1000)[100..110]
     );
 }
@@ -663,20 +468,22 @@ fn within_10s(done: impl Fn() -> bool) -> bool {
 fn a_dropped_request_ends_its_task() {
     let rt = IoRuntime::new(4).unwrap();
     for polled in [false, true] {
-        let (b, hung) = liar(&rt, Lie::Hang);
+        let store = Faulty::new();
+        let b = over(&rt, &store);
+        store.sticky(Some(Fault::Hang));
         let mut fut = b.get_blocks("a/x.bin", None, 0..10, 10);
         if polled {
             let mut cx = Context::from_waker(Waker::noop());
             assert!(fut.as_mut().poll(&mut cx).is_pending());
         }
         assert!(
-            within_10s(|| hung.started.load(Ordering::SeqCst)),
+            within_10s(|| store.hanging() == 1),
             "the request never started"
         );
-        assert!(!hung.dropped.load(Ordering::SeqCst));
+        assert!(store.flying() == 1);
         drop(fut);
         assert!(
-            within_10s(|| hung.dropped.load(Ordering::SeqCst)),
+            within_10s(|| store.flying() == 0),
             "polled {polled}: the request's task runs on after its future was dropped"
         );
     }

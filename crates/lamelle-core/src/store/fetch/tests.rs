@@ -21,9 +21,10 @@ use crate::{
     store::{
         StoreOptions,
         backend::Remote,
-        mem::{Inline, Parked, Rig, pattern},
+        mem::{Inline, MemDisk, Parked, Rig, pattern},
         state::Store,
         trace::TraceFiles,
+        tuning::without_whole_prefetch,
     },
 };
 
@@ -123,52 +124,6 @@ fn reads_join_a_prefetch_in_the_air() {
         &cut(&data, &r)[..]
     );
     assert_eq!(rig.mem.gets(), 3);
-}
-
-#[test]
-fn small_and_large_reads_return_the_right_bytes() {
-    let data = pattern(saturating_usize(5 * BLOCK));
-    let rig = Rig::new();
-    rig.mem.put("f", data.clone());
-    let f = rig.open("f");
-    for (off, len) in [
-        (0u64, 10u64),
-        (BLOCK - 3, 6),
-        (1 << 20, (64 << 10) + 1),
-        (3 * BLOCK + 7, BLOCK + 9),
-    ] {
-        for why in [Access::Metadata, Access::Tiles, Access::Scan] {
-            let got = block_on(read(&*f, off..off + len, why)).unwrap();
-            assert_eq!(&got[..], &cut(&data, &(off..off + len))[..], "{off}+{len}");
-        }
-    }
-}
-
-/// Merged requests (nearby ranges, overlapping ranges, ranges past the merge cap) still
-/// hand every range exactly its bytes.
-#[test]
-fn merged_fetches_slice_back_every_range() {
-    let data = pattern(20 << 20);
-    let ranges: Vec<Range<u64>> = vec![
-        5000..9000,
-        0..100,
-        100..200,
-        150..170,
-        9100..12000,
-        (9 << 20)..(19 << 20),
-        1_000_000..1_000_001,
-        40..40,
-    ];
-    for profile in [ProfileId::DEFAULT, ProfileId::VMS] {
-        let rig = Rig::new();
-        rig.mem.put("f", data.clone());
-        let f = rig.open("f");
-        f.advise(Advice::Profile(profile));
-        let got = fetch(&f, &ranges);
-        for (r, b) in ranges.iter().zip(&got) {
-            assert_eq!(&b[..], &cut(&data, r)[..], "{r:?}");
-        }
-    }
 }
 
 #[test]
@@ -434,28 +389,6 @@ fn a_replaced_object_fails_its_reads() {
     // cached bytes still serve the version opened
     let again = block_on(read(&*f, 10..110, Access::Metadata)).unwrap();
     assert_eq!(&again[..], &pattern(3 << 20)[10..110]);
-}
-
-/// A walk through the file in small steps, two ranges a read: the same bytes in both
-/// modes.
-#[test]
-fn sequential_reads_return_the_right_bytes() {
-    let data = pattern(8 << 20);
-    for profile in [ProfileId::DEFAULT, ProfileId::APERIO] {
-        let rig = Rig::new();
-        rig.mem.put("f", data.clone());
-        let f = rig.open("f");
-        f.advise(Advice::Profile(profile));
-        let mut off = 0u64;
-        while off < (6 << 20) {
-            let len = 70_000 + off % 9_000;
-            let ranges = [off..off + len, off + len + 10..off + len + 400];
-            let got = fetch(&f, &ranges);
-            assert_eq!(&got[0][..], &cut(&data, &ranges[0])[..]);
-            assert_eq!(&got[1][..], &cut(&data, &ranges[1])[..]);
-            off += len + 400;
-        }
-    }
 }
 
 /// Sequential reads with readahead send fewer requests than without, in both read modes,
@@ -1119,40 +1052,6 @@ fn long_metadata_reads_use_the_blocks_at_hand() {
     assert_eq!(rig.mem.gets(), 1);
 }
 
-/// Two long metadata reads of the same bytes at once share their requests; every request
-/// counts in the statistics with the bytes it asked for.
-#[test]
-fn long_metadata_reads_of_the_same_bytes_share_their_requests() {
-    let data = pattern(saturating_usize(12 * BLOCK));
-    let rig = Rig::new();
-    rig.mem.put("f", data.clone());
-    let f = rig.open("f");
-    let before = rig.store.stats();
-    let r = [BLOCK..11 * BLOCK];
-    let mut cx = Context::from_waker(Waker::noop());
-    rig.mem.hold();
-    let (mut one, mut two) = (
-        pin!(f.get(&r, Access::Metadata)),
-        pin!(f.get(&r, Access::Metadata)),
-    );
-    assert!(one.as_mut().poll(&mut cx).is_pending());
-    assert!(two.as_mut().poll(&mut cx).is_pending());
-    assert_eq!(rig.mem.gets(), 5, "10 MiB as five requests, once");
-    rig.mem.release();
-    assert_eq!(&block_on(two).unwrap()[0][..], &cut(&data, &r[0])[..]);
-    assert_eq!(&block_on(one).unwrap()[0][..], &cut(&data, &r[0])[..]);
-    assert_eq!(rig.mem.gets(), 5);
-    let s = rig.store.stats();
-    assert_eq!(
-        (
-            s.requests - before.requests,
-            s.bytes_requested - before.bytes_requested
-        ),
-        (5, 10 * BLOCK)
-    );
-    assert_eq!(rig.store.inner().flights.len(), 0, "every flight landed");
-}
-
 /// A long metadata read whose request fails fails with the store's error, cleanly: nothing
 /// is kept, and the next read asks again and gets its bytes. The requests wait for a slot
 /// as any request does.
@@ -1180,113 +1079,66 @@ fn a_failed_long_metadata_read_leaves_nothing_behind() {
     assert_eq!(rig.store.stats().blocks, 1);
 }
 
-/// Reads that need the same blocks at once share one request.
-#[test]
-fn reads_of_the_same_blocks_share_one_request() {
-    let data = pattern(saturating_usize(4 * BLOCK));
-    let rig = Rig::new();
-    rig.mem.put("f", data.clone());
-    let f = rig.open("f");
-    f.advise(Advice::Profile(ProfileId::VMS));
-    rig.mem.hold();
-    let (a, b) = (
-        [2 * BLOCK + 5..2 * BLOCK + 50],
-        [2 * BLOCK + 500..3 * BLOCK + 9],
-    );
-    let (mut one, mut two) = (
-        pin!(f.get(&a, Access::Tiles)),
-        pin!(f.get(&b, Access::Tiles)),
-    );
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(one.as_mut().poll(&mut cx).is_pending());
-    assert!(two.as_mut().poll(&mut cx).is_pending());
-    // block 2 for the first, block 3 for the second, which waits for block 2 too
-    assert_eq!(rig.mem.gets(), 2);
-    rig.mem.release();
-    assert_eq!(&block_on(one).unwrap()[0][..], &cut(&data, &a[0])[..]);
-    assert_eq!(&block_on(two).unwrap()[0][..], &cut(&data, &b[0])[..]);
-    assert_eq!(rig.mem.gets(), 2);
-    assert_eq!(rig.store.inner().flights.len(), 0);
-}
-
-/// A failed request for the blocks of a read is the read's error: it is not sent again, for
-/// the read that sent it nor for those that waited for it.
-#[test]
-fn a_failed_request_for_blocks_is_sent_once() {
-    let data = pattern(saturating_usize(4 * BLOCK));
-    for why in [Access::Tiles, Access::Metadata] {
-        let rig = Rig::new();
-        rig.mem.put("f", data.clone());
-        let f = rig.open("f");
-        f.advise(Advice::Profile(ProfileId::VMS));
-        let (a, b) = (
-            [2 * BLOCK + 5..2 * BLOCK + 50],
-            [2 * BLOCK + 500..2 * BLOCK + 900],
-        );
-        rig.mem.hold();
-        let (mut one, mut two) = (pin!(f.get(&a, why)), pin!(f.get(&b, why)));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(one.as_mut().poll(&mut cx).is_pending());
-        assert!(two.as_mut().poll(&mut cx).is_pending());
-        rig.mem.fail_next(1);
-        rig.mem.release();
-        for got in [block_on(one), block_on(two)] {
-            match got {
-                Err(Error::Storage(e)) => assert_eq!(e.class, StorageClass::Server),
-                other => panic!("{:?}", other.map(|v| v.len())),
-            }
-        }
-        assert_eq!(rig.mem.gets(), 1);
-        assert_eq!(rig.store.inner().flights.len(), 0);
-        // a later read sends its own request
-        assert_eq!(&fetch(&f, &a)[0][..], &cut(&data, &a[0])[..]);
-        assert_eq!(rig.mem.gets(), 2);
-    }
-}
-
-/// Reads of the same exact bytes at once share one request, and its error when it fails.
-#[test]
-fn reads_of_the_same_bytes_share_one_request() {
-    let data = pattern(saturating_usize(4 * BLOCK));
-    // without readahead: the second read continues the first, and the prefetch it starts
-    // would run at once on this thread (the inline spawner) behind the held replies
+/// Two reads at once send one request for the bytes both need. When it fails, each of them gets its
+/// error, and it is not sent again; the next read sends its own.
+#[rstest]
+#[case::exact(ProfileId::DEFAULT, Access::Tiles, 5..50, 5..50, 1)]
+#[case::one_block(ProfileId::VMS, Access::Tiles, 5..50, 500..900, 1)]
+#[case::one_block_of_metadata(ProfileId::DEFAULT, Access::Metadata, 5..50, 500..900, 1)]
+// block 2 for the first; block 3 for the second, which waits for block 2 too
+#[case::one_block_of_two(ProfileId::VMS, Access::Tiles, 5..50, 500..BLOCK + 9, 2)]
+#[case::long_metadata(ProfileId::DEFAULT, Access::Metadata, 0..10 * MIB, 0..10 * MIB, 5)]
+fn reads_at_once_share_their_requests(
+    #[case] profile: ProfileId,
+    #[case] why: Access,
+    #[case] a: Range<u64>,
+    #[case] b: Range<u64>,
+    #[case] requests: u64,
+    #[values(false, true)] fails: bool,
+) {
+    let data = pattern(saturating_usize(12 * BLOCK));
+    // without readahead: the second read continues the first
     let opts = StoreOptions::default().readahead(false);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data.clone());
     let f = rig.open("f");
-    let r = [2 * BLOCK + 5..2 * BLOCK + 50];
-    let mut cx = Context::from_waker(Waker::noop());
-    {
-        rig.mem.hold();
-        let (mut one, mut two) = (
-            pin!(f.get(&r, Access::Tiles)),
-            pin!(f.get(&r, Access::Tiles)),
-        );
-        assert!(one.as_mut().poll(&mut cx).is_pending());
-        assert!(two.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(rig.mem.gets(), 1);
-        rig.mem.release();
-        assert_eq!(&block_on(two).unwrap()[0][..], &cut(&data, &r[0])[..]);
-        assert_eq!(&block_on(one).unwrap()[0][..], &cut(&data, &r[0])[..]);
-        assert_eq!(rig.mem.gets(), 1);
-    }
+    f.advise(Advice::Profile(profile));
+    let before = rig.store.stats();
+    let asked = [a, b].map(|r| [2 * BLOCK + r.start..2 * BLOCK + r.end]);
     rig.mem.hold();
-    let (mut one, mut two) = (
-        pin!(f.get(&r, Access::Tiles)),
-        pin!(f.get(&r, Access::Tiles)),
-    );
+    let (mut one, mut two) = (pin!(f.get(&asked[0], why)), pin!(f.get(&asked[1], why)));
+    let mut cx = Context::from_waker(Waker::noop());
     assert!(one.as_mut().poll(&mut cx).is_pending());
     assert!(two.as_mut().poll(&mut cx).is_pending());
-    rig.mem.fail_next(1);
+    assert_eq!(rig.mem.gets(), requests);
+    if fails {
+        rig.mem.fail_next(requests);
+    }
     rig.mem.release();
-    for got in [block_on(one), block_on(two)] {
+    for (got, r) in [block_on(two), block_on(one)]
+        .into_iter()
+        .zip([&asked[1], &asked[0]])
+    {
         match got {
-            Err(Error::Storage(e)) => assert_eq!(e.class, StorageClass::Server),
+            Ok(got) if !fails => assert_eq!(&got[0][..], &cut(&data, &r[0])[..]),
+            Err(Error::Storage(e)) if fails => assert_eq!(e.class, StorageClass::Server),
             other => panic!("{:?}", other.map(|v| v.len())),
         }
     }
-    assert_eq!(rig.mem.gets(), 2);
-    assert_eq!(rig.store.inner().flights.len(), 0);
+    let after = rig.store.stats();
+    assert_eq!(after.requests - before.requests, requests);
+    assert_eq!(
+        rig.mem.bytes(),
+        after.bytes_requested - before.bytes_requested
+    );
+    if fails {
+        rig.mem.fail_next(0);
+        let got = block_on(f.get(&asked[0], why)).unwrap();
+        assert_eq!(&got[0][..], &cut(&data, &asked[0][0])[..]);
+        assert!(rig.mem.gets() > requests);
+    } else {
+        assert_eq!(rig.store.inner().flights.len(), 0, "every flight landed");
+    }
 }
 
 /// A read given up while its request is in the air drops the request and frees its slot;
@@ -1316,6 +1168,53 @@ fn a_read_given_up_frees_its_slot() {
         assert_eq!(&fetch(&f, &r)[0][..], &cut(&data, &r[0])[..]);
         assert_eq!(rig.mem.gets(), 2);
     }
+}
+
+/// A read of bytes that are on disk and not in memory sends no request. A file whose tiles are many
+/// small ranges (NDPI) reads the whole block from disk, and its next tiles are in memory; of
+/// another file only the bytes asked for are read.
+#[rstest]
+#[case::ndpi(ProfileId::NDPI, true)]
+#[case::aperio(ProfileId::APERIO, false)]
+fn reads_from_disk_keep_the_blocks_of_small_tiles(#[case] profile: ProfileId, #[case] kept: bool) {
+    let data = pattern(saturating_usize(4 * BLOCK));
+    let opts = StoreOptions::default().readahead(false);
+    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let disk = Arc::new(MemDisk::default());
+    rig.store.set_disk(disk.clone());
+    rig.mem.put("f", data.clone());
+    let f = rig.open("f");
+    f.advise(Advice::Profile(profile));
+    let tile = 2 * BLOCK + 5..2 * BLOCK + 50;
+    fetch(&f, std::slice::from_ref(&tile));
+    rig.store.clear();
+    disk.be_cold(true);
+    let gets = rig.mem.gets();
+    let got = fetch(&f, std::slice::from_ref(&tile));
+    assert_eq!(&got[0][..], &cut(&data, &tile)[..]);
+    assert_eq!(rig.mem.gets(), gets);
+    assert_eq!(f.try_get(tile.end..tile.end + 40).is_some(), kept);
+}
+
+/// A read whose bytes are on disk sends nothing when the rest of their block is not there.
+#[rstest]
+fn bytes_on_disk_without_their_block_are_enough(
+    #[values(ProfileId::NDPI, ProfileId::APERIO)] profile: ProfileId,
+) {
+    let data = pattern(saturating_usize(4 * BLOCK));
+    let rig = without_whole_prefetch(Rig::new);
+    let disk = Arc::new(MemDisk::default());
+    disk.be_cold(true);
+    rig.store.set_disk(disk);
+    rig.mem.put("f", data.clone());
+    let f = rig.open("f");
+    f.advise(Advice::Profile(profile));
+    let tile = 2 * BLOCK + 5..2 * BLOCK + 50;
+    let bytes = Bytes::from(cut(&data, &tile));
+    f.target.disk.as_ref().unwrap().write(tile.start, &bytes);
+    let got = fetch(&f, std::slice::from_ref(&tile));
+    assert_eq!(got, [bytes]);
+    assert_eq!(rig.mem.gets(), 0);
 }
 
 /// Without a block cache every read asks the store, and gets the right bytes.

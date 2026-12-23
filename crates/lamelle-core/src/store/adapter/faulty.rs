@@ -1,6 +1,5 @@
-//! For the tests of the store adapter: an object store in memory whose ranged GETs fail as
-//! armed, and an
-//! engine whose URLs `mem://<name>/...` read it. Written out by hand: `object_store`'s trait is
+//! For the tests of the store adapter: an object store in memory whose ranged GETs fail as armed,
+//! and an engine whose URLs `mem://<name>/...` read it. Written out by hand: `object_store`'s trait is
 //! `async_trait`, which this crate does not depend on.
 
 use std::{
@@ -73,6 +72,8 @@ pub(crate) struct Faulty {
     /// A GET of the same range as one that took a fault fails (a hedge, a retry).
     fail_repeats: AtomicBool,
     faulted: Mutex<Vec<Range<u64>>>,
+    /// Listings come in reverse key order.
+    reversed: AtomicBool,
     /// GETs (ranged or whole) being answered now, and the most at once so far.
     flying: AtomicU64,
     most_flying: AtomicU64,
@@ -117,6 +118,7 @@ impl Faulty {
             min_len: AtomicU64::new(0),
             fail_repeats: AtomicBool::new(false),
             faulted: Mutex::new(Vec::new()),
+            reversed: AtomicBool::new(false),
             flying: AtomicU64::new(0),
             most_flying: AtomicU64::new(0),
         })
@@ -166,6 +168,12 @@ impl Faulty {
     /// Lets the hanging GETs answer (and the next `Hang` ones at once).
     pub(crate) fn release(&self) {
         self.released.store(true, Ordering::SeqCst);
+    }
+
+    /// Listings come in reverse key order from now on: `ObjectStore::list` promises none, and a
+    /// WebDAV server answers in its own.
+    pub(crate) fn list_reversed(&self) {
+        self.reversed.store(true, Ordering::SeqCst);
     }
 
     /// Every object's ETag is `etag` (`None`: objects without one).
@@ -396,7 +404,17 @@ impl ObjectStore for Faulty {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
-        self.inner.list(prefix)
+        let listed = self.inner.list(prefix);
+        if !self.reversed.load(Ordering::SeqCst) {
+            return listed;
+        }
+        futures_util::stream::once(async move {
+            let mut all: Vec<_> = listed.collect().await;
+            all.reverse();
+            futures_util::stream::iter(all)
+        })
+        .flatten()
+        .boxed()
     }
 
     fn list_with_delimiter<'life0, 'life1, 'async_trait>(

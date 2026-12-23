@@ -1,22 +1,18 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rstest::rstest;
-
-use bytes::Bytes;
 
 use super::{recent::Recent, *};
 use crate::{
     core::{
-        io::{Access, Advice, Blob, BoxFut, ProfileId, Version, read},
+        io::{Access, Advice, Blob, ProfileId, read},
         limits::Limits,
         size::ByteSize,
         task::block_on,
     },
     store::{
-        Claimed, DiskObject, DiskStats, DiskTier, OnDisk, StoreOptions,
-        backend::Remote,
+        StoreOptions,
         blocks::CHUNK_BYTES,
-        dir::RemoteDir,
         mem::{Inline, MemDisk, Parked, Rig, pattern},
         tuning::without_whole_prefetch,
     },
@@ -708,108 +704,6 @@ fn readahead_chunks_stay_within_their_budget() {
     assert_eq!(blocks.chunk_usage().0, 0);
 }
 
-/// A disk tier that keeps nothing: the readahead of a blob runs its disk path.
-struct NoDisk;
-struct NoDiskObject;
-
-impl DiskTier for NoDisk {
-    fn object(&self, _: &str, _: &str, _: u64, _: &Version) -> Option<Arc<dyn DiskObject>> {
-        Some(Arc::new(NoDiskObject))
-    }
-
-    fn stats(&self) -> DiskStats {
-        DiskStats::default()
-    }
-}
-
-impl DiskObject for NoDiskObject {
-    fn has(&self, _: &Range<u64>) -> Option<bool> {
-        Some(false)
-    }
-
-    fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
-        ranges.iter().map(|_| Ok(None)).collect()
-    }
-
-    fn read(&self, _: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
-        Box::pin(async { None })
-    }
-
-    fn claim(&self, r: &Range<u64>, _: u64) -> Claimed {
-        Claimed {
-            gaps: vec![r.clone()],
-            guard: None,
-            waits: Vec::new(),
-        }
-    }
-
-    fn write(&self, _: u64, _: &Bytes) {}
-}
-
-/// A disk tier whose first `has` after [`Gate::arm`] waits until released, as a look at
-/// the spans of a mirror waits while an eviction removes its file (`Mirror::clear`).
-#[derive(Default)]
-struct Gate {
-    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
-    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-}
-
-impl Gate {
-    /// (told when `has` waits, to tell it to go on).
-    fn arm(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-        let (in_tx, in_rx) = std::sync::mpsc::channel();
-        let (go_tx, go_rx) = std::sync::mpsc::channel();
-        *lock(&self.entered) = Some(in_tx);
-        *lock(&self.release) = Some(go_rx);
-        (in_rx, go_tx)
-    }
-}
-
-struct GatedDisk(Arc<Gate>);
-struct GatedObject(Arc<Gate>);
-
-impl DiskTier for GatedDisk {
-    fn object(&self, _: &str, _: &str, _: u64, _: &Version) -> Option<Arc<dyn DiskObject>> {
-        Some(Arc::new(GatedObject(self.0.clone())))
-    }
-
-    fn stats(&self) -> DiskStats {
-        DiskStats::default()
-    }
-}
-
-impl DiskObject for GatedObject {
-    fn has(&self, _: &Range<u64>) -> Option<bool> {
-        let entered = lock(&self.0.entered).take();
-        if let Some(tx) = entered {
-            let _ = tx.send(());
-            let go = lock(&self.0.release).take();
-            if let Some(rx) = go {
-                let _ = rx.recv();
-            }
-        }
-        Some(false)
-    }
-
-    fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
-        ranges.iter().map(|_| Ok(None)).collect()
-    }
-
-    fn read(&self, _: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
-        Box::pin(async { None })
-    }
-
-    fn claim(&self, r: &Range<u64>, _: u64) -> Claimed {
-        Claimed {
-            gaps: vec![r.clone()],
-            guard: None,
-            waits: Vec::new(),
-        }
-    }
-
-    fn write(&self, _: u64, _: &Bytes) {}
-}
-
 /// Chunks fetched and not read yet turn readahead off once they are more than what is kept: on disk
 /// that is more than a small block cache holds.
 #[rstest]
@@ -839,18 +733,13 @@ fn chunks_on_disk_are_waited_for(#[case] on_disk: bool, #[case] prefetches: u64)
 #[test]
 fn a_prefetch_waiting_on_the_disk_holds_no_lock_of_the_fetches() {
     let rig = Rig::new();
-    let gate = Arc::new(Gate::default());
-    rig.store.set_disk(Arc::new(GatedDisk(gate.clone())));
+    let disk = Arc::new(MemDisk::default());
+    disk.fall_behind(true);
+    rig.store.set_disk(disk.clone());
     rig.mem.put("f", pattern((16 * MIB) as usize));
-    let dir = RemoteDir::new(
-        rig.store.inner().clone(),
-        Remote::Handed(rig.mem.clone()),
-        "",
-    )
-    .named("mem://x");
-    let f = block_on(dir.open_remote("f")).unwrap();
+    let f = rig.open("f");
     let a = f.ahead_of(f.blocks()).expect("readahead on");
-    let (entered, go) = gate.arm();
+    let (entered, go) = disk.stop_next_look();
     let scan = std::thread::spawn({
         let f = f.clone();
         move || f.note(a, &(2 * MIB..2 * MIB + 10), Found::Nowhere, Access::Scan)
@@ -874,59 +763,18 @@ fn a_prefetch_waiting_on_the_disk_holds_no_lock_of_the_fetches() {
     assert!(f.ra.fetched() > 0, "the prefetch went on");
 }
 
-/// A disk tier whose spans lock is always busy: `has` cannot tell, and no byte is on disk.
-struct BusyDisk;
-struct BusyObject;
-
-impl DiskTier for BusyDisk {
-    fn object(&self, _: &str, _: &str, _: u64, _: &Version) -> Option<Arc<dyn DiskObject>> {
-        Some(Arc::new(BusyObject))
-    }
-
-    fn stats(&self) -> DiskStats {
-        DiskStats::default()
-    }
-}
-
-impl DiskObject for BusyObject {
-    fn has(&self, _: &Range<u64>) -> Option<bool> {
-        None
-    }
-
-    fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
-        ranges.iter().map(|_| Ok(None)).collect()
-    }
-
-    fn read(&self, _: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
-        Box::pin(async { None })
-    }
-
-    fn claim(&self, r: &Range<u64>, _: u64) -> Claimed {
-        Claimed {
-            gaps: vec![r.clone()],
-            guard: None,
-            waits: Vec::new(),
-        }
-    }
-
-    fn write(&self, _: u64, _: &Bytes) {}
-}
-
 /// A fetch that finds the spans lock busy does not count its request as read from disk
 /// (`fetch_ranges`): it is a fresh request sent to the store, noted as one, and no read
 /// served by readahead. Here the second of two adjacent reads continues the first upwards.
 #[test]
 fn a_busy_spans_lock_is_not_a_disk_hit_for_a_fetch() {
     let rig = Rig::new();
-    rig.store.set_disk(Arc::new(BusyDisk));
+    let disk = Arc::new(MemDisk::default());
+    disk.fall_behind(true);
+    disk.be_busy();
+    rig.store.set_disk(disk);
     rig.mem.put("f", pattern((16 * MIB) as usize));
-    let dir = RemoteDir::new(
-        rig.store.inner().clone(),
-        Remote::Handed(rig.mem.clone()),
-        "",
-    )
-    .named("mem://x");
-    let f = block_on(dir.open_remote("f")).unwrap();
+    let f = rig.open("f");
     assert!(f.ahead_of(f.blocks()).is_some(), "readahead on");
     block_on(f.get(&[2 * MIB..2 * MIB + 10], Access::Tiles)).unwrap();
     block_on(f.get(&[2 * MIB + 10..2 * MIB + 20], Access::Tiles)).unwrap();
@@ -938,20 +786,35 @@ fn a_busy_spans_lock_is_not_a_disk_hit_for_a_fetch() {
     assert_eq!(f.ra.hits.load(Ordering::Relaxed), 0);
 }
 
-/// I8: an object a server says is 2^62 bytes long makes no bitmap of its chunks on disk
+/// A prefetch fetches what is surely not on disk: a chunk nobody can tell of without waiting is
+/// left for the read that needs it.
+#[rstest]
+#[case::absent(false, true)]
+#[case::unknown(true, false)]
+fn a_prefetch_leaves_the_chunks_it_cannot_tell_of(#[case] busy: bool, #[case] ahead: bool) {
+    let rig = without_whole_prefetch(Rig::new);
+    let disk = Arc::new(MemDisk::default());
+    if busy {
+        disk.be_busy();
+    }
+    rig.store.set_disk(disk);
+    rig.mem.put("f", pattern((16 * MIB) as usize));
+    let f = rig.open("f");
+    let a = f.ahead_of(f.blocks()).expect("readahead on");
+    f.note(a, &(2 * MIB..2 * MIB + 10), Found::Nowhere, Access::Scan);
+    assert_eq!(f.ra.fetched() > 0, ahead);
+}
+
+/// An object a server says is 2^62 bytes long makes no bitmap of its chunks on disk
 /// (256 GiB before the bound, the process aborted); its reads go on.
 #[test]
 fn the_on_disk_bitmap_of_a_huge_object_is_not_made() {
     let rig = Rig::new();
-    rig.store.set_disk(Arc::new(NoDisk));
+    let disk = Arc::new(MemDisk::default());
+    disk.fall_behind(true);
+    rig.store.set_disk(disk);
     rig.mem.put("f", pattern(64 << 10));
-    let dir = RemoteDir::new(
-        rig.store.inner().clone(),
-        Remote::Handed(rig.mem.clone()),
-        "",
-    )
-    .named("mem://x");
-    let mut f = block_on(dir.open_remote("f")).unwrap();
+    let mut f = rig.open("f");
     Arc::get_mut(&mut f).unwrap().len = 1 << 62;
     f.advise(Advice::Sequential);
     block_on(f.get(&[0..10], Access::Scan)).unwrap();
@@ -959,7 +822,7 @@ fn the_on_disk_bitmap_of_a_huge_object_is_not_made() {
     assert!(f.ra.on_disk.get().is_some_and(|b| b.is_empty()));
     assert!(!f.brought(f.ahead_of(f.blocks()).unwrap(), &(0..10)));
     // a file within the bound has its bitmap
-    let g = block_on(dir.open_remote("f")).unwrap();
+    let g = rig.open("f");
     g.advise(Advice::Sequential);
     block_on(g.get(&[0..10], Access::Scan)).unwrap();
     assert!(g.ra.on_disk.get().is_some_and(|b| !b.is_empty()));

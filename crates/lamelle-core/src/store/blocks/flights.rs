@@ -84,11 +84,16 @@ impl RemoteBlob {
         at: Blocks,
         r: &Range<u64>,
     ) -> (Option<Bytes>, Range<u64>, Option<Bytes>) {
-        let (cache, block, len) = (&self.store.blocks, at.block, self.len);
-        if !cache.enabled() || r.start >= r.end || r.end > len {
+        if !self.store.blocks.enabled() || r.start >= r.end || r.end > self.len {
             return (None, r.clone(), None);
         }
-        let cached = |k: u64| cache.peek(at.id, k).is_some();
+        self.read_ends(at, r, self.uncached(at, r))
+    }
+
+    /// The part of `r` between the cached blocks at its start and those at its end.
+    pub(super) fn uncached(&self, at: Blocks, r: &Range<u64>) -> Range<u64> {
+        let (block, len) = (at.block, self.len);
+        let cached = |k: u64| self.store.blocks.peek(at.id, k).is_some();
         let mut lo = r.start;
         while lo < r.end && cached(lo / block) {
             lo = block_span(lo / block, block, len).end.min(r.end);
@@ -97,16 +102,27 @@ impl RemoteBlob {
         while hi > lo && cached((hi - 1) / block) {
             hi = block_span((hi - 1) / block, block, len).start.max(lo);
         }
-        let head = (lo > r.start)
-            .then(|| cache.range(at.id, block, len, &(r.start..lo)))
+        lo..hi
+    }
+
+    /// The bytes of `r` before and after `left`, from the cached blocks, and what is left then: an
+    /// end with a block evicted since it was looked for is asked for.
+    pub(super) fn read_ends(
+        &self,
+        at: Blocks,
+        r: &Range<u64>,
+        left: Range<u64>,
+    ) -> (Option<Bytes>, Range<u64>, Option<Bytes>) {
+        let read = |end: Range<u64>| self.store.blocks.range(at.id, at.block, self.len, &end);
+        let head = (left.start > r.start)
+            .then(|| read(r.start..left.start))
             .flatten();
-        let tail = (hi < r.end && hi > lo)
-            .then(|| cache.range(at.id, block, len, &(hi..r.end)))
+        let tail = (left.end < r.end && left.end > left.start)
+            .then(|| read(left.end..r.end))
             .flatten();
-        // a block evicted between the look and the read: its bytes are asked for
-        let lo = if head.is_some() { lo } else { r.start };
-        let hi = if tail.is_some() { hi } else { r.end };
-        (head, lo..hi, tail)
+        let start = if head.is_some() { left.start } else { r.start };
+        let end = if tail.is_some() { left.end } else { r.end };
+        (head, start..end, tail)
     }
 
     /// What brings block `k` of this file, cut as `at`.
