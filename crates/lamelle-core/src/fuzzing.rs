@@ -20,7 +20,7 @@ use crate::{
     codecs::fuzz,
     core::{
         error::{ErrorKind, Result},
-        io::{MemBlob, MemDir},
+        io::{Dir, MemBlob, MemDir},
         limits::Limits,
         pixel::PixelFormat,
         size::ByteSize,
@@ -112,10 +112,10 @@ pub fn engine() -> Engine {
 }
 
 /// The files of a slide: (path, bytes).
-pub(crate) type Files = Vec<(&'static str, Vec<u8>)>;
+pub type Files = Vec<(&'static str, Vec<u8>)>;
 
 /// The path opened and the files of `target`'s slide in `data`; `None` for an unknown target.
-pub(crate) fn files(target: &str, data: &[u8]) -> Option<(&'static str, Files)> {
+pub fn files(target: &str, data: &[u8]) -> Option<(&'static str, Files)> {
     let &(_, open, names) = DRIVER_TARGETS.iter().find(|t| t.0 == target)?;
     let mut rest = data;
     let mut out = Vec::with_capacity(names.len());
@@ -146,20 +146,33 @@ pub(crate) fn files(target: &str, data: &[u8]) -> Option<(&'static str, Files)> 
 /// On an unknown target, and on an error of kind [`ErrorKind::Internal`]: a panic inside the
 /// library, caught there, is still a bug.
 pub fn open_and_read(engine: &Engine, target: &str, data: &[u8]) -> bool {
-    let (driver, (open, files)) = fuzz_driver(target)
-        .zip(files(target, data))
-        .unwrap_or_else(|| panic!("no fuzz target {target}"));
+    let (_, files) = files(target, data).unwrap_or_else(|| panic!("no fuzz target {target}"));
     let mut dir = MemDir::new();
     for (name, bytes) in files {
         let blob: Arc<MemBlob> = Arc::new(MemBlob::new(bytes));
         dir.insert(name, blob).expect("a fuzz file name");
     }
-    let loc = Location::Dir(Arc::new(dir), open.to_string());
-    let Some(slide) = ok(block_on(engine.open_by(loc, &[driver]))) else {
+    let Some(slide) = ok(open(engine, target, Arc::new(dir))) else {
         return false;
     };
     exercise(&slide);
     true
+}
+
+/// The slide of `target` in `dir`, opened by that target's driver only.
+///
+/// # Errors
+///
+/// What the driver reports.
+///
+/// # Panics
+///
+/// On an unknown target.
+pub fn open(engine: &Engine, target: &str, dir: Arc<dyn Dir>) -> Result<Slide> {
+    let (driver, path) = fuzz_driver(target)
+        .zip(DRIVER_TARGETS.iter().find(|t| t.0 == target).map(|t| t.1))
+        .unwrap_or_else(|| panic!("no fuzz target {target}"));
+    block_on(engine.open_by(Location::Dir(dir, path.to_string()), &[driver]))
 }
 
 /// `r`'s value; `None` for an error, a panic for an internal one.
@@ -171,8 +184,8 @@ fn ok<T>(r: Result<T>) -> Option<T> {
     }
 }
 
-/// What a viewer reads, every error checked by [`ok`].
-fn exercise(s: &Slide) {
+/// What a viewer reads, every error checked by `ok`.
+pub fn exercise(s: &Slide) {
     let _ = (s.info().mpp, s.properties().len(), s.images().len());
     ok(s.icc_profile());
     for (i, l) in s.levels().iter().enumerate().take(12) {
