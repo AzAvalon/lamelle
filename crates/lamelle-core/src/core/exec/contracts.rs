@@ -18,9 +18,11 @@ use std::{
 use bytes::Bytes;
 use smallvec::smallvec;
 
-use super::checks::{CountSpawn, Window, pixel};
-use super::read::Mode;
-use super::{ReadJob, SlideState, chunk, read};
+use super::{
+    Mode, ReadJob, SlideState,
+    checks::{CountSpawn, Window, pixel},
+    chunk, read,
+};
 use crate::core::{
     chunk::{Chunk, ChunkKey, ChunkKind, SlideId},
     error::{CodecName, Error, Limit, Result},

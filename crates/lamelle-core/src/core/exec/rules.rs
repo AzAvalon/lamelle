@@ -13,10 +13,9 @@ use std::{
 use bytes::Bytes;
 
 use super::{
-    ReadJob,
+    Mode, ReadJob,
     checks::{CountSpawn, Pattern, Window, core_of, grid_slide, pixel, state},
     read,
-    read::Mode,
 };
 use crate::core::{
     chunk::Chunk,

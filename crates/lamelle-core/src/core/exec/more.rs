@@ -12,9 +12,11 @@ use std::{
 use bytes::Bytes;
 use smallvec::smallvec;
 
-use super::checks::{CountSpawn, Window, core_of, grid_slide, pixel, state};
-use super::read::Mode;
-use super::{ReadJob, read, read_owned, whole};
+use super::{
+    Mode, ReadJob,
+    checks::{CountSpawn, Window, core_of, grid_slide, pixel, state},
+    read, read_owned, whole,
+};
 use crate::core::{
     error::{Error, Limit, Result},
     geom::{Extent, Rect, Size},

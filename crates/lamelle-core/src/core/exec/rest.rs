@@ -20,9 +20,11 @@ use std::{
 use bytes::Bytes;
 use smallvec::smallvec;
 
-use super::checks::{CountSpawn, Queue, Window, pixel, state};
-use super::read::Mode;
-use super::{ReadJob, read};
+use super::{
+    Mode, ReadJob,
+    checks::{CountSpawn, Queue, Window, pixel, state},
+    read,
+};
 use crate::core::{
     buf::PoolBuf,
     cache::{Claimed, Outcome},
@@ -3459,7 +3461,7 @@ fn every_need_loop_waits_for_a_table_another_read_builds() {
         let core = engine(as_dec(&pattern()), spawn.clone());
         let slide = state(desc);
         eight(&slide, &|_| {
-            block_on(read::data_regions(&core, &slide, 0, 0))
+            block_on(super::data_regions(&core, &slide, 0, 0))
                 .is_ok_and(|r| r.len() == 1 && r[0].width == 4)
         });
         once("data_regions", &blob, &index, &core);
@@ -3472,7 +3474,7 @@ fn every_need_loop_waits_for_a_table_another_read_builds() {
         let slide = state(desc);
         eight(&slide, &|_| {
             let src = &slide.desc.images[0].levels[0];
-            block_on(read::whole(&core, &slide, src, Mode::Caller)).is_ok()
+            block_on(super::whole(&core, &slide, src, Mode::Caller)).is_ok()
         });
         once("whole", &blob, &index, &core);
     }

@@ -38,8 +38,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("codecs/j2k/codestream.rs", "NATIVE_TRIES"),
     ("codecs/jpegxr.rs", "FAIL_REGIONS"),
     ("codecs/jpegxr.rs", "FALLBACKS"),
-    ("core/exec/read.rs", "PART_BOX_RUNS"),
-    ("core/exec/read.rs", "CACHE_HIT_RUNS"),
+    ("core/exec/part.rs", "PART_BOX_RUNS"),
+    ("core/exec/produce.rs", "CACHE_HIT_RUNS"),
 ];
 
 /// The names of the statics declared in `text`, outside line comments: the word after

@@ -26,12 +26,11 @@ use std::{
 use bytes::Bytes;
 
 use super::{
-    ReadJob,
+    Mode, ReadJob, SlideState,
     checks::{Fixed, Pattern, Queue, Window, grid_slide, pixel, state},
     meter::Budget,
     pool::DecodeJob,
     read,
-    read::{Mode, SlideState},
 };
 use crate::core::{
     buf::PoolBuf,
