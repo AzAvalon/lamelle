@@ -799,3 +799,30 @@ fn a_reopen_does_not_read_the_object_back(#[case] readahead: bool) {
         hits_now - hits
     );
 }
+
+/// Reads spread over a slide, then the same reads once their blocks left memory: all their
+/// bytes are on disk, so nothing is fetched but the open. Their reads from disk are not a scan
+/// to run ahead of, however close to one another they are.
+#[test]
+fn reads_repeated_from_disk_fetch_nothing() {
+    let t = Scratch::new("dc-repeated");
+    let store = Faulty::new();
+    store.put("slide.tif", tiff_bytes(8000, 4000, 64));
+    let opts = counted()
+        .readahead(true)
+        .disk_cache(Some(DiskCache::new(t.0.join("cache"))));
+    let engine = engine_over_unprefetched("b", Arc::clone(&store), opts);
+    let pass = || {
+        let s = open(&engine, "slide.tif");
+        let opened = requests(&engine);
+        for i in 0..60i64 {
+            let (x, y) = (i * 3797 % 7900, i * 1913 % 3900);
+            assert_exact(&read(&s, x, y, 64, 64).unwrap(), x, y, "a repeated read");
+        }
+        wait_quiet(&engine);
+        requests(&engine) - opened
+    };
+    assert!(pass() > 0, "the first pass fetches");
+    engine.clear();
+    assert_eq!(pass(), 0, "the second reads what is on disk");
+}
