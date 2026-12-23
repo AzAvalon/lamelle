@@ -30,7 +30,7 @@ use super::{
     checks::{Fixed, Pattern, Queue, Window, grid_slide, pixel, state},
     meter::Budget,
     pool::DecodeJob,
-    read,
+    read, whole,
 };
 use crate::core::{
     buf::PoolBuf,
@@ -867,6 +867,43 @@ fn the_oldest_reads_decodes_run_first() {
             vec![99, 0, 1, 2, 3, 4],
             "{a_mode:?}: A started first, its decode runs first"
         );
+    }
+}
+
+/// An associated image is a read in progress as any other: its decodes run before those of the
+/// reads that started after it, which queued theirs first.
+#[test]
+fn an_associated_image_decodes_before_the_reads_after_it() {
+    for mode in [Mode::Pool, Mode::Caller, Mode::Lane] {
+        let blob = Ctl::new(64);
+        blob.gate(0);
+        let dec = Dec::with(BTreeSet::from([99]), u64::MAX);
+        let core = core(dec.clone(), Arc::new(Threads), 1);
+        // the pool's one thread is busy until the test releases it
+        let blocker = core.pool().submit(decode_job(99));
+        until(
+            || dec.decoded() == vec![99u64],
+            "the pool thread took the blocker",
+        );
+        let (tx, rx) = mpsc::channel();
+        let reader = (core.clone(), slide(1, Arc::clone(&blob), None));
+        thread::spawn(move || {
+            let (core, slide) = reader;
+            let image = &slide.desc.images[0].levels[0];
+            tx.send(block_on(whole(&core, &slide, image, mode)).map(drop))
+                .ok();
+        });
+        blob.wait_entered(1);
+        let s = slide(5, Arc::clone(&blob), None);
+        let after = read_on_thread(&core, &s, 0, Rect::new(4, 0, 16, 4), Mode::Pool);
+        until(|| core.pool().queued() == 4, "the read queued its decodes");
+        blob.open(0);
+        until(|| core.pool().queued() == 5, "the image queued its decode");
+        dec.release(99);
+        block_on(blocker).unwrap();
+        ended(&after).expect("no panic").expect("the read");
+        rx.recv_timeout(DEADLINE).expect("it ends").expect("image");
+        assert_eq!(dec.decoded(), vec![99, 0, 1, 2, 3, 4], "{mode:?}");
     }
 }
 

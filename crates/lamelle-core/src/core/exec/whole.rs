@@ -1,26 +1,29 @@
 //! An associated image: every chunk of a level, read and not cached.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use super::{
+    canvas::{Canvas, OutLayout, Sink},
     extra::SlideState,
-    meter::{self, Budget, Meter, ReadKind},
+    level::cell_rect,
+    meter::{Budget, Meter, ReadKind, frame_most},
     need::ask,
-    pool::DecodeJob,
-    read::limits,
-    sched::Mode,
+    paint::blit,
+    produce::{Read, Work},
+    read::{Depth, ReadJob, limits},
+    sched::{Mode, Sched},
+    unit::{At, Flight, Make, Step, Stored},
 };
 use crate::core::{
     buf::PoolBuf,
     chunk::Chunk,
     cursor::saturating_usize,
-    error::{ChunkAt, CorruptKind, InvalidRequest, Limit, Result, corrupt, exceeded},
-    geom::{Extent, Size},
-    io::{Access, read_many},
+    error::{CorruptKind, InvalidRequest, Limit, Result, corrupt, exceeded},
+    geom::{Extent, Point, Rect, Size},
     owner::Core,
     pixel::{PixelFormat, SampleLayout},
-    plan::{self, Tables},
-    source::{DecodeReq, Layout, LevelSource, Loc},
+    plan::{self, Resolved, Tables},
+    source::{Layout, LevelSource},
 };
 
 /// Pixels an associated image may hold, whatever `Limits::image_bytes` allows (2^28).
@@ -71,11 +74,25 @@ pub async fn whole(
         Ok(bytes)
     };
     let mut wh = (src.extent.w, src.extent.h);
-    let mut bytes = if sized_by_chunk {
-        0
-    } else {
-        checked(wh.0, wh.1)?
+    if !sized_by_chunk {
+        checked(wh.0, wh.1)?;
+    }
+    let job = ReadJob {
+        slide,
+        image: 0,
+        level: 0,
+        rect: Rect::default(),
+        reduce: 0,
+        cache: false,
     };
+    let active = core.pool().begin_read();
+    let sched = Sched {
+        core,
+        mode,
+        active: Some(&active),
+    };
+    let never = AtomicBool::new(false);
+    let depth = Depth::stored(core, slide);
     let tables = Tables::new(
         &slide.desc.blobs,
         core.meta(),
@@ -83,163 +100,150 @@ pub async fn whole(
         limits(core, slide),
     );
     let wanted: Vec<u64> = (0..n).collect();
-    let out = ask(&slide.desc.blobs, &tables, |t| {
+    let found = ask(&slide.desc.blobs, &tables, |t| {
         plan::locate(src, &wanted, t)
     })
     .await?;
-    // the chunks are read one after the other: a grid of chunks naming one range reads it again
-    // for each
-    let stored = out
-        .iter()
-        .flatten()
-        .flat_map(|loc| &loc.ranges)
-        .fold(0u64, |sum, r| {
-            sum.saturating_add(r.end.saturating_sub(r.start))
-        });
-    limits(core, slide).within(Limit::ImageBytes, stored)?;
-    let decoded = out.iter().flatten().fold(0u64, |sum, loc| {
+    // a grid of chunks naming one range reads it again for each
+    let (mut stored, mut decoded) = (0u64, 0u64);
+    for loc in found.iter().flatten() {
         // a codec that is not on the level is refused with its chunk
         let frame = src
             .codecs
             .get(usize::from(loc.codec))
-            .map_or(0, |c| meter::frame_most(c, loc.size, limits(core, slide)));
-        sum.saturating_add(frame)
-    });
+            .map_or(0, |codec| frame_most(codec, loc.size, limits(core, slide)));
+        decoded = decoded.saturating_add(frame);
+        for r in &loc.ranges {
+            stored = stored.saturating_add(r.end.saturating_sub(r.start));
+        }
+    }
+    limits(core, slide).within(Limit::ImageBytes, stored)?;
     if sized_by_chunk {
-        let [Some(loc)] = out.as_slice() else {
-            return Err(corrupt(
+        let size = found.iter().flatten().map(|loc| loc.size).next();
+        let size = size.ok_or_else(|| {
+            corrupt(
                 CorruptKind::Inconsistent,
                 "an associated image sized by its chunk located no chunk",
-            ));
-        };
-        wh = (u64::from(loc.size.w), u64::from(loc.size.h));
-        bytes = checked(wh.0, wh.1)?;
+            )
+        })?;
+        wh = (u64::from(size.w), u64::from(size.h));
     }
-    let (w, h) = wh;
+    let bytes = checked(wh.0, wh.1)?;
     // the image is as large as a read's window, and its file says how many pixels it holds
-    let image = Size {
-        w: u32::try_from(w).unwrap_or(u32::MAX),
-        h: u32::try_from(h).unwrap_or(u32::MAX),
+    let window = Size {
+        w: u32::try_from(wh.0).unwrap_or(u32::MAX),
+        h: u32::try_from(wh.1).unwrap_or(u32::MAX),
     };
-    Meter::new(Budget::of(ReadKind::Whole, limits(core, slide), image, 0)).work(decoded)?;
-    // one chunk the size of the image (an iSyntax label, a TIFF image in one strip): as decoded;
-    // one chunk of another size is painted as several are
-    let mut first = None;
-    if let [Some(loc)] = out.as_slice() {
-        let loc = loc.clone();
-        let c = whole_chunk(core, slide, src, loc, 0, mode).await?;
-        if c.size()
-            .is_some_and(|s| u64::from(s.w) == w && u64::from(s.h) == h)
-        {
-            return Ok(c);
-        }
-        first = Some(c);
-    }
-    let (wu, hu) = (
-        u32::try_from(w).map_err(|_| exceeded(Limit::ImageBytes, bytes, bytes))?,
-        u32::try_from(h).map_err(|_| exceeded(Limit::ImageBytes, bytes, bytes))?,
+    let budget = Budget::of(ReadKind::Whole, limits(core, slide), window, 0);
+    // refused at once, not after some of its chunks are decoded
+    Meter::new(budget).work(decoded)?;
+    let read = Read::new(
+        core,
+        job,
+        Some(src),
+        sched,
+        Meter::new(budget),
+        depth,
+        &never,
     );
-    // within `image_bytes` (above): the image, then each chunk painted as it is decoded and
-    // dropped: one chunk held at a time, whatever the grid
-    let mut data = vec![255u8; saturating_usize(bytes)];
-    let stride = saturating_usize(w).saturating_mul(3);
-    let cols = grid.cols().max(1);
-    for (i, loc) in (0u64..).zip(out) {
-        let chunk = match (first.take(), loc) {
-            (Some(c), _) => c,
-            (None, Some(loc)) => whole_chunk(core, slide, src, loc, i, mode).await?,
-            (None, None) => continue,
-        };
-        let (size, px) = match &chunk {
-            Chunk::U8 {
-                size,
-                layout: SampleLayout::RGB8,
-                data,
-            } => (size, data),
-            // the file holds no pixels there: white, as for a chunk it does not list
-            Chunk::Absent => continue,
-            // samples the image cannot hold
-            _ => {
-                return Err(InvalidRequest::Format {
-                    format: PixelFormat::Rgb8,
-                }
-                .into());
-            }
-        };
-        // the chunk's place, clipped to the image
-        let x0 = (i % cols).saturating_mul(u64::from(grid.tile.w));
-        let y0 = (i / cols).saturating_mul(u64::from(grid.tile.h));
-        if x0 >= w || y0 >= h {
+    let side = |n: u64| u32::try_from(n).map_err(|_| exceeded(Limit::ImageBytes, bytes, bytes));
+    let size = Size {
+        w: side(wh.0)?,
+        h: side(wh.1)?,
+    };
+    let single = found.len() == 1;
+    let mut image: Option<White> = None;
+    for (index, one) in (0u64..).zip(found) {
+        let Resolved::Stored { loc, heavy } = read.checked(one)? else {
             continue;
+        };
+        // one chunk at a time, painted and dropped before the next is read
+        let mut work = Work::default();
+        work.steps.push(Step {
+            step: 0,
+            make: Make::Stored(Stored {
+                flight: Flight::alone(None),
+                level: 0,
+                index,
+                reduce: 0,
+                part: None,
+                at: At::Located { loc, heavy },
+            }),
+            awaited: None,
+        });
+        read.run(&mut work).await?;
+        let Some(chunk) = work.out.remove(0) else {
+            continue;
+        };
+        // one chunk the size of the image (an iSyntax label, a TIFF image in one strip): as
+        // decoded
+        if single && chunk.size() == Some(size) {
+            return Arc::try_unwrap(chunk)
+                .map_err(|_| corrupt(CorruptKind::Inconsistent, "a chunk of one read is shared"));
         }
-        let cw = saturating_usize(u64::from(size.w).min(w - x0));
-        let ch = saturating_usize(u64::from(size.h).min(h - y0));
-        let src_stride = saturating_usize(u64::from(size.w)).saturating_mul(3);
-        for row in 0..ch {
-            let from = row.saturating_mul(src_stride);
-            let to = (saturating_usize(y0) + row)
-                .saturating_mul(stride)
-                .saturating_add(saturating_usize(x0).saturating_mul(3));
-            if let (Some(s), Some(d)) = (px.get(from..from + cw * 3), data.get_mut(to..to + cw * 3))
-            {
-                d.copy_from_slice(s);
+        // samples the image cannot hold
+        if chunk.layout().is_some_and(|l| l != SampleLayout::RGB8) {
+            return Err(InvalidRequest::Format {
+                format: PixelFormat::Rgb8,
             }
+            .into());
         }
+        let cell = cell_rect(grid, index).unwrap_or_default();
+        let paint = plan::Paint {
+            step: 0,
+            dst: Rect {
+                w: chunk.size().map_or(0, |s| s.w),
+                h: chunk.size().map_or(0, |s| s.h),
+                ..cell
+            },
+            src: Point::default(),
+        };
+        let image = image.get_or_insert_with(|| White::new(size, bytes));
+        blit(
+            &mut Canvas::on_sink(Point::default(), image, false),
+            &paint,
+            &chunk,
+        )?;
     }
+    let image = image.unwrap_or_else(|| White::new(size, bytes));
     Ok(Chunk::U8 {
-        size: Size { w: wu, h: hu },
+        size,
         layout: SampleLayout::RGB8,
-        data: PoolBuf::detached(data),
+        data: PoolBuf::detached(image.pixels),
     })
 }
 
-/// Chunk `index` of an associated image at `loc`: checked, fetched and decoded.
-pub(super) async fn whole_chunk(
-    core: &Core,
-    slide: &Arc<SlideState>,
-    src: &LevelSource,
-    loc: Loc,
-    index: u64,
-    mode: Mode,
-) -> Result<Chunk> {
-    // ranges inside the blob, `tile_bytes`, the codec index: before any fetch
-    plan::check_loc(&slide.desc, src, &loc, limits(core, slide))?;
-    let blob = slide
-        .desc
-        .blobs
-        .get(saturating_usize(u64::from(loc.blob.0)))
-        .ok_or_else(|| {
-            corrupt(
-                CorruptKind::OutOfRange,
-                format!("blob {} is not one of this slide's blobs", loc.blob.0),
-            )
-        })?;
-    let codec = src.codecs.get(usize::from(loc.codec)).ok_or_else(|| {
-        corrupt(
-            CorruptKind::OutOfRange,
-            format!("codec {} of a level of {}", loc.codec, src.codecs.len()),
-        )
-    })?;
-    let parts = read_many(blob.as_ref(), &loc.ranges, Access::Tiles).await?;
-    let req = DecodeReq {
-        region: None,
-        reduce: 0,
-        expect: loc.size,
-        at: ChunkAt {
-            image: 0,
-            level: 0,
-            index,
-        },
-    };
-    let job = DecodeJob::Stored {
-        codec: codec.clone(),
-        parts,
-        req,
-        limits: slide.limits.clone(),
-    };
-    match mode {
-        Mode::Caller | Mode::Lane => core.pool().run_inline(job),
-        Mode::Here => core.pool().run_now(job),
-        Mode::Pool => core.pool().submit(job).await,
+/// An RGB image, white where nothing is painted.
+struct White {
+    layout: OutLayout,
+    pixels: Vec<u8>,
+}
+
+impl White {
+    /// `bytes`: those of `size`, within `Limits::image_bytes`.
+    fn new(size: Size, bytes: u64) -> White {
+        let stride = saturating_usize(u64::from(size.w)).saturating_mul(3);
+        White {
+            layout: OutLayout::new(PixelFormat::Rgb8, size.w, size.h, stride),
+            pixels: vec![255; saturating_usize(bytes)],
+        }
+    }
+}
+
+impl Sink for White {
+    fn layout(&self) -> OutLayout {
+        self.layout
+    }
+
+    fn rows(&mut self, y: u32, n: u32) -> &mut [u8] {
+        let row = |y: u32| saturating_usize(u64::from(y)).saturating_mul(self.layout.stride);
+        let (from, len) = (row(y), row(n));
+        self.pixels
+            .get_mut(from..from.saturating_add(len))
+            .unwrap_or_default()
+    }
+
+    fn background(&self) -> bool {
+        true
     }
 }
