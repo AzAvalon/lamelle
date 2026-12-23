@@ -22,7 +22,7 @@ pub enum Fault {
 }
 
 /// Waits up to `limit` for `done`.
-pub fn wait_for(limit: Duration, what: &str, done: impl Fn() -> bool) {
+pub fn wait_for(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
     let t = std::time::Instant::now();
     while !done() {
         assert!(t.elapsed() < limit, "waited {limit:?} for {what}");

@@ -2,22 +2,14 @@
 //! the next one fetches it at once and reads the same pixels; a replaced object is traced
 //! again.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use lamelle_testkit::slides::tiff_bytes;
+use lamelle_testkit::slides::{TempDir, tiff_bytes};
 
 use crate::store::{
     StoreOptions,
     adapter::faulty::{Faulty, engine_over},
 };
-
-/// A scratch directory of its own per test, emptied.
-fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("lamelle-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// The traces of `dir` that name `what`.
 fn traces_kept(dir: &Path, what: &str) -> usize {
@@ -34,12 +26,12 @@ fn traces_kept(dir: &Path, what: &str) -> usize {
 
 #[test]
 fn opens_are_recorded_and_replayed() {
-    let traces = scratch("open-traces");
+    let traces = TempDir::new("open-traces");
     let store = Faulty::new();
     store.put("store/grid.tif", tiff_bytes(4000, 3000, 64));
     let opts = StoreOptions::default()
         .hedge(false)
-        .open_traces(Some(traces.clone()));
+        .open_traces(Some(traces.to_path_buf()));
     let engine = engine_over("b", store.clone(), opts);
     let open = || {
         engine.clear();
@@ -71,7 +63,6 @@ fn opens_are_recorded_and_replayed() {
     let (_, h3) = open();
     assert_eq!(h3, h1, "the region holds the same pixels in the new object");
     assert_eq!(traces_kept(&traces, "grid.tif"), 2);
-    std::fs::remove_dir_all(&traces).unwrap();
 }
 
 /// A replayed open of an object whose trace says what the parse reads starts those fetches
@@ -100,14 +91,13 @@ fn a_trace_in_memory_serves_the_next_open() {
 /// A failed open saves no trace.
 #[test]
 fn a_failed_open_saves_no_trace() {
-    let traces = scratch("failed-open");
+    let traces = TempDir::new("failed-open");
     let store = Faulty::new();
     store.put("bad.tif", b"II*\0garbage, not a TIFF".to_vec());
     let opts = StoreOptions::default()
         .hedge(false)
-        .open_traces(Some(traces.clone()));
+        .open_traces(Some(traces.to_path_buf()));
     let engine = engine_over("b", store, opts);
     assert!(engine.open("mem://b/bad.tif").is_err());
     assert_eq!(traces_kept(&traces, "bad.tif"), 0);
-    std::fs::remove_dir_all(&traces).unwrap();
 }

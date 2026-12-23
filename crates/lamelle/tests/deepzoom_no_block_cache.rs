@@ -2,14 +2,7 @@
 //! feature `deepzoom`): blocks made again for every tile, the same pixels.
 
 use lamelle::{ByteSize, DeepZoomOptions, Engine, ReadRequest, blocking::DeepZoom};
-use lamelle_testkit::slides::write_tiff;
-
-/// FNV-1a of the bytes: equal pixels, equal hashes.
-fn hash(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &v| {
-        (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3)
-    })
-}
+use lamelle_testkit::slides::{hash, write_tiff};
 
 #[test]
 #[allow(

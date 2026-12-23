@@ -17,18 +17,11 @@ use lamelle_core::{
     core::{error::InvalidRequest, task::block_on},
     deepzoom::{DeepZoom, DeepZoomOptions},
 };
-use lamelle_testkit::slides::{TempDir, pixel, tiff_bytes, tiled_tiff, write_tiff};
+use lamelle_testkit::slides::{TempDir, hash, pixel, tiff_bytes, tiled_tiff, write_tiff};
 use rstest::{fixture, rstest};
 
 /// Bytes a read or tile may take (4 MiB).
 const MAX_REGION: u64 = 4 << 20;
-
-/// FNV-1a of the bytes: equal pixels, equal hashes.
-fn hash(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &v| {
-        (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3)
-    })
-}
 
 /// The default limits, reads within [`MAX_REGION`].
 fn limits() -> Limits {

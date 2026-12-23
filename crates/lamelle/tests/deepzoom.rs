@@ -9,15 +9,8 @@ use lamelle_core::{
     core::{error::InvalidRequest, task::block_on},
     deepzoom::{DeepZoom, DeepZoomOptions, LevelSelection, TileRegion},
 };
-use lamelle_testkit::slides::{TempDir, pixel, tiled_tiff, write_tiff};
+use lamelle_testkit::slides::{TempDir, hash, pixel, tiled_tiff, write_tiff};
 use rstest::rstest;
-
-/// FNV-1a of the bytes: equal pixels, equal hashes.
-fn hash(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &v| {
-        (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3)
-    })
-}
 
 /// The real slide `rel` under `LAMELLE_TEST_DATA`, or the repository's `tests/data`. A test that
 /// asks for it fails when it is absent: those tests are ignored by default.
