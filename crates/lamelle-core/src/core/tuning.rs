@@ -1,7 +1,8 @@
 //! Switches a read uses while it is tuned. The stable builder does not expose them.
 //!
 //! Fan-out and where a read decodes default as recorded by the benchmarks. A band
-//! holds 128 MiB of decoded chunks, so two chunk rows of up to 64 MiB each decode at once.
+//! holds 128 MiB of decoded chunks by default, so two chunk rows of up to 64 MiB each decode at
+//! once; an engine gives the reads half its tile cache instead, between 16 MiB and that.
 //! Dropped pixel buffers go back to their pool.
 
 /// Where a `Caller` read decodes when it is not fanning heavy chunks out.

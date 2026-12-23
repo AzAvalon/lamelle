@@ -15,6 +15,7 @@ use crate::{
         limits::Limits,
         pixel::PixelFormat,
         task::block_on,
+        tuning::Tuning,
     },
     formats::tiff::{
         tag,
@@ -1816,6 +1817,22 @@ fn engines_that_share_a_machine_divide_the_settings() {
             .one_of(engines);
         assert_eq!(store.block_cache_bytes.as_bytes(), (800 << 20) / part);
     }
+}
+
+/// The band of a read follows the tile cache, within its bounds; a benchmark's switches are taken
+/// as they are.
+#[test]
+fn bands_are_half_the_tile_cache() {
+    let band = |b: crate::EngineBuilder| b.threads(1).build().unwrap().core().tuning().band_bytes;
+    let cache = |bytes| band(Engine::builder().tile_cache(bytes));
+    assert_eq!(cache(0), 16 << 20);
+    assert_eq!(cache(100 << 20), 50 << 20);
+    assert_eq!(cache(4 << 30), 128 << 20);
+    let tuning = Tuning {
+        band_bytes: 1,
+        ..Tuning::default()
+    };
+    assert_eq!(band(Engine::builder().tuning(tuning)), 1);
 }
 
 /// `Engine::stats().tiles` is the decoded tiles' cache: empty with its budget before a read,
