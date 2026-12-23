@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::core::{
-    cursor::saturating_usize,
+    cursor::{saturating_usize, wide},
     geom::{Grid, Region},
 };
 
@@ -82,8 +82,17 @@ pub(crate) fn union(a: Region, b: Region) -> Region {
     }
 }
 
-/// [`sparse_cell_groups`] of a level's tile grid, in its pixels (clipped to the level).
+/// [`sparse_cell_groups`] of a level's tile grid, in its pixels (clipped to the level); the whole
+/// level when it holds every cell.
 pub(crate) fn sparse_grid_regions(cells: &[u64], grid: &Grid) -> Vec<Region> {
+    if grid.chunks() == Some(wide(cells.len())) {
+        return vec![Region {
+            x: 0,
+            y: 0,
+            width: grid.extent.w,
+            height: grid.extent.h,
+        }];
+    }
     in_pixels(sparse_cell_groups(cells, grid.cols(), grid.rows()), grid)
 }
 

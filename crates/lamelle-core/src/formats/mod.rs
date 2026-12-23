@@ -83,6 +83,7 @@ mod aperio;
 mod argos;
 mod associated;
 mod bif;
+mod cells;
 mod check;
 mod czi;
 mod dicom;

@@ -221,14 +221,6 @@ impl DataRegions for DicomRegions {
         }
         cells.sort_unstable();
         cells.dedup();
-        if cells.len() as u64 == n {
-            return Ok(vec![Region {
-                x: 0,
-                y: 0,
-                width: grid.extent.w,
-                height: grid.extent.h,
-            }]);
-        }
         Ok(sparse_grid_regions(&cells, grid))
     }
 }

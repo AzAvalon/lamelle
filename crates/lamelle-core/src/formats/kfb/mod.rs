@@ -12,7 +12,6 @@
 
 mod header;
 mod open;
-mod reader;
 #[cfg(test)]
 mod tests;
 

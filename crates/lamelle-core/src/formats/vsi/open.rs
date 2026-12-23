@@ -1,22 +1,24 @@
 //! Opening a VSI: the ETS files of the data directory, each matched with its image of the
 //! `.vsi` tag tree, the slide's stack picked, its levels and properties.
 
-use std::{collections::HashSet, io::ErrorKind, sync::Arc};
+use std::{io::ErrorKind, sync::Arc};
 
 use futures_util::future::join_all;
 use smallvec::smallvec;
 
 use crate::{
     core::{
+        cursor::wide,
         error::{CorruptKind, Error, Feature, Result, bail, corrupt, unsupported},
         geom::{Extent, Grid, Point, Size},
         io::{Access, Blob, MemBlob, ProfileId},
         log,
-        source::{BlobId, ChunkIndex, Codec, Container, Layout, LevelSource, Missing, Vendor},
+        source::{BlobId, Codec, Container, LevelSource, Missing, Vendor},
     },
     formats::{
-        Format, FormatInfo, MAX_METADATA, OpenCtx, Paths, Probe, SlideParts, fails_the_open,
-        optional,
+        Format, FormatInfo, MAX_METADATA, OpenCtx, Paths, Probe, SlideParts,
+        cells::{Cell, Cells},
+        fails_the_open, optional,
         properties::{Properties, set_mpp},
         tiff::{Tiff, tiff_image},
     },
@@ -24,7 +26,6 @@ use crate::{
 
 use super::{
     ets::{Ets, parse_ets, stack_number},
-    reader::{EtsLevel, VsiIndex, VsiRegions},
     tags::{VsiImage, parse_tree},
 };
 
@@ -161,47 +162,30 @@ impl Format for Vsi {
             ));
         }
 
-        // levels: grids from the records, sizes from the .vsi boundary halved (else the grid)
-        let mut grids = level_grids(&e.records)?;
-        while grids.last().is_some_and(|g| g.2 == 0) {
-            grids.pop();
-        }
-        if grids.is_empty() {
+        // levels: tiles from the records, sizes from the .vsi boundary halved (else the grid)
+        let Some(last) = e.records.iter().map(|r| r.level).max() else {
             bail!(Other, "VSI: no tiles");
-        }
-        let mut levels = Vec::with_capacity(grids.len());
-        for &(cols, rows, _) in &grids {
-            // bounded by `level_grids`: at most four cells a tile, plus 16
-            let cells = usize::try_from(u64::from(cols) * u64::from(rows))
-                .map_err(|_| corrupt(CorruptKind::OutOfRange, "VSI: sparse tile grid"))?;
-            levels.push(EtsLevel {
-                cols,
-                rows,
-                tiles: vec![(0, 0); cells],
-            });
-        }
-        for &(l, x, y, off, len) in &e.records {
-            if let Some(lv) = usize::try_from(l).ok().and_then(|l| levels.get_mut(l))
-                && let Ok(i) = usize::try_from(u64::from(y) * u64::from(lv.cols) + u64::from(x))
-                && let Some(t) = lv.tiles.get_mut(i)
-            {
-                *t = (off, len);
-            }
-        }
-        let (mut w, mut h) = match &meta {
-            Some(m) => (m.width, m.height),
-            None => (
-                u64::from(levels[0].cols) * u64::from(e.tile_w),
-                u64::from(levels[0].rows) * u64::from(e.tile_h),
-            ),
         };
         let tile = Size {
             w: e.tile_w,
             h: e.tile_h,
         };
+        let (mut w, mut h) = match &meta {
+            Some(m) => (m.width, m.height),
+            None => {
+                let ends = e.records.iter().filter(|r| r.level == 0);
+                let (cols, rows) = ends.fold((0, 0), |(c, r), t| (c.max(t.x + 1), r.max(t.y + 1)));
+                (
+                    u64::from(cols) * u64::from(tile.w),
+                    u64::from(rows) * u64::from(tile.h),
+                )
+            }
+        };
+        cx.charge_table(wide(e.records.len() * size_of::<Cell>()))?;
         let tile_bytes = cx.limits().tile_bytes.as_bytes();
-        let mut sources = Vec::with_capacity(levels.len());
-        for (i, lv) in levels.into_iter().enumerate() {
+        let mut sources = Vec::new();
+        // below 32: checked when the table is read
+        for i in 0..=last {
             if i > 0 {
                 (w, h) = (w.div_ceil(2), h.div_ceil(2));
             }
@@ -211,25 +195,33 @@ impl Format for Vsi {
                 origin: Point::default(),
                 clipped_edge: false,
             };
-            let index = Arc::new(VsiIndex {
-                blob: ets_id,
-                level: Arc::new(lv),
-                grid,
-                tile_bytes,
-            });
+            let tiles = e
+                .records
+                .iter()
+                .filter(|r| r.level == i && u64::from(r.x) < grid.cols())
+                .map(|r| Cell {
+                    cell: u64::from(r.y) * grid.cols() + u64::from(r.x),
+                    offset: r.offset,
+                    // one longer than the limit is background, as one without bytes
+                    len: if u64::from(r.len) > tile_bytes {
+                        0
+                    } else {
+                        r.len
+                    },
+                    size: tile,
+                })
+                .filter(|t| grid.chunks().is_none_or(|n| t.cell < n))
+                .collect();
+            let (layout, regions) = Cells::new(ets_id, tiles).on(grid);
             sources.push(LevelSource {
                 extent: grid.extent,
-                // at most 32 levels
-                downsample: f64::from(1u32 << i.min(31)),
+                downsample: f64::from(1u32 << i),
                 tile_hint: tile,
-                layout: Layout::Grid {
-                    grid,
-                    index: Arc::clone(&index) as Arc<dyn ChunkIndex>,
-                },
+                layout,
                 codecs: smallvec![Codec::Sniff { raw: e.codec == 0 }],
                 missing: Missing::Background,
                 access: Access::Tiles,
-                regions: Some(Arc::new(VsiRegions(index))),
+                regions: Some(regions),
             });
         }
 
@@ -298,48 +290,4 @@ async fn ets_files(cx: &OpenCtx<'_>, data: &str) -> Result<Vec<(String, String, 
     }
     out.sort_by(|a, b| a.1.split('/').cmp(b.1.split('/')));
     Ok(out)
-}
-
-/// The grid of each level, (columns, rows, distinct tiles), from the tile records. A grid is
-/// allocated a cell per column and row: one far larger than its tiles (a few records far out)
-/// is refused. Tiles are counted once per cell: a record repeated many times (one cell
-/// recorded again and again) would else pass for as many tiles.
-fn level_grids(records: &[(u32, u32, u32, u64, u32)]) -> Result<Vec<(u32, u32, usize)>> {
-    // levels are below 32 (checked when the table is read)
-    let n_levels = records.iter().map(|r| r.0 + 1).max().unwrap_or(0) as usize;
-    let mut grids = vec![(0u32, 0u32, 0usize); n_levels];
-    let mut cells = HashSet::with_capacity(records.len());
-    for r in records {
-        let g = &mut grids[r.0 as usize];
-        let new = usize::from(cells.insert((r.0, r.1, r.2)));
-        *g = (g.0.max(r.1 + 1), g.1.max(r.2 + 1), g.2 + new);
-    }
-    for g in &grids {
-        if g.2 > 0 && u64::from(g.0) * u64::from(g.1) > 4 * g.2 as u64 + 16 {
-            bail!(OutOfRange, "VSI: sparse tile grid");
-        }
-    }
-    Ok(grids)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sparse_grids_count_each_cell_once() {
-        // a 2x2 grid, full
-        let full: Vec<_> = (0..4).map(|i| (0, i % 2, i / 2, 1, 1)).collect();
-        assert_eq!(level_grids(&full).unwrap(), [(2, 2, 4)]);
-        // a 100x100 grid of one cell recorded 10 000 times, and its far corner
-        let mut repeated = vec![(0, 0, 0, 1, 1); 10_000];
-        repeated.push((0, 99, 99, 1, 1));
-        assert_eq!(
-            level_grids(&repeated).err().unwrap().to_string(),
-            "corrupt file: VSI: sparse tile grid"
-        );
-        // as many distinct cells: a real grid
-        let distinct: Vec<_> = (0..10_000).map(|i| (0, i % 100, i / 100, 1, 1)).collect();
-        assert_eq!(level_grids(&distinct).unwrap(), [(100, 100, 10_000)]);
-    }
 }
