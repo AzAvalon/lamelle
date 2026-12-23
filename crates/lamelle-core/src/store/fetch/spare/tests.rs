@@ -13,6 +13,7 @@ use crate::{
         error::StorageClass,
         io::{Advice, Blob, BoxFut, ProfileId},
         limits::Limits,
+        size::ByteSize,
         task::block_on,
     },
     store::{
@@ -54,7 +55,9 @@ fn cut(data: &[u8], r: &Range<u64>) -> Vec<u8> {
 /// A store of `slots` request slots without readahead, and a file of 16 ranges in it, read as
 /// `profile` says.
 fn rig(slots: usize, profile: ProfileId) -> (Rig, Arc<RemoteBlob>) {
-    let opts = StoreOptions::default().readahead(false).max_requests(slots);
+    let opts = StoreOptions::default()
+        .readahead(ByteSize::ZERO)
+        .max_requests(slots);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data(16));
     let f = rig.open("f");
@@ -227,7 +230,9 @@ fn a_fetch_dropped_after_it_is_sent(
 /// and by a store of one slot, which spares none.
 #[rstest]
 fn bytes_at_hand_need_no_slot(#[values(ProfileId::DEFAULT, ProfileId::VMS)] profile: ProfileId) {
-    let opts = StoreOptions::default().readahead(false).max_requests(1);
+    let opts = StoreOptions::default()
+        .readahead(ByteSize::ZERO)
+        .max_requests(1);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let bytes = data(4);
     rig.mem.put("f", bytes.clone());
@@ -382,7 +387,7 @@ fn a_fetch_that_needs_no_slot_wakes_the_next() {
 fn a_full_back_end_leaves_the_slot_to_another() {
     // two slots for each back-end: spare fetches hold one at most
     let opts = StoreOptions::default()
-        .readahead(false)
+        .readahead(ByteSize::ZERO)
         .max_requests(8)
         .max_requests_per_backend(2);
     let one = Rig::with(opts, Limits::default(), Arc::new(Inline));
@@ -422,7 +427,9 @@ fn a_full_back_end_leaves_the_slot_to_another() {
 fn a_fetch_of_many_gaps_holds_one_slot(
     #[values(ProfileId::DEFAULT, ProfileId::VMS)] profile: ProfileId,
 ) {
-    let opts = StoreOptions::default().readahead(false).max_requests(4);
+    let opts = StoreOptions::default()
+        .readahead(ByteSize::ZERO)
+        .max_requests(4);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let bytes = data(4);
     rig.mem.put("f", bytes.clone());
@@ -447,7 +454,7 @@ fn a_fetch_of_many_gaps_holds_one_slot(
 /// Bytes in memory are given from there: what is on disk is not looked at.
 #[test]
 fn memory_comes_before_the_disk() {
-    let opts = StoreOptions::default().readahead(false);
+    let opts = StoreOptions::default().readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data(1));
     rig.store.set_disk(Arc::new(MemDisk::default()));
@@ -465,7 +472,7 @@ fn memory_comes_before_the_disk() {
 /// asked for without a slot if they left the disk meanwhile. A read brings the blocks to memory.
 #[test]
 fn bytes_on_disk_are_read_alone() {
-    let opts = StoreOptions::default().readahead(false);
+    let opts = StoreOptions::default().readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let bytes = data(4);
     rig.mem.put("f", bytes.clone());

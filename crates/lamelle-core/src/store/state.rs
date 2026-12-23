@@ -37,7 +37,7 @@ pub(super) struct Inner {
     pub(super) versions: Versions,
     pub(super) limits: Limits,
     /// Reads ahead of sequential reads.
-    pub(super) readahead: bool,
+    pub(super) readahead: u64,
     /// What the opens of slides read, for the next opens.
     pub(super) traces: OnceLock<Arc<Traces>>,
     /// The disk tier, when the store adapter made one.
@@ -68,7 +68,7 @@ impl Store {
                 ),
                 versions: Versions::new(),
                 limits,
-                readahead: opts.readahead,
+                readahead: opts.readahead.as_bytes(),
                 traces: OnceLock::new(),
                 disk: OnceLock::new(),
                 tuning: StoreTuning::of(&opts),

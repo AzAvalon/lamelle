@@ -4,6 +4,7 @@
 use lamelle_testkit::slides::{pixel, tiff_bytes};
 
 use crate::{
+    ByteSize,
     api::Engine,
     core::{
         error::{Error, StorageClass},
@@ -63,7 +64,7 @@ fn in_memory_store_async_matches_blocking() {
 fn a_slide_opened_again_costs_one_conditional_request() {
     let store = Faulty::new();
     store.put("grid.tif", tiff_bytes(2000, 1500, 64));
-    let engine = engine_over("b", store.clone(), counted().readahead(false));
+    let engine = engine_over("b", store.clone(), counted().readahead(ByteSize::ZERO));
     let read = |engine: &Engine| {
         let s = engine.open("mem://b/grid.tif").unwrap();
         let img = s

@@ -326,7 +326,7 @@ fn engine(setting: Setting, store: StoreOptions, place: Place) -> Engine {
                 store
                     .block_cache_bytes(ByteSize::kib(16))
                     .max_block_bytes(ByteSize::kib(4))
-                    .readahead(false),
+                    .readahead(ByteSize::ZERO),
             ),
         Setting::Parts => builder.store(store).tuning(Tuning {
             region_decode: RegionDecode::Always,

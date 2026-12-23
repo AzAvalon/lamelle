@@ -11,7 +11,7 @@ use std::{
 use lamelle_testkit::{faults::wait_for, slides::tiff_bytes};
 
 use crate::{
-    ReadRequest,
+    ByteSize, ReadRequest,
     api::Engine,
     store::{
         StoreStats,
@@ -41,7 +41,7 @@ fn settle(engine: &Engine, store: &Faulty) {
 fn gets_are_timed_and_sized() {
     let store = Faulty::new();
     store.put("grid.tif", tiff_bytes(2000, 1500, 64));
-    let engine = engine_over("b", store.clone(), counted().readahead(false));
+    let engine = engine_over("b", store.clone(), counted().readahead(ByteSize::ZERO));
     let s = engine.open("mem://b/grid.tif").unwrap();
     s.read(ReadRequest::at_level(0, 900, 700, 300, 200))
         .unwrap();
@@ -72,7 +72,7 @@ fn gets_are_timed_and_sized() {
 fn bytes_fetched_again_are_counted() {
     let store = Faulty::new();
     store.put("grid.tif", tiff_bytes(2000, 1500, 64));
-    let engine = engine_over("b", store.clone(), counted().readahead(false));
+    let engine = engine_over("b", store.clone(), counted().readahead(ByteSize::ZERO));
     let region = || ReadRequest::at_level(0, 900, 700, 300, 200);
     let s = engine.open("mem://b/grid.tif").unwrap();
     s.read(region()).unwrap();
@@ -130,7 +130,7 @@ fn a_request_waiting_for_a_slot_is_counted_and_timed() {
     let engine = engine_over(
         "b",
         store.clone(),
-        counted().readahead(false).max_requests(1),
+        counted().readahead(ByteSize::ZERO).max_requests(1),
     );
     store.arm(Fault::Hang, 1);
     let e = engine.clone();
@@ -164,7 +164,7 @@ fn joined_reads_share_a_producer_but_not_an_outcome() {
 
     let store = Faulty::new();
     store.put("grid.tif", tiff_bytes(2000, 1500, 64));
-    let engine = engine_over("b", store.clone(), counted().readahead(false));
+    let engine = engine_over("b", store.clone(), counted().readahead(ByteSize::ZERO));
     let slide = engine.open("mem://b/grid.tif").unwrap();
     // Load the tile table before holding the pixel GET.
     slide.read(ReadRequest::at_level(0, 0, 0, 64, 64)).unwrap();
@@ -196,7 +196,7 @@ fn joined_reads_share_a_producer_but_not_an_outcome() {
 fn dropped_reads_and_failed_gets_are_counted() {
     let store = Faulty::new();
     store.put("grid.tif", tiff_bytes(2000, 1500, 64));
-    let engine = engine_over("b", store.clone(), counted().readahead(false));
+    let engine = engine_over("b", store.clone(), counted().readahead(ByteSize::ZERO));
     let s = engine.open("mem://b/grid.tif").unwrap();
     let (reads, gets) = (engine.stats().reads, stats(&engine));
     store.arm(Fault::Hang, 1);

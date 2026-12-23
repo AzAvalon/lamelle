@@ -12,6 +12,7 @@ use lamelle_testkit::slides::tiff_bytes;
 use rstest::rstest;
 
 use crate::{
+    ByteSize,
     api::Engine,
     core::error::Result,
     store::{
@@ -30,7 +31,12 @@ fn hedges(engine: &Engine) -> u64 {
 fn warmed(name: &str) -> (Arc<Faulty>, Engine, impl Fn() -> Result<Vec<u8>>) {
     // without readahead: a prefetch nobody waits for would take the faults armed for a read's
     // own request, and its hedge would come after the read
-    warmed_with(name, StoreOptions::default().hedge(true).readahead(false))
+    warmed_with(
+        name,
+        StoreOptions::default()
+            .hedge(true)
+            .readahead(ByteSize::ZERO),
+    )
 }
 
 /// [`warmed`], with the store settings `opts`.
@@ -122,7 +128,9 @@ fn no_hedge_when_they_are_off() {
     store.put("off.tif", tiff_bytes(2000, 1500, 64));
     // without readahead: the GETs of a read then depend on the read alone, not on prefetches
     // nobody waits for
-    let opts = StoreOptions::default().hedge(false).readahead(false);
+    let opts = StoreOptions::default()
+        .hedge(false)
+        .readahead(ByteSize::ZERO);
     let engine = engine_over("b", store.clone(), opts);
     let read = || {
         engine.clear();
@@ -156,7 +164,7 @@ fn no_hedge_when_they_are_off() {
 fn no_hedge_without_a_free_request_slot() {
     let opts = StoreOptions::default()
         .hedge(true)
-        .readahead(false)
+        .readahead(ByteSize::ZERO)
         .max_requests(1);
     let (store, engine, read) = warmed_with("one-slot.tif", opts);
     let want = read().unwrap();
@@ -192,7 +200,7 @@ fn a_hedge_is_counted_once() {
 fn a_hedge_holds_its_request_slot() {
     let opts = StoreOptions::default()
         .hedge(true)
-        .readahead(false)
+        .readahead(ByteSize::ZERO)
         .max_requests(2);
     let (store, engine, read) = warmed_with("two-slots.tif", opts);
     store.put("other.tif", tiff_bytes(2000, 1500, 64));

@@ -128,7 +128,7 @@ fn reads_join_a_prefetch_in_the_air() {
 #[test]
 fn merged_bytes_and_cached_repeats() {
     // Only the explicit WillNeed below should speculate, not the access-pattern detector.
-    let opts = StoreOptions::default().readahead(false);
+    let opts = StoreOptions::default().readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", pattern(saturating_usize(4 * BLOCK)));
     let f = rig.open("f");
@@ -223,7 +223,7 @@ fn blocks_capped_by_the_settings() {
     let data = pattern(saturating_usize(4 * MIB));
     let opts = StoreOptions::default()
         .max_block_bytes(ByteSize::bytes(64 * KIB))
-        .readahead(false);
+        .readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data.clone());
     let f = rig.open("f");
@@ -301,7 +301,7 @@ fn exact_reads_keep_nothing_and_metadata_reads_blocks() {
     let data = pattern(saturating_usize(4 * BLOCK));
     // without readahead: the same read twice continues itself, and readahead keeps its
     // chunks (here of the block size) in the block cache
-    let opts = StoreOptions::default().readahead(false);
+    let opts = StoreOptions::default().readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data.clone());
     let f = rig.open("f");
@@ -398,7 +398,7 @@ fn a_replaced_object_fails_its_reads() {
 #[case::isyntax(ProfileId::ISYNTAX)]
 fn sequential_reads_send_fewer_requests_with_readahead(#[case] profile: ProfileId) {
     let data = pattern(8 << 20);
-    let gets = |readahead: bool| {
+    let gets = |readahead: ByteSize| {
         let opts = StoreOptions::default().readahead(readahead);
         let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
         rig.mem.put("f", data.clone());
@@ -416,8 +416,8 @@ fn sequential_reads_send_fewer_requests_with_readahead(#[case] profile: ProfileI
         }
         (rig.mem.gets() - before, f.ra.hits())
     };
-    let (on, hits) = gets(true);
-    let (off, no_hits) = gets(false);
+    let (on, hits) = gets(ByteSize::mib(8));
+    let (off, no_hits) = gets(ByteSize::ZERO);
     assert_eq!(no_hits, 0);
     assert!(hits > 0, "no read served from readahead");
     if profile == ProfileId::APERIO {
@@ -916,7 +916,7 @@ fn metadata_reads_past_64_kib_are_exact_and_not_kept(
     #[values(64 * KIB, 64 * KIB + 1)] len: u64,
 ) {
     let data = pattern(saturating_usize(4 * BLOCK));
-    let opts = StoreOptions::default().readahead(false);
+    let opts = StoreOptions::default().readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data.clone());
     let f = rig.open("f");
@@ -1097,7 +1097,7 @@ fn reads_at_once_share_their_requests(
 ) {
     let data = pattern(saturating_usize(12 * BLOCK));
     // without readahead: the second read continues the first
-    let opts = StoreOptions::default().readahead(false);
+    let opts = StoreOptions::default().readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data.clone());
     let f = rig.open("f");
@@ -1177,7 +1177,7 @@ fn a_read_given_up_frees_its_slot() {
 #[case::aperio(ProfileId::APERIO, false)]
 fn reads_from_disk_keep_the_blocks_of_small_tiles(#[case] profile: ProfileId, #[case] kept: bool) {
     let data = pattern(saturating_usize(4 * BLOCK));
-    let opts = StoreOptions::default().readahead(false);
+    let opts = StoreOptions::default().readahead(ByteSize::ZERO);
     let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let disk = Arc::new(MemDisk::default());
     rig.store.set_disk(disk.clone());

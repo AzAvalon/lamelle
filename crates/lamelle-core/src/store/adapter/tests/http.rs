@@ -22,6 +22,7 @@ use rstest::rstest;
 
 use super::server::{Files, Request, decoded, encoded, reply, serve, several_files_read_exactly};
 use crate::{
+    ByteSize,
     api::Engine,
     core::{
         error::{Error, StorageClass},
@@ -259,7 +260,7 @@ fn dir_on(addr: SocketAddr, retries: usize, timeout: Duration) -> (Engine, Arc<d
     let opts = StoreOptions::default()
         .retries(retries, Duration::from_secs(20))
         .request_timeout(timeout)
-        .readahead(false)
+        .readahead(ByteSize::ZERO)
         .hedge(false);
     let engine = Engine::builder().threads(1).store(opts).build().unwrap();
     let url = format!("http://{addr}/d/x.svs");
