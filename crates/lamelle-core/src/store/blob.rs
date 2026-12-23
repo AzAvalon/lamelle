@@ -11,6 +11,7 @@ use futures_util::future::{AbortHandle, Abortable, FutureExt, Shared, join_all, 
 use super::{
     backend::{Backend, ObjectMeta, Opened},
     blocks::{Blocks, block_key, block_size},
+    disk::read_disk,
     fetch::META_BLOCK_BYTES,
     limiter::Target,
     policy::Policy,
@@ -126,8 +127,8 @@ impl RemoteDir {
 
     /// Opens with one request: the first block (every format reads its header there), whose
     /// reply also gives the object's size and version. No HEAD round trip. An object opened
-    /// before whose first block is still cached is asked for it only if it changed
-    /// (`If-None-Match`): unchanged, its blocks in the cache serve this open too.
+    /// before whose first block is still cached, or on disk, is asked for it only if it changed
+    /// (`If-None-Match`): unchanged, its bytes there serve this open too.
     pub(super) async fn open_remote(&self, path: &str) -> Result<Arc<RemoteBlob>> {
         if jail_key(path)?.is_empty() {
             return Err(Error::not_found(path));
@@ -136,15 +137,24 @@ impl RemoteDir {
         let (store, backend) = (&self.store, &self.backend);
         // the first block, of the size of a file whose format is not known yet
         let block = block_size(&store.policy.unknown());
-        let known = store
-            .versions
-            .last(backend, &key)
-            .filter(|k| store.blocks.peek(block_key(k.id, block), 0).is_some());
-        let opened = {
+        // its bytes on disk, when the store keeps them and the object names its version
+        let on_disk = |len: u64, version: &Version| {
+            let (d, name) = (store.disk.get()?, self.name.as_ref()?);
+            d.object(name, &key, len, version)
+        };
+        let known = store.versions.last(backend, &key).and_then(|k| {
+            if store.blocks.peek(block_key(k.id, block), 0).is_some() {
+                return Some((k, None));
+            }
+            let d = on_disk(k.len, &k.version)?;
+            let held = d.has_if_free(&(0..block.min(k.len))) == Some(true);
+            held.then_some((k, Some(d)))
+        });
+        let asked = key.as_str();
+        let ask = |unless: Option<Version>| async move {
             let _slot = store.limiter.slot(self.slots.as_ref()).await;
-            let unless = known.as_ref().map(|k| &k.version);
             let get = store.limiter.meter().get(block);
-            let opened = backend.open(&key, block, unless).await;
+            let opened = backend.open(asked, block, unless.as_ref()).await;
             match &opened {
                 Ok(Opened::Fresh { first, .. }) => get.answered(wide(first.len())),
                 // not modified: no body
@@ -153,6 +163,21 @@ impl RemoteDir {
             }
             opened
         };
+        let mut opened = ask(known.as_ref().map(|(k, _)| k.version.clone())).await;
+        // the first block when it comes from disk, for an object that did not change
+        let mut kept = Bytes::new();
+        if let (Ok(Opened::Unchanged), Some((k, Some(d)))) = (&opened, &known) {
+            match read_disk(d.as_ref(), &(0..block.min(k.len))).await {
+                Some(b) => kept = b,
+                // evicted meanwhile: asked for whole, one request more
+                None => {
+                    store.limiter.count(0);
+                    opened = ask(None).await;
+                }
+            }
+        }
+        // the copy on disk stays open until the file has it below
+        let (known, _on_disk) = known.unzip();
         let (meta, first) = match (opened, known) {
             (Ok(Opened::Fresh { meta, first }), _) => (meta, first),
             // unchanged since it was last opened: its first block is cached
@@ -201,21 +226,19 @@ impl RemoteDir {
             ));
         }
         store.limiter.count(wide(first.len()));
+        let fetched = wide(first.len());
         let id = store
             .versions
             .id(backend, &key, meta.len, meta.version.as_ref());
-        // its bytes on disk, when the store keeps them and the object names its version
-        let disk = match (store.disk.get(), &self.name, &meta.version) {
-            (Some(d), Some(name), Some(v)) => d.object(name, &key, meta.len, v),
-            _ => None,
-        };
+        let disk = meta.version.as_ref().and_then(|v| on_disk(meta.len, v));
         if let Some(d) = &disk {
             d.write(0, &first);
         }
+        let first = if first.is_empty() { kept } else { first };
         let first_len = wide(first.len());
         // the first block, fetched by the open
         let seen = Seen::new(meta.len);
-        seen.fetched(&(0..first_len));
+        seen.fetched(&(0..fetched));
         let blob = RemoteBlob {
             trace: Recorder::default(),
             store: store.clone(),
