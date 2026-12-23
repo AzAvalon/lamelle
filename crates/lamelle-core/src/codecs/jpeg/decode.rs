@@ -11,7 +11,7 @@ use crate::core::{
 };
 
 use super::{
-    super::env::{Env, Tile},
+    super::env::{Env, Grey, Tile},
     header::parse_header,
     rust::{self, decode_scaled},
 };
@@ -55,11 +55,11 @@ pub(crate) fn decode(
 
 /// Runs `f` on one complete stream: SOI, the tables, the tile stream. `data` itself when it is
 /// one already.
-fn with_stream(
+fn with_stream<T>(
     data: &[u8],
     tables: Option<&[u8]>,
-    f: impl FnOnce(&[u8]) -> Result<Tile>,
-) -> Result<Tile> {
+    f: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<T> {
     if tables.is_none() && data.starts_with(&[0xff, 0xd8]) {
         return f(data);
     }
@@ -132,6 +132,17 @@ fn decode_deep_stream(
         return decode_scaled(env, s, 1, coding, declared);
     }
     rust::decode_deep(env, s, coding, stored, declared)
+}
+
+/// A tile of one 8-bit component as its samples: `None` for any other stream, which [`decode`]
+/// reads. `tables` and `declared` as for [`decode`].
+pub(crate) fn decode_grey(
+    env: Env<'_>,
+    data: &[u8],
+    tables: Option<&[u8]>,
+    declared: Option<(u32, u32)>,
+) -> Result<Option<Grey>> {
+    with_stream(data, tables, |s| rust::decode_grey(env, s, declared))
 }
 
 /// [`decode_scaled`] of `region` (in the scaled frame's pixels) only: the tile holds the region
@@ -248,7 +259,7 @@ mod tests {
     /// The stream `with_stream` hands its decoder.
     fn built(data: &[u8], tables: Option<&[u8]>) -> Vec<u8> {
         let mut got = Vec::new();
-        let r = with_stream(data, tables, |s| {
+        let r: Result<Tile> = with_stream(data, tables, |s| {
             got = s.to_vec();
             Err(decode_err(CodecName::Jpeg, "stop"))
         });

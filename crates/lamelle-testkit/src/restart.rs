@@ -38,14 +38,26 @@ impl Bits {
 /// MCU (x, y) of grey `grey(x, y)`. Returns the bytes and the offset of the first entropy byte
 /// of each MCU row (what an `.opt` file records).
 pub fn jpeg(cols: u32, rows: u32, ri: u32, grey: impl Fn(u32, u32) -> u8) -> (Vec<u8>, Vec<u64>) {
+    encode(cols, rows, ri, 3, grey)
+}
+
+/// [`jpeg`] of `components` components, 1 or 3: past the first, they hold no colour.
+fn encode(
+    cols: u32,
+    rows: u32,
+    ri: u32,
+    components: u8,
+    grey: impl Fn(u32, u32) -> u8,
+) -> (Vec<u8>, Vec<u64>) {
     let mut f = vec![0xff, 0xd8];
     // quantization: all 1
     f.extend_from_slice(&[0xff, 0xdb, 0, 67, 0]);
     f.extend_from_slice(&[1; 64]);
-    f.extend_from_slice(&[0xff, 0xc0, 0, 17, 8]);
+    f.extend_from_slice(&[0xff, 0xc0, 0, 8 + 3 * components, 8]);
     f.extend_from_slice(&((rows * 8) as u16).to_be_bytes());
     f.extend_from_slice(&((cols * 8) as u16).to_be_bytes());
-    f.extend_from_slice(&[3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    f.push(components);
+    f.extend((1..=components).flat_map(|c| [c, 0x11, 0]));
     // DC: categories 0 to 11, 4-bit codes 0000 to 1011
     f.extend_from_slice(&[0xff, 0xc4, 0, 31, 0x00]);
     let mut counts = [0u8; 16];
@@ -60,7 +72,9 @@ pub fn jpeg(cols: u32, rows: u32, ri: u32, grey: impl Fn(u32, u32) -> u8) -> (Ve
     f.extend_from_slice(&[0x00, 0x01]);
     f.extend_from_slice(&[0xff, 0xdd, 0, 4]);
     f.extend_from_slice(&(ri as u16).to_be_bytes());
-    f.extend_from_slice(&[0xff, 0xda, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
+    f.extend_from_slice(&[0xff, 0xda, 0, 6 + 2 * components, components]);
+    f.extend((1..=components).flat_map(|c| [c, 0]));
+    f.extend_from_slice(&[0, 63, 0]);
     let mut row_starts = Vec::new();
     let total = cols * rows;
     let mut rst = 0u8;
@@ -85,7 +99,7 @@ pub fn jpeg(cols: u32, rows: u32, ri: u32, grey: impl Fn(u32, u32) -> u8) -> (Ve
             bits.put(v as u32, s);
         }
         bits.put(0, 2);
-        for _ in 0..2 {
+        for _ in 1..components {
             bits.put(0, 4);
             bits.put(0, 2);
         }
@@ -102,15 +116,24 @@ pub fn jpeg(cols: u32, rows: u32, ri: u32, grey: impl Fn(u32, u32) -> u8) -> (Ve
     (f, row_starts)
 }
 
-/// A grey baseline JPEG of `w` x `h` pixels, without restart markers: MCU (x, y) of grey
-/// `grey(x, y)`, the MCUs past the edge cut by the frame size.
+/// A grey baseline JPEG of `w` x `h` pixels and three components, without restart markers: MCU
+/// (x, y) of grey `grey(x, y)`, the MCUs past the edge cut by the frame size.
 pub fn grey_jpeg(w: u32, h: u32, grey: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+    sized(w, h, 3, grey)
+}
+
+/// [`grey_jpeg`] of one component: a stream that holds no colour at all.
+pub fn one_component_jpeg(w: u32, h: u32, grey: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+    sized(w, h, 1, grey)
+}
+
+fn sized(w: u32, h: u32, components: u8, grey: impl Fn(u32, u32) -> u8) -> Vec<u8> {
     let (cols, rows) = (w.div_ceil(8), h.div_ceil(8));
     assert!(
         cols * rows <= 0xffff,
         "{w} x {h}: one restart interval at most"
     );
-    let (mut f, _) = jpeg(cols, rows, cols * rows, grey);
+    let (mut f, _) = encode(cols, rows, cols * rows, components, grey);
     // the frame size: after SOI (2 bytes), the quantization table (69) and the SOF's first 5
     f[76..78].copy_from_slice(&u16::try_from(h).unwrap().to_be_bytes());
     f[78..80].copy_from_slice(&u16::try_from(w).unwrap().to_be_bytes());
