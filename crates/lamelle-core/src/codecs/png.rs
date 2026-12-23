@@ -9,8 +9,7 @@ use crate::core::{
 use super::{
     check::check_size,
     env::{Env, Tile},
-    expand::gray_to_rgb,
-    samples::drop_extra_samples,
+    expand::{drop_extra_samples, gray_to_rgb},
 };
 
 /// A PNG of `width` x `height` pixels (refused before decoding when its header says otherwise).

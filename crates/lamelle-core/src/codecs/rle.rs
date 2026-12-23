@@ -5,8 +5,8 @@ use crate::core::error::{CodecName, Result, decode_err};
 use super::{
     check::check_size,
     env::{Env, Tile},
+    expand::interleave,
     fields::le_u32,
-    raw::interleave,
     samples::packbits,
 };
 
