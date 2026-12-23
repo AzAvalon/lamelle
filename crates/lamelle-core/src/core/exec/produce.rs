@@ -22,7 +22,7 @@ use super::{
     part::{PartBoxes, part_boxes, part_worth},
     pool::{ActiveRead, DecodeJob},
     read::{Depth, ReadJob, boxed_buf, count_step_hits, launch, limits},
-    sched::{Mode, run_many, wait_waiter},
+    sched::{Mode, Sched},
     shrink::compose_job,
     unit::{
         Dv, Inp, InpSpec, Item, Pending, arc_err, fresh_derived, fresh_stored, listeners,
@@ -55,13 +55,12 @@ use crate::core::{
 pub(super) async fn produce(
     core: &Core,
     job: &ReadJob<'_>,
-    mode: Mode,
+    sched: Sched<'_>,
     planned: &Plan,
     steps: &[u32],
     access: Access,
     grid: Option<Grid>,
     depth: Depth,
-    active: Option<&ActiveRead>,
     tables: &Tables<'_>,
     cancel: &AtomicBool,
 ) -> Result<Got> {
@@ -70,18 +69,17 @@ pub(super) async fn produce(
         let mut run = pin!(produce_in(
             core,
             job,
-            mode,
+            sched,
             planned,
             steps,
             access,
             grid,
             depth.clone(),
-            active,
             tables,
             cancel,
             &mut items,
         ));
-        if mode == Mode::Here && depth.at == 0 {
+        if sched.mode == Mode::Here && depth.at == 0 {
             poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await
         } else {
             Poll::Ready(run.await)
@@ -107,7 +105,7 @@ pub(super) async fn produce(
         let _stop = StopOnDrop(stop);
         let _acks_closed = CloseOnDrop(acks);
         // the producer counts as the read in progress meanwhile
-        let _parked = active.map(ActiveRead::parked);
+        let _parked = sched.active.map(ActiveRead::parked);
         return bands_out.recv().await.ok_or(Error::Cancelled)?;
     };
     match got {
@@ -169,13 +167,12 @@ pub(super) fn fail_piece(meter: &Meter, item: &mut Item, err: Error) -> Error {
 pub(super) async fn produce_in(
     core: &Core,
     job: &ReadJob<'_>,
-    mode: Mode,
+    sched: Sched<'_>,
     planned: &Plan,
     steps: &[u32],
     access: Access,
     grid: Option<Grid>,
     depth: Depth,
-    active: Option<&ActiveRead>,
     tables: &Tables<'_>,
     cancel: &AtomicBool,
     items: &mut Vec<Item>,
@@ -283,26 +280,15 @@ pub(super) async fn produce_in(
         if fetch(job, access, items).await? {
             progress = true;
         }
-        if decode(
-            core,
-            job,
-            mode,
-            &depth,
-            planned,
-            items,
-            &mut out.hold,
-            active,
-        )
-        .await?
-        {
+        if decode(core, job, sched, &depth, planned, items, &mut out.hold).await? {
             progress = true;
         }
-        if compose(core, job, mode, items, active).await? {
+        if compose(job, sched, items).await? {
             progress = true;
         }
         // Nested reads last: one may wait for another read, and every piece whose inputs are
         // complete is published by then (invariant I3).
-        if fill_reads(core, job, mode, depth.clone(), active, cancel, items).await? {
+        if fill_reads(core, job, sched, depth.clone(), cancel, items).await? {
             progress = true;
         }
         harvest(items, &mut out);
@@ -320,7 +306,7 @@ pub(super) async fn produce_in(
                 .waiter
                 .take()
                 .unwrap();
-            let outcome = wait_waiter(mode, active, waiter).await;
+            let outcome = sched.wait(waiter).await;
             if let Err(e) = apply_input_outcome(&mut items[item_i], input_i, outcome, core, job) {
                 return Err(fail_piece(&depth.meter, &mut items[item_i], e));
             }
@@ -340,7 +326,7 @@ pub(super) async fn produce_in(
             // An abandoned claim is an owner dropped or panicking, not a chunk that failed: it
             // is claimed again and not counted (I5: a waiter needs no fallback). Each claim
             // again is `Mine` at worst, which this read then produces.
-            match wait_waiter(mode, active, waiter).await {
+            match sched.wait(waiter).await {
                 Outcome::Ready(c) => {
                     out.hold.join(pending.hold.take().unwrap_or_default());
                     out.insert(pending.step, c);
@@ -911,12 +897,11 @@ pub(super) fn missing_refuses_reduce(job: &ReadJob<'_>) -> bool {
 pub(super) async fn decode(
     core: &Core,
     job: &ReadJob<'_>,
-    mode: Mode,
+    sched: Sched<'_>,
     depth: &Depth,
     planned: &Plan,
     items: &mut [Item],
     hold: &mut Hold,
-    active: Option<&ActiveRead>,
 ) -> Result<bool> {
     struct Work {
         item: usize,
@@ -1009,7 +994,7 @@ pub(super) async fn decode(
         return Ok(false);
     }
     let heavy: Vec<bool> = work.iter().map(|w| w.heavy).collect();
-    let decoded = run_many(core, mode, jobs, &heavy, active).await;
+    let decoded = sched.run(jobs, &heavy).await;
     // Every result is published before an error is returned: a chunk that decoded is not
     // left to abandon, and every claim's waiters learn their outcome now.
     let mut first_err = None;
@@ -1106,9 +1091,8 @@ pub(super) fn stored_job(
 pub(super) async fn fill_reads(
     core: &Core,
     job: &ReadJob<'_>,
-    mode: Mode,
+    sched: Sched<'_>,
     depth: Depth,
-    active: Option<&ActiveRead>,
     cancel: &AtomicBool,
     items: &mut [Item],
 ) -> Result<bool> {
@@ -1176,7 +1160,7 @@ pub(super) async fn fill_reads(
                 cache: job.cache,
             };
             // The nested read keeps this read's mode: in `Pool` mode its decodes are jobs too.
-            match boxed_buf(core, &nested, mode, depth.clone(), active, alpha).await {
+            match boxed_buf(core, &nested, sched, depth.clone(), alpha).await {
                 Ok(chunk) => (chunk, false),
                 Err(e) if reduce > 0 && refuses_reduce(&e) => (Arc::new(Chunk::Absent), true),
                 Err(e) => return Err(fail_piece(&depth.meter, &mut items[i], e)),
@@ -1191,30 +1175,26 @@ pub(super) async fn fill_reads(
         let inp = &mut dv.inputs.as_mut().unwrap()[j];
         inp.ready = Some(chunk);
         inp.refused = refused;
-        compose_some(core, job, mode, items, Some(i), active).await?;
+        compose_some(job, sched, items, Some(i)).await?;
     }
     Ok(ran)
 }
 
 pub(super) async fn compose(
-    core: &Core,
     job: &ReadJob<'_>,
-    mode: Mode,
+    sched: Sched<'_>,
     items: &mut [Item],
-    active: Option<&ActiveRead>,
 ) -> Result<bool> {
-    compose_some(core, job, mode, items, None, active).await
+    compose_some(job, sched, items, None).await
 }
 
 /// Composes every piece whose inputs are all present, or only item `only`: a nested read
 /// composes the one piece it completed without a scan of every item.
 pub(super) async fn compose_some(
-    core: &Core,
     job: &ReadJob<'_>,
-    mode: Mode,
+    sched: Sched<'_>,
     items: &mut [Item],
     only: Option<usize>,
-    active: Option<&ActiveRead>,
 ) -> Result<bool> {
     let mut work: Vec<(usize, DecodeJob)> = Vec::new();
     // `only` is looked at directly: a scan of every item per nested read was quadratic again
@@ -1246,7 +1226,7 @@ pub(super) async fn compose_some(
     }
     let heavy = vec![true; work.len()];
     let (at, jobs): (Vec<usize>, Vec<DecodeJob>) = work.into_iter().unzip();
-    let decoded = run_many(core, mode, jobs, &heavy, active).await;
+    let decoded = sched.run(jobs, &heavy).await;
     // As in `decode`: publish every piece, then return the first error.
     let mut first_err = None;
     for (i, chunk) in at.into_iter().zip(decoded) {

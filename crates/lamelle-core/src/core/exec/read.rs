@@ -22,9 +22,8 @@ use super::{
     level::{LevelView, cell_rect, level_src, open_level, stored_grid},
     meter::{Budget, Meter, ReadKind},
     paint::{Got, Out, Target, background_pixel, bytes_of, chunk_from_buf, format_of},
-    pool::ActiveRead,
     produce::{cached_key, produce, synth_of},
-    sched::Mode,
+    sched::{Mode, Sched},
 };
 use crate::core::{
     chunk::{Chunk, ChunkKey, ChunkKind},
@@ -292,6 +291,11 @@ pub async fn chunk_until(
         bands_out.recv().await.ok_or(Error::Cancelled)??
     } else {
         let active = core.pool().begin_read();
+        let sched = Sched {
+            core,
+            mode,
+            active: Some(&active),
+        };
         let tables = Tables::new(
             &slide.desc.blobs,
             core.meta(),
@@ -301,13 +305,12 @@ pub async fn chunk_until(
         produce(
             core,
             &job,
-            mode,
+            sched,
             &planned,
             &bands[0],
             src.access,
             grid,
             Depth::stored(core, &job),
-            Some(&active),
             &tables,
             cancel,
         )
@@ -524,16 +527,15 @@ pub(crate) fn read_owned_cached(
 }
 
 /// A nested read into an owned buffer. Production finishes before the buffer is borrowed, so
-/// this future stays [`Send`] and a detached producer can run it. `active` is the outer read's:
+/// this future stays [`Send`] and a detached producer can run it. `sched` is the outer read's:
 /// a nested read is part of it, and parks it when it waits.
 /// A nested read of `job` into a window of its own. With `alpha`, an RGB8 level is read as RGBA:
 /// alpha 0 (and colour 0) where the level has no data, 255 elsewhere.
 pub(super) async fn read_buf(
     core: &Core,
     job: &ReadJob<'_>,
-    mode: Mode,
+    sched: Sched<'_>,
     depth: Depth,
-    active: Option<&ActiveRead>,
     alpha: bool,
 ) -> Result<Arc<Chunk>> {
     depth.check()?;
@@ -611,13 +613,12 @@ pub(super) async fn read_buf(
             produce(
                 core,
                 job,
-                mode,
+                sched,
                 &planned,
                 band,
                 access,
                 grid,
                 depth.clone(),
-                active,
                 &tables,
                 &AtomicBool::new(false),
             )
@@ -640,12 +641,11 @@ pub(super) async fn read_buf(
 pub(super) fn boxed_buf<'a>(
     core: &'a Core,
     job: &'a ReadJob<'a>,
-    mode: Mode,
+    sched: Sched<'a>,
     depth: Depth,
-    active: Option<&'a ActiveRead>,
     alpha: bool,
 ) -> crate::core::io::BoxFut<'a, Result<Arc<Chunk>>> {
-    Box::pin(read_buf(core, job, mode, depth, active, alpha))
+    Box::pin(read_buf(core, job, sched, depth, alpha))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -668,6 +668,11 @@ async fn drive(
         return target.finish(bg);
     }
     let active = core.pool().begin_read();
+    let sched = Sched {
+        core,
+        mode,
+        active: Some(&active),
+    };
     let tables = Tables::new(
         &job.slide.desc.blobs,
         core.meta(),
@@ -678,13 +683,12 @@ async fn drive(
         let chunks = produce(
             core,
             job,
-            mode,
+            sched,
             planned,
             band,
             access,
             grid,
             depth.clone(),
-            Some(&active),
             &tables,
             cancel,
         )
@@ -748,6 +752,11 @@ pub(super) fn launch(
                 cache,
             };
             let active = core_b.pool().begin_read();
+            let sched = Sched {
+                core: &core_b,
+                mode: Mode::Pool,
+                active: Some(&active),
+            };
             let tables = Tables::new(
                 &slide.desc.blobs,
                 core_b.meta(),
@@ -761,13 +770,12 @@ pub(super) fn launch(
                 let made = AssertUnwindSafe(produce(
                     &core_b,
                     &job,
-                    Mode::Pool,
+                    sched,
                     &planned_task,
                     band,
                     access,
                     grid,
                     depth.clone(),
-                    Some(&active),
                     &tables,
                     &flag,
                 ))

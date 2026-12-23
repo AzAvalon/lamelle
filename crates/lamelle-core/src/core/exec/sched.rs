@@ -34,116 +34,125 @@ pub enum Mode {
     Here,
 }
 
-pub(super) async fn run_many(
-    core: &Core,
-    mode: Mode,
-    jobs: Vec<DecodeJob>,
-    heavy: &[bool],
-    active: Option<&ActiveRead>,
-) -> Vec<Result<Chunk, Error>> {
-    if jobs.is_empty() {
-        return Vec::new();
-    }
-    let pool = core.pool();
-    if mode == Mode::Here {
-        return jobs.into_iter().map(|job| pool.run_now(job)).collect();
-    }
-    let tuning = core.tuning();
-    let submit_all =
-        mode == Mode::Pool || decode_on_pool(pool.active(), pool.threads(), tuning, false);
-    // A `Caller` read queued on the pool (more reads than threads) hands its decodes over in one
-    // batch, run in order on one pool thread. A job
-    // per chunk cost a queued job, a wake and a wait each (MIRAX random warm, laptop: 0.89 of the
-    // earlier speed with a job per chunk, 0.96 with a batch).
-    if submit_all && mode == Mode::Caller && jobs.len() > 1 {
-        let n = jobs.len();
-        let mut out = pool.submit_batch_for(jobs, active).await;
-        out.truncate(n);
-        while out.len() < n {
-            out.push(Err(corrupt(
-                CorruptKind::Inconsistent,
-                "a decode produced nothing",
-            )));
-        }
-        return out;
-    }
-    if submit_all {
-        let tickets: Vec<_> = jobs
-            .into_iter()
-            .map(|job| pool.submit_for(job, active))
-            .collect();
-        let mut out = Vec::with_capacity(tickets.len());
-        for ticket in tickets {
-            out.push(ticket.await);
-        }
-        return out;
-    }
-    // Heavy chunks fan out while a pool thread is idle (the decodes running now and this one
-    // leave a slot), and always from a lane: its thread runs other reads' futures too (cache
-    // hits, reads waiting on this one's chunks), which wait behind every decode it runs inline
-    // but not behind a queued one; its decodes still take the pool's slots.
-    let fan = (mode == Mode::Lane || fan_out(pool.busy() + 1, pool.threads(), tuning))
-        && tuning.fan_out
-        && jobs.len() > 1
-        && heavy.iter().any(|h| *h);
-    if !fan {
-        return jobs.into_iter().map(|job| pool.run_inline(job)).collect();
-    }
-    // Queue all but one heavy job, decode that one here, then help with whatever no pool
-    // thread has started. Helping first would take every job back from the pool
-    // before its threads wake.
-    let n = jobs.len();
-    let mut first = None;
-    let mut rest = Vec::new();
-    for (i, job) in jobs.into_iter().enumerate() {
-        if first.is_none() && heavy.get(i).copied().unwrap_or(false) {
-            first = Some((i, job));
-        } else {
-            rest.push((i, pool.submit_for(job, active)));
-        }
-    }
-    let mut placed: Vec<Option<Result<Chunk, Error>>> = (0..n).map(|_| None).collect();
-    if let Some((i, job)) = first {
-        placed[i] = Some(pool.run_inline(job));
-    }
-    for (_, ticket) in &rest {
-        ticket.try_run_inline();
-    }
-    for (i, ticket) in rest {
-        placed[i] = Some(ticket.await);
-    }
-    placed
-        .into_iter()
-        .map(|c| {
-            c.unwrap_or_else(|| {
-                Err(corrupt(
-                    CorruptKind::Inconsistent,
-                    "a decode produced nothing",
-                ))
-            })
-        })
-        .collect()
+/// Where one read's decodes run and how it waits. A read gives it jobs and claims' waiters, and
+/// knows nothing of threads.
+#[derive(Clone, Copy)]
+pub(super) struct Sched<'a> {
+    pub(super) core: &'a Core,
+    pub(super) mode: Mode,
+    /// The read in progress these decodes belong to. A nested read shares its outer read's.
+    pub(super) active: Option<&'a ActiveRead>,
 }
 
-/// Waits for a chunk another read is producing, with this read parked (not counted by the
-/// decode rule) for the wait. A `Caller` read blocks its own thread; a `Pool` producer awaits,
-/// so it never blocks a thread of the spawner. There is no deadline: every claim resolves,
-/// so the wait ends when the claim does.
-pub(super) async fn wait_waiter(
-    mode: Mode,
-    active: Option<&ActiveRead>,
-    waiter: Waiter,
-) -> Outcome {
-    let _parked = active.map(ActiveRead::parked);
-    let waiter = if mode == Mode::Caller {
-        match wait_caller(waiter) {
-            Ok(outcome) => return outcome,
-            Err(waiter) => waiter,
+impl Sched<'_> {
+    /// Runs `jobs`, and gives their results in the same order. `heavy`: by job, worth a pool
+    /// thread of its own.
+    pub(super) async fn run(
+        &self,
+        jobs: Vec<DecodeJob>,
+        heavy: &[bool],
+    ) -> Vec<Result<Chunk, Error>> {
+        let Sched { core, mode, active } = *self;
+        if jobs.is_empty() {
+            return Vec::new();
         }
-    } else {
-        waiter
-    };
-    waiter.await
+        let pool = core.pool();
+        if mode == Mode::Here {
+            return jobs.into_iter().map(|job| pool.run_now(job)).collect();
+        }
+        let tuning = core.tuning();
+        let submit_all =
+            mode == Mode::Pool || decode_on_pool(pool.active(), pool.threads(), tuning, false);
+        // A `Caller` read queued on the pool (more reads than threads) hands its decodes over in one
+        // batch, run in order on one pool thread. A job
+        // per chunk cost a queued job, a wake and a wait each (MIRAX random warm, laptop: 0.89 of the
+        // earlier speed with a job per chunk, 0.96 with a batch).
+        if submit_all && mode == Mode::Caller && jobs.len() > 1 {
+            let n = jobs.len();
+            let mut out = pool.submit_batch_for(jobs, active).await;
+            out.truncate(n);
+            while out.len() < n {
+                out.push(Err(corrupt(
+                    CorruptKind::Inconsistent,
+                    "a decode produced nothing",
+                )));
+            }
+            return out;
+        }
+        if submit_all {
+            let tickets: Vec<_> = jobs
+                .into_iter()
+                .map(|job| pool.submit_for(job, active))
+                .collect();
+            let mut out = Vec::with_capacity(tickets.len());
+            for ticket in tickets {
+                out.push(ticket.await);
+            }
+            return out;
+        }
+        // Heavy chunks fan out while a pool thread is idle (the decodes running now and this one
+        // leave a slot), and always from a lane: its thread runs other reads' futures too (cache
+        // hits, reads waiting on this one's chunks), which wait behind every decode it runs inline
+        // but not behind a queued one; its decodes still take the pool's slots.
+        let fan = (mode == Mode::Lane || fan_out(pool.busy() + 1, pool.threads(), tuning))
+            && tuning.fan_out
+            && jobs.len() > 1
+            && heavy.iter().any(|h| *h);
+        if !fan {
+            return jobs.into_iter().map(|job| pool.run_inline(job)).collect();
+        }
+        // Queue all but one heavy job, decode that one here, then help with whatever no pool
+        // thread has started. Helping first would take every job back from the pool
+        // before its threads wake.
+        let n = jobs.len();
+        let mut first = None;
+        let mut rest = Vec::new();
+        for (i, job) in jobs.into_iter().enumerate() {
+            if first.is_none() && heavy.get(i).copied().unwrap_or(false) {
+                first = Some((i, job));
+            } else {
+                rest.push((i, pool.submit_for(job, active)));
+            }
+        }
+        let mut placed: Vec<Option<Result<Chunk, Error>>> = (0..n).map(|_| None).collect();
+        if let Some((i, job)) = first {
+            placed[i] = Some(pool.run_inline(job));
+        }
+        for (_, ticket) in &rest {
+            ticket.try_run_inline();
+        }
+        for (i, ticket) in rest {
+            placed[i] = Some(ticket.await);
+        }
+        placed
+            .into_iter()
+            .map(|c| {
+                c.unwrap_or_else(|| {
+                    Err(corrupt(
+                        CorruptKind::Inconsistent,
+                        "a decode produced nothing",
+                    ))
+                })
+            })
+            .collect()
+    }
+
+    /// Waits for a chunk another read is producing, with this read parked (not counted by the
+    /// decode rule) for the wait. A `Caller` read blocks its own thread; a `Pool` producer awaits,
+    /// so it never blocks a thread of the spawner. There is no deadline: every claim resolves,
+    /// so the wait ends when the claim does.
+    pub(super) async fn wait(&self, waiter: Waiter) -> Outcome {
+        let _parked = self.active.map(ActiveRead::parked);
+        let waiter = if self.mode == Mode::Caller {
+            match wait_caller(waiter) {
+                Ok(outcome) => return outcome,
+                Err(waiter) => waiter,
+            }
+        } else {
+            waiter
+        };
+        waiter.await
+    }
 }
 
 #[cfg(test)]
@@ -161,7 +170,7 @@ mod tests {
                 checks::CountSpawn,
                 claims::{Dec, core, decode_job, until},
             },
-            Mode, run_many,
+            Mode, Sched,
         };
         use crate::core::task::block_on;
 
@@ -182,7 +191,12 @@ mod tests {
         let reader = thread::spawn(move || {
             let jobs = vec![decode_job(0), decode_job(1), decode_job(2)];
             // every pool thread is busy: only a lane read fans out then
-            let got = block_on(run_many(&core_a, Mode::Lane, jobs, &[true; 3], Some(&a)));
+            let sched = Sched {
+                core: &core_a,
+                mode: Mode::Lane,
+                active: Some(&a),
+            };
+            let got = block_on(sched.run(jobs, &[true; 3]));
             got.into_iter().all(|r| r.is_ok())
         });
         until(
@@ -229,7 +243,7 @@ mod tests {
                 checks::CountSpawn,
                 claims::{Dec, core, decode_job, until},
             },
-            Mode, run_many,
+            Mode, Sched,
         };
         use crate::core::{chunk::Chunk, task::block_on};
 
@@ -247,7 +261,13 @@ mod tests {
         );
         let reads: Vec<_> = (0..4).map(|_| pool.begin_read()).collect();
         let jobs = || vec![decode_job(0), decode_job(1), decode_job(2)];
-        let mut here = pin!(run_many(&core, Mode::Here, jobs(), &[false; 3], None));
+        let sched = |mode| Sched {
+            core: &core,
+            mode,
+            active: None,
+        };
+        let here = sched(Mode::Here);
+        let mut here = pin!(here.run(jobs(), &[false; 3]));
         let mut cx = Context::from_waker(Waker::noop());
         let Poll::Ready(got) = here.as_mut().poll(&mut cx) else {
             panic!("the read waits");
@@ -260,7 +280,7 @@ mod tests {
         for t in blockers {
             block_on(t).unwrap();
         }
-        let want = block_on(run_many(&core, Mode::Caller, jobs(), &[false; 3], None));
+        let want = block_on(sched(Mode::Caller).run(jobs(), &[false; 3]));
         assert_eq!(got.len(), 3);
         for (g, w) in got.iter().zip(&want) {
             assert_eq!(bytes(g.as_ref().unwrap()), bytes(w.as_ref().unwrap()));
