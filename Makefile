@@ -92,19 +92,28 @@ semver:
 		cargo semver-checks check-release -p lamelle --baseline-rev "$$base"; \
 	fi
 
-## Unit and synthetic-slide tests (no slides needed, debug build) on every feature and on the
-## default ones, the browser binding's native tests, then the doc tests.
+## Unit and synthetic-slide tests (no slides needed, debug build) on every feature, then those that
+## the default features can change, the browser binding's native tests and the doc tests.
+##
+## Without the object store clients and Deep Zoom, only the public API, the logs, the errors, the
+## local files, the list of formats and the store's stubs are other code: the decoders, the parsers
+## and the engine are the same, and their tests run above. `make lint` and `make hack` build every
+## set of features.
+DEFAULT_FEATURES := package(lamelle) | test(/^(api|core::(error|log|telemetry)|formats::registry|local|store)::/)
 test:
 	cargo nextest run $(LAMELLE_PACKAGES) -p lamelle-testkit --all-features --no-fail-fast $(NOT_GOLDEN)
-	cargo nextest run $(LAMELLE_PACKAGES) --no-fail-fast $(NOT_GOLDEN)
+	cargo nextest run $(LAMELLE_PACKAGES) --no-fail-fast -E '($(DEFAULT_FEATURES)) & not test(/^api::golden::/)'
 	cargo test -p lamelle-wasm
 	cargo test $(LAMELLE_PACKAGES) --doc --all-features
 
 ## x86-64 without the repository's x86-64-v3 default (.cargo/config.toml): the build a baseline
-## CPU runs. RUSTFLAGS replaces the configured flags; the golden corpus is left out.
+## CPU runs. RUSTFLAGS replaces the configured flags; the golden corpus is left out, and so are the
+## modules that compute no pixels (`make test` runs them): the instructions change nothing there.
+NO_PIXELS := core::(cache|cursor|error|geom|io|limits|log|size|sync|task|telemetry)|local|store
 test-baseline-cpu:
 	RUSTFLAGS="-C target-cpu=x86-64" \
-		cargo nextest run $(LAMELLE_PACKAGES) --all-features --no-fail-fast -E 'not test(/^api::golden::/)'
+		cargo nextest run $(LAMELLE_PACKAGES) --all-features --no-fail-fast \
+		-E 'not test(/^(api::golden|$(NO_PIXELS))::/)'
 
 ## The tests on i686 Linux, a 32-bit target: sizes and offsets past 4 GiB fail with
 ## Error::LimitExceeded (Limit::AddressSpace) instead of truncating. Every feature of the API; the
@@ -316,13 +325,26 @@ coverage:
 	cargo llvm-cov clean --workspace
 	CARGO_PROFILE_DEV_DEBUG=0 cargo llvm-cov nextest $(LAMELLE_PACKAGES) --all-features --lcov --output-path lcov.info
 
-## Miri (nightly) on the unit tests of the pure-Rust paths, for undefined behaviour: a selection of
-## modules, Miri being ~100x slower (lamelle's own unsafe code is the memory map and the disk
-## tier's reads, which Miri cannot run: `make asan` covers those).
-MIRI_TESTS ?= test(/^(core::(buf|cursor|geom|limits|pixel|error)|codecs::(ycbcr|samples|rle|jpeg|j2k))::/)
+## Miri (nightly) on the unit tests of the decode paths, for undefined behaviour: those that reach
+## unsafe code (the sample buffers, the pixel loops and the decoders), Miri being ~100x slower.
+## lamelle's own unsafe code is the memory map, the disk tier's reads and the choice of a SIMD
+## loop, which Miri cannot run: `make asan` covers those.
+##
+## Miri takes half a minute to start on this crate, so a shard is one process that runs all its
+## tests, not one process per test, and the shards run side by side. A shard is the arguments of
+## the test program: parts of test names, and the parts another shard runs. A test
+## too slow for Miri is marked `#[cfg_attr(miri, ignore)]`.
+MIRI := MIRIFLAGS=-Zmiri-disable-isolation cargo +$(NIGHTLY) miri test -p lamelle-core --lib \
+	--no-default-features
 miri:
-	MIRIFLAGS=-Zmiri-disable-isolation cargo +$(NIGHTLY) miri nextest run -p lamelle-core --lib \
-		--no-default-features --no-fail-fast --profile miri -E '$(MIRI_TESTS)'
+	$(MIRI) --no-run
+	pids=(); \
+	for shard in 'codecs::jpeg::decode::' 'core::pixel::' \
+		'codecs::j2k:: codecs::rle:: codecs::samples:: codecs::ycbcr::' \
+		'core::buf:: codecs::jpeg:: --skip codecs::jpeg::decode::'; do \
+		$(MIRI) -- $$shard & pids+=($$!); \
+	done; \
+	failed=0; for pid in "$${pids[@]}"; do wait "$$pid" || failed=1; done; exit $$failed
 
 ## The tests under AddressSanitizer (nightly): the Rust code, its standard library and the C
 ## libraries instrumented (AWS-LC of the object stores, the Zstandard encoder of the tests),

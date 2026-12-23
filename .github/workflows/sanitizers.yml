@@ -6,14 +6,16 @@ name: Sanitizers
 #         its standard library and the C libraries (AWS-LC, the tests' Zstandard encoder)
 #         instrumented: out of bounds and use-after-free in lamelle, its decoders and those
 #         libraries.
-#   miri  Miri: the unit tests of the decode paths (lamelle-jpeg, j2k, JPEG XR, buffers,
-#         caches, canvas) for undefined behaviour, in lamelle and in the unsafe code of those
-#         dependencies. lamelle's own unsafe code is the memory map of local files and the disk
-#         tier's reads, which Miri cannot run: asan covers those.
+#   miri  Miri: the unit tests of the decode paths (JPEG, JPEG 2000, sample buffers, pixel loops)
+#         for undefined behaviour, in lamelle and in the unsafe code of the decoders.
+#         lamelle's own unsafe code is the memory map of local files and the disk tier's reads,
+#         which Miri cannot run: asan covers those.
 
 on:
+  # each push to develop runs them, on tools pinned by the image: a run of the same commit repeats
+  # it, and only a test that depends on timing can answer differently
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "0 3 * * 1"
   push:
     branches:
       - main
