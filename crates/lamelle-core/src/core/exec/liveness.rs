@@ -19,10 +19,9 @@ use bytes::Bytes;
 use smallvec::{SmallVec, smallvec};
 
 use super::{
-    ReadJob,
+    Mode, ReadJob,
     checks::{CountSpawn, Pattern, Queue, Window, core_of, grid_slide, pixel, state},
     chunk, read,
-    read::Mode,
 };
 use crate::core::{
     buf::PoolBuf,

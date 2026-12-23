@@ -19,8 +19,7 @@ use std::{
 use bytes::Bytes;
 use smallvec::smallvec;
 
-use super::read::Mode;
-use super::{OutLayout, ReadJob, Sink, SlideState, chunk, meter::Budget, read, whole};
+use super::{Mode, OutLayout, ReadJob, Sink, SlideState, chunk, meter::Budget, read, whole};
 use crate::core::{
     chunk::{Chunk, SlideId},
     error::{CodecName, Error, InvalidRequest, Result},
@@ -1537,7 +1536,7 @@ fn cached_reads_work_out_no_part() {
     // the whole level, cached
     let all = run(Rect::new(0, 0, 2048, 2048));
     assert_eq!(dec.whole.load(Ordering::SeqCst), 4);
-    let before = read::part_box_runs();
+    let before = super::part::part_box_runs();
     for rect in [
         Rect::new(1000, 1000, 50, 60),
         Rect::new(3, 4, 5, 6),
@@ -1552,7 +1551,7 @@ fn cached_reads_work_out_no_part() {
         assert!(got == want, "{rect:?}");
     }
     assert_eq!(
-        read::part_box_runs(),
+        super::part::part_box_runs(),
         before,
         "a cached read works out no part"
     );
@@ -1565,7 +1564,7 @@ fn cached_reads_work_out_no_part() {
     run(Rect::new(1000, 1000, 50, 60));
     let bypass = core.stats().chunks;
     assert_eq!((bypass.misses, bypass.hits), (cold.misses, cold.hits));
-    assert_eq!(read::part_box_runs(), before + 1);
+    assert_eq!(super::part::part_box_runs(), before + 1);
     assert_eq!(dec.parts.lock().unwrap().len(), 4);
     spawn.join();
 }
@@ -1594,7 +1593,7 @@ fn reads_that_take_no_part_look_in_the_cache_once() {
         let spawn = CountSpawn::new();
         let dec = PartPattern::new();
         let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
-        let before = read::cache_hit_runs();
+        let before = super::produce::cache_hit_runs();
         for rect in rects {
             let mut w = Window::new(PixelFormat::Rgb8, rect.w, rect.h);
             let job = ReadJob {
@@ -1607,7 +1606,7 @@ fn reads_that_take_no_part_look_in_the_cache_once() {
             };
             block_on(read(&core, job, &mut w, Mode::Caller)).unwrap();
         }
-        assert_eq!(read::cache_hit_runs() - before, looks, "{tile}");
+        assert_eq!(super::produce::cache_hit_runs() - before, looks, "{tile}");
         spawn.join();
     }
 }
