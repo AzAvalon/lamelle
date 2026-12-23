@@ -178,7 +178,7 @@ class StoreOptions:
         block_cache: Bytes | None = None,
         max_block: Bytes | None = None,
         hedge: bool | None = None,
-        readahead: bool | None = None,
+        readahead: int | str | None = None,
         disk_cache: DiskCache | None = None,
         open_traces_dir: os.PathLike[str] | str | None = None,
     ) -> Self:
@@ -194,10 +194,15 @@ class StoreOptions:
         ``max_block``: the largest block a remote read fetches, 0 for each format's own size (1 MiB for most), else 4 KiB to 64 MiB,
         rounded down to a power of two; ``"64KiB"`` fetches much less on a slow link when
         reads are random. ``hedge``: a slow request sends a second, identical one (on).
-        ``readahead``: a read continuing the last ones fetches the next bytes in the
-        background (on). ``disk_cache``: a :class:`DiskCache` (off). ``open_traces_dir``: a
-        directory where the opens of slides are traced, so the next open of a slide, in this
-        process or another, fetches what it needs at once (off: traces kept in memory)."""
+        ``readahead``: the most bytes one slide asks for ahead of its reads (8 MiB), 0 for
+        none. The tiles of the windows that reads in rows or columns come to next are fetched,
+        this far ahead at most, and decoded on idle cores. Other reads that continue the last
+        ones fetch the next bytes of the file in the background, 8 MiB at most. Local slides
+        prepare such windows whatever it is, and share 32 MiB for it, or ``readahead`` if that is
+        more. At most 256 MiB.
+        ``disk_cache``: a :class:`DiskCache` (off). ``open_traces_dir``: a directory where the
+        opens of slides are traced, so the next open of a slide, in this process or another,
+        fetches what it needs at once (off: traces kept in memory)."""
 
 _Unit = TypeVar("_Unit", int, float)
 
@@ -320,7 +325,7 @@ class _Config(TypedDict):
     block_cache: int
     max_block: int
     hedge: bool
-    readahead: bool
+    readahead: int
     disk_cache_dir: Path | None
     disk_cache_max: int | None
     disk_cache_keep: bool | None

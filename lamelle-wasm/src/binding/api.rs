@@ -92,7 +92,8 @@ impl JsEngine {
     /// the console, default "warn"), `hedge` (false: no twin of a slow request),
     /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a
     /// read fetches, 4 to 65536, rounded down to a power of two; absent or 0: each format's
-    /// own, 1 MiB for most); `shareBytes`: ranges of URLs are asked of the page's other workers
+    /// own, 1 MiB for most), `readaheadMiB` (the most bytes asked for ahead of a slide's reads,
+    /// 0 to 256, default 8); `shareBytes`: ranges of URLs are asked of the page's other workers
     /// before they are fetched (a pool of several workers).
     #[wasm_bindgen(constructor)]
     pub fn new(options: JsValue) -> Result<JsEngine, JsValue> {
@@ -121,6 +122,9 @@ impl JsEngine {
         let total = num_field(&options, "maxRequests")?.map(count);
         let workers = num_field(&options, "workers")?.map_or(1, count);
         store = store.max_requests(requests_of_a_worker(total, workers));
+        if let Some(n) = mib(&options, "readaheadMiB")? {
+            store = store.readahead(lamelle::ByteSize::bytes(n));
+        }
         if let Some(ms) = num_field(&options, "requestTimeoutMs")? {
             store = store.request_timeout(std::time::Duration::from_millis(ms));
         }

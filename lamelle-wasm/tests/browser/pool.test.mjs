@@ -1057,7 +1057,7 @@ test("the tile source cancels an aborted OpenSeadragon job, and finishes a job o
 
 test("createEngine refuses values of a wrong type, naming the option, before starting a worker", async () => {
   const whole = ["maxRegionMiB", "tileCacheMiB", "metadataCacheMiB", "deepZoomCacheMiB"];
-  const wholeStore = ["diskCacheMiB", "blockCacheMiB", "requestTimeoutMs", "maxRetries", "maxRequests", "maxBlockKiB"];
+  const wholeStore = ["diskCacheMiB", "blockCacheMiB", "requestTimeoutMs", "maxRetries", "maxRequests", "maxBlockKiB", "readaheadMiB"];
   const notWhole = ["2048", NaN, -1, 1.5, Infinity, true, {}, 1n];
   const cases = [
     ...whole.flatMap((key) => notWhole.map((v) => [{ [key]: v }, `${key} must be a non-negative integer`])),
@@ -1075,7 +1075,7 @@ test("createEngine refuses values of a wrong type, naming the option, before sta
     assert.equal(made.length, 0, `no worker started: ${message}`);
   }
   made = [];
-  const store = { diskCacheMiB: 0, blockCacheMiB: 1, requestTimeoutMs: 1, maxRetries: 0, maxRequests: 1, maxBlockKiB: 0, hedge: true };
+  const store = { diskCacheMiB: 0, blockCacheMiB: 1, requestTimeoutMs: 1, maxRetries: 0, maxRequests: 1, maxBlockKiB: 0, readaheadMiB: 0, hedge: true };
   const engine = await createEngine({ workers: 1, workerUrl: new URL("http://h/w.js"), logLevel: "off", tileCacheMiB: 0, store });
   for (const [key, value] of Object.entries(store)) assert.equal(made[0].options[key], value);
   engine.dispose();

@@ -40,7 +40,7 @@ def test_defaults() -> None:
     assert cfg["threads"] >= 1
     assert (cfg["request_timeout"], cfg["retries"], cfg["retry_timeout"]) == (30.0, 3, 60.0)
     assert (cfg["io_threads"], cfg["max_requests"], cfg["max_requests_per_backend"]) == (4, 64, 0)
-    assert (cfg["block_cache"], cfg["hedge"], cfg["readahead"]) == (1 << 30, True, True)
+    assert (cfg["block_cache"], cfg["hedge"], cfg["readahead"]) == (1 << 30, True, 8 << 20)
     assert cfg["max_block"] == 0
     assert cfg["disk_cache_dir"] is None and cfg["open_traces_dir"] is None
 
@@ -207,7 +207,7 @@ def test_a_replaced_file_raises_slide_changed_error(server: tuple[str, list[str]
     replaced.write_bytes(grid.read_bytes())
     engine = lamelle.Engine(store=lamelle.StoreOptions(hedge=False))
     # blocks of 4 KiB: the open does not fetch the pixels
-    s = lamelle.Engine(store=lamelle.StoreOptions(hedge=False, max_block="4KiB", readahead=False)).open(
+    s = lamelle.Engine(store=lamelle.StoreOptions(hedge=False, max_block="4KiB", readahead=0)).open(
         url.replace(grid.name, replaced.name)
     )
     replaced.write_bytes(grid.read_bytes() + b"more")
@@ -235,6 +235,18 @@ def test_limits_take_any_mapping() -> None:
         lamelle.Engine(limits=[("planned_tiles", 1)])  # type: ignore[arg-type]
 
 
+def test_readahead_is_an_amount() -> None:
+    for given, amount in ((0, 0), ("35MiB", 35 << 20), (1 << 20, 1 << 20), ("256MiB", 256 << 20)):
+        engine = lamelle.Engine(store=lamelle.StoreOptions(readahead=given))
+        assert engine.config()["readahead"] == amount
+    with pytest.raises(ValueError, match=r"256 MiB .*\(readahead\)"):
+        lamelle.Engine(store=lamelle.StoreOptions(readahead="257MiB"))
+    # it was a switch
+    for switch in (True, False):
+        with pytest.raises(TypeError, match="use 0 instead of False"):
+            lamelle.StoreOptions(readahead=switch)
+
+
 def test_settings_show_their_values(tmp_path: Path) -> None:
     assert repr(lamelle.LocalOptions(mmap=False)) == "LocalOptions(mmap=False)"
     cache = lamelle.DiskCache(directory=tmp_path, max_size="1GiB", keep=True)
@@ -243,5 +255,5 @@ def test_settings_show_their_values(tmp_path: Path) -> None:
     store = lamelle.StoreOptions(io_threads=2, retries=1, retry_timeout=5, hedge=False, disk_cache=cache)
     assert repr(store).startswith("StoreOptions(io_threads=2, max_requests=64, ")
     assert "retries=1, retry_timeout=5.0, " in repr(store)
-    assert repr(store).endswith(f"hedge=False, readahead=True, disk_cache={shown}, open_traces_dir=None)")
+    assert repr(store).endswith(f"hedge=False, readahead={8 << 20}, disk_cache={shown}, open_traces_dir=None)")
     assert "disk_cache=None" in repr(lamelle.StoreOptions())

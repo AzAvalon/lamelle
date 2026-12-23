@@ -79,6 +79,7 @@ const STORE_OPTIONS = {
   maxRequests: WHOLE_NUMBER,
   hedge: BOOLEAN,
   maxBlockKiB: WHOLE_NUMBER,
+  readaheadMiB: WHOLE_NUMBER,
 };
 
 /**
@@ -93,7 +94,8 @@ const STORE_OPTIONS = {
  * `requestTimeoutMs` (1 to 120000, default 30000), `maxRetries` (0 to 10, default 3), `maxRequests`
  * (every worker's together, default 64, or 8 per worker if that is more), `hedge` (a twin for a slow request, default true); engine `maxRegionMiB`
  * (the largest read, default 1024); `store.maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
- * default each format's own, 1 MiB for most); `logLevel` (lamelle's records on the console: "off", "error", "warn"
+ * default each format's own, 1 MiB for most); `store.readaheadMiB` (the most bytes asked for ahead of a
+ * slide's reads, 0 to 256, default 8); `logLevel` (lamelle's records on the console: "off", "error", "warn"
  * (default), "info", "debug"). An unknown setting, or one of a wrong type or out of range, rejects
  * with an `InvalidArgument` `LamelleError`, and no worker is left running.
  */
