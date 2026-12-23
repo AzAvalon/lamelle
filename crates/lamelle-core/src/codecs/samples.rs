@@ -15,7 +15,7 @@ use crate::core::{
 use super::{
     check::check_size,
     env::{Env, Tile},
-    expand::{drop_extra_samples, gray_to_rgb},
+    expand::{drop_extra_samples, gray_pixels},
     ycbcr::{TIFF_COEFFICIENTS, TIFF_REFERENCE, TiffYcbcr},
     zstandard,
 };
@@ -200,12 +200,10 @@ pub(crate) fn decode_tiff_samples(
     // every decoder stops at the tile's bytes: a compressed stream cannot grow past them
     let raw = match compression {
         1 => env.bufs.pixels_from(&data[..data.len().min(raw_len)]),
-        5 => PoolBuf::detached(lzw(data, raw_len)?),
-        8 | 32946 => PoolBuf::detached(
-            inflate(data, raw_len).map_err(|e| decode_err(CodecName::Deflate, e))?,
-        ),
+        5 => decoded(raw_len, |out| lzw(data, out))?,
+        8 | 32946 => decoded(raw_len, |out| inflate(data, out))?,
         32773 => PoolBuf::detached(packbits(data, raw_len)),
-        50000 => PoolBuf::detached(zstandard::prefix(data, raw_len)?),
+        50000 => decoded(raw_len, |out| zstandard::prefix(data, out))?,
         c => {
             return Err(unsupported(
                 Container::Tiff,
@@ -221,36 +219,43 @@ pub(crate) fn decode_tiff_samples(
     to_rgb(env, raw, raw_len, width, height, s)
 }
 
-/// Zlib (TIFF deflate) into at most `cap` bytes: the stream decodes straight into a buffer of the
-/// tile's size, which is a pass faster than reading it through `Read` and growing a `Vec`. A
-/// stream longer than `cap` is cut there; one that ends in `cap` bytes or fewer gives what it
-/// holds, for the caller's size check; one whose input stops before its end is refused.
-fn inflate(data: &[u8], cap: usize) -> std::io::Result<Vec<u8>> {
-    use std::io::{Error, ErrorKind};
+/// The bytes `decode` writes at the start of a buffer of `cap` bytes, whose count it returns.
+fn decoded(cap: usize, decode: impl FnOnce(&mut [u8]) -> Result<usize>) -> Result<PoolBuf<u8>> {
     let mut out = vec![0u8; cap];
-    let mut dec = flate2::Decompress::new(true);
-    let status = dec
-        .decompress(data, &mut out, flate2::FlushDecompress::Finish)
-        .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-    let got = usize::try_from(dec.total_out()).unwrap_or(cap).min(cap);
-    if status != flate2::Status::StreamEnd && got < cap {
-        return Err(Error::from(ErrorKind::UnexpectedEof));
-    }
-    out.truncate(got);
-    Ok(out)
+    let n = decode(&mut out)?;
+    out.truncate(n);
+    Ok(PoolBuf::detached(out))
 }
 
-/// TIFF LZW into at most `cap` bytes. Old-style LZW (libtiff before 5.0: codes LSB first, the
+/// Zlib (TIFF deflate) into `out`, a tile's bytes, in one call: a pass faster than reading the
+/// stream through `Read` and growing a `Vec`. A stream longer than `out` is cut there; one that
+/// ends before gives what it holds, for the caller's size check; one whose input stops before its
+/// end is refused.
+fn inflate(data: &[u8], out: &mut [u8]) -> Result<usize> {
+    let mut dec = flate2::Decompress::new(true);
+    let status = dec
+        .decompress(data, out, flate2::FlushDecompress::Finish)
+        .map_err(|e| decode_err(CodecName::Deflate, e))?;
+    let got = usize::try_from(dec.total_out())
+        .unwrap_or(out.len())
+        .min(out.len());
+    if status != flate2::Status::StreamEnd && got < out.len() {
+        let e = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        return Err(decode_err(CodecName::Deflate, e));
+    }
+    Ok(got)
+}
+
+/// TIFF LZW into `out`, cut at its end. Old-style LZW (libtiff before 5.0: codes LSB first, the
 /// code width growing one code later, as GIF) is told as libtiff tells it: its first code,
 /// the 9-bit clear code 256 LSB first, makes the stream start `00` then an odd byte.
-fn lzw(data: &[u8], cap: usize) -> Result<Vec<u8>> {
-    let mut out = vec![0u8; cap];
+fn lzw(data: &[u8], out: &mut [u8]) -> Result<usize> {
     let mut dec = match data {
         [0, b, ..] if b & 1 == 1 => weezl::decode::Decoder::new(weezl::BitOrder::Lsb, 8),
         _ => weezl::decode::Decoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8),
     };
     let (mut read, mut written) = (0, 0);
-    while written < cap {
+    while written < out.len() {
         let r = dec.decode_bytes(&data[read..], &mut out[written..]);
         read += r.consumed_in;
         written += r.consumed_out;
@@ -259,12 +264,13 @@ fn lzw(data: &[u8], cap: usize) -> Result<Vec<u8>> {
             // the end code, or the end of the data (some writers omit the end code)
             Ok(_) => break,
             // what was decoded before a damaged code, if it is the whole tile
-            Err(e) if written < cap => return Err(decode_err(CodecName::Lzw, format!("{e:?}"))),
+            Err(e) if written < out.len() => {
+                return Err(decode_err(CodecName::Lzw, format!("{e:?}")));
+            }
             Err(_) => break,
         }
     }
-    out.truncate(written);
-    Ok(out)
+    Ok(written)
 }
 
 /// PackBits (TIFF 32773, the segments of DICOM RLE) into at most `cap` bytes.
@@ -323,9 +329,7 @@ fn to_rgb(
         3 => raw,
         1 => {
             let flip = if s.photometric == 0 { 255 } else { 0 };
-            let mut out = vec![0u8; raw.len() * 3];
-            gray_to_rgb(&raw, flip, &mut out);
-            PoolBuf::detached(out)
+            PoolBuf::detached(gray_pixels(&raw, flip))
         }
         n if n >= 4 => PoolBuf::detached(drop_extra_samples(&raw, n)),
         n => {
@@ -837,7 +841,7 @@ mod tests {
             decode_tiff_samples(5, &lzw_old, 256, 64, RGB).unwrap().data,
             d
         );
-        assert_eq!(lzw(&lzw_old, 1000).unwrap().len(), 1000);
+        assert_eq!(lzw(&lzw_old, &mut [0; 1000]).unwrap(), 1000);
     }
 
     /// Compressed streams expanding far past the tile (a few KiB for 16 MiB) stop at the tile's
@@ -858,7 +862,7 @@ mod tests {
             let t = decode_tiff_samples(c, data, 16, 16, RGB).unwrap();
             assert_eq!(t.data.len(), 16 * 16 * 3, "compression {c}");
         }
-        assert_eq!(lzw(&lz, 1000).unwrap().len(), 1000);
+        assert_eq!(lzw(&lz, &mut [0; 1000]).unwrap(), 1000);
         assert_eq!(packbits(&pb, 1000).len(), 1000);
     }
 

@@ -32,20 +32,11 @@ fn failed(e: lamelle_j2k::Error) -> Error {
 /// Decodes at 1/2^`reduce` of the resolution: the finest `reduce` wavelet levels are not
 /// decoded (OpenJPEG's `cp_reduce`); `reduce` at most the codestream's levels. The image is the
 /// area OpenJPEG decodes, `ceil(x1 / 2^reduce) - ceil(x0 / 2^reduce)` wide (likewise high).
-pub(super) fn decode(
-    env: Env<'_>,
-    data: &[u8],
-    ycbcr: bool,
-    reduce: u32,
-    declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    decode_part(env, data, ycbcr, reduce, declared, None)
-}
-
-/// [`decode`] of `region` only, in full-resolution pixels (`lamelle_j2k::Region`): the decoder
+///
+/// `region`: this part only, in full-resolution pixels (`lamelle_j2k::Region`): the decoder
 /// reads and decodes only the code-blocks it needs. At a reduced resolution the picture covers
 /// the reduced pixels the region touches; each pixel is the whole decode's.
-pub(super) fn decode_part(
+pub(super) fn decode(
     env: Env<'_>,
     data: &[u8],
     ycbcr: bool,

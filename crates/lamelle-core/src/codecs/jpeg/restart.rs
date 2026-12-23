@@ -11,8 +11,9 @@ use crate::core::{
 
 use super::{
     super::env::{Env, Tile},
-    decode::{decode_scaled, decode_scaled_region},
+    decode::decode_scaled_region,
     header::{markers, patch_size},
+    rust::decode_scaled,
 };
 
 /// Decodes `parts`, the segments of a block of `rj`'s image in decode order (consecutive ones

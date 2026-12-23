@@ -9,7 +9,7 @@ use crate::core::{
 use super::{
     check::check_size,
     env::{Env, Tile},
-    expand::{drop_extra_samples, gray_to_rgb},
+    expand::{drop_extra_samples, gray_pixels},
 };
 
 /// A PNG of `width` x `height` pixels (refused before decoding when its header says otherwise).
@@ -58,11 +58,7 @@ fn to_rgb(color_type: png::ColorType, px: &[u8]) -> Result<Vec<u8>> {
     Ok(match color_type {
         png::ColorType::Rgb => px.to_vec(),
         png::ColorType::Rgba => drop_extra_samples(px, 4),
-        png::ColorType::Grayscale => {
-            let mut out = vec![0u8; px.len() * 3];
-            gray_to_rgb(px, 0, &mut out);
-            out
-        }
+        png::ColorType::Grayscale => gray_pixels(px, 0),
         png::ColorType::GrayscaleAlpha => {
             let mut out = vec![0u8; px.len() / 2 * 3];
             gray_alpha8_to_rgb8(px, &mut out);

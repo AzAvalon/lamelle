@@ -70,11 +70,7 @@ impl CodecSet {
             } => {
                 let declared = Some(declared(*frame, expect));
                 let tables = tables.as_deref();
-                let mut t = if shift == 0 {
-                    jpeg::decode(env, data, tables, *color, declared)?
-                } else {
-                    jpeg::decode_reduced(env, data, tables, *color, shift, declared)?
-                };
+                let mut t = jpeg::decode(env, data, tables, *color, shift, declared)?;
                 if *invert {
                     // white is zero
                     t.data.iter_mut().for_each(|v| *v = 255 - *v);
@@ -123,18 +119,9 @@ impl CodecSet {
                     J2kColor::YCbCrUnlessTransformed => j2k::codestream_mct(data) == Some(false),
                 };
                 let declared = Some(declared(*frame, expect));
-                if let Some(region) = req.region {
-                    // the whole picture's size is checked, the part returned
-                    let (t, whole) = j2k::decode_region(env, data, ycbcr, shift, declared, region)?;
-                    fits(*frame, whole, req, name)?;
-                    return Ok(t);
-                }
-                let t = if shift == 0 {
-                    j2k::decode(env, data, ycbcr, declared)?
-                } else {
-                    j2k::decode_reduced(env, data, ycbcr, shift, declared)?
-                };
-                fits(*frame, (t.width, t.height), req, name)?;
+                // the whole picture's size is checked, the part returned
+                let (t, whole) = j2k::decode(env, data, ycbcr, shift, declared, req.region)?;
+                fits(*frame, whole, req, name)?;
                 t
             }
             Codec::JpegXr { wide } => jpegxr::decode_rgb(env, data, w, h, *wide, req.region)?,

@@ -13,35 +13,22 @@ use crate::core::{
 use super::{
     super::env::{Env, Tile},
     header::parse_header,
-    rust,
+    rust::{self, decode_scaled},
 };
 
 thread_local! {
     static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Builds one complete stream from optional shared tables and a tile stream, then decodes it.
+/// Builds one complete stream from optional shared tables and a tile stream, then decodes it at
+/// 1/2^`shift` scale (`shift` 0 to 3): libjpeg's DCT scaling, which skips most of the inverse
+/// DCT; sizes round up like libjpeg's. A stream that fails scaled is decoded whole and
+/// box-averaged.
 /// `coding`: what the container says the components are, whatever the stream's own markers say.
-/// `declared`: the frame size the container gives the stream (a TIFF tile, a DICOM frame), if
-/// any; a frame header declaring more is refused before decoding ([`check_frame`]).
+/// `declared`: the full-resolution frame size the container gives the stream (a TIFF tile, a
+/// DICOM frame), if any; a frame header declaring more is refused before decoding
+/// ([`check_frame`](super::super::check::check_frame)).
 pub(crate) fn decode(
-    env: Env<'_>,
-    data: &[u8],
-    tables: Option<&[u8]>,
-    coding: Coding,
-    declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    if tables.is_none() && coding == Coding::Auto {
-        return decode_stream(env, data, coding, declared);
-    }
-    with_stream(data, tables, |s| decode_stream(env, s, coding, declared))
-}
-
-/// [`decode`] at 1/2^`shift` scale (`shift` 0 to 3): libjpeg's DCT scaling, which skips most of
-/// the inverse DCT; sizes round up like libjpeg's. A stream libjpeg will not scale (lossless) is
-/// decoded whole and box-averaged.
-/// `declared` is the full-resolution frame size, as for [`decode`].
-pub(crate) fn decode_reduced(
     env: Env<'_>,
     data: &[u8],
     tables: Option<&[u8]>,
@@ -49,22 +36,20 @@ pub(crate) fn decode_reduced(
     shift: u32,
     declared: Option<(u32, u32)>,
 ) -> Result<Tile> {
-    let denom = 1u32 << shift.min(3);
-    let scaled = |s: &[u8]| decode_scaled(env, s, denom, coding, declared);
-    let t = if tables.is_none() && coding == Coding::Auto {
-        scaled(data)
-    } else {
-        with_stream(data, tables, scaled)
+    let at = |denom: u32| {
+        let scaled = |s: &[u8]| decode_scaled(env, s, denom, coding, declared);
+        if tables.is_none() && coding == Coding::Auto {
+            scaled(data)
+        } else {
+            with_stream(data, tables, scaled)
+        }
     };
-    match t {
-        Ok(t) => Ok(t),
+    let denom = 1u32 << shift.min(3);
+    match at(denom) {
         // a frame larger than declared is refused at any scale
-        Err(e @ Error::Corrupt(_)) => Err(e),
-        Err(_) if denom > 1 => Ok(box_downscale(
-            &decode(env, data, tables, coding, declared)?,
-            denom,
-        )),
-        Err(e) => Err(e),
+        Err(Error::Corrupt(e)) => Err(Error::Corrupt(e)),
+        Err(_) if denom > 1 => Ok(box_downscale(&at(1)?, denom)),
+        t => t,
     }
 }
 
@@ -144,31 +129,9 @@ fn decode_deep_stream(
     let h = parse_header(s)?.ok_or_else(|| decode_err(CodecName::Jpeg, "JPEG: no scan"))?;
     let (marker, precision) = (s[h.sof + 1], s[h.sof + 4]);
     if matches!(marker, 0xc0..=0xc2) && precision == 8 {
-        return decode_stream(env, s, coding, declared);
+        return decode_scaled(env, s, 1, coding, declared);
     }
     rust::decode_deep(env, s, coding, stored, declared)
-}
-
-/// A complete stream; `coding` and `declared` as for [`decode`].
-pub(crate) fn decode_stream(
-    env: Env<'_>,
-    stream: &[u8],
-    coding: Coding,
-    declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    decode_scaled(env, stream, 1, coding, declared)
-}
-
-/// Decodes at 1/`denom` scale (1, 2, 4 or 8); output sizes round up like libjpeg's. `declared`
-/// is the full-resolution frame size, `coding` as for [`decode`].
-pub(crate) fn decode_scaled(
-    env: Env<'_>,
-    stream: &[u8],
-    denom: u32,
-    coding: Coding,
-    declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    rust::decode_scaled(env, stream, denom, coding, declared)
 }
 
 /// [`decode_scaled`] of `region` (in the scaled frame's pixels) only: the tile holds the region
@@ -329,7 +292,7 @@ mod decode_tests {
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode(t.env(), data, tables, coding, declared).map(TestTile::from)
+        super::decode(t.env(), data, tables, coding, 0, declared).map(TestTile::from)
     }
 
     fn decode_reduced(
@@ -340,7 +303,7 @@ mod decode_tests {
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode_reduced(t.env(), data, tables, coding, shift, declared).map(TestTile::from)
+        super::decode(t.env(), data, tables, coding, shift, declared).map(TestTile::from)
     }
 
     fn decode_deep(

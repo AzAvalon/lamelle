@@ -29,9 +29,9 @@ pub(crate) fn decode(env: Env<'_>, data: &[u8], declared: (u32, u32), raw: bool)
     let t = if raw && raw_len == Some(data.len()) {
         Tile::new(tile_w, tile_h, env.bufs.pixels_from(data))
     } else if data.starts_with(&J2K) || data.starts_with(&JP2) {
-        j2k::decode(env, data, false, declared)?
+        j2k::decode(env, data, false, 0, declared, None)?.0
     } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
-        jpeg::decode(env, data, None, JpegColor::Auto, declared)?
+        jpeg::decode(env, data, None, JpegColor::Auto, 0, declared)?
     } else if raw {
         let n = raw_len
             .filter(|&n| n <= data.len())

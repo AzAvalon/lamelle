@@ -65,9 +65,9 @@ fn options(env: Env<'_>, format: PixelFormat, color: JpegColor) -> DecodeOptions
         .with_limits(Limits::default().with_max_pixels(env.limits.decode_pixels))
 }
 
-/// A stream of 8 bits a sample at most, at 1/`denom` scale (1, 2, 4 or 8) to RGB; sizes round up
-/// like libjpeg's.
-pub(super) fn decode_scaled(
+/// A complete stream of 8 bits a sample at most, at 1/`denom` scale (1, 2, 4 or 8) to RGB; sizes
+/// round up like libjpeg's. `color` and `declared` as for [`decode`](super::decode).
+pub(crate) fn decode_scaled(
     env: Env<'_>,
     stream: &[u8],
     denom: u32,

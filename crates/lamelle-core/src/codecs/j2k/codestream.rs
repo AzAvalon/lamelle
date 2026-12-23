@@ -19,85 +19,68 @@ use super::{
     rust,
 };
 
-/// Decodes to RGB. `ycbcr`: the components are Y, Cb, Cr without a codestream colour transform
-/// (Aperio 33003), convert them. `declared`: the image size the container gives the codestream
+/// Decodes to RGB at 1/2^`shift` of the resolution (`shift` 0 to 3; sizes round up), with the
+/// size of the whole picture at that scale.
+///
+/// `ycbcr`: the components are Y, Cb, Cr without a codestream colour transform (Aperio 33003),
+/// convert them. `declared`: the full-resolution image size the container gives the codestream
 /// (a TIFF tile, a DICOM frame), if any; a SIZ marker declaring more is refused before decoding
 /// ([`check_frame`]).
+///
+/// `region`, in the pixels of the picture at that scale: only its pixels, cut to the picture,
+/// each as the whole decode gives it. The decoder reads and decodes only the code-blocks of the
+/// region when the main header has `shift` wavelet levels and the image starts on a multiple of
+/// 2^`shift` with no subsampled component (the reduced pixels of a region then lie where the
+/// whole picture has them); otherwise, or when that decode fails or gives another size, the
+/// picture is decoded whole and cut.
 pub(crate) fn decode(
     env: Env<'_>,
     data: &[u8],
     ycbcr: bool,
-    declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    check(env.limits, data, declared)?;
-    backend(env, data, ycbcr, 0, declared)
-}
-
-/// j2k at 1/2^`reduce` of the resolution (`reduce` wavelet levels skipped).
-fn backend(
-    env: Env<'_>,
-    data: &[u8],
-    ycbcr: bool,
-    reduce: u32,
-    declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    rust::decode(env, data, ycbcr, reduce, declared)
-}
-
-/// [`decode`] at 1/2^`shift` of the resolution (`shift` 0 to 3; sizes round up): the decoder
-/// skips the finest wavelet levels, as many as the codestream has. The rest of the reduction is
-/// a box average of the decoded pixels. `declared` is the full-resolution size, as for
-/// [`decode`].
-pub(crate) fn decode_reduced(
-    env: Env<'_>,
-    data: &[u8],
-    ycbcr: bool,
     shift: u32,
     declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    let shift = shift.min(3);
-    if shift == 0 {
-        return decode(env, data, ycbcr, declared);
-    }
-    check(env.limits, data, declared)?;
-    // the main header's wavelet levels: a tile-part header may still have fewer, which the
-    // decoders refuse (decoded whole then)
-    let r = decompositions(data).unwrap_or(0).min(shift);
-    if r > 0
-        && let Ok(t) = backend(env, data, ycbcr, r, declared)
-    {
-        return Ok(reduce(t, shift - r));
-    }
-    Ok(reduce(backend(env, data, ycbcr, 0, declared)?, shift))
-}
-
-/// [`decode_reduced`] of `region` only, in the pixels of the picture at 1/2^`shift` (`shift` 0
-/// to 3): the pixels of the region cut to the picture, each as the whole decode gives it, and
-/// the size of the whole picture, which the caller checks as it checks a whole decode. The
-/// decoder reads and decodes only the code-blocks of the region when the main header has
-/// `shift` wavelet levels and the image starts on a multiple of 2^`shift` with no subsampled
-/// component (the reduced pixels of a region then lie where the whole picture has them);
-/// otherwise, or when that decode fails or gives another size, the picture is decoded whole
-/// and cut.
-pub(crate) fn decode_region(
-    env: Env<'_>,
-    data: &[u8],
-    ycbcr: bool,
-    shift: u32,
-    declared: Option<(u32, u32)>,
-    region: Rect,
+    region: Option<Rect>,
 ) -> Result<(Tile, (u32, u32))> {
     let shift = shift.min(3);
     check(env.limits, data, declared)?;
+    let Some(region) = region else {
+        let t = decode_whole(env, data, ycbcr, shift, declared)?;
+        let full = (t.width, t.height);
+        return Ok((t, full));
+    };
     if let Some(part) = native_region(env, data, ycbcr, shift, declared, region) {
         return Ok(part);
     }
-    let t = decode_reduced(env, data, ycbcr, shift, declared)?;
+    let t = decode_whole(env, data, ycbcr, shift, declared)?;
     let full = (t.width, t.height);
     Ok((t.crop(env, region), full))
 }
 
-/// [`decode_region`] by the decoder's own region decode, the checks of [`check`] made: `None`
+/// The whole picture at 1/2^`shift`, the checks of [`check`] made: the decoder skips the finest
+/// wavelet levels, as many as the codestream has. The rest of the reduction is a box average of
+/// the decoded pixels.
+fn decode_whole(
+    env: Env<'_>,
+    data: &[u8],
+    ycbcr: bool,
+    shift: u32,
+    declared: Option<(u32, u32)>,
+) -> Result<Tile> {
+    // the main header's wavelet levels: a tile-part header may still have fewer, which the
+    // decoder refuses (decoded whole then)
+    let r = decompositions(data).unwrap_or(0).min(shift);
+    if r > 0
+        && let Ok(t) = rust::decode(env, data, ycbcr, r, declared, None)
+    {
+        return Ok(reduce(t, shift - r));
+    }
+    Ok(reduce(
+        rust::decode(env, data, ycbcr, 0, declared, None)?,
+        shift,
+    ))
+}
+
+/// The region of [`decode`] by the decoder's own region decode, the checks of [`check`] made: `None`
 /// when the codestream does not allow it, or when the decode fails or gives another size than
 /// the region's. A codestream that failed is remembered ([`REFUSED`]): a part of it again is
 /// `None` without a try, as a codestream the decoder refuses would fail each time.
@@ -145,7 +128,7 @@ fn native_region(
     let failed = FAIL_NATIVE.get();
     #[cfg(not(test))]
     let failed = false;
-    let t = rust::decode_part(env, data, ycbcr, shift, declared, Some(part))
+    let t = rust::decode(env, data, ycbcr, shift, declared, Some(part))
         .ok()
         .filter(|t| !failed && (t.width, t.height) == (w, h));
     if t.is_none() {
@@ -445,7 +428,7 @@ mod tests {
     /// The decoder with the codec tests' arguments, buffers and limits of its own.
     fn decode(data: &[u8], ycbcr: bool, declared: Option<(u32, u32)>) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode(t.env(), data, ycbcr, declared).map(TestTile::from)
+        super::decode(t.env(), data, ycbcr, 0, declared, None).map(|(t, _)| t.into())
     }
 
     fn decode_reduced(
@@ -455,7 +438,7 @@ mod tests {
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode_reduced(t.env(), data, ycbcr, shift, declared).map(TestTile::from)
+        super::decode(t.env(), data, ycbcr, shift, declared, None).map(|(t, _)| t.into())
     }
 
     fn check(data: &[u8], declared: Option<(u32, u32)>) -> Result<()> {
@@ -472,7 +455,7 @@ mod tests {
             declared: Option<(u32, u32)>,
         ) -> Result<TestTile> {
             let t = TestEnv::new();
-            rust::decode(t.env(), data, ycbcr, 0, declared).map(TestTile::from)
+            rust::decode(t.env(), data, ycbcr, 0, declared, None).map(TestTile::from)
         }
     }
 
@@ -576,7 +559,7 @@ mod tests {
     /// j2k alone at 1/4, as [`decode_reduced`] runs it.
     fn pure_reduced(cs: &[u8], d: Option<(u32, u32)>) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode_reduced(t.env(), cs, false, 2, d).map(TestTile::from)
+        super::decode(t.env(), cs, false, 2, d, None).map(|(t, _)| t.into())
     }
 
     /// A 512 x 512 codestream of 1 x 1 tiles (262,144) is refused before a decoder sees it.
@@ -1206,7 +1189,8 @@ mod tests {
                         eligible && w > 0 && h > 0,
                         "{name} 1/2^{shift} {r:?}"
                     );
-                    let (part, full) = decode_region(t.env(), &cs, ycbcr, shift, None, r).unwrap();
+                    let (part, full) =
+                        super::decode(t.env(), &cs, ycbcr, shift, None, Some(r)).unwrap();
                     assert_eq!(
                         full,
                         (whole.width, whole.height),
@@ -1305,7 +1289,8 @@ mod tests {
                     let own = native_region(t.env(), &cs, ycbcr, shift, None, r);
                     assert_eq!(own.is_some(), w > 0 && h > 0, "{name} 1/2^{shift} {r:?}");
                     native += usize::from(own.is_some());
-                    let (part, full) = decode_region(t.env(), &cs, ycbcr, shift, None, r).unwrap();
+                    let (part, full) =
+                        super::decode(t.env(), &cs, ycbcr, shift, None, Some(r)).unwrap();
                     assert_eq!(full, (whole.width, whole.height));
                     let (w, h, px) = cut(&whole, r);
                     assert_eq!(
@@ -1338,14 +1323,14 @@ mod tests {
         let tries = || NATIVE_TRIES.get();
         let before = tries();
         FAIL_NATIVE.set(true);
-        let (part, _) = decode_region(t.env(), cs, *ycbcr, 1, None, r).unwrap();
+        let (part, _) = super::decode(t.env(), cs, *ycbcr, 1, None, Some(r)).unwrap();
         FAIL_NATIVE.set(false);
         assert_eq!(tries(), before + 1);
         assert_eq!((part.width, part.height), (w, h));
         assert!(part.data[..] == px[..], "pixels differ");
         // the same codestream: not tried, decoded whole and cut
         assert!(native_region(t.env(), cs, *ycbcr, 1, None, r).is_none());
-        let (part, _) = decode_region(t.env(), cs, *ycbcr, 1, None, r).unwrap();
+        let (part, _) = super::decode(t.env(), cs, *ycbcr, 1, None, Some(r)).unwrap();
         assert_eq!(tries(), before + 1);
         assert!(part.data[..] == px[..], "pixels differ");
         // at another reduction, or another codestream: tried

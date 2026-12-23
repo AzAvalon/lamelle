@@ -32,25 +32,20 @@ fn window_log(cap: usize) -> u32 {
     (usize::BITS - cap.saturating_sub(1).leading_zeros() + 1).clamp(10, 27)
 }
 
-/// At most `cap` bytes. One pass into a buffer of the tile's size: that buffer is the decoder's
-/// window, so the window a frame declares costs nothing more (libtiff streams its frames without
-/// their size: 4 MiB windows for 192 KiB tiles; a crafted frame declares up to 128 MiB). A stream
-/// longer than the tile is decoded up to the tile's bytes, its window at most twice the tile
-/// ([`window_log`]).
-pub(crate) fn prefix(data: &[u8], cap: usize) -> Result<Vec<u8>> {
+/// The frame's bytes at the start of `out`, a tile's bytes, and their count. One pass: `out` is
+/// the decoder's window, so the window a frame declares costs nothing more (libtiff streams its
+/// frames without their size: 4 MiB windows for 192 KiB tiles; a crafted frame declares up to
+/// 128 MiB). A stream longer than the tile is decoded up to the tile's bytes, its window at most
+/// twice the tile ([`window_log`]).
+pub(crate) fn prefix(data: &[u8], out: &mut [u8]) -> Result<usize> {
     DECODER.with_borrow_mut(|d| {
-        let mut out = vec![0u8; cap];
         d.set_options(lamelle_zstd::DecodeOptions::new());
-        if let Ok(n) = d.decode_into(data, &mut out) {
-            out.truncate(n);
-            return Ok(out);
+        if let Ok(n) = d.decode_into(data, out) {
+            return Ok(n);
         }
-        let limits = lamelle_zstd::Limits::default().with_max_window_log(window_log(cap));
+        let limits = lamelle_zstd::Limits::default().with_max_window_log(window_log(out.len()));
         d.set_options(lamelle_zstd::DecodeOptions::new().with_limits(limits));
-        let n = d
-            .decode_prefix_into(data, &mut out)
-            .map_err(|e| decode_err(CodecName::Zstd, e))?;
-        out.truncate(n);
-        Ok(out)
+        d.decode_prefix_into(data, out)
+            .map_err(|e| decode_err(CodecName::Zstd, e))
     })
 }
