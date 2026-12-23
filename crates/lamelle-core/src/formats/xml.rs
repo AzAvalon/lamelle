@@ -6,19 +6,19 @@ use roxmltree::{Document, ParsingOptions};
 
 use crate::core::error::{CorruptKind, Result, corrupt};
 
-/// Nesting allowed by the readers without a limit of their own: the real files nest 11 deep at
-/// most (iSyntax headers), Philips TIFF 8, OME-TIFF and Leica 6, BIF 5.
-pub(crate) const MAX_XML_NESTING: u32 = 64;
+/// Deepest nesting: the real files nest 19 deep at most (CZI), iSyntax headers 11, Philips TIFF
+/// 8, OME-TIFF and Leica 6, BIF 5, ARGOS 3.
+const MAX_XML_NESTING: u32 = 64;
 
 /// Most nodes of a document: the real ones hold up to about 24 000 (BIF EncodeInfo). Each
 /// takes tens of bytes: a 256 MiB iSyntax header of empty elements would otherwise take
 /// gigabytes.
-pub(crate) const MAX_XML_NODES: u32 = 1 << 22;
+const MAX_XML_NODES: u32 = 1 << 20;
 
 /// Most attributes of one element: the real ones have a dozen. roxmltree does not count them as
 /// nodes, and checks each against the element's others for duplicates: quadratic, 100 000
 /// attributes in one tag of a 1 MB document are 5 x 10^9 comparisons.
-pub(crate) const MAX_XML_ATTRIBUTES: u32 = 1024;
+const MAX_XML_ATTRIBUTES: u32 = 1024;
 
 /// Most namespace prefixes an element sees, its ancestors' and its own (the default namespace
 /// counts as one): the real files declare three or four, all on the root. roxmltree copies every
@@ -34,22 +34,17 @@ enum Refused {
     Namespaces,
 }
 
-/// `xml` parsed with `opts` (at most [`MAX_XML_NODES`] nodes, fewer when `opts` says so) once
-/// [`shallow`] has checked that it nests at most `max_nesting` deep, with at most
-/// [`MAX_XML_ATTRIBUTES`] attributes an element and [`MAX_XML_NAMESPACES`] namespaces in scope;
-/// errors are corrupt-file errors starting `what: `.
-pub(crate) fn parse_xml<'i>(
-    xml: &'i str,
-    what: &str,
-    max_nesting: u32,
-    opts: ParsingOptions<'i>,
-) -> Result<Document<'i>> {
-    match shallow(xml, max_nesting) {
+/// `xml` parsed (at most [`MAX_XML_NODES`] nodes, no DTD) once [`shallow`] has checked that it
+/// nests at most [`MAX_XML_NESTING`] deep, with at most [`MAX_XML_ATTRIBUTES`] attributes an
+/// element and [`MAX_XML_NAMESPACES`] namespaces in scope; errors are corrupt-file errors starting
+/// `what: `.
+pub(crate) fn parse_xml<'i>(xml: &'i str, what: &str) -> Result<Document<'i>> {
+    match shallow(xml, MAX_XML_NESTING) {
         Ok(()) => {}
         Err(Refused::Nesting) => {
             return Err(corrupt(
                 CorruptKind::Other,
-                format!("{what}: nested deeper than {max_nesting}"),
+                format!("{what}: nested deeper than {MAX_XML_NESTING}"),
             ));
         }
         Err(Refused::Attributes) => {
@@ -65,16 +60,12 @@ pub(crate) fn parse_xml<'i>(
             ));
         }
     }
-    Document::parse_with_options(xml, limited(opts))
+    let opts = ParsingOptions {
+        nodes_limit: MAX_XML_NODES,
+        ..Default::default()
+    };
+    Document::parse_with_options(xml, opts)
         .map_err(|e| corrupt(CorruptKind::Other, format!("{what}: {e}")))
-}
-
-/// `opts` with at most [`MAX_XML_NODES`] nodes.
-fn limited(opts: ParsingOptions<'_>) -> ParsingOptions<'_> {
-    ParsingOptions {
-        nodes_limit: opts.nodes_limit.min(MAX_XML_NODES),
-        ..opts
-    }
 }
 
 /// The prefix a namespace declaration binds (`""` for the default namespace), from the bytes
@@ -208,31 +199,26 @@ mod tests {
 
     /// Errors name what was parsed.
     #[rstest]
-    #[case::nesting(nest(3, "<a>", "</a>"), 2, "SCN XML: nested deeper than 2")]
-    #[case::syntax("<a></b>".to_string(), 8, "SCN XML: ")]
-    #[case::empty(String::new(), 8, "SCN XML: ")]
-    #[case::two_roots("<a/><b/>".to_string(), 8, "SCN XML: ")]
-    fn parse_errors_name_the_document(#[case] xml: String, #[case] max: u32, #[case] msg: &str) {
-        let e = parse_xml(&xml, "SCN XML", max, ParsingOptions::default()).unwrap_err();
+    #[case::nesting(nest(65, "<a>", "</a>"), "SCN XML: nested deeper than 64")]
+    #[case::syntax("<a></b>".to_string(), "SCN XML: ")]
+    #[case::empty(String::new(), "SCN XML: ")]
+    #[case::two_roots("<a/><b/>".to_string(), "SCN XML: ")]
+    fn parse_errors_name_the_document(#[case] xml: String, #[case] msg: &str) {
+        let e = parse_xml(&xml, "SCN XML").unwrap_err();
         assert!(e.to_string().contains(msg), "{e}");
         assert!(matches!(e, crate::core::error::Error::Corrupt(_)), "{e:?}");
     }
 
-    /// Documents of millions of nodes are refused, whatever limit the caller set; DTDs are
-    /// refused (their entities could hide nesting from [`shallow`]).
+    /// DTDs are refused (their entities could hide nesting from [`shallow`]), and documents of
+    /// more nodes than any real one.
     #[test]
+    #[cfg_attr(miri, ignore = "too slow under Miri (large inputs)")]
     fn node_counts_and_dtds_refused() {
-        let opts = |nodes_limit| ParsingOptions {
-            nodes_limit,
-            ..Default::default()
-        };
-        assert_eq!(limited(opts(u32::MAX)).nodes_limit, MAX_XML_NODES);
-        assert_eq!(limited(opts(10)).nodes_limit, 10);
-        let wide = format!("<a>{}</a>", "<b/>".repeat(100));
-        let err = parse_xml(&wide, "test", MAX_XML_NESTING, opts(10)).unwrap_err();
+        let wide = format!("<a>{}</a>", "<b/>".repeat(MAX_XML_NODES as usize));
+        let err = parse_xml(&wide, "test").unwrap_err();
         assert!(err.to_string().contains("nodes limit"), "{err}");
         let dtd = "<!DOCTYPE a [<!ENTITY e \"<b><b></b></b>\">]><a>&e;</a>";
-        assert!(parse_xml(dtd, "test", MAX_XML_NESTING, Default::default()).is_err());
+        assert!(parse_xml(dtd, "test").is_err());
     }
 
     #[test]
@@ -242,8 +228,8 @@ mod tests {
             let a: String = (0..n).map(|i| format!(" a{i}=\"x=y\"")).collect();
             format!("<r><e{a}/></r>")
         };
-        assert!(parse_xml(&tag(1024), "test", MAX_XML_NESTING, Default::default()).is_ok());
-        let err = parse_xml(&tag(1025), "test", MAX_XML_NESTING, Default::default()).unwrap_err();
+        assert!(parse_xml(&tag(1024), "test").is_ok());
+        let err = parse_xml(&tag(1025), "test").unwrap_err();
         assert!(err.to_string().contains("1024 attributes"), "{err}");
         // `=` in text, values and comments is not an attribute
         let text = format!("<r a='{0}'>{0}<!--{0}--></r>", "=".repeat(5000));
@@ -278,16 +264,16 @@ mod tests {
             declarations(0..1000),
             "<a xmlns:x='v'/>".repeat(4)
         );
-        let err = parse_xml(&xml, "test", MAX_XML_NESTING, Default::default()).unwrap_err();
+        let err = parse_xml(&xml, "test").unwrap_err();
         assert!(err.to_string().contains("more than 32 namespaces"), "{err}");
     }
 
     #[test]
     fn deep_documents_refused_before_parsing() {
         let deep = "<a>".repeat(10_000) + &"</a>".repeat(10_000);
-        let err = parse_xml(&deep, "test", MAX_XML_NESTING, ParsingOptions::default()).unwrap_err();
+        let err = parse_xml(&deep, "test").unwrap_err();
         assert!(err.to_string().contains("nested deeper than 64"), "{err}");
         let ok = "<a>".repeat(64) + &"</a>".repeat(64);
-        assert!(parse_xml(&ok, "test", MAX_XML_NESTING, ParsingOptions::default()).is_ok());
+        assert!(parse_xml(&ok, "test").is_ok());
     }
 }

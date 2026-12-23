@@ -9,7 +9,7 @@ bug.
 |---|---|---|
 | one per driver: `dicom-series`, `mrxs`, `vsi`, `dicom`, `vms`, `vmu`, `isyntax`, `czi`, `kfb`, `ndpi`, `trestle`, `leica`, `aperio`, `huron`, `bif`, `philips`, `argos`, `ome-tiff`, `generic-tiff` | the slide's files (layout below) | that driver's probe and open, then reads of every level, data regions, associated images, ICC profile, the first tile |
 | `jpeg`, `j2k`, `jpegxr`, `tiff_samples`, `dicom_rle` | mode bytes, then the stream | the decoders, with the arguments the formats give them |
-| `xml` | DTD flag, document | the XML parse of the formats' metadata and its nesting check |
+| `xml` | document | the XML parse of the formats' metadata and its nesting check |
 
 A driver target opens its input with that driver only, on an engine with low limits and small
 caches (`lamelle::fuzzing::engine`). A slide of one file is the input itself. A slide of

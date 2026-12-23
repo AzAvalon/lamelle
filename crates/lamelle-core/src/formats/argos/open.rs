@@ -51,7 +51,7 @@ impl Format for Argos {
         }
         let tiff = Arc::clone(tiff);
         let xml = p.tiff_string(0, METADATA).await?.unwrap_or_default();
-        Ok(properties(&xml).map(|props| Found { tiff, props }))
+        Ok(properties(&xml, p.limits())?.map(|props| Found { tiff, props }))
     }
 
     async fn open(cx: &OpenCtx<'_>, Found { tiff, mut props }: Found) -> Result<SlideParts> {

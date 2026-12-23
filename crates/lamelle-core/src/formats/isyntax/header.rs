@@ -16,7 +16,7 @@ use crate::{
     formats::{
         fields::{le_u16, le_u32, le_u64},
         properties::{Properties, set_bounds, set_mpp},
-        xml::{MAX_XML_NESTING, parse_xml},
+        xml::parse_xml,
     },
 };
 
@@ -252,7 +252,7 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
     let xml = std::str::from_utf8(&header[..end])
         .map_err(|_| corrupt(CorruptKind::Other, "iSyntax: header is not UTF-8"))?;
     // no DTD (the headers have none): entities could hide nesting from the depth check
-    let doc = parse_xml(xml, "iSyntax XML", MAX_XML_NESTING, Default::default())?;
+    let doc = parse_xml(xml, "iSyntax XML")?;
     let root = doc.root_element();
     let major: i64 = attr(root, "PIM_DP_UFS_INTERFACE_VERSION")
         .map(text)

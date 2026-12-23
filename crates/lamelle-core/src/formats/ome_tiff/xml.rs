@@ -3,7 +3,7 @@
 
 use crate::formats::{
     properties::{Properties, fmt_f64},
-    xml::{MAX_XML_NESTING, parse_xml},
+    xml::parse_xml,
 };
 
 /// Images read from the XML; a file with more is cut there (plates hold thousands of fields).
@@ -102,7 +102,7 @@ pub(crate) fn parse(desc: &str, directory_samples: impl Fn(u64) -> u64) -> Optio
     if !desc.contains("<OME") {
         return None;
     }
-    let doc = parse_xml(desc, "OME-XML", MAX_XML_NESTING, Default::default()).ok()?;
+    let doc = parse_xml(desc, "OME-XML").ok()?;
     let root = doc.root_element();
     if !root.has_tag_name("OME") {
         return None;

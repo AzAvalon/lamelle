@@ -9,7 +9,7 @@ use crate::{
         limits::Limits,
         source::BlobId,
     },
-    formats::OpenCtx,
+    formats::{OpenCtx, fields::le_i32},
 };
 
 /// Rows per tile (OpenSlide's `NGR_TILE_HEIGHT`).
@@ -140,12 +140,6 @@ impl Ngr {
             );
         (offset, u64::from(self.tile_rows(row)) * line)
     }
-}
-
-/// Little-endian `i32` at `at`.
-fn le_i32(b: &[u8], at: usize) -> Option<i32> {
-    let v = b.get(at..at.checked_add(4)?)?;
-    Some(i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
 }
 
 #[cfg(test)]

@@ -1,61 +1,58 @@
 //! The `Argos.Scan.Metadata` XML of tag 65000: detection and the `argos.*` properties.
 
-use crate::formats::{
-    properties::{MAX_NAME_BYTES, Properties},
-    xml::parse_xml,
+use crate::{
+    core::{error::Result, limits::Limits},
+    formats::{
+        properties::{MAX_NAME_BYTES, Nested, Properties},
+        xml::parse_xml,
+    },
 };
 
 const ROOT: &str = "Argos.Scan.Metadata";
 
-/// Real metadata nests three levels; roxmltree parses recursively, so a crafted document
-/// nested deeper is refused before parsing (and the properties stop at this depth too).
-const MAX_NESTING: u32 = 16;
-/// Elements read at most (the samples hold a few hundred, mostly focus points).
-const MAX_NODES: u32 = 1 << 20;
-
 /// The `argos.*` properties of the metadata, `None` when the text is not ARGOS metadata (the root
 /// element must be `Argos.Scan.Metadata`). The text ends at its first NUL, as a C string.
-pub(super) fn properties(xml: &str) -> Option<Properties> {
+///
+/// # Errors
+///
+/// The properties would take more than [`Limits::tag_bytes`].
+pub(super) fn properties(xml: &str, limits: &Limits) -> Result<Option<Properties>> {
     let xml = xml.split('\0').next().unwrap_or("");
     if !xml.contains(ROOT) {
-        return None;
+        return Ok(None);
     }
-    let opts = roxmltree::ParsingOptions {
-        nodes_limit: MAX_NODES,
-        ..Default::default()
+    let Ok(doc) = parse_xml(xml, "ARGOS metadata") else {
+        return Ok(None);
     };
-    let doc = parse_xml(xml, "ARGOS metadata", MAX_NESTING, opts).ok()?;
     let root = doc.root_element();
     if root.tag_name().name() != ROOT {
-        return None;
+        return Ok(None);
     }
-    let mut props = Properties::new();
-    add_children(root, "argos", &mut props, 0);
-    Some(props)
+    let mut props = Nested::new(limits);
+    add_children(root, "argos", &mut props)?;
+    Ok(Some(props.into_properties()))
 }
 
 /// As OpenSlide: `prefix.Name` for every element without attributes whose only child is text,
 /// at any depth (`argos.ScanArea.X1`); elements with attributes (focus points) are skipped, as
 /// are those named past [`MAX_NAME_BYTES`].
-fn add_children(node: roxmltree::Node, prefix: &str, props: &mut Properties, depth: u32) {
-    if depth > MAX_NESTING {
-        return;
-    }
+fn add_children(node: roxmltree::Node, prefix: &str, props: &mut Nested) -> Result<()> {
     for child in node.children().filter(|c| c.is_element()) {
         let name = child.tag_name().name();
-        if prefix.len() + 1 + name.len() > MAX_NAME_BYTES {
+        let path = format!("{prefix}.{name}");
+        if path.len() > MAX_NAME_BYTES {
             continue;
         }
-        let key = format!("{prefix}.{name}");
-        add_children(child, &key, props, depth + 1);
+        add_children(child, &path, props)?;
         let mut kids = child.children();
         if let (Some(text), None) = (kids.next(), kids.next())
             && text.is_text()
             && child.attributes().next().is_none()
         {
-            props.insert(key, text.text().unwrap_or("").to_string());
+            props.insert(prefix, name, text.text().unwrap_or(""))?;
         }
     }
+    Ok(())
 }
 
 /// An integer as OpenSlide parses one: leading spaces and a sign allowed, nothing after.
@@ -66,11 +63,16 @@ pub(super) fn parse_int(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ByteSize;
     use rstest::rstest;
+
+    fn read(xml: &str) -> Option<Properties> {
+        properties(xml, &Limits::DEFAULT).unwrap()
+    }
 
     #[test]
     fn nested_text_elements_only() {
-        let p = properties(
+        let p = read(
             "<Argos.Scan.Metadata><ObjectiveMagnification>20</ObjectiveMagnification>\
              <ScanArea><X1>0.15</X1><Y1>0.15</Y1></ScanArea><Empty/>\
              <FocusPoints><Position X=\"1\" Y=\"2\" Z=\"3\" /></FocusPoints>\
@@ -100,14 +102,14 @@ mod tests {
     #[case::root_name_in_text("<Other>Argos.Scan.Metadata</Other>")]
     #[case::cut_by_nul("<Argos.Scan.Metadata>\0</Argos.Scan.Metadata>")]
     fn other_xml_refused(#[case] xml: &str) {
-        assert!(properties(xml).is_none());
+        assert!(read(xml).is_none());
     }
 
     /// The root in a namespace, CDATA text, duplicate names (the last kept), empty and
     /// whitespace text.
     #[test]
     fn root_namespaces_cdata_and_duplicates() {
-        let p = properties(
+        let p = read(
             "<n:Argos.Scan.Metadata xmlns:n=\"urn:x\"><A><![CDATA[1 < 2]]></A><B>1</B><B>2</B>\
              <C> </C><D></D><E>x<!--c--></E></n:Argos.Scan.Metadata>",
         )
@@ -119,50 +121,20 @@ mod tests {
         );
     }
 
-    /// Names are repeated in every property under them: past [`MAX_NAME_BYTES`], none is made.
+    /// The names above a property are repeated in it: a long one over many short ones makes no
+    /// more than `tag_bytes` of them.
     #[test]
-    fn properties_of_long_names_are_left_out() {
-        let read = |n: usize| {
-            let long = "a".repeat(n);
-            properties(&format!(
-                "<Argos.Scan.Metadata><{long}><B>1</B><C>2</C></{long}><D>3</D></Argos.Scan.Metadata>"
-            ))
-            .unwrap()
+    fn the_names_made_are_bounded() {
+        let long = "a".repeat(1000);
+        let many: String = (0..5000).map(|i| format!("<b{i}>1</b{i}>")).collect();
+        let xml = format!("<Argos.Scan.Metadata><{long}>{many}</{long}></Argos.Scan.Metadata>");
+        assert_eq!(read(&xml).unwrap().len(), 5000);
+        let limits = Limits {
+            tag_bytes: ByteSize::mib(4),
+            ..Limits::DEFAULT
         };
-        // "argos." and ".B" around the name
-        assert_eq!(read(MAX_NAME_BYTES - 8).len(), 3);
-        let p = read(MAX_NAME_BYTES - 7);
-        assert_eq!(p.keys().collect::<Vec<_>>(), ["argos.D"]);
-        assert_eq!(read(100_000).len(), 1);
-    }
-
-    #[test]
-    fn deep_nesting_bounded() {
-        let mut xml = String::from("<Argos.Scan.Metadata>");
-        for _ in 0..10_000 {
-            xml.push_str("<a>");
-        }
-        for _ in 0..10_000 {
-            xml.push_str("</a>");
-        }
-        xml.push_str("</Argos.Scan.Metadata>");
-        // roxmltree recurses per element: refused before parsing
-        assert!(properties(&xml).is_none());
-        // 16 deep, root included: read, the deepest key 15 names long
-        let xml = format!(
-            "<Argos.Scan.Metadata>{}v{}</Argos.Scan.Metadata>",
-            "<a>".repeat(15),
-            "</a>".repeat(15)
-        );
-        let p = properties(&xml).unwrap();
-        assert_eq!(p.len(), 1);
-        assert_eq!(p[&format!("argos{}", ".a".repeat(15))], "v");
-        let xml = format!(
-            "<Argos.Scan.Metadata>{}v{}</Argos.Scan.Metadata>",
-            "<a>".repeat(16),
-            "</a>".repeat(16)
-        );
-        assert!(properties(&xml).is_none());
+        let e = properties(&xml, &limits).unwrap_err();
+        assert!(e.to_string().contains("tag_bytes"), "{e}");
     }
 
     #[rstest]

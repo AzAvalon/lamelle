@@ -213,8 +213,12 @@ impl Probe<'_> {
         self.main.as_ref()
     }
 
+    pub fn limits(&self) -> &Limits {
+        self.limits
+    }
+
     /// The TIFF directories of the main file, `None` when it is not a TIFF. Parsed on the first
-    /// call, then shared by every TIFF driver; a driver keeps the `Arc` in its [`Hit`].
+    /// call, then shared by every TIFF driver; a driver keeps the `Arc` in what it found.
     pub async fn tiff(&self) -> Result<Option<&Arc<Tiff>>> {
         if let Some(t) = self.tiff.get() {
             return Ok(t.as_ref());

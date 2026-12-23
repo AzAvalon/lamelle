@@ -5,11 +5,14 @@ use std::{ops::Range, sync::Arc};
 
 use smallvec::smallvec;
 
-use crate::core::{
-    error::{CodecName, CorruptKind, Limit, Result, corrupt, decode_err, exceeded},
-    geom::Size,
-    plan::{PlanError, Tables},
-    source::{AssociatedDesc, BlobId, ChunkIndex, Codec, Loc},
+use crate::{
+    core::{
+        error::{CodecName, CorruptKind, Limit, Result, corrupt, decode_err, exceeded},
+        geom::Size,
+        plan::{PlanError, Tables},
+        source::{AssociatedDesc, BlobId, ChunkIndex, Codec, Loc},
+    },
+    formats::fields::le_i32,
 };
 
 use super::{
@@ -104,11 +107,6 @@ fn bmp_size(b: &[u8]) -> Result<Size> {
 fn be_u32(b: &[u8], at: usize) -> Option<u32> {
     let end = at.checked_add(4)?;
     Some(u32::from_be_bytes(b.get(at..end)?.try_into().ok()?))
-}
-
-fn le_i32(b: &[u8], at: usize) -> Option<i32> {
-    let end = at.checked_add(4)?;
-    Some(i32::from_le_bytes(b.get(at..end)?.try_into().ok()?))
 }
 
 /// The one chunk of an associated image whose size its header gives at the read.

@@ -11,7 +11,7 @@ use crate::core::{
     source::Container,
 };
 
-use crate::formats::xml::{MAX_XML_NESTING, parse_xml};
+use crate::formats::xml::parse_xml;
 
 /// A damaged file.
 fn damaged(detail: impl Into<String>) -> Error {
@@ -121,7 +121,7 @@ const MAX_TILES: i64 = 1 << 22;
 
 /// Areas and mean advances from the level-0 `<EncodeInfo>`.
 pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64, f64))> {
-    let doc = parse_xml(xml, "BIF EncodeInfo", MAX_XML_NESTING, Default::default())?;
+    let doc = parse_xml(xml, "BIF EncodeInfo")?;
     let root = doc.root_element();
     let infos: Vec<_> = root
         .children()

@@ -13,8 +13,6 @@
 
 use std::sync::Arc;
 
-use roxmltree::ParsingOptions;
-
 use crate::{
     api::{Engine, Location, Slide},
     codecs::fuzz,
@@ -27,7 +25,7 @@ use crate::{
         source::JpegColor,
         task::block_on,
     },
-    formats::{MAX_XML_NESTING, Sample, drivers, fuzz_driver, parse_xml},
+    formats::{Sample, drivers, fuzz_driver, parse_xml},
 };
 
 /// The driver targets: the samples of the formats, in the order of the registry. A slide of one
@@ -202,16 +200,10 @@ pub(crate) fn bundle_input(target: &str, files: &[(String, Vec<u8>)]) -> Vec<u8>
     input
 }
 
-/// The XML of the formats' metadata, through the nesting check, with and without DTDs (bit 0
-/// of the first byte).
+/// The XML of the formats' metadata, through the nesting check.
 pub fn xml(data: &[u8]) {
-    let mut i = Input(data);
-    let opts = ParsingOptions {
-        allow_dtd: i.byte() & 1 == 1,
-        ..ParsingOptions::default()
-    };
-    if let Ok(s) = std::str::from_utf8(i.0) {
-        ok(parse_xml(s, "fuzz", MAX_XML_NESTING, opts).map(drop));
+    if let Ok(s) = std::str::from_utf8(data) {
+        ok(parse_xml(s, "fuzz").map(drop));
     }
 }
 
@@ -354,12 +346,13 @@ mod tests {
     fn seeds_and_regressions_replay() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
         type Target = (&'static str, fn(&[u8]));
-        let targets: [Target; 5] = [
+        let targets: [Target; 6] = [
             ("jpeg", jpeg),
             ("j2k", j2k),
             ("jpegxr", jpegxr),
             ("tiff_samples", tiff_samples),
             ("dicom_rle", dicom_rle),
+            ("xml", xml),
         ];
         let mut n = 0;
         for (dir, target) in targets {
