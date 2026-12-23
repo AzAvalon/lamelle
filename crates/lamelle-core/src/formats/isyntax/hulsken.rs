@@ -13,13 +13,13 @@ use crate::{
 };
 
 /// 8 bits -> eight 16-bit lanes of 0/1 (lane q = bit q).
-static BYTE: [u128; 256] = {
-    let mut t = [0u128; 256];
+static BYTE: [[u16; 8]; 256] = {
+    let mut t = [[0; 8]; 256];
     let mut n = 0;
     while n < 256 {
         let mut q = 0;
         while q < 8 {
-            t[n] |= (((n >> q) & 1) as u128) << (16 * q);
+            t[n][q] = (n >> q & 1) as u16;
             q += 1;
         }
         n += 1;
@@ -27,24 +27,19 @@ static BYTE: [u128; 256] = {
     t
 };
 
-/// Four sign-magnitude 16-bit lanes to two's complement (-0 stays 0).
+/// A sign-magnitude sample to two's complement (-0 is 0).
 #[inline(always)]
-fn twos(x: u64) -> u64 {
-    const LOW: u64 = 0x0001_0001_0001_0001;
-    let mag = x & 0x7fff_7fff_7fff_7fff;
-    // 1 in the lanes whose magnitude is not 0 (no carry: at most 0x7fff + 0x7fff per lane)
-    let nz = ((mag + 0x7fff_7fff_7fff_7fff) >> 15) & LOW;
-    let neg = (x >> 15) & LOW & nz;
-    // !mag + 1 per negative lane: at most 0xffff, no carry
-    (mag ^ (neg * 0xffff)) + neg
+fn twos(x: u16) -> i16 {
+    let sign = x.cast_signed() >> 15;
+    ((x & 0x7fff).cast_signed() ^ sign) - sign
 }
 
 /// Per-thread buffers: a codeblock decode allocates nothing.
 struct Scratch {
     padded: Vec<u8>,
     ser: Vec<u8>,
-    /// Samples in stream order: 8 per byte position of a bitplane, as 16-bit lanes.
-    samples: Vec<u128>,
+    /// Samples in stream order: 8 per byte position of a bitplane.
+    samples: Vec<[u16; 8]>,
     fast: Vec<(u8, u8)>,
     /// Huffman codes as read.
     codes: Vec<Code>,
@@ -446,10 +441,9 @@ fn decode_with(
         ));
     }
     // bitplanes -> 16-bit sign-magnitude samples in stream order: byte j of a plane holds
-    // samples 8j..8j+8 (eight 16-bit lanes of one u128; the lanes hold 0/1 before the shift, so
-    // it stays inside them); all-zero words of a plane (sparse high planes) are skipped
+    // samples 8j..8j+8; all-zero words of a plane (sparse high planes) are skipped
     samples.clear();
-    samples.resize(cc * n_s / 8, 0);
+    samples.resize(cc * n_s / 8, [0; 8]);
     for (p, &(c, t)) in order.iter().enumerate() {
         let plane = &ser[p * bpp..(p + 1) * bpp];
         let dst = &mut samples[c * bpp..(c + 1) * bpp];
@@ -463,7 +457,9 @@ fn decode_with(
                 continue;
             }
             for (&b, d) in bytes.iter().zip(d) {
-                *d |= BYTE[b as usize] << t;
+                for (d, bit) in d.iter_mut().zip(BYTE[usize::from(b)]) {
+                    *d |= bit << t;
+                }
             }
         }
     }
@@ -474,7 +470,7 @@ fn decode_with(
         ));
     }
     // to raster order, sign-magnitude -> two's complement: the 8 samples of byte j are two
-    // 4-sample rows of 4x4 block j/2 (blocks in raster order), 4 per u64; appended row by row
+    // 4-sample rows of 4x4 block j/2 (blocks in raster order), appended row by row
     let bw = w / 4;
     // whole bands of 4 rows (codeblocks are 128 x 128), one at a time; anything else stays 0
     // (below)
@@ -483,23 +479,30 @@ fn decode_with(
     } else {
         0
     };
-    let put = |row: &mut [i16], v: u64| {
-        for (o, &b) in row.iter_mut().zip(v.to_le_bytes().as_chunks::<2>().0) {
-            *o = i16::from_le_bytes(b);
-        }
-    };
     if rows > 0 {
         for c in 0..cc {
             let src = &samples[c * bpp..(c + 1) * bpp];
             // band `b` (4 rows) into `band`
             let fill = |band: &mut [i16], b: usize| {
-                let blocks = &src[b * 2 * bw..][..2 * bw];
-                for (gx, pair) in blocks.as_chunks::<2>().0.iter().enumerate() {
-                    for (half, &v) in pair.iter().enumerate() {
-                        let r = half * 2 * w + gx * 4;
-                        put(&mut band[r..r + 4], twos(v as u64));
-                        put(&mut band[r + w..r + w + 4], twos((v >> 64) as u64));
-                    }
+                let blocks = src[b * 2 * bw..][..2 * bw].as_chunks::<2>().0;
+                let (r01, r23) = band.split_at_mut(2 * w);
+                let ((r0, r1), (r2, r3)) = (r01.split_at_mut(w), r23.split_at_mut(w));
+                for ((((top, bottom), r0), r1), (r2, r3)) in blocks
+                    .iter()
+                    .map(|[top, bottom]| (top.map(twos), bottom.map(twos)))
+                    .zip(r0.as_chunks_mut::<4>().0)
+                    .zip(r1.as_chunks_mut::<4>().0)
+                    .zip(
+                        r2.as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(r3.as_chunks_mut::<4>().0),
+                    )
+                {
+                    r0.copy_from_slice(&top[..4]);
+                    r1.copy_from_slice(&top[4..]);
+                    r2.copy_from_slice(&bottom[..4]);
+                    r3.copy_from_slice(&bottom[4..]);
                 }
             };
             // a chunk is one band (128-wide codeblocks, the hot path) or several (narrower ones)
@@ -619,24 +622,21 @@ mod tests {
     #[rstest]
     #[case::zero(0, 0)]
     #[case::one(1, 1)]
-    #[case::minus_one(0x8001, 0xffff)]
+    #[case::minus_one(0x8001, -1)]
     #[case::minus_zero(0x8000, 0)]
     #[case::largest(0x7fff, 0x7fff)]
-    #[case::smallest(0xffff, 0x8001)]
-    #[case::four_lanes(0x8001_0001_8000_7fff, 0xffff_0001_0000_7fff)]
-    #[case::all_minus_zero(0x8000_8000_8000_8000, 0)]
-    #[case::all_smallest(u64::MAX, 0x8001_8001_8001_8001)]
-    fn sign_magnitude_lanes(#[case] x: u64, #[case] want: u64) {
+    #[case::smallest(0xffff, -0x7fff)]
+    fn sign_magnitude_samples(#[case] x: u16, #[case] want: i16) {
         assert_eq!(twos(x), want);
     }
 
     #[rstest]
-    #[case(0, 0)]
-    #[case(1, 1)]
-    #[case(0x80, 1 << 112)]
-    #[case(0b1010_0101, 1 | 1 << 32 | 1 << 80 | 1 << 112)]
-    #[case(0xff, 0x0001_0001_0001_0001_0001_0001_0001_0001)]
-    fn byte_to_lanes(#[case] b: usize, #[case] want: u128) {
+    #[case(0, [0; 8])]
+    #[case(1, [1, 0, 0, 0, 0, 0, 0, 0])]
+    #[case(0x80, [0, 0, 0, 0, 0, 0, 0, 1])]
+    #[case(0b1010_0101, [1, 0, 1, 0, 0, 1, 0, 1])]
+    #[case(0xff, [1; 8])]
+    fn byte_to_lanes(#[case] b: usize, #[case] want: [u16; 8]) {
         assert_eq!(BYTE[b], want);
     }
 
