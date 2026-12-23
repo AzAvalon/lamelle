@@ -1,6 +1,11 @@
 //! The life of a read's chunks: claimed, located, fetched, decoded or composed, published.
+//!
+//! [`Read::run`] is the only place where a chunk moves from one state to the next. It goes over
+//! the chunks the read makes, moves each as far as it can go, and waits for another read only
+//! when nothing it holds can move.
 
 use std::{
+    collections::VecDeque,
     future::poll_fn,
     ops::Range,
     pin::pin,
@@ -11,12 +16,9 @@ use std::{
     task::Poll,
 };
 
-use bytes::Bytes;
-
 use super::{
-    fetch::fetch,
-    level::{LevelView, cell_rect, full_cell, level_src, open_level},
-    meter::{self, Hold, Meter},
+    level::{LevelView, cell_rect, level_src, open_level},
+    meter::{Hold, Meter, charge, held},
     need::ask,
     paint::{Got, band_paints, chunk_from_buf, format_of},
     part::{PartBoxes, part_boxes, part_worth},
@@ -25,12 +27,11 @@ use super::{
     sched::{Mode, Sched},
     shrink::compose_job,
     unit::{
-        Dv, Inp, InpSpec, Item, Pending, arc_err, fresh_derived, fresh_stored, listeners,
-        publish_absent, publish_held,
+        At, Flight, Make, Nested, NestedGot, Piece, PieceInput, Place, Step, Stored, shared,
+        stored_at, stored_mut, unshared,
     },
 };
 use crate::core::{
-    cache::{Claim, Claimed, Outcome},
     chunk::{Chunk, ChunkKey, ChunkKind, pack_region},
     cursor::{saturating_usize, wide},
     error::{ChunkAt, CorruptKind, Error, InvalidRequest, Result, corrupt, refuses_reduce},
@@ -41,7 +42,8 @@ use crate::core::{
     pixel::{Color, PixelFormat, SampleLayout, SampleType},
     plan::{self, PlanError, Resolved, StepKind, Tables},
     source::{
-        CacheClass, Codec, DecodeReq, DerivedKey, Input, LevelSource, Loc, Missing, Synthesize,
+        CacheClass, Codec, DecodeReq, DerivedKey, Input, Layout, LevelSource, Loc, Missing,
+        Synthesize,
     },
     tuning::RegionDecode,
 };
@@ -63,15 +65,84 @@ pub(super) struct Read<'a> {
 
 /// The chunks of one band, by how far they are.
 #[derive(Default)]
-struct Work {
+pub(super) struct Work {
     /// Those this read makes.
-    items: Vec<Item>,
+    pub(super) steps: Vec<Step>,
     /// Those other reads make.
-    waiting: Vec<Pending>,
+    waiting: VecDeque<Step>,
     /// Those done.
-    out: Got,
+    pub(super) out: Got,
     /// The level refuses this reduced read for a chunk of the window.
     refused: bool,
+}
+
+impl Work {
+    fn add(&mut self, mut step: Step) {
+        if let Some(chunk) = step.flight_mut().take_done() {
+            self.out.insert(step.step, chunk);
+        } else if step.flight().waiting() {
+            self.waiting.push_back(step);
+        } else {
+            // a part is decoded without a claim, as if no read had been decoding the whole chunk
+            if let Make::Stored(stored) = &mut step.make
+                && stored.part.is_some()
+            {
+                stored.flight.unclaim();
+            }
+            // counted as any chunk this read makes, when it is decoded
+            step.awaited = None;
+            self.steps.push(step);
+        }
+    }
+
+    /// Moves the chunks made to the band's.
+    fn harvest(&mut self) {
+        let out = &mut self.out;
+        self.steps.retain_mut(|step| {
+            let Some(chunk) = step.flight_mut().take_done() else {
+                return true;
+            };
+            match &step.make {
+                Make::Stored(Stored {
+                    part: Some(part), ..
+                }) => out.insert_part(
+                    step.step,
+                    chunk,
+                    Point {
+                        x: part.x,
+                        y: part.y,
+                    },
+                ),
+                _ => out.insert(step.step, chunk),
+            }
+            false
+        });
+    }
+
+    /// Ends every claim still held with `err`, a failure of the storage: each waiter would
+    /// otherwise ask the failing storage in its turn, with all its retries. The claims of any
+    /// other error are dropped: those chunks are not damaged, and their waiters claim them again.
+    fn fail_held(&mut self, err: Error) -> Error {
+        let holds = |step: &Step| {
+            step.flight().claimed()
+                || step
+                    .inputs()
+                    .iter()
+                    .any(|input| matches!(input, PieceInput::Stored(s) if s.flight.claimed()))
+        };
+        if !self.steps.iter().any(holds) {
+            return err;
+        }
+        let err = Arc::new(err);
+        for (_, input) in stored_mut(&mut self.steps) {
+            input.flight.fail_with(&err);
+        }
+        for step in &mut self.steps {
+            step.flight_mut().fail_with(&err);
+        }
+        self.steps.clear();
+        unshared(err)
+    }
 }
 
 impl<'a> Read<'a> {
@@ -126,23 +197,19 @@ impl<'a> Read<'a> {
             })
     }
 
-    /// Makes band `band` of `planned`. Every claim the read holds is resolved before it returns an
-    /// error. The chunk or piece that failed was told the error where it failed
-    /// ([`Read::fail_piece`]). The others are not damaged: their claims are abandoned, and their
-    /// waiters claim them again. A failure of the storage is published on all of them instead:
-    /// each waiter would otherwise ask the failing storage in its turn, with all its retries.
+    /// Makes band `band` of `planned`.
     ///
     /// A [`Mode::Here`] read is polled once here. When that does not end it, its claims are
-    /// abandoned at once and a producer on a lane makes the band instead: the read then waits for
-    /// the producer, holding no claim.
+    /// given up at once and a producer on a lane makes the band: the read then waits for the
+    /// producer, holding no claim.
     pub(super) async fn make(&self, planned: &Arc<Planned>, band: usize) -> Result<Got> {
         let mut work = self.claim(planned, planned.bands.get(band).map_or(&[], Vec::as_slice))?;
-        // every step a hit: nothing to produce, nothing to wait for
-        if work.items.is_empty() && work.waiting.is_empty() {
+        // every step a hit: nothing to make, nothing to wait for
+        if work.steps.is_empty() && work.waiting.is_empty() {
             return Ok(work.out);
         }
         let ended = {
-            let mut run = pin!(self.run(planned, &mut work));
+            let mut run = pin!(self.run(&mut work));
             if self.sched.mode == Mode::Here && self.depth.at == 0 {
                 poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await
             } else {
@@ -151,12 +218,7 @@ impl<'a> Read<'a> {
         };
         match ended {
             Poll::Ready(Ok(())) => Ok(work.out),
-            Poll::Ready(Err(err)) if err.storage_failed() && holds_claims(&work.items) => {
-                let err = Arc::new(err);
-                fail_held(&mut work.items, &err);
-                drop(work);
-                Err(arc_err(err))
-            }
+            Poll::Ready(Err(err)) if err.storage_failed() => Err(work.fail_held(err)),
             Poll::Ready(Err(err)) => Err(err),
             Poll::Pending => {
                 drop(work);
@@ -199,124 +261,148 @@ impl<'a> Read<'a> {
             && core.near_recent((job.slide.id, job.image, job.level, job.reduce), job.rect);
         let worth = worth.filter(|_| !near);
         let mut parts: Option<PartBoxes> = None;
-        for &step_i in band {
-            let Some(step) = planned.plan.steps.get(saturating_usize(u64::from(step_i))) else {
+        for &step in band {
+            let Some(planned_step) = planned.plan.steps.get(saturating_usize(u64::from(step)))
+            else {
                 continue;
             };
-            match step.what {
+            let key = planned_step.key;
+            match planned_step.what {
                 StepKind::Stored { chunk } => {
                     // a read that may decode parts looks in the cache first, a step the cache
                     // holds needing no box; any other claims its steps at once, the claim looking
                     // in the cache itself
                     let part = match worth {
                         None => None,
-                        Some(_)
-                            if job.cache && cache_hit(core, step.key, step_i, &mut work.out) =>
-                        {
+                        Some(_) if job.cache && cache_hit(core, key, step, &mut work.out) => {
                             continue;
                         }
                         Some(worth) => parts
                             .get_or_insert_with(|| part_boxes(core, job, planned, band, worth))
-                            .get(step_i),
+                            .get(step)
+                            .filter(|_| self.takes_part(key)),
                     };
-                    match part {
-                        Some(part) => self.claim_part(&mut work, step.key, step_i, chunk, part),
-                        None => self.claim_stored(&mut work, step.key, step_i, chunk),
+                    let class_key = (CacheClass::Chunks, key);
+                    // a part is read from the whole chunk when another read is making that now
+                    let mut flight = match part {
+                        None if job.cache => Flight::claim(core, class_key.0, key),
+                        Some(_) if job.cache && core.cache(CacheClass::Chunks).in_flight(&key) => {
+                            Flight::claim(core, class_key.0, key)
+                        }
+                        _ => Flight::alone(job.cache.then_some(class_key)),
+                    };
+                    // most steps of a read are here in the cache: no step is built for them
+                    if let Some(chunk) = flight.take_done() {
+                        work.out.insert(step, chunk);
+                        continue;
                     }
+                    work.add(Step {
+                        step,
+                        make: Make::Stored(Stored {
+                            flight,
+                            level: job.level,
+                            index: chunk,
+                            reduce: job.reduce,
+                            part,
+                            at: At::Unknown,
+                        }),
+                        awaited: None,
+                    });
                 }
                 StepKind::Derived { piece } => {
-                    self.claim_derived(&mut work, Arc::clone(planned.synth()?), step_i, piece);
+                    let synth = planned.synth()?;
+                    let class = synth.cache();
+                    let key = derived_key(job, synth.as_ref(), piece);
+                    if key.is_none() && matches!(synth.key(piece), DerivedKey::Region) {
+                        core.cache(class).count_uncached_region();
+                    }
+                    let flight = match key.filter(|_| job.cache) {
+                        Some(key) => Flight::claim(core, class, key),
+                        None => Flight::alone(None),
+                    };
+                    work.add(Step {
+                        step,
+                        make: Make::Piece(new_piece(flight, piece, Arc::clone(synth), 0)),
+                        awaited: None,
+                    });
                 }
             }
         }
-        // the steps the claims above found cached, counted once for the read
+        // the steps found cached, counted once for the read
         planned.count_hits(core, work.out.steps());
         Ok(work)
     }
 
-    /// Makes the chunks of `work`, and waits for those other reads make.
-    async fn run(&self, planned: &Planned, work: &mut Work) -> Result<()> {
+    /// The read decodes its part of the chunk `key`, not all of it: the first time a read needs
+    /// the chunk under [`RegionDecode::Large`], every time under [`RegionDecode::Always`]. A part
+    /// takes no claim and is not cached, so a read waiting for the whole chunk does not wait for
+    /// it, and may decode the chunk whole alongside.
+    fn takes_part(&self, key: ChunkKey) -> bool {
+        self.core.tuning().region_decode != RegionDecode::Large || self.core.first_part(key)
+    }
+
+    /// Makes the chunks of `work`. Every chunk made is published before an error is returned.
+    /// The chunk or piece that failed was told the error where it failed; what becomes of the
+    /// other claims is [`Work::fail_held`]'s.
+    ///
+    /// # Errors
+    ///
+    /// The first chunk that cannot be made, or the read is past its [`Meter`].
+    pub(super) async fn run(&self, work: &mut Work) -> Result<()> {
         loop {
             if self.cancel.load(Ordering::Acquire) {
-                abandon(&mut work.items);
-                if work.items.is_empty() {
+                work.steps.retain(|step| step.flight().listeners() > 0);
+                if work.steps.is_empty() {
                     break;
                 }
             }
-            let mut progress = self.expand(&mut work.items, &mut work.out.hold).await?;
-            progress |= self.locate(work, planned).await?;
-            self.hold_waited(&mut work.waiting, planned)?;
-            progress |= fetch(&self.job, self.access, &mut work.items).await?;
-            progress |= self
-                .decode(&mut work.items, &mut work.out.hold, planned)
-                .await?;
-            progress |= self.compose(&mut work.items).await?;
+            let mut progress = self.expand(work).await?;
+            progress |= self.locate(work).await?;
+            self.hold_awaited(&mut work.waiting)?;
+            progress |= self.fetch(&mut work.steps).await?;
+            progress |= self.decode(&mut work.steps, &mut work.out.hold).await?;
+            progress |= self.compose(&mut work.steps, 0..usize::MAX).await?;
             // Nested reads last: one may wait for another read, and every piece whose inputs are
             // complete is published by then (invariant I3).
-            progress |= self.fill_reads(&mut work.items).await?;
-            harvest(&mut work.items, &mut work.out);
+            progress |= self.fill(&mut work.steps).await?;
+            work.harvest();
             if progress {
                 continue;
             }
-            if let Some((item_i, input_i)) = next_input_waiter(&mut work.items) {
-                let item = &mut work.items[item_i];
-                let waiter = item.derived.as_mut().unwrap().inputs.as_mut().unwrap()[input_i]
-                    .waiter
-                    .take()
-                    .unwrap();
-                let outcome = self.sched.wait(waiter).await;
-                if let Err(e) = self.apply_input_outcome(item, input_i, outcome) {
-                    return Err(self.fail_piece(item, e));
-                }
-                // the pieces before this one are composed and hold nothing more, so an input that
-                // several pieces share is counted once at a time
-                if let Some(dv) = item.derived.as_mut()
-                    && let Some(inp) = dv.inputs.as_ref().and_then(|list| list.get(input_i))
+            // Nothing this read makes can move. The inputs of its own pieces first: others may
+            // wait for those pieces.
+            if let Some(place) = waiting_input(&mut work.steps) {
+                if let Some(stored) = stored_at(&mut work.steps, place)
+                    && let Some(waiter) = stored.flight.take_waiter()
                 {
-                    let pixels = self.waited_input_pixels(inp)?;
-                    dv.hold.add(&self.meter, pixels)?;
+                    let outcome = self.sched.wait(waiter).await;
+                    if let Err(e) = stored.flight.settle(self.core, outcome) {
+                        return Err(self.fail(&mut work.steps[place.step], e));
+                    }
+                    // one that this read makes now is counted when it is decoded
+                    let pixels = match stored.flight.done() {
+                        Some(_) => self.awaited_pixels(stored)?,
+                        None => 0,
+                    };
+                    // the pieces before this one are composed and hold nothing more, so an input
+                    // that several pieces share is counted once at a time
+                    if let Make::Piece(piece) = &mut work.steps[place.step].make {
+                        piece.hold.add(&self.meter, pixels)?;
+                    }
                 }
                 continue;
             }
-            let Some(pos) = work.waiting.iter().position(|p| p.waiter.is_some()) else {
+            let Some(mut step) = work.waiting.pop_front() else {
                 break;
             };
-            let mut pending = work.waiting.remove(pos);
-            let waiter = pending.waiter.take().unwrap();
-            // An abandoned claim is an owner dropped or panicking, not a chunk that failed: it
-            // is claimed again and not counted (I5: a waiter needs no fallback). Each claim
-            // again is `Mine` at worst, which this read then produces.
-            match self.sched.wait(waiter).await {
-                Outcome::Ready(c) => {
-                    work.out.hold.join(pending.hold.take().unwrap_or_default());
-                    work.out.insert(pending.step, c);
-                    continue;
-                }
-                Outcome::Failed(err) => {
-                    if pending.retries >= 2 {
-                        return Err(Error::Shared(err));
-                    }
-                    pending.retries += 1;
-                }
-                Outcome::Abandoned => {}
-            }
-            match self.core.cache(pending.class).claim(pending.key) {
-                Claimed::Hit(c) => {
-                    work.out.hold.join(pending.hold.take().unwrap_or_default());
-                    work.out.insert(pending.step, c);
-                }
-                Claimed::Theirs(waiter) => {
-                    pending.waiter = Some(waiter);
-                    work.waiting.push(pending);
-                }
-                Claimed::Mine(claim) => {
-                    // counted as any chunk this read makes, when it is decoded
-                    pending.hold = None;
-                    let (at, found) = (work.items.len(), pending.found.take());
-                    adopt(&mut work.items, planned, pending, claim)?;
-                    self.apply_resolved(work, planned, &[at], found.into_iter().collect())?;
+            if let Some(waiter) = step.flight_mut().take_waiter() {
+                let outcome = self.sched.wait(waiter).await;
+                step.flight_mut().settle(self.core, outcome)?;
+                if step.flight().done().is_some() {
+                    work.out.hold.join(step.awaited.take().unwrap_or_default());
                 }
             }
+            work.add(step);
         }
         if work.refused {
             return Err(InvalidRequest::Reduce {
@@ -327,153 +413,95 @@ impl<'a> Read<'a> {
         Ok(())
     }
 
-    /// Ends the claim of the derived piece `item` with `err`, the error its inputs or its plan
-    /// failed with, and gives the error back for the read. A refusal of this read's meter says
-    /// nothing of the piece: its claim is abandoned, and its waiters claim it again, each under a
-    /// meter of its own.
-    fn fail_piece(&self, item: &mut Item, err: Error) -> Error {
+    /// Counts the chunks other reads make as held, before this read decodes its own: past its
+    /// limit, it is refused at once.
+    fn hold_awaited(&self, waiting: &mut VecDeque<Step>) -> Result<()> {
+        for step in waiting.iter_mut().filter(|step| step.awaited.is_none()) {
+            let pixels = match &step.make {
+                Make::Stored(stored) => self.awaited_pixels(stored)?,
+                Make::Piece(piece) => piece.rect.size().pixels(),
+            };
+            let mut hold = Hold::default();
+            hold.add(&self.meter, pixels)?;
+            step.awaited = Some(hold);
+        }
+        Ok(())
+    }
+
+    /// The pixels the read counts as held for a chunk another read makes. One that is composed
+    /// counts without its inputs, which the other read holds. Any other counts as one that this
+    /// read decodes.
+    fn awaited_pixels(&self, stored: &Stored) -> Result<u64> {
+        match &stored.at {
+            At::Located { loc, .. } => {
+                let codec = self.codec(stored.level, loc.codec)?;
+                Ok(held(
+                    self.limits(),
+                    codec,
+                    (loc.size, stored.part, stored.reduce),
+                ))
+            }
+            // rebuilt as a piece of the size of its cell, unless the read is refused for it
+            At::Missing if !self.refuses_missing() && self.rebuilds().is_some() => {
+                Ok(self.cell(stored.index).size().pixels())
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// Ends the claim of the piece `step` with `err`, and gives the error back for the read. An
+    /// error of this read's meter says nothing of the piece: its waiters claim it again, each
+    /// under its own meter.
+    fn fail(&self, step: &mut Step, err: Error) -> Error {
         if self.meter.refused() {
             return err;
         }
-        let Some(claim) = item.hold.take() else {
-            return err;
+        step.flight_mut().fail(err)
+    }
+
+    /// Lists the inputs of the pieces, and claims those stored.
+    async fn expand(&self, work: &mut Work) -> Result<bool> {
+        let listed = |step: &Step| match &step.make {
+            Make::Piece(piece) => piece.inputs.is_some(),
+            Make::Stored(_) => true,
         };
-        let err = Arc::new(err);
-        let _ = claim.publish(Err(Error::Shared(Arc::clone(&err))));
-        arc_err(err)
-    }
-
-    fn claim_stored(&self, work: &mut Work, key: ChunkKey, step: u32, index: u64) {
-        let (core, job) = (self.core, &self.job);
-        if !job.cache {
-            work.items.push(fresh_stored(step, index, None));
-            return;
+        if work.steps.iter().all(listed) {
+            return Ok(false);
         }
-        match core.cache(CacheClass::Chunks).claim(key) {
-            Claimed::Hit(c) => {
-                work.out.insert(step, c);
-            }
-            Claimed::Mine(claim) => work.items.push(fresh_stored(step, index, Some(claim))),
-            Claimed::Theirs(waiter) => work.waiting.push(Pending {
-                step,
-                key,
-                class: CacheClass::Chunks,
-                waiter: Some(waiter),
-                from_waiter: true,
-                retries: 0,
-                part: None,
-                found: None,
-                hold: None,
-            }),
-        }
-    }
-
-    /// Step `step`'s chunk `index`, which the cache did not hold ([`cache_hit`]), of which the read
-    /// paints `part` ([`part_boxes`]): the first time a read needs it under [`RegionDecode::Large`]
-    /// or every time under [`RegionDecode::Always`], only the part is decoded, without a claim: it
-    /// is not cached, and a read waiting for the whole chunk does not wait for it. Otherwise, or
-    /// when another read is decoding the whole chunk now (the read waits for it), the whole chunk is
-    /// claimed, as [`claim_stored`] claims it.
-    fn claim_part(&self, work: &mut Work, key: ChunkKey, step: u32, index: u64, part: Rect) {
-        let (core, job) = (self.core, &self.job);
-        // a part takes no claim: a concurrent read near it may decode the chunk whole alongside
-        if core.tuning().region_decode == RegionDecode::Large && !core.first_part(key) {
-            self.claim_stored(work, key, step, index);
-            return;
-        }
-        if job.cache && core.cache(CacheClass::Chunks).in_flight(&key) {
-            self.claim_stored(work, key, step, index);
-            if let Some(pending) = work.waiting.last_mut().filter(|p| p.step == step) {
-                pending.part = Some(part);
-            }
-            return;
-        }
-        let mut item = fresh_stored(step, index, None);
-        item.part = Some(part);
-        work.items.push(item);
-    }
-
-    fn claim_derived(&self, work: &mut Work, synth: Arc<dyn Synthesize>, step: u32, piece: Rect) {
-        let (core, job) = (self.core, &self.job);
-        let class = synth.cache();
-        let key = derived_key(job, synth.as_ref(), piece);
-        if key.is_none() {
-            if matches!(synth.key(piece), DerivedKey::Region) {
-                core.cache(class).count_uncached_region();
-            }
-            work.items.push(fresh_derived(step, piece, synth, None));
-            return;
-        }
-        let key = key.unwrap();
-        if !job.cache {
-            work.items.push(fresh_derived(step, piece, synth, None));
-            return;
-        }
-        match core.cache(class).claim(key) {
-            Claimed::Hit(c) => {
-                work.out.insert(step, c);
-            }
-            Claimed::Mine(claim) => work
-                .items
-                .push(fresh_derived(step, piece, synth, Some(claim))),
-            Claimed::Theirs(waiter) => work.waiting.push(Pending {
-                step,
-                key,
-                class,
-                waiter: Some(waiter),
-                from_waiter: true,
-                retries: 0,
-                part: None,
-                found: None,
-                hold: None,
-            }),
-        }
-    }
-
-    async fn expand(&self, items: &mut [Item], hold: &mut Hold) -> Result<bool> {
-        let (core, job) = (self.core, &self.job);
-        let mut progress = false;
+        let hold = &mut work.out.hold;
+        let steps = &mut work.steps;
         ask(self.blobs(), &self.tables, |tables| {
             // Every piece is asked before anything is fetched: the table bytes all of them miss
             // are one round, not one round per piece.
             let mut need: Option<plan::Need> = None;
             let mut wait: Option<plan::TableWait> = None;
-            for item in items.iter_mut() {
-                let Some(dv) = item.derived.as_mut() else {
+            for step in steps.iter_mut() {
+                let Make::Piece(piece) = &mut step.make else {
                     continue;
                 };
-                if item.ready.is_some() || dv.inputs.is_some() {
+                if piece.inputs.is_some() {
                     continue;
                 }
-                match dv.synth.inputs(dv.piece, tables) {
-                    Ok(list) => {
-                        // A stored input's location is checked as `resolve` checks a step's.
-                        for input in &list {
-                            if let Input::Stored { level, loc, .. } = input
-                                && let Err(e) = plan::check_input_loc(
-                                    &job.slide.desc,
-                                    job.image,
-                                    *level,
-                                    loc,
-                                    self.limits(),
-                                )
-                            {
-                                return Err(PlanError::Fail(self.fail_piece(item, e)));
-                            }
-                        }
-                        let pixels = dv.piece.size().pixels();
-                        self.meter
-                            .work(pixels)
-                            .and_then(|()| hold.add(&self.meter, pixels))
-                            .map_err(PlanError::Fail)?;
-                        let inputs: Vec<Inp> = list
+                let listed = piece.synth.inputs(piece.rect, tables).and_then(|inputs| {
+                    self.check_inputs(&inputs)?;
+                    let pixels = piece.rect.size().pixels();
+                    self.meter
+                        .work(pixels)
+                        .and_then(|()| hold.add(&self.meter, pixels))
+                        .map_err(PlanError::Fail)?;
+                    Ok(inputs)
+                });
+                match listed {
+                    Ok(inputs) => {
+                        let inputs: Vec<PieceInput> = inputs
                             .into_iter()
                             .map(|input| self.claim_input(input))
                             .collect();
-                        core.cache(CacheClass::Chunks)
-                            .count_hits(wide(inputs.iter().filter(|i| i.ready.is_some()).count()));
-                        dv.inputs = Some(inputs);
-                        progress = true;
+                        let hits = inputs.iter().filter(|input| input.done().is_some());
+                        self.core
+                            .cache(CacheClass::Chunks)
+                            .count_hits(wide(hits.count()));
+                        piece.inputs = Some(inputs);
                     }
                     // duplicates are left to the need round, which drops them in linear time
                     Err(PlanError::Need(n)) => match &mut need {
@@ -484,12 +512,9 @@ impl<'a> Read<'a> {
                     Err(PlanError::Wait(w)) => {
                         wait.get_or_insert(w);
                     }
-                    Err(PlanError::Fail(e)) => {
-                        return Err(PlanError::Fail(self.fail_piece(item, e)));
-                    }
+                    Err(PlanError::Fail(e)) => return Err(PlanError::Fail(self.fail(step, e))),
                 }
             }
-            progress |= wait.is_some() || need.is_some();
             match (wait, need) {
                 (Some(wait), _) => Err(PlanError::Wait(wait)),
                 (None, Some(need)) => Err(PlanError::Need(need)),
@@ -497,11 +522,27 @@ impl<'a> Read<'a> {
             }
         })
         .await?;
-        Ok(progress)
+        Ok(true)
     }
 
-    fn claim_input(&self, input: Input) -> Inp {
-        let (core, job) = (self.core, &self.job);
+    /// A stored input's location is checked as [`plan::resolved`] checks a step's.
+    fn check_inputs(&self, inputs: &[Input]) -> std::result::Result<(), PlanError> {
+        for input in inputs {
+            if let Input::Stored { level, loc, .. } = input {
+                plan::check_input_loc(
+                    &self.job.slide.desc,
+                    self.job.image,
+                    *level,
+                    loc,
+                    self.limits(),
+                )
+                .map_err(PlanError::Fail)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn claim_input(&self, input: Input) -> PieceInput {
         match input {
             Input::Stored {
                 level,
@@ -510,37 +551,30 @@ impl<'a> Read<'a> {
                 loc,
             } => {
                 let key = ChunkKey {
-                    slide: job.slide.id,
-                    image: job.image,
+                    slide: self.job.slide.id,
+                    image: self.job.image,
                     level,
                     kind,
                     index,
                 };
-                let pixels = u64::from(loc.size.w).saturating_mul(u64::from(loc.size.h));
-                let heavy = self
-                    .codec(level, loc.codec)
-                    .is_ok_and(|codec| pixels >= core.decoders().heavy_pixels(codec));
-                let mut inp = Inp {
-                    spec: InpSpec::Stored { index },
-                    refused: false,
-                    hold: None,
-                    waiter: None,
-                    loc: Some(loc),
-                    heavy,
-                    parts: None,
-                    ready: None,
-                    decode_started: false,
-                    key,
-                    retries: 0,
-                };
-                if job.cache {
-                    match core.cache(CacheClass::Chunks).claim(key) {
-                        Claimed::Hit(c) => inp.ready = Some(c),
-                        Claimed::Mine(claim) => inp.hold = Some(claim),
-                        Claimed::Theirs(waiter) => inp.waiter = Some(waiter),
-                    }
-                }
-                inp
+                let heavy = self.codec(level, loc.codec).is_ok_and(|codec| {
+                    loc.size.pixels() >= self.core.decoders().heavy_pixels(codec)
+                });
+                PieceInput::Stored(Stored {
+                    flight: if self.job.cache {
+                        Flight::claim(self.core, CacheClass::Chunks, key)
+                    } else {
+                        Flight::alone(None)
+                    },
+                    level,
+                    index,
+                    reduce: match kind {
+                        ChunkKind::Pixels { reduce } => reduce,
+                        _ => 0,
+                    },
+                    part: None,
+                    at: At::Located { loc, heavy },
+                })
             }
             Input::Read {
                 level,
@@ -548,590 +582,369 @@ impl<'a> Read<'a> {
                 alpha,
                 reduce,
                 fallback,
-            } => Inp {
-                spec: InpSpec::Read {
-                    level,
-                    rect,
-                    alpha,
-                    reduce,
-                    fallback,
-                },
-                refused: false,
-                hold: None,
-                waiter: None,
-                loc: None,
-                heavy: false,
-                parts: None,
-                ready: None,
-                decode_started: false,
-                retries: 0,
-                key: ChunkKey {
-                    slide: job.slide.id,
-                    image: job.image,
-                    level,
-                    kind: ChunkKind::Pixels { reduce: 0 },
-                    index: 0,
-                },
-            },
-        }
-    }
-
-    async fn locate(&self, work: &mut Work, planned: &Planned) -> Result<bool> {
-        let (core, job) = (self.core, &self.job);
-        let (mine, mut chunks): (Vec<usize>, Vec<u64>) = work
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| {
-                let stored = item.stored.as_ref()?;
-                (item.ready.is_none() && stored.loc.is_none()).then_some((i, stored.index))
-            })
-            .unzip();
-        let mut waited = Vec::new();
-        for pending in work.waiting.iter_mut().filter(|one| one.found.is_none()) {
-            let steps = &planned.plan.steps;
-            let step = steps.get(saturating_usize(u64::from(pending.step)));
-            if let Some(StepKind::Stored { chunk }) = step.map(|step| &step.what) {
-                chunks.push(*chunk);
-                waited.push(pending);
-            }
-        }
-        if chunks.is_empty() {
-            return Ok(false);
-        }
-        let src = self.src.ok_or_else(|| {
-            corrupt(
-                CorruptKind::Inconsistent,
-                "a level of no stored chunks was asked to locate some",
-            )
-        })?;
-        let located = ask(self.blobs(), &self.tables, |tables| {
-            plan::locate(src, &chunks, tables)
-        })
-        .await?;
-        // every location is checked before the first one is used
-        let mut resolved = located
-            .into_iter()
-            .map(|loc| plan::resolved(&job.slide.desc, src, loc, core.decoders(), self.limits()))
-            .collect::<Result<Vec<_>>>()?;
-        let others = resolved.split_off(mine.len().min(resolved.len()));
-        for (pending, found) in waited.into_iter().zip(others) {
-            pending.found = Some(found);
-        }
-        self.apply_resolved(work, planned, &mine, resolved)?;
-        Ok(true)
-    }
-
-    fn apply_resolved(
-        &self,
-        work: &mut Work,
-        planned: &Planned,
-        mine: &[usize],
-        resolved: Vec<Resolved>,
-    ) -> Result<()> {
-        let (core, job) = (self.core, &self.job);
-        let items = &mut work.items;
-        for (i, one) in mine.iter().zip(resolved) {
-            match one {
-                Resolved::Stored { loc, heavy } => {
-                    let item = &mut items[*i];
-                    // a chunk of a codec that decodes no region (a level of several codecs) is
-                    // decoded whole, and claimed as `claim_stored` claims it, so the next read
-                    // paints it from the cache
-                    if item.part.is_some()
-                        && !self
-                            .codec(job.level, loc.codec)
-                            .is_ok_and(|codec| core.decoders().decodes_regions(codec))
-                    {
-                        item.part = None;
-                        let key = planned
-                            .plan
-                            .steps
-                            .get(saturating_usize(u64::from(item.step)))
-                            .map(|s| s.key);
-                        if let Some(key) = key.filter(|_| job.cache && item.hold.is_none()) {
-                            match core.cache(CacheClass::Chunks).claim(key) {
-                                Claimed::Hit(c) => {
-                                    core.cache(CacheClass::Chunks).count_hits(1);
-                                    item.stored = None;
-                                    item.ready = Some(c);
-                                    continue;
-                                }
-                                Claimed::Mine(claim) => item.hold = Some(claim),
-                                // another read is decoding it: this one decodes it too, uncached
-                                Claimed::Theirs(_) => {}
-                            }
-                        }
-                    }
-                    // a part is worth a hand-off as a chunk of its size is
-                    let heavy = match item.part {
-                        Some(part) => self.codec(job.level, loc.codec).is_ok_and(|codec| {
-                            part.size().pixels() >= core.decoders().heavy_pixels(codec)
-                        }),
-                        None => heavy,
-                    };
-                    let stored = item.stored.as_mut().ok_or_else(|| {
-                        corrupt(CorruptKind::Inconsistent, "a stored step lost its state")
-                    })?;
-                    stored.loc = Some(loc);
-                    stored.heavy = heavy;
-                }
-                // A reduced read of a window holding a chunk the level rebuilds is refused, as the
-                // old reduced plans refused it: the caller reads the window whole instead. The
-                // chunk's claim gets the refusal; the read's other chunks are produced and
-                // published as usual (a read of a window without it takes them), then the read
-                // fails with the refusal.
-                Resolved::Missing if job.reduce > 0 && missing_refuses_reduce(job) => {
-                    let item = &mut items[*i];
-                    item.part = None;
-                    let refusal = InvalidRequest::Reduce { shift: job.reduce }.into();
-                    let _ = publish_held(&mut item.hold, Err(refusal));
-                    item.stored = None;
-                    item.ready = Some(Arc::new(Chunk::Absent));
-                    work.refused = true;
-                }
-                Resolved::Missing => {
-                    // nothing stored: the cell is rebuilt or left to the background, whole
-                    items[*i].part = None;
-                    if let Some(synth) = derive_missing(job) {
-                        let index = items[*i].stored.as_ref().map(|s| s.index).unwrap_or(0);
-                        let piece = planned
-                            .grid
-                            .and_then(|g| cell_rect(&g, index))
-                            .unwrap_or_default();
-                        items[*i].stored = None;
-                        items[*i].derived = Some(Dv {
-                            piece,
-                            synth,
-                            inputs: None,
-                            shrink: 0,
-                            hold: Hold::default(),
-                        });
-                    } else {
-                        publish_absent(&mut items[*i])?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    async fn decode(&self, items: &mut [Item], hold: &mut Hold, planned: &Planned) -> Result<bool> {
-        let job = &self.job;
-        struct Decoded {
-            item: usize,
-            input: Option<usize>,
-            heavy: bool,
-        }
-        let mut work = Vec::new();
-        let mut jobs = Vec::new();
-        for (i, item) in items.iter_mut().enumerate() {
-            if item.ready.is_some() || item.decode_started {
-                continue;
-            }
-            let ready = {
-                let Some(stored) = item.stored.as_mut() else {
-                    continue;
-                };
-                let Some(parts) = stored.parts.take() else {
-                    continue;
-                };
-                let loc = stored.loc.clone().ok_or_else(|| {
-                    corrupt(CorruptKind::Inconsistent, "a fetched chunk has no location")
-                })?;
-                Some((stored.index, stored.heavy, loc, parts))
-            };
-            let Some((index, heavy, loc, parts)) = ready else {
-                continue;
-            };
-            let reduce = planned
-                .plan
-                .steps
-                .get(saturating_usize(u64::from(item.step)))
-                .map(|s| kind_reduce(s.key.kind))
-                .unwrap_or(job.reduce);
-            item.decode_started = true;
-            meter::charge(
-                &self.meter,
-                hold,
-                self.limits(),
-                self.codec(job.level, loc.codec)?,
-                (loc.size, item.part, reduce),
-            )?;
-            jobs.push(self.stored_job(job.level, (index, &loc), parts, reduce, item.part)?);
-            work.push(Decoded {
-                item: i,
-                input: None,
-                heavy,
-            });
-        }
-        for (i, item) in items.iter_mut().enumerate() {
-            let Some(dv) = item.derived.as_mut() else {
-                continue;
-            };
-            let Some(inputs) = dv.inputs.as_mut() else {
-                continue;
-            };
-            for (j, inp) in inputs.iter_mut().enumerate() {
-                if inp.ready.is_some() || inp.decode_started || inp.waiter.is_some() {
-                    continue;
-                }
-                let InpSpec::Stored { index } = inp.spec else {
-                    continue;
-                };
-                let Some(parts) = inp.parts.take() else {
-                    continue;
-                };
-                let loc = inp.loc.clone().ok_or_else(|| {
-                    corrupt(CorruptKind::Inconsistent, "a fetched input has no location")
-                })?;
-                let heavy = inp.heavy;
-                let level = inp.key.level;
-                let reduce = kind_reduce(inp.key.kind);
-                inp.decode_started = true;
-                meter::charge(
-                    &self.meter,
-                    &mut dv.hold,
-                    self.limits(),
-                    self.codec(level, loc.codec)?,
-                    (loc.size, None, reduce),
-                )?;
-                jobs.push(self.stored_job(level, (index, &loc), parts, reduce, None)?);
-                work.push(Decoded {
-                    item: i,
-                    input: Some(j),
-                    heavy,
-                });
-            }
-        }
-        if jobs.is_empty() {
-            return Ok(false);
-        }
-        let heavy: Vec<bool> = work.iter().map(|w| w.heavy).collect();
-        let decoded = self.sched.run(jobs, &heavy).await;
-        // Every result is published before an error is returned: a chunk that decoded is not
-        // left to abandon, and every claim's waiters learn their outcome now.
-        let mut first_err = None;
-        for (w, chunk) in work.into_iter().zip(decoded) {
-            if let Some(j) = w.input {
-                let inp = &mut items[w.item]
-                    .derived
-                    .as_mut()
-                    .unwrap()
-                    .inputs
-                    .as_mut()
-                    .unwrap()[j];
-                match publish_held(&mut inp.hold, chunk) {
-                    Ok(arc) => inp.ready = Some(arc),
-                    Err(err) => {
-                        let err = self.fail_piece(&mut items[w.item], err);
-                        first_err.get_or_insert(err);
-                    }
-                }
-                continue;
-            }
-            // a chunk stored but not there (a JPEG tile whose marker an Aperio scanner overwrote):
-            // derived as a missing chunk is, under its claim, when the level derives them
-            if let Ok(Chunk::Absent) = chunk
-                && let Some(synth) = derive_missing(job)
-            {
-                let item = &mut items[w.item];
-                let index = item.stored.as_ref().map(|s| s.index).unwrap_or(0);
-                item.stored = None;
-                item.decode_started = false;
-                // the whole cell is rebuilt
-                item.part = None;
-                // the whole cell at full size, shrunk afterwards when the read is reduced (the
-                // tile rendered, then its box mean taken)
-                item.derived = Some(Dv {
-                    piece: full_cell(job, index).unwrap_or_default(),
-                    synth,
-                    inputs: None,
-                    shrink: job.reduce,
-                    hold: Hold::default(),
-                });
-                continue;
-            }
-            match publish_held(&mut items[w.item].hold, chunk) {
-                Ok(arc) => items[w.item].ready = Some(arc),
-                Err(err) if items[w.item].from_waiter => {
-                    first_err.get_or_insert(Error::Shared(Arc::new(err)));
-                }
-                Err(err) => {
-                    first_err.get_or_insert(err);
-                }
-            }
-        }
-        match first_err {
-            Some(err) => Err(err),
-            None => Ok(true),
-        }
-    }
-
-    fn stored_job(
-        &self,
-        level: u16,
-        chunk: (u64, &Loc),
-        parts: Vec<Bytes>,
-        reduce: u8,
-        region: Option<Rect>,
-    ) -> Result<DecodeJob> {
-        let job = &self.job;
-        let (index, loc) = chunk;
-        let codec = self.codec(level, loc.codec)?.clone();
-        Ok(DecodeJob::Stored {
-            codec,
-            parts,
-            req: DecodeReq {
-                region,
-                reduce,
-                expect: loc.size,
-                at: ChunkAt {
-                    image: job.image,
-                    level,
-                    index,
-                },
-            },
-            limits: job.slide.limits.clone(),
-        })
-    }
-
-    async fn fill_reads(&self, items: &mut [Item]) -> Result<bool> {
-        let pending: Vec<(usize, usize)> = items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| {
-                let dv = item.derived.as_ref()?;
-                let inputs = dv.inputs.as_ref()?;
-                Some(
-                    inputs
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, inp)| {
-                            matches!(inp.spec, InpSpec::Read { .. }) && inp.ready.is_none()
-                        })
-                        .map(|(j, _)| (i, j))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .flatten()
-            .collect();
-        if pending.is_empty() {
-            return Ok(false);
-        }
-        // Every nested read in one pass (one pass per nested read made a derived level quadratic in
-        // its pieces), and the piece a nested read completes is composed and published before the
-        // next one starts, as that one may wait for another read (invariant I3). The inputs of a
-        // piece are read in order, so a fallback sees the input before it done.
-        let mut ran = false;
-        for (i, j) in pending {
-            // a dropped Pool read stops between nested reads, not after all of them
-            if self.cancel.load(Ordering::Acquire) && listeners(&items[i]) == 0 {
-                continue;
-            }
-            let inputs = items[i].derived.as_ref().and_then(|d| d.inputs.as_ref());
-            let Some(InpSpec::Read {
+            } => PieceInput::Nested(Nested {
                 level,
                 rect,
                 alpha,
                 reduce,
                 fallback,
-            }) = inputs.and_then(|l| l.get(j)).map(|inp| &inp.spec)
-            else {
+                got: NestedGot::Todo,
+            }),
+        }
+    }
+
+    /// Where chunks `chunks` of the read's level are, not checked yet.
+    pub(super) async fn find(&self, chunks: &[u64]) -> Result<Vec<Option<Loc>>> {
+        let Some(src) = self.src else {
+            return Err(corrupt(
+                CorruptKind::Inconsistent,
+                "an extra level has no stored chunk",
+            ));
+        };
+        ask(self.blobs(), &self.tables, |t| plan::locate(src, chunks, t)).await
+    }
+
+    /// Finds the stored chunks not found yet, all in one call: those the read makes, and those it
+    /// waits for, whose size it counts and which it may have to make in the end.
+    async fn locate(&self, work: &mut Work) -> Result<bool> {
+        let mut unknown: Vec<&mut Stored> = Vec::new();
+        for step in work.steps.iter_mut().chain(&mut work.waiting) {
+            if let Make::Stored(stored) = &mut step.make
+                && matches!(stored.at, At::Unknown)
+            {
+                unknown.push(stored);
+            }
+        }
+        let mut progress = !unknown.is_empty();
+        if progress {
+            let chunks: Vec<u64> = unknown.iter().map(|stored| stored.index).collect();
+            let found = self.find(&chunks).await?;
+            for (stored, loc) in unknown.into_iter().zip(found) {
+                self.place(stored, loc)?;
+            }
+        }
+        for step in &mut work.steps {
+            let Make::Stored(stored) = &mut step.make else {
                 continue;
             };
-            let (level, rect, alpha, reduce, fallback) =
-                (*level, *rect, *alpha, *reduce, *fallback);
-            ran = true;
-            // a fallback is read only after a refused reduced read; else it stands for nothing
-            let read_it = !fallback
-                || j.checked_sub(1)
-                    .and_then(|before| inputs.and_then(|l| l.get(before)))
-                    .is_some_and(|inp| inp.refused);
-            if read_it {
-                self.meter.work(rect.size().pixels())?;
+            if !matches!(stored.at, At::Missing) {
+                continue;
             }
-            let (chunk, refused) = if read_it {
-                let nested = ReadJob {
-                    level,
-                    rect,
-                    reduce,
-                    ..self.job
+            progress = true;
+            if self.refuses_missing() {
+                // A reduced read of a window holding a chunk the level rebuilds is refused: the
+                // caller reads the window whole instead. The chunk's claim gets the refusal; the
+                // read's other chunks are made and published as usual (a read of a window
+                // without it takes them), then the read fails with the refusal.
+                let refusal = InvalidRequest::Reduce {
+                    shift: self.job.reduce,
                 };
-                match self.boxed_window(nested, alpha).await {
-                    Ok(chunk) => (Arc::new(chunk), false),
-                    Err(e) if reduce > 0 && refuses_reduce(&e) => (Arc::new(Chunk::Absent), true),
-                    Err(e) => return Err(self.fail_piece(&mut items[i], e)),
-                }
-            } else {
-                (Arc::new(Chunk::Absent), false)
-            };
-            let dv = items[i].derived.as_mut().unwrap();
-            if let Some(size) = chunk.size() {
-                dv.hold.add(&self.meter, size.pixels())?;
+                stored.flight.fail(refusal.into());
+                stored.flight.publish(Ok(Chunk::Absent))?;
+                work.refused = true;
+            } else if !self.rebuild(step) {
+                step.flight_mut().publish(Ok(Chunk::Absent))?;
             }
-            let inp = &mut dv.inputs.as_mut().unwrap()[j];
-            inp.ready = Some(chunk);
-            inp.refused = refused;
-            self.compose_some(items, Some(i)).await?;
+        }
+        Ok(progress)
+    }
+
+    /// Gives `stored` its location, or says that the level does not store it.
+    fn place(&self, stored: &mut Stored, loc: Option<Loc>) -> Result<()> {
+        let Resolved::Stored { loc, heavy } = self.checked(loc)? else {
+            // rebuilt or left to the background, whole
+            stored.part = None;
+            stored.at = At::Missing;
+            return Ok(());
+        };
+        let codec = self.codec(stored.level, loc.codec)?;
+        let decoders = self.core.decoders();
+        // a chunk of a codec that decodes no region (a level of several codecs) is decoded whole,
+        // and claimed, so the next read paints it from the cache
+        if stored.part.is_some() && !decoders.decodes_regions(codec) {
+            stored.part = None;
+            stored.flight.claim_late(self.core);
+            if stored.flight.done().is_some() {
+                self.core.cache(CacheClass::Chunks).count_hits(1);
+                stored.at = At::Decoded;
+                return Ok(());
+            }
+        }
+        // a part is worth a hand-off as a chunk of its size is
+        let heavy = match stored.part {
+            Some(part) => part.size().pixels() >= decoders.heavy_pixels(codec),
+            None => heavy,
+        };
+        stored.at = At::Located { loc, heavy };
+        Ok(())
+    }
+
+    /// A location of a chunk of the read's level, checked before anything is read there.
+    pub(super) fn checked(&self, loc: Option<Loc>) -> Result<Resolved> {
+        let Some(src) = self.src else {
+            return Ok(Resolved::Missing);
+        };
+        plan::resolved(
+            &self.job.slide.desc,
+            src,
+            loc,
+            self.core.decoders(),
+            self.limits(),
+        )
+    }
+
+    /// Turns a stored chunk that is not there into the piece that rebuilds it, under the same
+    /// claim. False when the level rebuilds nothing.
+    fn rebuild(&self, step: &mut Step) -> bool {
+        let (Make::Stored(stored), Some(synth)) = (&mut step.make, self.rebuilds()) else {
+            return false;
+        };
+        // the whole cell at full size, shrunk afterwards when the read is reduced
+        let cell = self.cell(stored.index);
+        let flight = stored.flight.take();
+        step.make = Make::Piece(new_piece(flight, cell, Arc::clone(synth), self.job.reduce));
+        true
+    }
+
+    /// The cell of chunk `index` of the level, empty when the level is not a grid.
+    fn cell(&self, index: u64) -> Rect {
+        match self.src.map(|src| &src.layout) {
+            Some(Layout::Grid { grid, .. }) => cell_rect(grid, index).unwrap_or_default(),
+            _ => Rect::default(),
+        }
+    }
+
+    /// What rebuilds the chunks the level does not store.
+    pub(super) fn rebuilds(&self) -> Option<&'a Arc<dyn Synthesize>> {
+        match &self.src?.missing {
+            Missing::Derive(synth) => Some(synth),
+            Missing::Background | Missing::BackgroundNoReduce => None,
+        }
+    }
+
+    /// The read is reduced, and the level refuses that for a chunk it does not store.
+    fn refuses_missing(&self) -> bool {
+        self.job.reduce > 0
+            && self.src.is_some_and(|src| {
+                matches!(
+                    src.missing,
+                    Missing::Derive(_) | Missing::BackgroundNoReduce
+                )
+            })
+    }
+
+    /// Decodes every chunk fetched. The meter counts each first.
+    async fn decode(&self, steps: &mut [Step], held: &mut Hold) -> Result<bool> {
+        let mut places = Vec::new();
+        let mut jobs = Vec::new();
+        let mut heavies = Vec::new();
+        let mut take = |place: Place, stored: &mut Stored, hold: &mut Hold| -> Result<()> {
+            if !matches!(stored.at, At::Fetched { .. }) {
+                return Ok(());
+            }
+            let At::Fetched {
+                codec,
+                size,
+                heavy,
+                parts,
+            } = std::mem::replace(&mut stored.at, At::Decoded)
+            else {
+                return Ok(());
+            };
+            let codec = self.codec(stored.level, codec)?;
+            charge(
+                &self.meter,
+                hold,
+                self.limits(),
+                codec,
+                (size, stored.part, stored.reduce),
+            )?;
+            jobs.push(DecodeJob::Stored {
+                codec: codec.clone(),
+                parts,
+                req: DecodeReq {
+                    region: stored.part,
+                    reduce: stored.reduce,
+                    expect: size,
+                    at: ChunkAt {
+                        image: self.job.image,
+                        level: stored.level,
+                        index: stored.index,
+                    },
+                },
+                limits: self.job.slide.limits.clone(),
+            });
+            places.push(place);
+            heavies.push(heavy);
+            Ok(())
+        };
+        for (step, one) in steps.iter_mut().enumerate() {
+            match &mut one.make {
+                Make::Stored(stored) => take(Place { step, input: None }, stored, held)?,
+                Make::Piece(piece) => {
+                    for (i, input) in piece.inputs.iter_mut().flatten().enumerate() {
+                        if let PieceInput::Stored(stored) = input {
+                            let input = Some(i);
+                            take(Place { step, input }, stored, &mut piece.hold)?;
+                        }
+                    }
+                }
+            }
+        }
+        if jobs.is_empty() {
+            return Ok(false);
+        }
+        let decoded = self.sched.run(jobs, &heavies).await;
+        // Every result is published before an error is returned: a chunk that decoded is not
+        // left to abandon, and every claim's waiters learn their outcome now.
+        let mut first_err = None;
+        for (place, chunk) in places.into_iter().zip(decoded) {
+            // a chunk stored but not there (a JPEG tile whose marker an Aperio scanner overwrote)
+            // is rebuilt as a missing one is
+            if place.input.is_none()
+                && matches!(chunk, Ok(Chunk::Absent))
+                && self.rebuild(&mut steps[place.step])
+            {
+                continue;
+            }
+            let Some(stored) = stored_at(steps, place) else {
+                continue;
+            };
+            let waited = stored.flight.waited();
+            if let Err(err) = stored.flight.publish(chunk) {
+                let err = match place.input {
+                    Some(_) => self.fail(&mut steps[place.step], err),
+                    None if waited => shared(err),
+                    None => err,
+                };
+                first_err.get_or_insert(err);
+            }
+        }
+        first_err.map_or(Ok(true), Err)
+    }
+
+    /// Composes the pieces of `steps[among]` whose inputs are all there.
+    async fn compose(&self, steps: &mut [Step], among: Range<usize>) -> Result<bool> {
+        let mut at = Vec::new();
+        let mut jobs = Vec::new();
+        for (i, step) in steps.iter().enumerate().take(among.end).skip(among.start) {
+            let Make::Piece(piece) = &step.make else {
+                continue;
+            };
+            if !piece.flight.ours() {
+                continue;
+            }
+            let inputs: Option<Vec<Arc<Chunk>>> = piece.inputs.as_ref().and_then(|inputs| {
+                // most pieces miss an input at first: looked at before anything is allocated
+                if inputs.iter().any(|input| input.done().is_none()) {
+                    return None;
+                }
+                inputs.iter().map(|input| input.done().cloned()).collect()
+            });
+            if let Some(inputs) = inputs {
+                at.push(i);
+                jobs.push(compose_job(piece, inputs, self.job.slide.limits.clone()));
+            }
+        }
+        if jobs.is_empty() {
+            return Ok(false);
+        }
+        let heavy = vec![true; jobs.len()];
+        let composed = self.sched.run(jobs, &heavy).await;
+        // as in `decode`: every piece is published, then the first error returned
+        let mut first_err = None;
+        for (i, chunk) in at.into_iter().zip(composed) {
+            if let Make::Piece(piece) = &mut steps[i].make {
+                // its inputs are held for it alone
+                piece.inputs = Some(Vec::new());
+                piece.hold = Hold::default();
+            }
+            if let Err(err) = steps[i].flight_mut().publish(chunk) {
+                first_err.get_or_insert(err);
+            }
+        }
+        first_err.map_or(Ok(true), Err)
+    }
+
+    /// Runs the nested reads, all in one pass (one pass per nested read made a derived level
+    /// quadratic in its pieces). The piece a nested read completes is composed and published
+    /// before the next one starts, as that one may wait for another read (invariant I3). The
+    /// inputs of a piece are read in order, so a fallback sees the input before it done.
+    async fn fill(&self, steps: &mut [Step]) -> Result<bool> {
+        let mut todo: Vec<Place> = Vec::new();
+        for (step, one) in steps.iter().enumerate() {
+            for (i, input) in one.inputs().iter().enumerate() {
+                if matches!(
+                    input,
+                    PieceInput::Nested(Nested {
+                        got: NestedGot::Todo,
+                        ..
+                    })
+                ) {
+                    let input = Some(i);
+                    todo.push(Place { step, input });
+                }
+            }
+        }
+        let mut ran = false;
+        for Place { step, input } in todo {
+            // a dropped `Pool` read stops between nested reads, not after all of them
+            if self.cancel.load(Ordering::Acquire) && steps[step].flight().listeners() == 0 {
+                continue;
+            }
+            ran = true;
+            let i = input.unwrap_or(0);
+            let got = match self.nested(steps[step].inputs(), i).await {
+                Ok(got) => got,
+                Err(e) => return Err(self.fail(&mut steps[step], e)),
+            };
+            if let Make::Piece(piece) = &mut steps[step].make
+                && let NestedGot::Done(chunk) = &got
+                && let Some(size) = chunk.size()
+            {
+                piece.hold.add(&self.meter, size.pixels())?;
+            }
+            if let Some(PieceInput::Nested(nested)) = steps[step].inputs_mut().get_mut(i) {
+                nested.got = got;
+            }
+            self.compose(steps, step..step.saturating_add(1)).await?;
         }
         Ok(ran)
     }
 
-    async fn compose(&self, items: &mut [Item]) -> Result<bool> {
-        self.compose_some(items, None).await
-    }
-
-    /// Composes every piece whose inputs are all present, or only item `only`: a nested read
-    /// composes the one piece it completed without a scan of every item.
-    async fn compose_some(&self, items: &mut [Item], only: Option<usize>) -> Result<bool> {
-        let job = &self.job;
-        let mut work: Vec<(usize, DecodeJob)> = Vec::new();
-        // `only` is looked at directly: a scan of every item per nested read was quadratic again
-        let (from, to) = match only {
-            Some(i) => (i, i.saturating_add(1).min(items.len())),
-            None => (0, items.len()),
+    /// Input `i` of a piece, a read of another level into a window of its own. With `alpha`, an
+    /// RGB8 level is read as RGBA: alpha 0 (and colour 0) where the level has no data, 255
+    /// elsewhere.
+    async fn nested(&self, inputs: &[PieceInput], i: usize) -> Result<NestedGot> {
+        let absent = || Arc::new(Chunk::Absent);
+        let Some(PieceInput::Nested(nested)) = inputs.get(i) else {
+            return Ok(NestedGot::Done(absent()));
         };
-        for (i, item) in items.iter().enumerate().take(to).skip(from) {
-            if item.ready.is_some() {
-                continue;
-            }
-            let Some(dv) = &item.derived else {
-                continue;
-            };
-            let Some(inputs) = &dv.inputs else {
-                continue;
-            };
-            if inputs.iter().any(|inp| inp.ready.is_none()) {
-                continue;
-            }
-            let got = inputs
-                .iter()
-                .map(|inp| Arc::clone(inp.ready.as_ref().unwrap()))
-                .collect();
-            work.push((i, compose_job(dv, got, job.slide.limits.clone())));
-        }
-        if work.is_empty() {
-            return Ok(false);
-        }
-        let heavy = vec![true; work.len()];
-        let (at, jobs): (Vec<usize>, Vec<DecodeJob>) = work.into_iter().unzip();
-        let decoded = self.sched.run(jobs, &heavy).await;
-        // As in `decode`: publish every piece, then return the first error.
-        let mut first_err = None;
-        for (i, chunk) in at.into_iter().zip(decoded) {
-            items[i].decode_started = true;
-            if let Some(dv) = items[i].derived.as_mut() {
-                // its inputs are held for it alone
-                dv.inputs = Some(Vec::new());
-                dv.hold = Hold::default();
-            }
-            match publish_held(&mut items[i].hold, chunk) {
-                Ok(arc) => items[i].ready = Some(arc),
-                Err(err) => {
-                    first_err.get_or_insert(err);
-                }
-            }
-        }
-        match first_err {
-            Some(err) => Err(err),
-            None => Ok(true),
-        }
-    }
-
-    fn apply_input_outcome(&self, item: &mut Item, input_i: usize, outcome: Outcome) -> Result<()> {
-        let inp = &mut item.derived.as_mut().unwrap().inputs.as_mut().unwrap()[input_i];
-        match outcome {
-            Outcome::Ready(c) => {
-                inp.waiter = None;
-                inp.ready = Some(c);
-                Ok(())
-            }
-            Outcome::Failed(err) => self.reclaim_input(inp, Some(err)),
-            // a dropped or panicking owner: claimed again, not counted (as for a step)
-            Outcome::Abandoned => self.reclaim_input(inp, None),
-        }
-    }
-
-    /// The producer failed (`failed`: counted, a bounded number of times, then the error is
-    /// surfaced) or gave up (`None`: a dropped or panicking owner, not counted). Claim the input
-    /// again. Decoding it without a claim would race the next owner.
-    fn reclaim_input(&self, inp: &mut Inp, failed: Option<Arc<Error>>) -> Result<()> {
-        let (core, job) = (self.core, &self.job);
-        if let Some(err) = failed {
-            if inp.retries >= 2 {
-                return Err(Error::Shared(err));
-            }
-            inp.retries += 1;
-        }
-        inp.waiter = None;
-        inp.hold = None;
-        inp.parts = None;
-        inp.decode_started = false;
-        inp.ready = None;
-        if !job.cache {
-            return Ok(());
-        }
-        match core.cache(CacheClass::Chunks).claim(inp.key) {
-            Claimed::Hit(c) => inp.ready = Some(c),
-            Claimed::Mine(claim) => inp.hold = Some(claim),
-            Claimed::Theirs(waiter) => inp.waiter = Some(waiter),
-        }
-        Ok(())
-    }
-
-    /// The pixels the read counts as held for an input it waited for: those it counts for one it
-    /// makes. 0 when the wait gave no chunk: the read makes it, and counts it then.
-    fn waited_input_pixels(&self, inp: &Inp) -> Result<u64> {
-        let (Some(_), Some(loc)) = (&inp.ready, &inp.loc) else {
-            return Ok(0);
+        // a fallback is read only after a refused reduced read; else it stands for nothing
+        let refused = |input: &PieceInput| {
+            matches!(
+                input,
+                PieceInput::Nested(Nested {
+                    got: NestedGot::Refused(_),
+                    ..
+                })
+            )
         };
-        Ok(meter::held(
-            self.limits(),
-            self.codec(inp.key.level, loc.codec)?,
-            (loc.size, None, kind_reduce(inp.key.kind)),
-        ))
-    }
-
-    /// Counts the chunks other reads make as held, before this read decodes its own: past its
-    /// limit, it is refused at once. A chunk that is composed counts without its inputs, which
-    /// the other read holds. Any other counts as one that this read decodes.
-    fn hold_waited(&self, waiting: &mut [Pending], planned: &Planned) -> Result<()> {
-        let job = &self.job;
-        for pending in waiting.iter_mut().filter(|one| one.hold.is_none()) {
-            let steps = &planned.plan.steps;
-            let step = steps.get(saturating_usize(u64::from(pending.step)));
-            let pixels = match (step.map(|step| &step.what), &pending.found) {
-                (Some(StepKind::Derived { piece }), _) => piece.size().pixels(),
-                (Some(StepKind::Stored { .. }), Some(Resolved::Stored { loc, .. })) => {
-                    let codec = self.codec(job.level, loc.codec)?;
-                    // a chunk of a codec that decodes no region is decoded whole
-                    let decoders = self.core.decoders();
-                    let part = pending.part.filter(|_| decoders.decodes_regions(codec));
-                    meter::held(self.limits(), codec, (loc.size, part, job.reduce))
-                }
-                // the read is refused for this chunk, unless the other read makes it
-                (Some(StepKind::Stored { .. }), Some(Resolved::Missing))
-                    if job.reduce > 0 && missing_refuses_reduce(job) =>
-                {
-                    0
-                }
-                // rebuilt as a piece of the size of its cell
-                (Some(StepKind::Stored { chunk }), Some(Resolved::Missing))
-                    if derive_missing(job).is_some() =>
-                {
-                    planned
-                        .grid
-                        .and_then(|g| cell_rect(&g, *chunk))
-                        .map_or(0, |cell| cell.size().pixels())
-                }
-                _ => 0,
-            };
-            let mut hold = Hold::default();
-            hold.add(&self.meter, pixels)?;
-            pending.hold = Some(hold);
+        if nested.fallback && !i.checked_sub(1).is_some_and(|b| refused(&inputs[b])) {
+            return Ok(NestedGot::Done(absent()));
         }
-        Ok(())
+        self.meter.work(nested.rect.size().pixels())?;
+        let job = ReadJob {
+            level: nested.level,
+            rect: nested.rect,
+            reduce: nested.reduce,
+            ..self.job
+        };
+        match self.boxed_window(job, nested.alpha).await {
+            Ok(chunk) => Ok(NestedGot::Done(Arc::new(chunk))),
+            Err(e) if nested.reduce > 0 && refuses_reduce(&e) => Ok(NestedGot::Refused(absent())),
+            Err(e) => Err(e),
+        }
     }
 
     /// [`Read::window`] boxed: a read holds the reads nested in it.
@@ -1187,67 +1000,22 @@ impl<'a> Read<'a> {
     }
 }
 
-/// True when an item or one of its inputs still holds a claim.
-fn holds_claims(items: &[Item]) -> bool {
-    items.iter().any(|item| {
-        item.hold.is_some()
-            || item
-                .derived
-                .as_ref()
-                .and_then(|d| d.inputs.as_ref())
-                .is_some_and(|inputs| inputs.iter().any(|inp| inp.hold.is_some()))
-    })
-}
-
-/// Ends every claim still held with `err`: the inputs first, then the pieces.
-pub(super) fn fail_held(items: &mut [Item], err: &Arc<Error>) {
-    for item in items {
-        if let Some(inputs) = item.derived.as_mut().and_then(|d| d.inputs.as_mut()) {
-            for inp in inputs {
-                if let Some(claim) = inp.hold.take() {
-                    let _ = claim.publish(Err(Error::Shared(Arc::clone(err))));
-                }
-            }
-        }
-        if let Some(claim) = item.hold.take() {
-            let _ = claim.publish(Err(Error::Shared(Arc::clone(err))));
-        }
+fn new_piece(flight: Flight, rect: Rect, synth: Arc<dyn Synthesize>, shrink: u8) -> Piece {
+    Piece {
+        flight,
+        rect,
+        synth,
+        inputs: None,
+        shrink,
+        hold: Hold::default(),
     }
 }
 
-pub(super) fn adopt(
-    items: &mut Vec<Item>,
-    planned: &Planned,
-    pending: Pending,
-    claim: Claim,
-) -> Result<()> {
-    let Some(step) = planned
-        .plan
-        .steps
-        .get(saturating_usize(u64::from(pending.step)))
-    else {
-        drop(claim);
-        return Err(Error::Shared(Arc::new(Error::Cancelled)));
-    };
-    let mut item = match step.what {
-        // a part is decoded without a claim, as if no read had been decoding the whole chunk
-        StepKind::Stored { chunk } => {
-            let mut item =
-                fresh_stored(pending.step, chunk, pending.part.is_none().then_some(claim));
-            item.part = pending.part;
-            item
-        }
-        StepKind::Derived { piece } => fresh_derived(
-            pending.step,
-            piece,
-            Arc::clone(planned.synth()?),
-            Some(claim),
-        ),
-    };
-    item.from_waiter = true;
-    item.retries = pending.retries;
-    items.push(item);
-    Ok(())
+/// The first input another read makes.
+fn waiting_input(steps: &mut [Step]) -> Option<Place> {
+    stored_mut(steps)
+        .find(|(place, stored)| place.input.is_some() && stored.flight.waiting())
+        .map(|(place, _)| place)
 }
 
 /// Where `piece` of the job's level is cached; `None` when it is not.
@@ -1284,80 +1052,14 @@ pub(super) fn cache_hit_runs() -> u64 {
 }
 
 /// Step `step`'s chunk from the cache into `out`: false when the cache does not hold it.
-pub(super) fn cache_hit(core: &Core, key: ChunkKey, step: u32, out: &mut Got) -> bool {
+fn cache_hit(core: &Core, key: ChunkKey, step: u32, out: &mut Got) -> bool {
     #[cfg(test)]
     CACHE_HIT_RUNS.set(CACHE_HIT_RUNS.get() + 1);
     match core.cache(CacheClass::Chunks).get(&key) {
-        Some(c) => {
-            out.insert(step, c);
+        Some(chunk) => {
+            out.insert(step, chunk);
             true
         }
         None => false,
     }
-}
-
-pub(super) fn derive_missing(job: &ReadJob<'_>) -> Option<Arc<dyn Synthesize>> {
-    let src = level_src(job, job.level)?;
-    match &src.missing {
-        Missing::Derive(synth) => Some(Arc::clone(synth)),
-        Missing::Background | Missing::BackgroundNoReduce => None,
-    }
-}
-
-/// The job's level refuses a reduced read of a window holding a chunk it does not store.
-pub(super) fn missing_refuses_reduce(job: &ReadJob<'_>) -> bool {
-    level_src(job, job.level).is_some_and(|src| {
-        matches!(
-            src.missing,
-            Missing::Derive(_) | Missing::BackgroundNoReduce
-        )
-    })
-}
-
-pub(super) fn kind_reduce(kind: ChunkKind) -> u8 {
-    match kind {
-        ChunkKind::Pixels { reduce } => reduce,
-        _ => 0,
-    }
-}
-
-pub(super) fn harvest(items: &mut Vec<Item>, out: &mut Got) {
-    items.retain_mut(|item| match item.ready.take() {
-        Some(c) => {
-            match item.part {
-                Some(part) => out.insert_part(
-                    item.step,
-                    c,
-                    Point {
-                        x: part.x,
-                        y: part.y,
-                    },
-                ),
-                None => out.insert(item.step, c),
-            }
-            false
-        }
-        None => true,
-    });
-}
-
-pub(super) fn abandon(items: &mut Vec<Item>) {
-    items.retain(|item| item.decode_started || listeners(item) > 0);
-}
-
-pub(super) fn next_input_waiter(items: &mut [Item]) -> Option<(usize, usize)> {
-    for (i, item) in items.iter().enumerate() {
-        let Some(dv) = &item.derived else {
-            continue;
-        };
-        let Some(inputs) = &dv.inputs else {
-            continue;
-        };
-        for (j, inp) in inputs.iter().enumerate() {
-            if inp.waiter.is_some() {
-                return Some((i, j));
-            }
-        }
-    }
-    None
 }

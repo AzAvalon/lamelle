@@ -1,8 +1,8 @@
-//! The job that composes a piece, shrunk when it stands for a chunk of a reduced read.
+//! The pool job that composes a piece, shrunk when the read is reduced.
 
 use std::sync::Arc;
 
-use super::{pool::DecodeJob, unit::Dv};
+use super::{pool::DecodeJob, unit::Piece};
 use crate::core::{
     buf::PoolBuf,
     chunk::Chunk,
@@ -16,7 +16,7 @@ use crate::core::{
 
 /// A piece derived at full size for a read at 1/2^`shift`, shrunk by the box mean as a rebuilt
 /// tile is shrunk. An absent piece (nothing rebuilt) stays absent.
-pub(super) fn shrink_derived(chunk: Chunk, shift: u8) -> Result<Chunk> {
+fn shrink_derived(chunk: Chunk, shift: u8) -> Result<Chunk> {
     if shift == 0 {
         return Ok(chunk);
     }
@@ -41,25 +41,25 @@ pub(super) fn shrink_derived(chunk: Chunk, shift: u8) -> Result<Chunk> {
     }
 }
 
-/// The pool job composing piece `dv` from `inputs`. A piece standing for a reduced stored
+/// The pool job composing `piece` from `inputs`. A piece standing for a reduced stored
 /// chunk is shrunk in the same job, on the pool when the job is: an async caller never shrinks
 /// on its own thread.
 pub(super) fn compose_job(
-    dv: &Dv,
+    piece: &Piece,
     inputs: Vec<Arc<Chunk>>,
     limits: Option<Arc<Limits>>,
 ) -> DecodeJob {
-    let synth: Arc<dyn Synthesize> = if dv.shrink > 0 {
+    let synth: Arc<dyn Synthesize> = if piece.shrink > 0 {
         Arc::new(Shrunk {
-            inner: Arc::clone(&dv.synth),
-            shift: dv.shrink,
+            inner: Arc::clone(&piece.synth),
+            shift: piece.shrink,
         })
     } else {
-        Arc::clone(&dv.synth)
+        Arc::clone(&piece.synth)
     };
     DecodeJob::Compose {
         synth,
-        piece: dv.piece,
+        piece: piece.rect,
         inputs,
         limits,
     }
@@ -67,7 +67,7 @@ pub(super) fn compose_job(
 
 /// A synthesizer whose pieces are shrunk by 2^`shift` after `inner` composes them: a rebuilt
 /// chunk of a reduced read ([`shrink_derived`]), run as one compose job.
-pub(super) struct Shrunk {
+struct Shrunk {
     inner: Arc<dyn Synthesize>,
     shift: u8,
 }
@@ -99,9 +99,9 @@ impl Synthesize for Shrunk {
 }
 
 #[cfg(test)]
-mod compose_job_tests {
+mod tests {
     use super::{
-        super::{meter::Hold, pool::DecodePool},
+        super::{meter::Hold, pool::DecodePool, unit::Flight},
         *,
     };
     use crate::core::{buf::BufPool, task::block_on};
@@ -146,14 +146,15 @@ mod compose_job_tests {
         )
         .unwrap();
         for (shrink, side) in [(0u8, 16u32), (1, 8), (3, 2)] {
-            let dv = Dv {
-                piece: Rect::new(16, 0, 16, 16),
+            let piece = Piece {
+                flight: Flight::alone(None),
+                rect: Rect::new(16, 0, 16, 16),
                 synth: Arc::new(Ramp16),
                 inputs: None,
                 shrink,
                 hold: Hold::default(),
             };
-            let got = block_on(pool.submit(compose_job(&dv, Vec::new(), None))).unwrap();
+            let got = block_on(pool.submit(compose_job(&piece, Vec::new(), None))).unwrap();
             assert_eq!(
                 got.size(),
                 Some(Size { w: side, h: side }),
