@@ -19,7 +19,7 @@ use crate::core::{
     io::{Access, read_many},
     owner::Core,
     pixel::{PixelFormat, SampleLayout},
-    plan::{self, PlanError, Tables},
+    plan::{self, Tables},
     source::{DecodeReq, Layout, LevelSource, Loc},
 };
 
@@ -43,7 +43,7 @@ pub async fn whole(
     src: &LevelSource,
     mode: Mode,
 ) -> Result<Chunk> {
-    let Layout::Grid { grid, index } = &src.layout else {
+    let Layout::Grid { grid, .. } = &src.layout else {
         return Err(InvalidRequest::Settings(
             "an associated image is a grid of stored chunks".into(),
         )
@@ -83,10 +83,8 @@ pub async fn whole(
         limits(core, slide),
     );
     let wanted: Vec<u64> = (0..n).collect();
-    let mut out = Vec::with_capacity(wanted.len());
-    ask(&slide.desc.blobs, &tables, |t| {
-        out.clear();
-        index.locate_many(&wanted, t, &mut out)
+    let out = ask(&slide.desc.blobs, &tables, |t| {
+        plan::locate(src, &wanted, t)
     })
     .await?;
     // the chunks are read one after the other: a grid of chunks naming one range reads it again
@@ -205,12 +203,7 @@ pub(super) async fn whole_chunk(
     mode: Mode,
 ) -> Result<Chunk> {
     // ranges inside the blob, `tile_bytes`, the codec index: before any fetch
-    plan::check_loc(&slide.desc, src, &loc, limits(core, slide)).map_err(|e| match e {
-        PlanError::Fail(e) => e,
-        PlanError::Need(_) | PlanError::Wait(_) => {
-            corrupt(CorruptKind::Inconsistent, "a check asked for tables")
-        }
-    })?;
+    plan::check_loc(&slide.desc, src, &loc, limits(core, slide))?;
     let blob = slide
         .desc
         .blobs

@@ -1,6 +1,6 @@
 //! What a read does, and where the bytes of the chunks it must produce are.
 //!
-//! [`plan`] names the chunks and where they paint. It does no I/O. [`resolve`] names the bytes
+//! [`plan`] names the chunks and where they paint. It does no I/O. [`locate`] names the bytes
 //! of the stored steps this read owns, and may ask for table bytes it does not have yet.
 //! [`Tables`] is that read's view of the lazily loaded tables.
 
@@ -72,7 +72,7 @@ pub enum StepKind {
     Derived { piece: Rect },
 }
 
-/// [`plan`] or [`resolve`] could not finish. `Need` names table bytes; the executor fetches
+/// [`plan`] or [`locate`] could not finish. `Need` names table bytes; the executor fetches
 /// them and calls again. `Wait`: another read builds a table this one needs
 /// ([`Tables::parsed`]); the executor waits for it (`Tables::wait`) and calls again. A driver
 /// passes `Wait` on as it is. `Fail` is final.
@@ -1402,22 +1402,17 @@ pub fn plan(
     }
 }
 
-/// Where the bytes of the stored steps in `mine` are. One `locate_many` per call.
+/// Where the bytes of `chunks` of the stored level `src` are, as its index says: not checked yet
+/// ([`resolved`]). One `locate_many` per call, one location per chunk.
 ///
 /// # Errors
 ///
-/// The index needs table bytes, or a location is outside its blob or over a limit.
-pub fn resolve(
-    slide: &SlideDesc,
-    image: u16,
-    level: u16,
-    plan: &Plan,
-    mine: &[u32],
+/// The index needs table bytes, or cannot describe a chunk.
+pub fn locate(
+    src: &LevelSource,
+    chunks: &[u64],
     t: &Tables<'_>,
-    dec: &dyn super::source::Decoders,
-    limits: &Limits,
-) -> std::result::Result<Vec<Resolved>, PlanError> {
-    let (_, src) = image_level(slide, image, level).map_err(PlanError::Fail)?;
+) -> std::result::Result<Vec<Option<Loc>>, PlanError> {
     let index: &dyn ChunkIndex = match &src.layout {
         Layout::Grid { index, .. } | Layout::Placed { index, .. } => index.as_ref(),
         Layout::Derived(_) => {
@@ -1427,29 +1422,8 @@ pub fn resolve(
             )));
         }
     };
-    let mut chunks = Vec::with_capacity(mine.len());
-    for &step_i in mine {
-        let step = plan
-            .steps
-            .get(saturating_usize(u64::from(step_i)))
-            .ok_or_else(|| {
-                PlanError::Fail(corrupt(
-                    CorruptKind::Inconsistent,
-                    format!("step {step_i} is not in the plan"),
-                ))
-            })?;
-        match step.what {
-            StepKind::Stored { chunk } => chunks.push(chunk),
-            StepKind::Derived { .. } => {
-                return Err(PlanError::Fail(corrupt(
-                    CorruptKind::Inconsistent,
-                    "resolve was given a derived step",
-                )));
-            }
-        }
-    }
     let mut located = Vec::with_capacity(chunks.len());
-    index.locate_many(&chunks, t, &mut located)?;
+    index.locate_many(chunks, t, &mut located)?;
     if located.len() != chunks.len() {
         return Err(PlanError::Fail(corrupt(
             CorruptKind::Inconsistent,
@@ -1460,22 +1434,30 @@ pub fn resolve(
             ),
         )));
     }
-    let mut out = Vec::with_capacity(located.len());
-    for loc in located {
-        match loc {
-            None => out.push(Resolved::Missing),
-            Some(loc) => {
-                check_loc(slide, src, &loc, limits)?;
-                let pixels = u64::from(loc.size.w).saturating_mul(u64::from(loc.size.h));
-                let heavy = src
-                    .codecs
-                    .get(usize::from(loc.codec))
-                    .is_some_and(|codec| pixels >= dec.heavy_pixels(codec));
-                out.push(Resolved::Stored { loc, heavy });
-            }
-        }
-    }
-    Ok(out)
+    Ok(located)
+}
+
+/// A location of a chunk of `src`, checked before anything is read there.
+///
+/// # Errors
+///
+/// It is outside its blob or over a limit.
+pub fn resolved(
+    slide: &SlideDesc,
+    src: &LevelSource,
+    loc: Option<Loc>,
+    dec: &dyn super::source::Decoders,
+    limits: &Limits,
+) -> Result<Resolved> {
+    let Some(loc) = loc else {
+        return Ok(Resolved::Missing);
+    };
+    check_loc(slide, src, &loc, limits)?;
+    let heavy = src
+        .codecs
+        .get(usize::from(loc.codec))
+        .is_some_and(|codec| loc.size.pixels() >= dec.heavy_pixels(codec));
+    Ok(Resolved::Stored { loc, heavy })
 }
 
 /// True when every stored chunk of the level decodes at 1/2^`shift` and the grid divides evenly.
@@ -1872,13 +1854,7 @@ pub(crate) fn check_input_loc(
     limits: &Limits,
 ) -> Result<()> {
     let (_, src) = image_level(slide, image, level)?;
-    check_loc(slide, src, loc, limits).map_err(|e| match e {
-        PlanError::Fail(e) => e,
-        PlanError::Need(_) | PlanError::Wait(_) => corrupt(
-            CorruptKind::Inconsistent,
-            "checking a location needed tables",
-        ),
-    })
+    check_loc(slide, src, loc, limits)
 }
 
 pub(crate) fn check_loc(
@@ -1886,51 +1862,45 @@ pub(crate) fn check_loc(
     src: &LevelSource,
     loc: &Loc,
     limits: &Limits,
-) -> std::result::Result<(), PlanError> {
+) -> Result<()> {
     if usize::from(loc.codec) >= src.codecs.len() {
-        return Err(PlanError::Fail(corrupt(
+        return Err(corrupt(
             CorruptKind::Inconsistent,
             format!(
                 "codec {} of a chunk, the level has {} codecs",
                 loc.codec,
                 src.codecs.len()
             ),
-        )));
+        ));
     }
     let blob = slide
         .blobs
         .get(saturating_usize(u64::from(loc.blob.0)))
         .ok_or_else(|| {
-            PlanError::Fail(corrupt(
+            corrupt(
                 CorruptKind::OutOfRange,
                 format!("blob {} is not one of this slide's blobs", loc.blob.0),
-            ))
+            )
         })?;
     let len = blob.len();
     let mut total = 0u64;
     for range in &loc.ranges {
         if range.start > range.end || range.end > len {
-            return Err(PlanError::Fail(corrupt(
+            return Err(corrupt(
                 CorruptKind::OutOfRange,
                 format!(
                     "range {}..{} outside blob {} of {len} bytes",
                     range.start, range.end, loc.blob.0
                 ),
-            )));
+            ));
         }
         let n = range.end - range.start;
-        limits
-            .within(Limit::TileBytes, n)
-            .map_err(PlanError::Fail)?;
+        limits.within(Limit::TileBytes, n)?;
         total = total.saturating_add(n);
     }
-    limits
-        .within(Limit::TileBytes, total)
-        .map_err(PlanError::Fail)?;
+    limits.within(Limit::TileBytes, total)?;
     let pixels = u64::from(loc.size.w).saturating_mul(u64::from(loc.size.h));
-    limits
-        .within(Limit::DecodePixels, pixels)
-        .map_err(PlanError::Fail)?;
+    limits.within(Limit::DecodePixels, pixels)?;
     Ok(())
 }
 
@@ -2325,22 +2295,14 @@ mod tests {
             decode_pixels: 16,
             ..Limits::default()
         };
-        let planned = plan(
-            &slide,
-            SlideId(1),
-            0,
-            0,
-            Rect::new(0, 0, 64, 64),
-            0,
-            &NoReduce,
-            &limits,
-        )
-        .unwrap();
         let meta = MetaCache::new(1 << 20);
         let tables = Tables::new(&slide.blobs, &meta, SlideId(1), &limits);
-        let got = resolve(&slide, 0, 0, &planned, &[0], &tables, &NoReduce, &limits);
+        let src = &slide.images[0].levels[0];
+        let got = locate(src, &[0], &tables).and_then(|mut located| {
+            resolved(&slide, src, located.remove(0), &NoReduce, &limits).map_err(PlanError::Fail)
+        });
         match (got, fails) {
-            (Ok(r), None) => assert!(matches!(r[..], [Resolved::Stored { .. }])),
+            (Ok(r), None) => assert!(matches!(r, Resolved::Stored { .. })),
             (Err(PlanError::Fail(err)), Some(Ok(limit))) => {
                 assert_eq!(limit_of(&err), Some(limit), "{err}");
             }
