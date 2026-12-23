@@ -221,6 +221,10 @@ the file was replaced since the open; open the slide again), `UnknownFormatError
 `UnsupportedError`, `CorruptSlideError`, `DecodeError`, `LimitExceededError`, `ForkError`.
 `SlideNotFoundError` and `StorageError` have the `errno` and `filename` of an `OSError`, each `None`
 when it is not known.
+
+A damaged JPEG tile may give wrong pixels without an error. A read that needs a small part of a
+large tile decodes only that part, and so checks less than a read of the whole tile.
+
 Bad arguments raise Python's own exceptions: `TypeError` for the wrong type or shape (a `size`
 that is neither an int nor a pair of ints, a float where an int is expected),
 `IndexError` for an index negative or out of range (`level`, `image`, a Deep Zoom `col` or

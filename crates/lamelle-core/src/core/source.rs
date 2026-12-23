@@ -293,11 +293,16 @@ pub trait Decoders: Send + Sync {
 }
 
 /// The chunks a part decode pays for: from `min_pixels`, of which the read paints at most
-/// `1 / share` (the part's pixels times `share` at most the chunk's).
+/// `1 / share` (the part's pixels times `share` at most the chunk's), once `after` reads of the
+/// level came before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegionWorth {
     pub min_pixels: u64,
     pub share: u64,
+    /// 0: the first read of a level may decode a part. More, for a codec whose part costs a good
+    /// share of the whole: the first reads of a scan or a viewer, which want the whole chunk
+    /// next, then do not decode it twice.
+    pub after: usize,
 }
 
 impl RegionWorth {
@@ -305,6 +310,7 @@ impl RegionWorth {
     pub const LARGE: RegionWorth = RegionWorth {
         min_pixels: super::tuning::LARGE_CHUNK_PIXELS,
         share: 4,
+        after: 0,
     };
 }
 

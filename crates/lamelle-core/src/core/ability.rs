@@ -95,8 +95,19 @@ impl Codec {
     /// What this codec can do. [`Codec::Custom`] asks the format's decoder.
     pub fn ability(&self) -> Ability {
         match self {
-            Codec::Jpeg { frame, .. } => Ability {
+            Codec::Jpeg {
+                frame,
+                overwritten_absent,
+                ..
+            } => Ability {
                 reduce: 3,
+                // the scan above the part is read whatever its width: a part costs a third to two
+                // thirds of the tile. A tile that may be rebuilt from the finer level is looked
+                // at whole
+                regions: (!overwritten_absent).then_some(RegionWorth {
+                    after: 4,
+                    ..RegionWorth::LARGE
+                }),
                 frame: *frame,
                 ..Ability::whole(CodecName::Jpeg)
             },
@@ -111,6 +122,7 @@ impl Codec {
                 regions: Some(RegionWorth {
                     min_pixels: 1 << 15,
                     share: 2,
+                    after: 0,
                 }),
                 shift: jpeg.shift,
                 ..Ability::whole(CodecName::Jpeg)
@@ -184,13 +196,13 @@ mod tests {
     const NOMINAL: Size = Size { w: 1000, h: 500 };
     const FRAME: FrameRule = FrameRule::Within(NOMINAL);
 
-    fn jpeg() -> Codec {
+    fn jpeg(overwritten_absent: bool) -> Codec {
         Codec::Jpeg {
             tables: None,
             color: JpegColor::Auto,
             invert: false,
             frame: FRAME,
-            overwritten_absent: false,
+            overwritten_absent,
         }
     }
 
@@ -247,7 +259,8 @@ mod tests {
     /// Of every codec: its name, the reductions it decodes, whether it decodes parts, and the
     /// pixels from which its chunks go to the pool.
     #[rstest::rstest]
-    #[case::jpeg(jpeg(), CodecName::Jpeg, 3, false, 1 << 18)]
+    #[case::jpeg(jpeg(false), CodecName::Jpeg, 3, true, 1 << 18)]
+    #[case::jpeg_overwritten(jpeg(true), CodecName::Jpeg, 3, false, 1 << 18)]
     #[case::restart(restart(1), CodecName::Jpeg, 0, true, 1 << 18)]
     #[case::j2k(j2k(FRAME), CodecName::J2k, 3, true, 1 << 16)]
     #[case::jpeg_xr(Codec::JpegXr { wide: false }, CodecName::JpegXr, 0, true, 1 << 18)]
@@ -264,7 +277,7 @@ mod tests {
     #[case::ngr(Codec::Raw(RawLayout::Ngr), CodecName::Raw, 0, false, 1 << 13)]
     #[case::sniff(Codec::Sniff { raw: true }, CodecName::J2k, 0, false, 1 << 18)]
     #[case::own(Codec::Custom(Arc::new(Own)), CodecName::Hulsken, 0, false, 1)]
-    #[case::jpeg_planes(Codec::Planes(Arc::new(jpeg())), CodecName::Jpeg, 0, false, 1 << 18)]
+    #[case::jpeg_planes(Codec::Planes(Arc::new(jpeg(false))), CodecName::Jpeg, 0, false, 1 << 18)]
     #[case::lzw_planes(Codec::Planes(Arc::new(samples(5))), CodecName::Lzw, 0, false, 1 << 14)]
     #[case::j2k_planes(Codec::Planes(Arc::new(j2k(FRAME))), CodecName::J2k, 0, false, 1 << 16)]
     #[case::items(Codec::Items(Arc::new(j2k(FRAME))), CodecName::J2k, 3, true, 1 << 16)]
@@ -286,13 +299,13 @@ mod tests {
     /// decode limit of a strip of endless rows, the chunk's own size when the stream is held to
     /// it, a level's own scale, coefficients of several channels.
     #[rstest::rstest]
-    #[case::nominal(jpeg(), 500_000, 500_000)]
+    #[case::nominal(jpeg(false), 500_000, 500_000)]
     #[case::endless(j2k(FrameRule::Within(Size { w: 1000, h: u32::MAX })), 1 << 27, 1 << 27)]
     #[case::shorter_nominal(j2k(FrameRule::Within(Size { w: 10, h: 10 })), 10_000, 10_000)]
     #[case::exact(j2k(FrameRule::Exact), 10_000, 10_000)]
     #[case::at_most(j2k(FrameRule::AtMost), 10_000, 10_000)]
-    #[case::planes(Codec::Planes(Arc::new(jpeg())), 500_000, 500_000)]
-    #[case::items(Codec::Items(Arc::new(jpeg())), 500_000, 500_000)]
+    #[case::planes(Codec::Planes(Arc::new(jpeg(false))), 500_000, 500_000)]
+    #[case::items(Codec::Items(Arc::new(jpeg(false))), 500_000, 500_000)]
     #[case::own_scale(restart(1), 10_000, 2500)]
     #[case::coefficients(Codec::Custom(Arc::new(Own)), 10_000, 60_000)]
     fn chunks_cost_what_their_stream_may_declare(

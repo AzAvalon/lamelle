@@ -203,7 +203,7 @@ A read never waits while it holds a claim it could publish. It first runs every 
 (expand derived pieces, locate, fetch, decode, compose) and only then awaits other reads.
 
 A read may decode only the part of a chunk it paints, with the codecs that decode a region with
-the pixels of the whole decode (`Decoders::decodes_regions`: JPEG 2000, JPEG XR, and the
+the pixels of the whole decode (`Decoders::decodes_regions`: JPEG, JPEG 2000, JPEG XR, and the
 restart JPEG of NDPI and VMS). The part is the box of the step's paints cut to the window
 (`DecodeReq::region`, in the chunk's pixels at the read's resolution), and the decoded part is
 painted from its corner. A part takes no claim and is never cached: the cache holds whole
@@ -215,7 +215,10 @@ half or less), the first time a read needs it (`Core::first_part`), unless the r
 last ones: a read within one of its own sizes of a window of the last 16 reads of the same
 slide, image, level and reduction (`Core::near_recent`: a viewer panning or a scan) decodes its
 chunks whole and caches them, as the reads after it will want the chunks around it, and a read
-far from them all (a random access) decodes a part. A chunk a read decoded a part of is decoded
+far from them all (a random access) decodes a part. A far read is a viewer's jump, and decodes
+its chunks whole too, when more than half of those 16 reads were near the ones before them. The
+first reads of a level decode whole chunks when the codec asks for it (`RegionWorth::after`: four
+for JPEG tiles, whose part costs a third of the tile or more). A chunk a read decoded a part of is decoded
 whole and cached the next time a read needs it. `Always` (the tests) decodes a part every time;
 `Off` never. The boxes are worked out only when
 a step misses the cache, so a read the cache serves pays nothing for them. A read that would

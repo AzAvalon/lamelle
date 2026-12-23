@@ -64,8 +64,16 @@ struct Parts {
 /// the most recently read: past [`RECENT_LEVELS`], the least recent one is forgotten.
 #[derive(Default)]
 struct Windows {
-    by_level: HashMap<WindowKey, VecDeque<Rect>>,
+    by_level: HashMap<WindowKey, VecDeque<Seen>>,
     order: VecDeque<WindowKey>,
+}
+
+/// A window read, whether it lay near one read before it, and what [`Core::near_recent`]
+/// answered.
+struct Seen {
+    window: Rect,
+    near: bool,
+    answer: bool,
 }
 
 /// Chunks [`Core::first_part`] remembers at most ([`Parts`]).
@@ -235,12 +243,15 @@ impl Core {
     /// True when `window`, a read of `level` (slide, image, level, reduction), lies within one
     /// of its own sizes of a window of the last [`RECENT_WINDOWS`] reads of that level: a
     /// viewer panning or a scan, which will ask for the chunks around it next, and so reads
-    /// them whole. A read far from all of them (a random access) is not near. The window is
+    /// them whole. A read far from all of them is a random access, unless more than half of
+    /// those reads were near the ones before them: then it is a viewer that jumped, whose next
+    /// reads will be around it, and it counts as near too. So does a read with fewer than
+    /// `after` reads of the level before it, which do not tell yet what they are. The window is
     /// remembered either way, once: the same window again right after (the next band of one
-    /// read) is checked against the windows before it, and gets the answer its first band got.
+    /// read) gets the answer its first band got.
     /// It remembers [`RECENT_LEVELS`] levels: a new one past them forgets the least recently
     /// read one only.
-    pub(crate) fn near_recent(&self, level: WindowKey, window: Rect) -> bool {
+    pub(crate) fn near_recent(&self, level: WindowKey, window: Rect, after: usize) -> bool {
         let grown = Rect::new(
             window.x.saturating_sub(i64::from(window.w)),
             window.y.saturating_sub(i64::from(window.h)),
@@ -258,20 +269,21 @@ impl Core {
         }
         all.order.push_back(level);
         let seen = all.by_level.entry(level).or_default();
-        let again = seen.back() == Some(&window);
-        let before = seen.len() - usize::from(again);
-        let near = seen
-            .iter()
-            .take(before)
-            .any(|w| grown.intersect(w).is_some());
-        if again {
-            return near;
+        if let Some(last) = seen.back().filter(|last| last.window == window) {
+            return last.answer;
         }
+        let near = seen.iter().any(|s| grown.intersect(&s.window).is_some());
+        let near_before = seen.iter().filter(|s| s.near).count();
+        let answer = near || seen.len() < after || 2 * near_before > seen.len();
         if seen.len() >= RECENT_WINDOWS {
             seen.pop_front();
         }
-        seen.push_back(window);
-        near
+        seen.push_back(Seen {
+            window,
+            near,
+            answer,
+        });
+        answer
     }
 
     /// True the first time a read asks to decode a part of chunk `key` (and the core

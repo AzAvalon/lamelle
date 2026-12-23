@@ -43,9 +43,34 @@ from the DC and low-pass bands, 1/16 from the DC band) are not used: their pixel
 average of the whole decode (on the CZI test slide's tiles, 1/4 differs from it in 74 % of the
 samples, by 3.7 levels on average and 72 at most).
 
-The restart-marker JPEG blocks of NDPI and VMS (`Codec::RestartJpeg`) decode a part too, with
-lamelle-jpeg's crop (`DecodeOptions::with_crop`), from blocks of 2^15 pixels of which the read
-paints half or less (`Decoders::region_worth`): the inverse DCT, upsampling and colour
+JPEG tiles (`Codec::Jpeg`) decode a part too, with lamelle-jpeg's crop
+(`DecodeOptions::with_crop`), from tiles of 1 Mpx of which the read paints a quarter or less
+(`RegionWorth::LARGE`): at least three quarters of the transform and colour conversion is
+skipped then. In a tile of one scan, the scan below the part is not read, and restart intervals
+that hold nothing of the part are passed over. The rest of the scan has to be read from its
+start, so a part costs a third to two thirds of a tile without restart markers: the first four
+reads of a level decode whole tiles (`RegionWorth::after`), as they may be the start of a scan
+or of a viewer. A tile whose marker an Aperio scanner may have overwritten is always decoded
+whole.
+
+**A damaged JPEG tile may give wrong pixels without an error, and a read of a part checks less
+than a read of the whole tile.** What a part sees of the damage depends on the tile:
+
+- One scan, no restart markers: damage below the part is not seen. Damage above it is an error
+  only if the decoder meets a code that does not exist or the end of the data; otherwise the part
+  may hold wrong pixels, until a read of the whole tile fails.
+- One scan with restart markers: the markers are counted first, and a tile that lacks some is
+  decoded whole. Damage inside an interval that holds nothing of the part is not seen, and
+  changes no pixel of the part.
+- Several scans (progressive, or one scan a component): every scan is read to its end, so a part
+  sees what the whole decode sees.
+
+A part that fails at full scale is an error at once. A decode that fails at a reduced scale,
+of a part or of the tile, is made once more, whole and at full scale, and averaged: a tile is
+decoded twice at most.
+
+The restart-marker JPEG blocks of NDPI and VMS (`Codec::RestartJpeg`) use the same crop, from
+blocks of 2^15 pixels of which the read paints half or less (`Decoders::region_worth`): the inverse DCT, upsampling and colour
 conversion of the blocks outside the part, and the MCUs after its last row, are skipped. The
 part's left edge is widened to a whole iMCU inside the decoder, its columns dropped in place
 (`jpeg/rust.rs`). The crop decodes in strict mode, which passes over the restart intervals

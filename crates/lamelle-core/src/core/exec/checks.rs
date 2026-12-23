@@ -903,10 +903,52 @@ fn reads_the_cache_serves_are_near_the_next() {
     // the same window twice in a row (the bands of one read) is remembered once: a read far
     // from the others is far each time
     let far = (SlideId(9), 0, 0, 0);
-    assert!(!core.near_recent(far, Rect::new(0, 0, 10, 10)));
-    assert!(!core.near_recent(far, Rect::new(0, 0, 10, 10)));
-    assert!(core.near_recent(far, Rect::new(10, 0, 10, 10)));
+    assert!(!core.near_recent(far, Rect::new(0, 0, 10, 10), 0));
+    assert!(!core.near_recent(far, Rect::new(0, 0, 10, 10), 0));
+    assert!(core.near_recent(far, Rect::new(10, 0, 10, 10), 0));
     spawn.join();
+}
+
+/// A far read is a viewer's jump when more than half of the reads the level remembers were near
+/// the ones before them, and a random access when they were not. The answer follows the reads:
+/// far ones in a row end the viewer, whatever they were answered. The first reads asked for are
+/// near whatever they are.
+#[test]
+fn a_jump_among_near_reads_is_near() {
+    let core = part_core(PartPattern::new(), CountSpawn::new(), RegionDecode::Large);
+    let level = (SlideId(1), 0, 0, 0);
+    let mut x = 0;
+    // moves by `step` windows and reads there
+    let mut read = |step: i64| {
+        x += step * 10;
+        core.near_recent(level, Rect::new(x, 0, 10, 10), 0)
+    };
+    assert!(!read(0), "the first read");
+    assert!(read(1));
+    assert!(!read(1000), "one near read of two: no viewer yet");
+    assert!(read(1) && read(1) && read(1));
+    assert!(read(1000), "a jump: four of the six before it were near");
+    assert!(
+        read(1000) && !read(1000),
+        "four of seven, then four of eight"
+    );
+    for _ in 0..20 {
+        assert!(!read(1000), "random reads");
+    }
+    // the bands of one read get one answer, also once the oldest window was forgotten for it
+    let bands = (SlideId(3), 0, 0, 0);
+    let mut x = 0;
+    for n in 0..64 {
+        // near reads and far ones in turns of 1 to 4, so that the answer changes often
+        x += if n / (1 + n / 16) % 2 == 0 { 10 } else { 1000 };
+        let [first, second] = [0, 1].map(|_| core.near_recent(bands, Rect::new(x, 0, 10, 10), 4));
+        assert_eq!(first, second, "read {n}");
+    }
+    let first = |n: i64| core.near_recent((SlideId(2), 0, 0, 0), Rect::new(n * 1000, 0, 10, 10), 4);
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5].map(first),
+        [true, true, true, true, false, false]
+    );
 }
 
 /// Past [`RECENT_LEVELS`](crate::core::owner::RECENT_LEVELS) levels, a new level forgets the
@@ -917,21 +959,21 @@ fn a_new_level_forgets_the_least_recent_one_only() {
     let core = part_core(PartPattern::new(), CountSpawn::new(), RegionDecode::Large);
     let level = |n: usize| (SlideId(1), 0, u16::try_from(n).unwrap(), 0);
     for n in 0..RECENT_LEVELS {
-        assert!(!core.near_recent(level(n), Rect::new(0, 0, 10, 10)));
+        assert!(!core.near_recent(level(n), Rect::new(0, 0, 10, 10), 0));
     }
     // level 0 read again: level 1 is now the least recent
-    assert!(core.near_recent(level(0), Rect::new(10, 0, 10, 10)));
-    assert!(!core.near_recent(level(RECENT_LEVELS), Rect::new(0, 0, 10, 10)));
+    assert!(core.near_recent(level(0), Rect::new(10, 0, 10, 10), 0));
+    assert!(!core.near_recent(level(RECENT_LEVELS), Rect::new(0, 0, 10, 10), 0));
     assert!(
-        core.near_recent(level(0), Rect::new(20, 0, 10, 10)),
+        core.near_recent(level(0), Rect::new(20, 0, 10, 10), 0),
         "level 0 kept"
     );
     assert!(
-        core.near_recent(level(2), Rect::new(10, 0, 10, 10)),
+        core.near_recent(level(2), Rect::new(10, 0, 10, 10), 0),
         "level 2 kept"
     );
     assert!(
-        !core.near_recent(level(1), Rect::new(10, 0, 10, 10)),
+        !core.near_recent(level(1), Rect::new(10, 0, 10, 10), 0),
         "level 1 forgotten"
     );
 }

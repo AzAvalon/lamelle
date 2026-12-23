@@ -12,7 +12,7 @@ use crate::core::{
 
 use super::{
     super::env::{Env, Grey, Tile},
-    header::parse_header,
+    header::{has_its_restarts, parse_header},
     rust::{self, decode_scaled},
 };
 
@@ -23,11 +23,19 @@ thread_local! {
 /// Builds one complete stream from optional shared tables and a tile stream, then decodes it at
 /// 1/2^`shift` scale (`shift` 0 to 3): libjpeg's DCT scaling, which skips most of the inverse
 /// DCT; sizes round up like libjpeg's. A stream that fails scaled is decoded whole and
-/// box-averaged.
+/// box-averaged. With the tile comes the frame's size at that scale.
 /// `coding`: what the container says the components are, whatever the stream's own markers say.
 /// `declared`: the full-resolution frame size the container gives the stream (a TIFF tile, a
 /// DICOM frame), if any; a frame header declaring more is refused before decoding
 /// ([`check_frame`](super::super::check::check_frame)).
+/// `region`, in the pixels of the frame at that scale: the tile holds the region cut to the
+/// frame. The scan is read down to the last row of the region, and only the blocks of the region
+/// are transformed and converted. A tile that lacks restart markers ([`has_its_restarts`]) is
+/// decoded whole and cut. Without a restart interval, damage above the region is an error only
+/// if the decoder meets a code that does not exist or the end of the data: otherwise the region
+/// holds wrong pixels.
+///
+/// A stream is decoded twice at most.
 pub(crate) fn decode(
     env: Env<'_>,
     data: &[u8],
@@ -35,9 +43,22 @@ pub(crate) fn decode(
     coding: Coding,
     shift: u32,
     declared: Option<(u32, u32)>,
-) -> Result<Tile> {
-    let at = |denom: u32| {
-        let scaled = |s: &[u8]| decode_scaled(env, s, denom, coding, declared);
+    region: Option<Rect>,
+) -> Result<(Tile, (u32, u32))> {
+    let cut = |t: Tile| {
+        let full = (t.width, t.height);
+        match region {
+            Some(region) => (t.crop(env, region), full),
+            None => (t, full),
+        }
+    };
+    let at = |denom: u32, region: Option<Rect>| {
+        let scaled = |s: &[u8]| {
+            if region.is_some() && !has_its_restarts(s) {
+                return decode_scaled(env, s, denom, coding, declared).map(cut);
+            }
+            decode_scaled_part(env, s, denom, coding, declared, region)
+        };
         if tables.is_none() && coding == Coding::Auto {
             scaled(data)
         } else {
@@ -45,10 +66,10 @@ pub(crate) fn decode(
         }
     };
     let denom = 1u32 << shift.min(3);
-    match at(denom) {
+    match at(denom, region) {
         // a frame larger than declared is refused at any scale
         Err(Error::Corrupt(e)) => Err(Error::Corrupt(e)),
-        Err(_) if denom > 1 => Ok(box_downscale(&at(1)?, denom)),
+        Err(_) if denom > 1 => Ok(cut(box_downscale(&at(1, None)?.0, denom))),
         t => t,
     }
 }
@@ -145,30 +166,37 @@ pub(crate) fn decode_grey(
     with_stream(data, tables, |s| rust::decode_grey(env, s, declared))
 }
 
-/// [`decode_scaled`] of `region` (in the scaled frame's pixels) only: the tile holds the region
-/// cut to the frame, each pixel as the whole decode has it, with the frame's size. A stream
-/// that does not crop is decoded whole and cut.
-pub(crate) fn decode_scaled_region(
+/// [`decode_scaled`] of `region` (in the scaled frame's pixels) only, when there is one: the tile
+/// holds the region cut to the frame, each pixel as the whole decode has it, with the frame's
+/// size. A stream that does not crop is decoded whole and cut.
+pub(super) fn decode_scaled_part(
     env: Env<'_>,
     stream: &[u8],
     denom: u32,
     coding: Coding,
-    region: Rect,
+    declared: Option<(u32, u32)>,
+    region: Option<Rect>,
 ) -> Result<(Tile, (u32, u32))> {
-    let cut = |t: Tile| {
+    let whole = || {
+        let t = decode_scaled(env, stream, denom, coding, declared)?;
         let full = (t.width, t.height);
-        (t.crop(env, region), full)
+        Ok((t, full))
     };
+    let Some(region) = region else {
+        return whole();
+    };
+    let cut = |(t, full): (Tile, (u32, u32))| (t.crop(env, region), full);
     let (x, y) = (u32::try_from(region.x), u32::try_from(region.y));
     let (Ok(x), Ok(y)) = (x, y) else {
-        return Ok(cut(decode_scaled(env, stream, denom, coding, None)?));
+        return whole().map(cut);
     };
     // a failed crop goes to the read, with no whole decode to fall back on (unlike J2K and JPEG
     // XR): lamelle-jpeg's whole and crop decodes are both strict, and its fuzz harness treats
     // "the whole decodes, the crop fails" as a bug
-    match rust::decode_scaled_region(env, stream, denom, coding, (x, y, region.w, region.h))? {
+    let part = (x, y, region.w, region.h);
+    match rust::decode_scaled_region(env, stream, denom, coding, declared, part)? {
         Some(part) => Ok(part),
-        None => Ok(cut(decode_scaled(env, stream, denom, coding, None)?)),
+        None => whole().map(cut),
     }
 }
 
@@ -303,7 +331,7 @@ mod decode_tests {
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode(t.env(), data, tables, coding, 0, declared).map(TestTile::from)
+        super::decode(t.env(), data, tables, coding, 0, declared, None).map(|(t, _)| t.into())
     }
 
     fn decode_reduced(
@@ -314,7 +342,7 @@ mod decode_tests {
         declared: Option<(u32, u32)>,
     ) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode(t.env(), data, tables, coding, shift, declared).map(TestTile::from)
+        super::decode(t.env(), data, tables, coding, shift, declared, None).map(|(t, _)| t.into())
     }
 
     fn decode_deep(
@@ -548,6 +576,60 @@ mod decode_tests {
         }
     }
 
+    /// What a part of a damaged tile is, when the damage is above it (the part is MCU row 12 of
+    /// 32, of 4 MCUs each). The whole tile is refused each time.
+    ///
+    /// With a restart interval a row, a tile that lacks intervals is refused as a part too, and
+    /// damage inside one of them does not reach the part. Without one, nothing in the data says
+    /// that MCUs are missing: the part has the pixels of a lower row and no error, which only a
+    /// read of the whole tile gives.
+    #[rstest::rstest]
+    #[case::eight_intervals_missing(true, Damage::Rows(1..9), None)]
+    #[case::one_interval_missing(true, Damage::Rows(1..2), None)]
+    #[case::one_interval_of_ones(true, Damage::Ones(1), Some(12))]
+    #[case::a_row_missing_without_restarts(false, Damage::Rows(1..2), Some(13))]
+    #[case::no_valid_code_without_restarts(false, Damage::Ones(1), None)]
+    fn damage_above_a_part(
+        #[case] restarts: bool,
+        #[case] damage: Damage,
+        #[case] holds_row: Option<u32>,
+    ) {
+        let t = TestEnv::new();
+        let interval = if restarts { 4 } else { 128 };
+        // rows 0 to 9 of one grey: without restarts each of their MCUs but the first is the same
+        // 18 bits, so that a row is 9 whole bytes
+        let grey = |x: u32, y: u32| {
+            if y < 10 { 128 } else { (y * 12 + x) as u8 }
+        };
+        let (sound, rows) = lamelle_testkit::restart::jpeg(4, 32, interval, grey);
+        let row = |y: usize| usize::try_from(rows[y]).unwrap();
+        let mut bad = sound.clone();
+        match damage {
+            Damage::Rows(gone) => drop(bad.drain(row(gone.start)..row(gone.end))),
+            // 0xff stuffed: ones, which start no code
+            Damage::Ones(y) => {
+                bad[row(y)..row(y) + 8].copy_from_slice(&[0xff, 0, 0xff, 0, 0xff, 0, 0xff, 0]);
+            }
+        }
+        let decode = |j: &[u8], region| {
+            super::decode(t.env(), j, None, Coding::Auto, 0, None, region)
+                .map(|(t, _)| TestTile::from(t).data)
+        };
+        let of_row = |y: u32| Some(Rect::new(0, i64::from(y) * 8, 32, 8));
+        assert!(decode(&bad, None).is_err(), "the whole tile is refused");
+        match (decode(&bad, of_row(12)), holds_row) {
+            (Ok(part), Some(y)) => assert!(part == decode(&sound, of_row(y)).unwrap(), "row {y}"),
+            (Err(_), None) => {}
+            (part, want) => panic!("{:?}, expected {want:?}", part.map(|p| p.len())),
+        }
+    }
+
+    /// Damage to a tile: MCU rows taken out of its scan, or a row's data made ones.
+    enum Damage {
+        Rows(std::ops::Range<usize>),
+        Ones(usize),
+    }
+
     /// Fuzz input (target `jpeg`): 2 KiB declaring a 40417 x 2064 frame whose scan ends early.
     /// A lenient decoder fills what the stream lacks and decodes the whole frame (seconds); it
     /// is refused.
@@ -681,8 +763,9 @@ mod decode_tests {
             assert!(got.data == want.data, "1/{denom}");
             let (w, h) = (want.width - 3, want.height - 2);
             let r = Rect::new(3, 2, w, h);
-            let (part, _) = decode_scaled_region(t.env(), &s, denom, coding, r).unwrap();
-            let (want, _) = decode_scaled_region(t.env(), &plain, denom, Coding::Auto, r).unwrap();
+            let (part, _) = decode_scaled_part(t.env(), &s, denom, coding, None, Some(r)).unwrap();
+            let (want, _) =
+                decode_scaled_part(t.env(), &plain, denom, Coding::Auto, None, Some(r)).unwrap();
             assert_eq!((part.width, part.height), (w, h));
             assert!(part.data[..] == want.data[..], "region at 1/{denom}");
         }

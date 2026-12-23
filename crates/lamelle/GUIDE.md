@@ -367,6 +367,9 @@ fn is_denied(e: &Error) -> bool {
 # assert!(!is_denied(&Error::Cancelled));
 ```
 
+A damaged JPEG tile may give wrong pixels without an error. A read that needs a small part of a
+large tile decodes only that part, and so checks less than a read of the whole tile.
+
 ## Slides you do not trust
 
 lamelle treats every file as untrusted. Every size, offset and count read from a file is

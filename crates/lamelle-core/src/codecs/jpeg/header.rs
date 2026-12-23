@@ -131,6 +131,25 @@ pub(crate) fn markers(buf: &[u8], after_ff: bool) -> impl Iterator<Item = usize>
     )
 }
 
+/// Whether the scan of `stream`, a complete JPEG of one scan, has all the restart markers its
+/// frame needs. True without a restart interval: there is no marker to count. A decoder of a
+/// part passes over the intervals above it by their markers alone, and the markers count to 8
+/// only: eight intervals missing there would put other rows in the part.
+pub(crate) fn has_its_restarts(stream: &[u8]) -> bool {
+    let Ok(Some(h)) = parse_header(stream) else {
+        return false;
+    };
+    if h.restart_interval == 0 {
+        return true;
+    }
+    let mcus = u64::from(h.width.div_ceil(h.mcu_w)) * u64::from(h.height.div_ceil(h.mcu_h));
+    let scan = &stream[h.len..];
+    let found = markers(scan, false)
+        .take_while(|&i| scan[i] != 0xd9)
+        .count() as u64;
+    found + 1 == mcus.div_ceil(u64::from(h.restart_interval))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

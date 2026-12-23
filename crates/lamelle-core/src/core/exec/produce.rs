@@ -262,9 +262,14 @@ impl<'a> Read<'a> {
         // so it decodes them whole, to be cached (`Always` takes every read through the parts).
         // Every read of a level that can take parts is remembered, those the cache serves too: a
         // scan entering the next chunk is near the reads the cache served before it.
-        let near = worth.is_some()
-            && core.tuning().region_decode == RegionDecode::Large
-            && core.near_recent((job.slide.id, job.image, job.level, job.reduce), job.rect);
+        let near = worth.is_some_and(|worth| {
+            core.tuning().region_decode == RegionDecode::Large
+                && core.near_recent(
+                    (job.slide.id, job.image, job.level, job.reduce),
+                    job.rect,
+                    worth.after,
+                )
+        });
         let worth = worth.filter(|_| !near);
         let mut parts: Option<PartBoxes> = None;
         // A chunk that another read is making: that read claims in the same order, so this one goes
@@ -465,7 +470,8 @@ impl<'a> Read<'a> {
 
     /// The pixels the read counts as held for a chunk another read makes. One that is composed
     /// counts without its inputs, which the other read holds. Any other counts as one that this
-    /// read decodes.
+    /// read decodes: a read that needs a part of a chunk and waits for the whole of it counts the
+    /// part only, and may then hold more than it counts.
     fn awaited_pixels(&self, stored: &Stored) -> Result<u64> {
         match &stored.at {
             At::Located { loc, .. } => {
