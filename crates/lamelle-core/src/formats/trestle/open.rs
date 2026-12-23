@@ -11,11 +11,11 @@ use crate::core::{
 };
 
 use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, fails_the_open,
-    mean_downsample,
+    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+    associated::jpeg_image,
+    check_level_count, fails_the_open, mean_downsample,
     placed::Items,
     properties::{Properties, fmt_f64},
-    restart::jpeg_image,
     tiff::{BytesAt, Tiff, TiffImage, tag},
 };
 

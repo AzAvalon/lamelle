@@ -23,8 +23,8 @@ use crate::{
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::{WholeFormat, broken, failed, sized_on_read},
         properties::Properties,
-        restart::{WholeFormat, broken, failed, sized_on_read},
     },
 };
 

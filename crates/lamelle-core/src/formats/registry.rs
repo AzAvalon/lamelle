@@ -829,8 +829,8 @@ mod tests {
             task::block_on,
         },
         formats::{
+            associated::failed,
             properties::Properties,
-            restart::failed,
             tiff::{
                 tag,
                 testutil::{self, V},

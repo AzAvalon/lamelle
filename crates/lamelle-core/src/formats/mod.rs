@@ -81,6 +81,7 @@ macro_rules! golden_summary_many {
 
 mod aperio;
 mod argos;
+mod associated;
 mod bif;
 mod check;
 mod czi;

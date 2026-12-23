@@ -19,10 +19,11 @@ use crate::{
         },
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, mean_downsample,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
+        associated::jpeg_image,
+        mean_downsample,
         placed::{Items, Regions},
         properties::Properties,
-        restart::jpeg_image,
     },
 };
 

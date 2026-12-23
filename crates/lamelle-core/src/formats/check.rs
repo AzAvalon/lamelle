@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     use crate::{
         core::geom::{Extent, Size},
-        formats::restart::failed,
+        formats::associated::failed,
     };
 
     #[rstest]

@@ -2980,7 +2980,7 @@ fn concurrent_first_reads_of_an_associated_image(#[case] how: &str) {
 /// associated-JPEG sizing).
 #[test]
 fn a_macro_frame_of_size_0_is_damaged() {
-    use crate::formats::restart::frame_0::{SIDES, check, with_frame};
+    use crate::formats::associated::frame_0::{SIDES, check, with_frame};
     for (w, h) in SIDES {
         let b = apart_with(with_frame(MACRO_JPEG, w, h));
         let d = TempDir::new("mrxs-macro-size-0");
