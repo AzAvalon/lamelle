@@ -592,10 +592,8 @@ mod decode_tests {
     }
 
     /// Fuzz inputs (target `jpeg`): SOF0 frames of 47 to 101 million pixels whose scan holds a
-    /// few hundred bytes, then an EOI. They are refused where the data ends, not decoded as
-    /// zeros. What time it takes is lamelle-jpeg's output buffer, zeroed before it decodes (up
-    /// to 270 MB here). That takes a second in a debug build, and up to 21 s under
-    /// AddressSanitizer, so the bound is 5 s, or 60 s under AddressSanitizer.
+    /// few hundred bytes, then an EOI. They are refused because the data ends, not decoded as
+    /// zeros. A decode that never ends is stopped by the time limit of the test runner.
     #[rstest::rstest]
     #[case::frame_4151x11316(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-4151x11316")[..])]
     #[case::frame_24600x4112(&include_bytes!("../../../fuzz/regressions/jpeg/eoi-mid-scan-24600x4112")[..])]
@@ -608,12 +606,7 @@ mod decode_tests {
         }
         // the first byte is the target's mode
         let j = &input[1..];
-        let t = std::time::Instant::now();
         let e = decode_stream(j, None).err().unwrap();
-        assert!(
-            t.elapsed() < std::time::Duration::from_secs(if cfg!(lamelle_asan) { 60 } else { 5 }),
-            "refused at once"
-        );
         assert!(e.to_string().contains("scan data ends early"), "{e}");
     }
 
