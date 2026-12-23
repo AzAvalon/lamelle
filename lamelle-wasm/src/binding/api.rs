@@ -21,7 +21,9 @@ use super::{
     errors::{err, invalid},
     fetch::EventLoop,
     fetch::Requests,
-    paths, seed,
+    paths,
+    rules::requests_of_a_worker,
+    seed,
     shared::Page,
     source::{Fetched, Sources},
     sources,
@@ -82,7 +84,8 @@ impl JsEngine {
     /// together; 0 or absent: off); `requestTimeoutMs` (one request's deadline, more than 0
     /// and at most 120000, default 30000), `maxRetries` (tries again of a request that met no
     /// answer, throttling or a server error, default 3, at most 10), `maxRequests` (requests in
-    /// flight at once, every slide's together, default 64), `logLevel` (lamelle's records on
+    /// flight at once, every worker's together, default 64), `workers` (how many workers share
+    /// them, default 1), `logLevel` (lamelle's records on
     /// the console, default "warn"), `hedge` (false: no twin of a slow request),
     /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a
     /// read fetches, 4 to 65536, rounded down to a power of two; absent or 0: each format's
@@ -111,9 +114,10 @@ impl JsEngine {
         if let Some(k) = num_field(&options, "maxBlockKiB")? {
             store = store.max_block_bytes(lamelle::ByteSize::bytes(k.saturating_mul(1 << 10)));
         }
-        if let Some(n) = num_field(&options, "maxRequests")? {
-            store = store.max_requests(usize::try_from(n).unwrap_or(usize::MAX));
-        }
+        let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let total = num_field(&options, "maxRequests")?.map(count);
+        let workers = num_field(&options, "workers")?.map_or(1, count);
+        store = store.max_requests(requests_of_a_worker(total, workers));
         if let Some(ms) = num_field(&options, "requestTimeoutMs")? {
             store = store.request_timeout(std::time::Duration::from_millis(ms));
         }

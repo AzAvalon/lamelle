@@ -136,7 +136,7 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | `store.diskCacheMiB` | 1024 | ranges of files on HTTP servers kept across visits in the browser's private storage (files with a strong `ETag` only); 0 turns it off |
 | `store.requestTimeoutMs` | 30000 | the longest wait for one request; more than 0, at most 120000 |
 | `store.maxRetries` | 3 (at most 10) | tries again of a request that got no answer, a 429 or a 5xx. No time limit covers the tries together: a store that does not answer fails after 4 tries of `requestTimeoutMs` by default, about 120 s, and after 11 with `maxRetries: 10`, about 370 s with the pauses |
-| `store.maxRequests` | 64 | requests in flight at once, per worker |
+| `store.maxRequests` | 64, or 8 per worker if that is more | requests in flight at once, all workers' together: see below |
 | `store.hedge` | true | a second request for a slow one |
 | `maxRegionMiB` | 1024 | the largest read |
 | `store.maxBlockKiB` | 0: each format's own (1024 for most) | the largest block a read fetches, 4 to 65536, rounded down to a power of two; smaller blocks fetch less on a slow link, in more requests |
@@ -146,6 +146,10 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 An unknown setting, a setting of a wrong type (`hedge: "no"`, `diskCacheMiB: "2048"`) or one out
 of range makes `createEngine` reject with an `InvalidArgument` `LamelleError`; no worker is left
 running. Sizes in MiB and KiB, counts and times are whole numbers, except `memoryMiB`.
+
+`store.maxRequests` is the total of the engine's workers. Up to 0.3.0 it was per worker. Each worker
+sends an equal part of it, rounded down, and 1 at least: with more workers than requests, each still
+sends one. Without it, the total is 64, or 8 per worker with more than 8 workers.
 
 An engine is a JavaScript object: a page may have several, and each has its own workers and
 caches.

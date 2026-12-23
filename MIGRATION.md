@@ -11,6 +11,7 @@ change that breaks 0.2 code, by API, with the replacement.
 - [Behaviour change: a level-0 origin with `reduce`](#behaviour-change-a-level-0-origin-with-reduce-rust)
 - [Behaviour changes in every API: which slides open, and Deep Zoom edges](#behaviour-changes-in-every-api-which-slides-open-and-deep-zoom-edges)
 - [New in 0.3](#new-in-03)
+- [After 0.3.0](#after-030)
 
 ## Rust (`lamelle`)
 
@@ -509,3 +510,18 @@ You don't need these to migrate, but they are now available:
 | Read latency and storage histograms | `engine.stats()` | `engine.stats()` | `await engine.stats()` |
 | Byte sizes | `ByteSize` | — (ints or `"1GiB"`) | — (`*MiB` numbers) |
 | `Debug` on handles and builders | yes | — | — |
+
+## After 0.3.0
+
+**JavaScript: `store.maxRequests` is the total of the workers.** In 0.2 and 0.3.0 it was the number
+of requests each worker sends at once: with the default 64 and 4 workers, an engine could send 256.
+It is now the number for the whole engine, shared by its workers. If you set it, multiply your value
+by the number of workers to keep exactly what you had. If you do not, an engine sends 64, or 8 per
+worker with more than 8 workers.
+
+```js
+// 0.3.0: 16 requests for each of the 4 workers
+await createEngine({ workers: 4, store: { maxRequests: 16 } });
+// now
+await createEngine({ workers: 4, store: { maxRequests: 64 } });
+```

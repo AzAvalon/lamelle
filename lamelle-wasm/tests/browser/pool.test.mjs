@@ -411,6 +411,16 @@ test("store settings reach workers without overriding engine settings", async ()
   engine.dispose();
 });
 
+test("every worker is told how many share the requests", async () => {
+  for (const workers of [1, 4]) {
+    made = [];
+    const engine = await createEngine({ workers, workerUrl: "x", store: { maxRequests: 32 } });
+    assert.equal(made.length, workers);
+    for (const { options } of made) assert.deepEqual([options.workers, options.maxRequests], [workers, 32]);
+    engine.dispose();
+  }
+});
+
 test("Deep Zoom requires tile size and defaults to no overlap", async () => {
   made = [];
   FakeWorker.openDelay = 5;

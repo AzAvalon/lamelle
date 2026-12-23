@@ -91,7 +91,7 @@ const STORE_OPTIONS = {
  * strong ETag exposed to CORS are kept), and overrides of a worker's cache budgets
  * (`tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB`); requests under `store`:
  * `requestTimeoutMs` (1 to 120000, default 30000), `maxRetries` (0 to 10, default 3), `maxRequests`
- * (per worker, default 64), `hedge` (a twin for a slow request, default true); engine `maxRegionMiB`
+ * (every worker's together, default 64, or 8 per worker if that is more), `hedge` (a twin for a slow request, default true); engine `maxRegionMiB`
  * (the largest read, default 1024); `store.maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
  * default each format's own, 1 MiB for most); `logLevel` (lamelle's records on the console: "off", "error", "warn"
  * (default), "info", "debug"). An unknown setting, or one of a wrong type or out of range, rejects

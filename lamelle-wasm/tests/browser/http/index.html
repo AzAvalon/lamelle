@@ -490,6 +490,21 @@
         }
       });
 
+      await test("two workers share maxRequests: with 2, each has one request in flight", async () => {
+        const two = await createEngine({ workers: 2, store: { maxRequests: 2, maxBlockKiB: 64, hedge: false, diskCacheMiB: 0 } });
+        try {
+          // small blocks, far apart: many requests, several at once for a worker that may
+          const s = await two.open({ url: "/data/big.tif" });
+          const far = Array.from({ length: 16 }, (_, k) => tile(s, 0, 2500 * (k % 4), 2500 * Math.floor(k / 4), 300, 300));
+          await Promise.all(far);
+          const { requests, peakInFlight } = (await two.stats()).store;
+          assert(peakInFlight === 1, `${peakInFlight} requests of one worker in flight`);
+          return `${requests} requests`;
+        } finally {
+          two.dispose();
+        }
+      });
+
       await test("a worker that stops gets no read before its slides are open again; one that keeps stopping leaves", async () => {
         // one read at a time: none is sent along with a trap (those are sent again only once)
         const crashy = await createEngine({ workers: 1, inFlight: 1, workerUrl: abs("/crash-worker.js"), store: { diskCacheMiB: 0 } });

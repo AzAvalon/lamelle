@@ -68,7 +68,8 @@ export interface StoreOptions {
   requestTimeoutMs?: number | null;
   /** Tries again of a request that got no answer, 429 or 5xx (default 3, at most 10). */
   maxRetries?: number | null;
-  /** Requests in flight at once per worker, every slide's together (default 64). */
+  /** Requests in flight at once, every worker's and slide's together (default 64, or 8 per
+   *  worker with more than 8 workers). Each worker sends an equal part of them, 1 at least. */
   maxRequests?: number | null;
   /** A second request for a slow one (default true). */
   hedge?: boolean | null;
