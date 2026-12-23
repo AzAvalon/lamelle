@@ -20,6 +20,14 @@ mod location;
 mod oneshot;
 mod options;
 mod request;
+// the store and Deep Zoom are among the ways compared, and the fuzz seeds among the slides
+#[cfg(all(
+    test,
+    feature = "deepzoom",
+    feature = "fuzzing",
+    feature = "object-store"
+))]
+mod same_pixels;
 mod slide;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
