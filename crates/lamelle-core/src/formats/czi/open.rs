@@ -18,7 +18,7 @@ use crate::{
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, associated::jpeg_image,
-        check_level_count, optional, placed::Items, properties::Properties,
+        check_level_count, optional, properties::Properties,
     },
 };
 
@@ -99,9 +99,6 @@ impl Format for Czi {
         // at most 2^32 subblocks: the directory's count is a u32
         let mut segments: Vec<Option<Segment>> = vec![None; subblocks.len()];
         let mut levels = Vec::new();
-        // the levels' items, then their spatial indices, charged to `tile_table_bytes` before each
-        // is built, as the other placed drivers charge theirs
-        let mut placed = Items::default();
         for ds in downsamples {
             let (width, height) = (meta.width / u64::from(ds), meta.height / u64::from(ds));
             let mut tiles = Vec::new();
@@ -139,7 +136,7 @@ impl Format for Czi {
                 .max()
                 .unwrap_or(1);
             let regions = scene_boxes(&tiles, &subblocks, meta.scenes);
-            placed.charge(cx.limits(), wide(tiles.len()))?;
+            cx.charge_items(wide(tiles.len()))?;
             let items = items(&tiles, &subblocks, width, height);
             levels.push((
                 width,
@@ -157,11 +154,8 @@ impl Format for Czi {
             bail!(Inconsistent, "CZI: no levels");
         }
         let segments: Arc<[Option<Segment>]> = segments.into();
-        // each level's spatial index charged before it is built: positions from the file may file
-        // an item in up to 64 buckets
         let mut out_levels = Vec::with_capacity(levels.len());
         for (width, height, ds, tile_hint, items, regions) in levels {
-            let (items, spatial) = placed.index(cx.limits(), items)?;
             out_levels.push(LevelSource {
                 extent: Extent {
                     w: width,
@@ -169,14 +163,13 @@ impl Format for Czi {
                 },
                 downsample: f64::from(ds),
                 tile_hint,
-                layout: Layout::Placed {
+                layout: cx.placed(
                     items,
-                    spatial,
-                    index: Arc::new(CziIndex {
+                    Arc::new(CziIndex {
                         blob: main,
                         segments: Arc::clone(&segments),
                     }),
-                },
+                )?,
                 codecs: codecs.list.clone(),
                 missing: Missing::Background,
                 access: Access::Tiles,

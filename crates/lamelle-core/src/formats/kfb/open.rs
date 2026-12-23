@@ -9,21 +9,17 @@ use smallvec::smallvec;
 use crate::{
     core::{
         cursor::wide,
-        error::{Limit, Result, bail},
+        error::{Result, bail},
         geom::{Extent, Grid, Point, Rect, Region, Size},
         io::{Access, ProfileId},
-        limits::Limits,
         source::{
-            BlobId, ChunkIndex, Codec, Container, DataRegions, FrameRule, JpegColor, Layout,
-            LevelSource, Missing, Placed, Vendor,
+            ChunkIndex, Codec, Container, DataRegions, FrameRule, JpegColor, Layout, LevelSource,
+            Missing, Placed, Vendor,
         },
     },
     formats::{
-        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
-        associated::jpeg_image,
-        mean_downsample,
-        placed::{Items, Regions},
-        properties::Properties,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, associated::jpeg_image,
+        check_level_count, mean_downsample, placed::Regions, properties::Properties,
     },
 };
 
@@ -34,10 +30,6 @@ use super::{
     },
     reader::{KfbIndex, KfbRegions, Tile},
 };
-
-/// The most magnifications (levels) a file may have. Halving a side of at most 2^32 pixels
-/// reaches one pixel in 32 steps; 40 leaves room for repeated sizes. More is a crafted file.
-const MAX_LEVELS: usize = 40;
 
 /// KFBio: a file starting with the head's tag and a KFB magic.
 pub(crate) struct Kfb;
@@ -66,16 +58,12 @@ impl Format for Kfb {
     async fn open(cx: &OpenCtx<'_>, h: Header) -> Result<SlideParts> {
         let main = cx.main();
         let file_len = cx.blob(main)?.len();
-        let limits = cx.limits();
 
         // the index is fetched whole, then kept as two tables of its tiles: charged first
         let count = u64::from(h.entries);
         let index_len = count * wide(ENTRY_BYTES);
         let kept = wide(size_of::<Entry>() + size_of::<Tile>());
-        limits.within(
-            Limit::TileTableBytes,
-            index_len.saturating_add(count * kept),
-        )?;
+        cx.charge_table(index_len.saturating_add(count * kept))?;
         let index_at = u64::from(h.index_at);
         let Some(index_end) = index_at
             .checked_add(index_len)
@@ -122,7 +110,7 @@ impl Format for Kfb {
         for (n, e) in index.as_chunks::<ENTRY_BYTES>().0.iter().enumerate() {
             entries.push(entry(e, wide(n), h.index_at, offsets)?);
         }
-        let levels = levels(&h, entries, main, limits)?;
+        let levels = levels(cx, &h, entries)?;
 
         let mut associated = Vec::new();
         for (&(name, part, at), head) in pictures.iter().zip(heads) {
@@ -148,29 +136,13 @@ impl Format for Kfb {
 /// read with a field mistaken for another (the entry count for the width, x for y) fails
 /// here rather than opening at a wrong size. A level the size of the level before is left
 /// out (the files end with two of 1 x 1); one larger fails the open.
-fn levels(
-    h: &Header,
-    mut entries: Vec<Entry>,
-    blob: BlobId,
-    limits: &Limits,
-) -> Result<Vec<LevelSource>> {
+fn levels(cx: &OpenCtx<'_>, h: &Header, mut entries: Vec<Entry>) -> Result<Vec<LevelSource>> {
     // stable: the entries of a level stay in index order
     entries.sort_by(|a, b| b.mag.total_cmp(&a.mag));
-    let groups: Vec<&[Entry]> = entries
-        .chunk_by(|a, b| a.mag == b.mag)
-        .take(MAX_LEVELS + 1)
-        .collect();
-    if groups.len() > MAX_LEVELS {
-        bail!(
-            Inconsistent,
-            "KFB: more than {MAX_LEVELS} magnifications in the index"
-        );
-    }
     let base = (u64::from(h.width), u64::from(h.height));
-    let mut placed = Items::default();
-    let mut out: Vec<LevelSource> = Vec::with_capacity(groups.len());
+    let mut out: Vec<LevelSource> = Vec::new();
     let mut last: Option<(u64, u64)> = None;
-    for (i, group) in groups.iter().enumerate() {
+    for (i, group) in entries.chunk_by(|a, b| a.mag == b.mag).enumerate() {
         let size = group.iter().fold((0u64, 0u64), |(w, h), t| {
             (
                 w.max(u64::from(t.x) + u64::from(t.w)),
@@ -200,7 +172,8 @@ fn levels(
             _ => {}
         }
         last = Some(size);
-        out.push(level(group, size, base, blob, limits, &mut placed)?);
+        out.push(level(cx, group, size, base)?);
+        check_level_count(out.len())?;
     }
     if out.is_empty() {
         bail!(Inconsistent, "KFB: an empty tile index");
@@ -213,13 +186,12 @@ fn levels(
 /// stated twice shows its last entry. Otherwise the tiles are placed where they say, later
 /// entries on top.
 fn level(
+    cx: &OpenCtx<'_>,
     group: &[Entry],
     size: (u64, u64),
     base: (u64, u64),
-    blob: BlobId,
-    limits: &Limits,
-    placed: &mut Items,
 ) -> Result<LevelSource> {
+    let blob = cx.main();
     let tile = Size {
         w: group.iter().map(|t| t.w).max().unwrap_or(1),
         h: group.iter().map(|t| t.h).max().unwrap_or(1),
@@ -276,7 +248,7 @@ fn level(
             Arc::new(KfbRegions { index, grid }),
         )
     } else {
-        placed.charge(limits, wide(group.len()))?;
+        cx.charge_items(wide(group.len()))?;
         let tiles: Vec<Tile> = group
             .iter()
             .enumerate()
@@ -296,7 +268,6 @@ fn level(
                 chunk: wide(n),
             })
             .collect();
-        let (items, spatial) = placed.index(limits, items)?;
         let whole = Region {
             x: 0,
             y: 0,
@@ -304,11 +275,7 @@ fn level(
             height: size.1,
         };
         (
-            Layout::Placed {
-                items,
-                spatial,
-                index: Arc::new(KfbIndex { blob, tiles }),
-            },
+            cx.placed(items, Arc::new(KfbIndex { blob, tiles }))?,
             Arc::new(Regions(vec![whole])),
         )
     };

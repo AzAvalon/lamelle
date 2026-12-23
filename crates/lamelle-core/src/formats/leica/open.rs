@@ -16,7 +16,7 @@ use crate::core::{
 use crate::formats::{
     Format, FormatInfo, MAX_LEVEL_SIDE, OpenCtx, Paths, Probe, SlideParts, check_level_count,
     mean_downsample,
-    placed::{Items, Regions},
+    placed::Regions,
     properties::{Properties, tiff_resolution_mpp},
     tiff::{Tiff, TiffImage, tag, tiff_image},
     xml::{MAX_XML_NESTING, parse_xml},
@@ -295,7 +295,6 @@ impl Format for Leica {
         );
 
         let base = sizes[0];
-        let mut items_made = Items::default();
         let mut sources = Vec::with_capacity(levels.len());
         for (l, (&(w, h), areas)) in sizes.iter().zip(&levels).enumerate() {
             let level = u16::try_from(l).map_err(|_| {
@@ -304,7 +303,7 @@ impl Format for Leica {
                     Feature::Layout(format!("SCN: {} levels", levels.len()).into()),
                 )
             })?;
-            // one item a tile of each area, charged before the list is made; its index by `index`.
+            // one item a tile of each area, charged before the list is made.
             // An area's tile is numbered in `TILE_BITS` bits of its chunk number.
             let mut tiles = 0u64;
             for a in areas {
@@ -315,8 +314,7 @@ impl Format for Leica {
                 }
                 tiles = tiles.saturating_add(n);
             }
-            items_made.charge(cx.limits(), tiles)?;
-            let (placed, spatial) = items_made.index(cx.limits(), items(areas))?;
+            cx.charge_items(tiles)?;
             let mut codecs = SmallVec::new();
             let mut indices = Vec::with_capacity(areas.len());
             let tiles: Vec<Size> = areas.iter().map(|a| a.image.tile).collect();
@@ -344,11 +342,7 @@ impl Format for Leica {
                 extent: Extent { w, h },
                 downsample: mean_downsample(base, (w, h)),
                 tile_hint,
-                layout: Layout::Placed {
-                    spatial,
-                    items: placed,
-                    index: Arc::new(AreaIndex::new(indices, &tiles)),
-                },
+                layout: cx.placed(items(areas), Arc::new(AreaIndex::new(indices, &tiles)))?,
                 codecs,
                 missing: Missing::Background,
                 access: Access::Tiles,

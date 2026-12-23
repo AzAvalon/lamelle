@@ -14,7 +14,6 @@ use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
     associated::jpeg_image,
     check_level_count, fails_the_open, mean_downsample,
-    placed::Items,
     properties::{Properties, fmt_f64},
     tiff::{Tiff, TiffImage, tag},
 };
@@ -112,7 +111,6 @@ impl Format for Trestle {
 
         // each directory is a level
         check_level_count(tiff.ifds.len())?;
-        let mut items_made = Items::default();
         let mut levels = Vec::new();
         let mut first_ifd = None;
         let mut base = None;
@@ -159,21 +157,16 @@ impl Format for Trestle {
                     Feature::Layout(format!("{} levels", tiff.ifds.len()).into()),
                 )
             })?;
-            // one item a tile, charged before the list is made; its index charged by `index`
-            items_made.charge(cx.limits(), cols.saturating_mul(rows))?;
-            let (placed, spatial) = items_made.index(
-                cx.limits(),
-                items(img.tile, (ox, oy), cols, rows, (width, height)),
-            )?;
+            // one item a tile, charged before the list is made
+            cx.charge_items(cols.saturating_mul(rows))?;
             let mut l = img.level(main, 0, level, ds);
             let Layout::Grid { index, .. } = l.layout else {
                 return Err(damaged("Trestle: a TIFF level without a grid".into()));
             };
-            l.layout = Layout::Placed {
-                spatial,
-                items: placed,
+            l.layout = cx.placed(
+                items(img.tile, (ox, oy), cols, rows, (width, height)),
                 index,
-            };
+            )?;
             l.extent = Extent {
                 w: width,
                 h: height,

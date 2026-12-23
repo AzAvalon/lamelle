@@ -8,18 +8,15 @@ use smallvec::SmallVec;
 use crate::{
     core::{
         error::{
-            CodecName, CorruptKind, Error, ErrorKind, Feature, Limit, Result, bail, corrupt,
-            decode_err, unsupported,
+            CodecName, CorruptKind, Error, ErrorKind, Feature, Result, bail, corrupt, decode_err,
+            unsupported,
         },
         geom::{Extent, Size},
         io::{
             Access, ProfileId,
             path::{child, strip_extension},
         },
-        source::{
-            AssociatedDesc, BlobId, Container, Layout, LevelSource, Missing, Placed, SpatialIndex,
-            Vendor,
-        },
+        source::{AssociatedDesc, BlobId, Container, LevelSource, Missing, Vendor},
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
@@ -47,11 +44,6 @@ const STEP_BYTES: u64 = 16;
 /// A tile placed: 5 [`MTile`], for the level's list grown by doubling (2), the map of cells of
 /// `paint_order`, its buckets a power of two (2), and the list kept (1).
 const TILE_BYTES: u64 = 5 * size_of::<MTile>() as u64;
-
-/// An item of a level: in the list made from the kept tiles (its exact size) and in the level's
-/// `Arc<[Placed]>` it is copied to. The level's spatial index is charged apart, from what it
-/// will hold ([`SpatialIndex::bytes_for`]).
-const PLACED_BYTES: u64 = 2 * size_of::<Placed>() as u64;
 
 /// Most bytes of `Slidedat.ini`.
 const MAX_INI: u64 = 1 << 20;
@@ -475,11 +467,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
         .map(|r| (r, false))
         .or(layer_record("StitchingIntensityLayer").map(|r| (r, true)));
     let has_geometry = pos_record.is_some() || p0.overlap.0 != 0.0 || p0.overlap.1 != 0.0;
-    // the open's tables and steps against the slide's budget, all levels together: the
-    // positions first, then each step and each tile placed
-    let max_table = cx.limits().tile_table_bytes.as_bytes();
-    let mut table = npos as u64 * POSITION_BYTES;
-    cx.limits().within(Limit::TileTableBytes, table)?;
+    cx.charge_table(npos as u64 * POSITION_BYTES)?;
     let mut pos0: Vec<(i64, i64)> = Vec::with_capacity(npos);
     // 9 bytes a position, at most 2^24 positions: within a u64 and a usize
     let pos_bytes = 9 * npos;
@@ -632,10 +620,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
                     if xx >= images_x {
                         break;
                     }
-                    table += STEP_BYTES;
-                    if table > max_table {
-                        cx.limits().within(Limit::TileTableBytes, table)?;
-                    }
+                    cx.charge_table(STEP_BYTES)?;
                     let (xp, yp) = (xx / div, yy / div);
                     // images past the last whole photo of a row have no position: the index
                     // below would give them the first one of the next row
@@ -657,10 +642,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
                         let mut any = false;
                         'scan: for ypp in yp..(yp + positions_per_tile).min(images_y / div) {
                             for xpp in xp..(xp + positions_per_tile).min(positions_x) {
-                                table += STEP_BYTES;
-                                if table > max_table {
-                                    cx.limits().within(Limit::TileTableBytes, table)?;
-                                }
+                                cx.charge_table(STEP_BYTES)?;
                                 let at =
                                     usize::try_from(ypp * positions_x + xpp).unwrap_or(usize::MAX);
                                 if active.get(at).copied().unwrap_or(false) {
@@ -679,10 +661,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
                     let sy = (tile_h * yi as f64).round() as u32;
                     let ex = (tile_w * (xi + 1) as f64).round() as u32;
                     let ey = (tile_h * (yi + 1) as f64).round() as u32;
-                    table += TILE_BYTES;
-                    if table > max_table {
-                        cx.limits().within(Limit::TileTableBytes, table)?;
-                    }
+                    cx.charge_table(TILE_BYTES)?;
                     tiles.push(MTile {
                         col: x / divisor + xi,
                         row: y / divisor + yi,
@@ -818,23 +797,15 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
             downsample: ds,
         } = l;
         let regions = MiraxRegions::new(&keep);
-        // the items, their copy and their spatial index, charged before each is made: a tile
-        // of a crafted slide sits in up to 64 of the index's buckets
-        table = table.saturating_add((keep.len() as u64).saturating_mul(PLACED_BYTES));
-        cx.limits().within(Limit::TileTableBytes, table)?;
-        let items: Vec<Placed> = keep.iter().map(MTile::placed).collect();
-        table = table.saturating_add(SpatialIndex::bytes_for(&items));
-        cx.limits().within(Limit::TileTableBytes, table)?;
-        let items: Arc<[Placed]> = items.into();
-        let spatial = SpatialIndex::new(Arc::clone(&items));
+        cx.charge_items(keep.len() as u64)?;
+        let items = keep.iter().map(MTile::placed).collect();
         out_levels.push(LevelSource {
             extent,
             downsample: ds,
             tile_hint,
-            layout: Layout::Placed {
+            layout: cx.placed(
                 items,
-                spatial,
-                index: Arc::new(MiraxIndex {
+                Arc::new(MiraxIndex {
                     images,
                     files: Arc::clone(&blobs),
                     size: Size {
@@ -842,7 +813,7 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
                         h: p.image_h,
                     },
                 }),
-            },
+            )?,
             codecs: SmallVec::from_buf([p.format.codec()]),
             missing: Missing::Background,
             access: Access::Tiles,

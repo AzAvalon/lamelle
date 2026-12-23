@@ -1057,8 +1057,8 @@ fn real_vsi_reads_as_recorded() {
 
 // --- bounds and stack sizes ---
 
-/// The slide's stack (stack10001, a tile table of 360 bytes) over
-/// `tile_table_bytes` (300), an overview beside it under it (288 bytes): the open fails on the
+/// The slide's stack (stack10001, a tile table of 360 bytes) over `tile_table_bytes` (300), an
+/// overview read before it under it (288 bytes, charged to the same budget): the open fails on the
 /// limit, as a limit fails an open; it does not open the overview as the slide.
 #[test]
 fn a_slide_stack_over_the_table_bytes_fails_the_open() {
@@ -1087,7 +1087,7 @@ fn a_slide_stack_over_the_table_bytes_fails_the_open() {
         Err(Error::LimitExceeded { limit, value, max }) => {
             assert_eq!(
                 (limit, value, max),
-                (crate::core::error::Limit::TileTableBytes, 360, 300)
+                (crate::core::error::Limit::TileTableBytes, 288 + 360, 300)
             );
         }
         Ok(s) => panic!("opened as {:?}", Slide(s).dimensions()),

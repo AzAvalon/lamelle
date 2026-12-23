@@ -61,8 +61,10 @@ pub struct Limits {
     /// total, directories that overlap made a 1 MB file hold gigabytes of entries.
     pub tiff_entries: u64,
     /// Bytes of the lazily loaded tables of one slide kept at once (TIFF tile tables: 16 a
-    /// tile) (default 1 GiB, ceiling 4 GiB). A slide's levels hold a few million tiles (a
-    /// 200 000-pixel level 0 of 256-pixel tiles: 600 000, 10 MB).
+    /// tile), and, counted apart, of the tables its open builds, of all its files and levels
+    /// together (the places of tiles, their index) (default 1 GiB, ceiling 4 GiB). A slide's
+    /// levels hold a few million tiles (a 200 000-pixel level 0 of 256-pixel tiles: 600 000,
+    /// 10 MB).
     pub tile_table_bytes: ByteSize,
     /// Most steps one plan holds (default 2²⁰, a 16384 x 16384 region of 16-pixel tiles;
     /// ceiling 2²²). A plan holds tens of bytes a step before reading one: a level of 1-pixel

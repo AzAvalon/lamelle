@@ -4,7 +4,7 @@ use crate::{
     core::{
         cursor::to_usize,
         error::CorruptKind,
-        error::{Limit, Result, bail, corrupt, exceeded},
+        error::{Limit, Result, bail, corrupt},
         source::BlobId,
     },
     formats::{
@@ -16,10 +16,6 @@ use crate::{
 /// JPEG 2000 codestream and JP2 file signatures.
 pub(super) const J2K: [u8; 4] = [0xff, 0x4f, 0xff, 0x51];
 pub(super) const JP2: [u8; 8] = [0, 0, 0, 0x0c, b'j', b'P', b' ', b' '];
-
-/// Most tile records in a table: the largest real one holds about 20 000 (a 48 502 x 77 578
-/// slide, every level); 16 M records is 600 MiB of table.
-const MAX_RECORDS: u64 = 1 << 24;
 
 /// An ETS file's header and tile table.
 pub(super) struct Ets {
@@ -86,18 +82,11 @@ pub(super) async fn parse_ets(cx: &OpenCtx<'_>, id: BlobId) -> Result<Ets> {
     // 4 to 6 dimensions: at most 44 bytes a record
     let rs = 4 + 4 * ndim + 16;
     let table_len = n * rs as u64;
-    // the file's length alone does not bound the table: a sparse file can be any length
-    if n > MAX_RECORDS {
-        bail!(OutOfRange, "ETS: {n} tile records");
-    }
     if table.checked_add(table_len).is_none_or(|end| end > flen) {
         bail!(OutOfRange, "ETS: tile table past the end of the file");
     }
     // the table is read whole at open: a tile table of the slide, and one read
-    let max = cx.limits().tile_table_bytes.as_bytes();
-    if table_len > max {
-        return Err(exceeded(Limit::TileTableBytes, table_len, max));
-    }
+    cx.charge_table(table_len)?;
     cx.limits().within(Limit::ReadBytes, table_len)?;
     let t = cx.read(id, table..table + table_len).await?;
     let mut records = Vec::with_capacity(t.len() / rs);
@@ -302,7 +291,7 @@ mod tests {
         .err()
         .unwrap()
         .to_string();
-        assert!(e.contains("tile records"), "{e}");
+        assert!(e.contains("tile_table_bytes"), "{e}");
     }
 
     /// An ETS file of the tests: what each one changes.
@@ -395,7 +384,6 @@ mod tests {
     #[case::pixel_type_3(F { pixel_type: 3, ..f() }, "ETS: pixel type 3 with 3 channels")]
     #[case::no_channel(F { channels: 0, ..f() }, "ETS: pixel type 2 with 0 channels")]
     #[case::five_channels(F { channels: 5, ..f() }, "ETS: pixel type 2 with 5 channels")]
-    #[case::records_past_2_24(F { patch: |b| b[40..44].copy_from_slice(&((1u32 << 24) + 1).to_le_bytes()), ..f() }, "ETS: 16777217 tile records")]
     #[case::table_past_the_end(F { patch: |b| b[40..44].copy_from_slice(&2u32.to_le_bytes()), ..f() }, "ETS: tile table past the end of the file")]
     #[case::table_at_u64_max(F { patch: |b| b[32..40].copy_from_slice(&u64::MAX.to_le_bytes()), ..f() }, "ETS: tile table past the end of the file")]
     #[case::record_of_5_slots(F { records: vec![(vec![0; 5], 0, 8)], ..f() }, "ETS: bad tile record")]
