@@ -5,6 +5,7 @@
 //! producer: detaching it again would wait for a claim this read still holds.
 
 use std::{
+    ops::Range,
     panic::AssertUnwindSafe,
     sync::{
         Arc,
@@ -16,26 +17,25 @@ use futures_util::FutureExt;
 
 use super::{
     band::{advise_rest, split_bands},
-    canvas::{OutLayout, Sink},
+    canvas::{Append, Sink},
     chan::{Chan, CloseOnDrop, StopOnDrop},
     extra::{SlideState, extra_depth},
     level::{LevelView, cell_rect, level_src, open_level, stored_grid},
     meter::{Budget, Meter, ReadKind},
-    paint::{Got, Out, Target, background_pixel, bytes_of, chunk_from_buf, format_of},
-    produce::{cached_key, produce, synth_of},
+    paint::{Got, Out, Target, background_pixel, bytes_of},
+    produce::{Read, derived_key},
     sched::{Mode, Sched},
 };
 use crate::core::{
     chunk::{Chunk, ChunkKey, ChunkKind},
-    cursor::{saturating_usize, wide},
+    cursor::saturating_usize,
     error::{CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, exceeded, panicked},
     geom::{Grid, Point, Rect},
-    io::Access,
     limits::Limits,
     owner::Core,
-    pixel::{Color, PixelFormat, SampleLayout, SampleType},
-    plan::{self, Plan, StepKind, Tables},
-    source::{CacheClass, Layout, Missing},
+    pixel::PixelFormat,
+    plan::{self, Plan, StepKind},
+    source::{CacheClass, Layout, LevelSource, Missing, Synthesize},
 };
 
 /// The limits of `slide`'s reads: its own when its open tightened them, else the core's.
@@ -45,6 +45,7 @@ pub(super) fn limits<'a>(core: &'a Core, slide: &'a SlideState) -> &'a Limits {
 }
 
 /// One window to read.
+#[derive(Clone, Copy)]
 pub struct ReadJob<'a> {
     pub slide: &'a Arc<SlideState>,
     pub image: u16,
@@ -56,34 +57,29 @@ pub struct ReadJob<'a> {
     pub cache: bool,
 }
 
-/// How deep a read is nested in another, how deep it may go, and what it may cost.
-#[derive(Clone, Debug)]
+/// How deep a read is nested in another, and how deep it may go.
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Depth {
     pub(super) at: u32,
-    pub(super) max: u64,
-    /// The pixels decoded and held, counted over all the bands of a read, all the reads nested
-    /// in it and the producer it may detach.
-    pub(super) meter: Arc<Meter>,
+    max: u64,
 }
 
 impl Depth {
-    /// A read of a stored level: its bound is the slide's `derive_depth`.
-    pub(super) fn stored(core: &Core, job: &ReadJob<'_>) -> Depth {
+    /// A read of a stored level of `slide`: its bound is the slide's `derive_depth`.
+    pub(super) fn stored(core: &Core, slide: &SlideState) -> Depth {
         Depth {
             at: 0,
-            max: limits(core, job.slide).derive_depth,
-            meter: Meter::new(budget(core, job)),
+            max: limits(core, slide).derive_depth,
         }
     }
 
     /// A read a caller asks for. Under the default `derive_depth`, a read of an extra level
-    /// may nest as deep as its level says ([`ExtraLevel::depth`]) when that is more, never past
+    /// may nest as deep as its level says ([`ExtraLevel::depth`](super::ExtraLevel::depth)) when that is more, never past
     /// the ceiling; a `derive_depth` the caller set, lower or higher, is the bound.
-    pub(super) fn top(core: &Core, job: &ReadJob<'_>) -> Depth {
-        let mut d = Depth::stored(core, job);
-        let extra = extra_depth(job.slide, job.image, job.level);
+    fn top(core: &Core, job: &ReadJob<'_>) -> Depth {
+        let mut d = Depth::stored(core, job.slide);
         if d.max == Limits::DEFAULT.derive_depth
-            && let Some(extra) = extra
+            && let Some(extra) = extra_depth(job.slide, job.image, job.level)
         {
             d.max = d
                 .max
@@ -100,24 +96,12 @@ impl Depth {
         }
     }
 
-    pub(super) fn check(&self) -> Result<()> {
+    pub(super) fn check(self) -> Result<()> {
         if u64::from(self.at) > self.max {
             return Err(exceeded(Limit::DeriveDepth, u64::from(self.at), self.max));
         }
         Ok(())
     }
-}
-
-/// What a read of `job` may cost, by the kind of its level.
-fn budget(core: &Core, job: &ReadJob<'_>) -> Budget {
-    let kind = match level_src(job, job.level) {
-        None => ReadKind::Composed,
-        Some(src) => match (&src.layout, &src.missing) {
-            (Layout::Derived(_), _) | (_, Missing::Derive(_)) => ReadKind::Rebuild,
-            _ => ReadKind::Plain,
-        },
-    };
-    Budget::of(kind, limits(core, job.slide), job.rect.size(), job.reduce)
 }
 
 /// Reads `job` into `sink`.
@@ -126,17 +110,21 @@ fn budget(core: &Core, job: &ReadJob<'_>) -> Budget {
 ///
 /// The request does not fit the slide, a limit is passed, or a chunk fails.
 pub async fn read(core: &Core, job: ReadJob<'_>, sink: &mut dyn Sink, mode: Mode) -> Result<()> {
-    let depth = Depth::top(core, &job);
-    read_depth(
-        core,
-        &job,
-        Out::Sink(sink),
-        mode,
-        depth,
-        &AtomicBool::new(false),
-    )
-    .await
-    .map(|_| ())
+    let out = sink.layout();
+    let asked = (job.rect.w, job.rect.h);
+    if (out.size.w, out.size.h) != asked {
+        // the level is looked at first: a wrong level is the error of a read of a wrong level
+        open_level(job.slide, job.image, job.level)?;
+        return Err(InvalidRequest::BufferShape {
+            expected: asked,
+            actual: (out.size.w, out.size.h),
+        }
+        .into());
+    }
+    let never = AtomicBool::new(false);
+    read_into(core, job, Out::Sink(sink), out.format, mode, &never)
+        .await
+        .map(|_| ())
 }
 
 /// [`read`] into a buffer of its own, appended in row order a band at a time: each byte is
@@ -169,11 +157,10 @@ pub async fn read_owned_until(
     mode: Mode,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
-    // refused before any work; `read_depth` checks it again before it allocates. The limit comes
-    // first: a window too large for a 32-bit address space is a wrong request, not a bad file
+    // refused before any work. The limit comes first: a window too large for a 32-bit address
+    // space is a wrong request, not a bad file
     limits(core, job.slide).within(Limit::ReadBytes, bytes_of(job.rect.size(), format))?;
-    let depth = Depth::top(core, &job);
-    read_depth(core, &job, Out::Owned(format), mode, depth, cancel)
+    read_into(core, job, Out::Owned(format), format, mode, cancel)
         .await?
         .ok_or_else(|| {
             corrupt(
@@ -222,7 +209,7 @@ pub async fn chunk_until(
     mode: Mode,
     cancel: &AtomicBool,
 ) -> Result<Arc<Chunk>> {
-    let (layout, _, view) = open_level(slide, image, level)?;
+    let (_, _, view) = open_level(slide, image, level)?;
     let LevelView::Stored(src) = view else {
         return Err(corrupt(
             CorruptKind::Inconsistent,
@@ -238,7 +225,6 @@ pub async fn chunk_until(
             format!("chunk {index} is outside the grid"),
         ));
     };
-    let _ = layout;
     let job = ReadJob {
         slide,
         image,
@@ -254,41 +240,32 @@ pub async fn chunk_until(
         kind: ChunkKind::Pixels { reduce: 0 },
         index,
     };
-    // One step and no paint: the chunk itself is the result, whether or not the cache keeps it.
-    let planned = Plan {
-        steps: vec![plan::Step {
-            key,
-            what: StepKind::Stored { chunk: index },
-        }],
-        paints: Vec::new(),
-        ordered: false,
-    };
-    let bands = vec![vec![0u32]];
-    let grid = Some(*grid);
     // a cached chunk is returned at once: no producer in `Pool` mode (invariant I9)
     if let Some(c) = core.cache(CacheClass::Chunks).get(&key) {
         core.cache(CacheClass::Chunks).count_hits(1);
         return Ok(c);
     }
+    // One step and no paint: the chunk itself is the result, whether or not the cache keeps it.
+    let planned = Arc::new(Planned {
+        plan: Plan {
+            steps: vec![plan::Step {
+                key,
+                what: StepKind::Stored { chunk: index },
+            }],
+            paints: Vec::new(),
+            ordered: false,
+        },
+        bands: vec![vec![0]],
+        background: Vec::new(),
+        grid: Some(*grid),
+        synth: None,
+    });
+    let depth = Depth::stored(core, slide);
+    let meter = Meter::new(budget(core, &job, Some(src)));
     let mut got = if mode == Mode::Pool {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let bands_out: Chan<Result<Got>> = Chan::new();
-        let acks: Chan<()> = Chan::new();
-        launch(
-            core,
-            &job,
-            &planned,
-            &bands,
-            src.access,
-            grid,
-            Depth::stored(core, &job),
-            &cancel,
-            &bands_out,
-            &acks,
-        );
-        let _stop = StopOnDrop(Arc::clone(&cancel));
-        let _acks_closed = CloseOnDrop(acks);
-        bands_out.recv().await.ok_or(Error::Cancelled)??
+        launch(core, &job, &planned, 0..1, &meter, depth)
+            .next()
+            .await?
     } else {
         let active = core.pool().begin_read();
         let sched = Sched {
@@ -296,25 +273,9 @@ pub async fn chunk_until(
             mode,
             active: Some(&active),
         };
-        let tables = Tables::new(
-            &slide.desc.blobs,
-            core.meta(),
-            slide.id,
-            limits(core, slide),
-        );
-        produce(
-            core,
-            &job,
-            sched,
-            &planned,
-            &bands[0],
-            src.access,
-            grid,
-            Depth::stored(core, &job),
-            &tables,
-            cancel,
-        )
-        .await?
+        Read::new(core, job, Some(src), sched, meter, depth, cancel)
+            .make(&planned, 0)
+            .await?
     };
     if cancel.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
@@ -327,141 +288,150 @@ pub async fn chunk_until(
     })
 }
 
-/// [`read_owned`] of a stored or derived level at the cost of `budget`.
-#[cfg(test)]
-pub(super) async fn read_within(
-    core: &Core,
-    job: ReadJob<'_>,
-    format: PixelFormat,
-    mode: Mode,
-    budget: Budget,
-) -> Result<Option<Vec<u8>>> {
-    let depth = Depth {
-        meter: Meter::new(budget),
-        ..Depth::top(core, &job)
-    };
-    let cancel = AtomicBool::new(false);
-    read_depth(core, &job, Out::Owned(format), mode, depth, &cancel).await
-}
-
-async fn read_depth(
-    core: &Core,
-    job: &ReadJob<'_>,
-    sink: Out<'_>,
-    mode: Mode,
-    depth: Depth,
-    cancel: &AtomicBool,
-) -> Result<Option<Vec<u8>>> {
-    let out = match &sink {
-        Out::Sink(s) => s.layout(),
-        Out::Owned(format) => OutLayout {
-            format: *format,
-            size: job.rect.size(),
-            stride: 0,
+/// What a read of `job` may cost, by the kind of its level.
+fn budget(core: &Core, job: &ReadJob<'_>, src: Option<&LevelSource>) -> Budget {
+    let kind = match src {
+        None => ReadKind::Composed,
+        Some(src) => match (&src.layout, &src.missing) {
+            (Layout::Derived(_), _) | (_, Missing::Derive(_)) => ReadKind::Rebuild,
+            _ => ReadKind::Plain,
         },
     };
-    let Prepared {
-        view,
-        planned,
-        bands,
-        bg,
-    } = prepare(core, job, &out, &depth)?;
-    if bands.len() > 1 {
-        advise_rest(core, job, &view, &planned, &bands);
+    Budget::of(kind, limits(core, job.slide), job.rect.size(), job.reduce)
+}
+
+/// What a read knows before it claims anything. The read and the producer it detaches share it.
+pub(super) struct Planned {
+    pub(super) plan: Plan,
+    /// The steps made, painted and dropped together, by index in the plan.
+    pub(super) bands: Vec<Vec<u32>>,
+    /// One pixel of the background, in the format of the window.
+    pub(super) background: Vec<u8>,
+    /// The level's grid at the read's resolution.
+    pub(super) grid: Option<Grid>,
+    /// Composes the level's pieces; `None` for a level of stored chunks.
+    synth: Option<Arc<dyn Synthesize>>,
+}
+
+impl Planned {
+    pub(super) fn synth(&self) -> Result<&Arc<dyn Synthesize>> {
+        self.synth.as_ref().ok_or_else(|| {
+            corrupt(
+                CorruptKind::Inconsistent,
+                "a stored step was planned as derived",
+            )
+        })
     }
-    let access = match &view {
-        LevelView::Stored(src) => src.access,
-        LevelView::Extra { .. } => Access::Tiles,
-    };
-    let grid = stored_grid(&view, job.reduce);
-    let origin = Point {
+
+    /// An empty window for the pixels of `job`, of its own.
+    pub(super) fn window(&self, job: &ReadJob<'_>, format: PixelFormat) -> Result<Append> {
+        Append::new(corner(job), format, job.rect.size())
+    }
+
+    /// Adds the hits of `steps` to their caches' counts: one add per cache.
+    pub(super) fn count_hits(&self, core: &Core, steps: impl Iterator<Item = u32>) {
+        let (mut stored, mut derived) = (0u64, 0u64);
+        for step in steps {
+            match self
+                .plan
+                .steps
+                .get(saturating_usize(u64::from(step)))
+                .map(|s| s.what)
+            {
+                Some(StepKind::Stored { .. }) => stored += 1,
+                Some(StepKind::Derived { .. }) => derived += 1,
+                None => {}
+            }
+        }
+        core.cache(CacheClass::Chunks).count_hits(stored);
+        if derived > 0
+            && let Some(synth) = &self.synth
+        {
+            core.cache(synth.cache()).count_hits(derived);
+        }
+    }
+
+    /// Every step's chunk from the cache, or `None` at the first one it does not hold.
+    fn all_cached(&self, core: &Core, job: &ReadJob<'_>) -> Option<Got> {
+        if !job.cache {
+            return None;
+        }
+        let mut out = Got::with_steps(self.plan.steps.len());
+        for (i, step) in (0u32..).zip(&self.plan.steps) {
+            let (class, key) = match step.what {
+                StepKind::Stored { .. } => (CacheClass::Chunks, step.key),
+                StepKind::Derived { piece } => {
+                    let synth = self.synth.as_ref()?;
+                    (synth.cache(), derived_key(job, synth.as_ref(), piece)?)
+                }
+            };
+            out.insert(i, core.cache(class).get(&key)?);
+        }
+        Some(out)
+    }
+}
+
+fn corner(job: &ReadJob<'_>) -> Point {
+    Point {
         x: job.rect.x,
         y: job.rect.y,
-    };
-    if mode == Mode::Pool && depth.at == 0 {
-        pool_drive(
-            core, job, sink, &planned, &bands, &bg, origin, access, grid, depth,
-        )
-        .await
-    } else {
-        drive(
-            core, job, sink, mode, &planned, &bands, &bg, origin, access, grid, depth, cancel,
-        )
-        .await
     }
 }
 
-/// What a read knows before it claims anything: its level, plan, bands and background.
-struct Prepared<'a> {
-    view: LevelView<'a>,
-    planned: Plan,
-    bands: Vec<Vec<u32>>,
-    bg: Vec<u8>,
-}
-
-/// The checks and the plan of a read into `out`: no table, no I/O, no claim.
-fn prepare<'a>(
+/// The checks and the plan of a read into a window of `format`: no table, no I/O, no claim.
+pub(super) fn prepare(
     core: &Core,
-    job: &ReadJob<'a>,
-    out: &OutLayout,
-    depth: &Depth,
-) -> Result<Prepared<'a>> {
+    job: &ReadJob<'_>,
+    format: PixelFormat,
+    depth: Depth,
+) -> Result<Planned> {
     depth.check()?;
+    let limits = limits(core, job.slide);
     let (samples, background, view) = open_level(job.slide, job.image, job.level)?;
-    if out.size.w != job.rect.w || out.size.h != job.rect.h {
-        return Err(InvalidRequest::BufferShape {
-            expected: (job.rect.w, job.rect.h),
-            actual: (out.size.w, out.size.h),
-        }
-        .into());
+    if !format.paints_from(samples) {
+        return Err(InvalidRequest::Format { format }.into());
     }
-    if !out.format.paints_from(samples) {
-        return Err(InvalidRequest::Format { format: out.format }.into());
-    }
-    limits(core, job.slide).within(
-        Limit::ReadBytes,
-        u64::from(out.size.w)
-            .saturating_mul(u64::from(out.size.h))
-            .saturating_mul(wide(out.format.bytes_per_pixel())),
-    )?;
-    let planned = match &view {
-        LevelView::Stored(_) => plan::plan(
-            &job.slide.desc,
-            job.slide.id,
-            job.image,
-            job.level,
-            job.rect,
-            job.reduce,
-            core.decoders(),
-            limits(core, job.slide),
-        )?,
-        LevelView::Extra { synth } => {
-            if job.reduce > 0 {
-                return Err(InvalidRequest::Reduce { shift: job.reduce }.into());
-            }
-            plan::plan_derived(
+    limits.within(Limit::ReadBytes, bytes_of(job.rect.size(), format))?;
+    let (plan, synth) = match &view {
+        LevelView::Stored(src) => (
+            plan::plan(
+                &job.slide.desc,
                 job.slide.id,
                 job.image,
                 job.level,
                 job.rect,
-                synth.as_ref(),
-                limits(core, job.slide),
-            )?
+                job.reduce,
+                core.decoders(),
+                limits,
+            )?,
+            match &src.layout {
+                Layout::Derived(synth) => Some(Arc::clone(synth)),
+                Layout::Grid { .. } | Layout::Placed { .. } => None,
+            },
+        ),
+        LevelView::Extra { synth } => {
+            if job.reduce > 0 {
+                return Err(InvalidRequest::Reduce { shift: job.reduce }.into());
+            }
+            (
+                plan::plan_derived(
+                    job.slide.id,
+                    job.image,
+                    job.level,
+                    job.rect,
+                    synth.as_ref(),
+                    limits,
+                )?,
+                Some(Arc::clone(synth)),
+            )
         }
     };
-    let bands = split_bands(
-        &view,
-        &planned,
-        job.reduce,
-        core.tuning().band_bytes,
-        samples,
-    );
-    let bg = background_pixel(out.format, background);
-    Ok(Prepared {
-        view,
-        planned,
-        bands,
-        bg,
+    Ok(Planned {
+        bands: split_bands(&view, &plan, job.reduce, core.tuning().band_bytes, samples),
+        plan,
+        background: background_pixel(format, background),
+        grid: stored_grid(&view, job.reduce),
+        synth,
     })
 }
 
@@ -487,27 +457,16 @@ pub(crate) fn read_owned_cached(
     if bytes_of(job.rect.size(), format) > CACHED_PAINT_BYTES || !job.cache {
         return Ok(None);
     }
-    let out = OutLayout {
-        format,
-        size: job.rect.size(),
-        stride: 0,
-    };
-    let depth = Depth::top(core, &job);
-    let Prepared {
-        planned, bands, bg, ..
-    } = prepare(core, &job, &out, &depth)?;
-    let origin = Point {
-        x: job.rect.x,
-        y: job.rect.y,
-    };
-    if planned.steps.is_empty() {
+    let planned = prepare(core, &job, format, Depth::top(core, &job))?;
+    let mut target = Target::new(Out::Owned(format), corner(&job), job.rect.size())?;
+    if planned.plan.steps.is_empty() {
         // nothing stored under the window: its background
-        return Target::new(Out::Owned(format), origin, job.rect.size())?.finish(&bg);
+        return target.finish(&planned.background);
     }
-    if bands.len() > 1 {
+    if planned.bands.len() > 1 {
         return Ok(None);
     }
-    let Some(chunks) = all_cached(core, &job, &planned) else {
+    let Some(chunks) = planned.all_cached(core, &job) else {
         return Ok(None);
     };
     // the cap bounds the output, not the work: a 16-bit chunk is converted whole before it
@@ -520,151 +479,78 @@ pub(crate) fn read_owned_cached(
     {
         return Ok(None);
     }
-    count_step_hits(core, &job, &planned, chunks.steps());
-    let mut target = Target::new(Out::Owned(format), origin, job.rect.size())?;
-    target.band(&planned, &chunks, &bg)?;
-    target.finish(&bg)
+    planned.count_hits(core, chunks.steps());
+    target.band(&planned.plan, &chunks, &planned.background)?;
+    target.finish(&planned.background)
 }
 
-/// A nested read into an owned buffer. Production finishes before the buffer is borrowed, so
-/// this future stays [`Send`] and a detached producer can run it. `sched` is the outer read's:
-/// a nested read is part of it, and parks it when it waits.
-/// A nested read of `job` into a window of its own. With `alpha`, an RGB8 level is read as RGBA:
-/// alpha 0 (and colour 0) where the level has no data, 255 elsewhere.
-pub(super) async fn read_buf(
+/// Plans `job`, makes its bands one after the other, and paints each into `out`.
+async fn read_into(
     core: &Core,
-    job: &ReadJob<'_>,
-    sched: Sched<'_>,
-    depth: Depth,
-    alpha: bool,
-) -> Result<Arc<Chunk>> {
-    depth.check()?;
-    let (samples, background, view) = open_level(job.slide, job.image, job.level)?;
-    let (format, out_layout) = match format_of(samples)? {
-        PixelFormat::Rgb8 if alpha => (
-            PixelFormat::Rgba8,
-            SampleLayout {
-                channels: 4,
-                sample: SampleType::U8,
-                color: Color::Rgba,
-            },
-        ),
-        f => (f, samples),
-    };
-    // a nested read allocates its window too: the same limit as a caller's read
-    limits(core, job.slide).within(
-        Limit::ReadBytes,
-        job.rect
-            .size()
-            .pixels()
-            .saturating_mul(wide(format.bytes_per_pixel())),
-    )?;
-    let planned = match &view {
-        LevelView::Stored(_) => plan::plan(
-            &job.slide.desc,
-            job.slide.id,
-            job.image,
-            job.level,
-            job.rect,
-            job.reduce,
-            core.decoders(),
-            limits(core, job.slide),
-        )?,
-        LevelView::Extra { synth } => {
-            if job.reduce > 0 {
-                return Err(InvalidRequest::Reduce { shift: job.reduce }.into());
-            }
-            plan::plan_derived(
-                job.slide.id,
-                job.image,
-                job.level,
-                job.rect,
-                synth.as_ref(),
-                limits(core, job.slide),
-            )?
-        }
-    };
-    let bands = split_bands(
-        &view,
-        &planned,
-        job.reduce,
-        core.tuning().band_bytes,
-        samples,
-    );
-    let access = match &view {
-        LevelView::Stored(src) => src.access,
-        LevelView::Extra { .. } => Access::Tiles,
-    };
-    let grid = stored_grid(&view, job.reduce);
-    // A nested read has its own tables, so its own `plan_rounds`: whether it should count against
-    // the outer read's instead is an open question. Shared, nine nested
-    // reads of one round each fail a legitimate read at the default of 8.
-    let tables = Tables::new(
-        &job.slide.desc.blobs,
-        core.meta(),
-        job.slide.id,
-        limits(core, job.slide),
-    );
-    // Every band is produced before the buffer is borrowed: a canvas over a sink is not `Send`,
-    // and this future runs on a detached producer.
-    let mut got = Vec::with_capacity(bands.len());
-    for band in &bands {
-        got.push(
-            produce(
-                core,
-                job,
-                sched,
-                &planned,
-                band,
-                access,
-                grid,
-                depth.clone(),
-                &tables,
-                &AtomicBool::new(false),
-            )
-            .await?,
-        );
-    }
-    let bg = background_pixel(format, background);
-    let origin = Point {
-        x: job.rect.x,
-        y: job.rect.y,
-    };
-    let mut target = Target::new(Out::Owned(format), origin, job.rect.size())?;
-    for chunks in &got {
-        target.band(&planned, chunks, &bg)?;
-    }
-    let buf = target.finish(&bg)?.unwrap_or_default();
-    Ok(Arc::new(chunk_from_buf(job.rect.size(), buf, out_layout)?))
-}
-
-pub(super) fn boxed_buf<'a>(
-    core: &'a Core,
-    job: &'a ReadJob<'a>,
-    sched: Sched<'a>,
-    depth: Depth,
-    alpha: bool,
-) -> crate::core::io::BoxFut<'a, Result<Arc<Chunk>>> {
-    Box::pin(read_buf(core, job, sched, depth, alpha))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn drive(
-    core: &Core,
-    job: &ReadJob<'_>,
-    sink: Out<'_>,
+    job: ReadJob<'_>,
+    out: Out<'_>,
+    format: PixelFormat,
     mode: Mode,
-    planned: &Plan,
-    bands: &[Vec<u32>],
-    bg: &[u8],
-    origin: Point,
-    access: Access,
-    grid: Option<Grid>,
-    depth: Depth,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<u8>>> {
-    let mut target = Target::new(sink, origin, job.rect.size())?;
-    if planned.steps.is_empty() {
+    let meter = Meter::new(budget(core, &job, level_src(&job, job.level)));
+    read_with(core, job, out, format, mode, cancel, meter).await
+}
+
+/// [`read_owned`] of a stored or derived level at the cost of `budget`.
+#[cfg(test)]
+pub(super) async fn read_within(
+    core: &Core,
+    job: ReadJob<'_>,
+    format: PixelFormat,
+    mode: Mode,
+    budget: Budget,
+) -> Result<Option<Vec<u8>>> {
+    let meter = Meter::new(budget);
+    let cancel = AtomicBool::new(false);
+    read_with(core, job, Out::Owned(format), format, mode, &cancel, meter).await
+}
+
+/// [`read_into`], at the cost of `meter`.
+async fn read_with(
+    core: &Core,
+    job: ReadJob<'_>,
+    out: Out<'_>,
+    format: PixelFormat,
+    mode: Mode,
+    cancel: &AtomicBool,
+    meter: Arc<Meter>,
+) -> Result<Option<Vec<u8>>> {
+    let depth = Depth::top(core, &job);
+    let planned = Arc::new(prepare(core, &job, format, depth)?);
+    let bg = planned.background.as_slice();
+    let mut target = Target::new(out, corner(&job), job.rect.size())?;
+    if planned.plan.steps.is_empty() {
+        return target.finish(bg);
+    }
+    let src = level_src(&job, job.level);
+    if let Some(src) = src
+        && planned.bands.len() > 1
+    {
+        advise_rest(core, &job, src, &planned);
+    }
+    if mode == Mode::Pool {
+        // A read whose every chunk is cached has nothing to produce: no producer is started
+        // (invariant I9, both modes).
+        if let Some(chunks) = planned.all_cached(core, &job) {
+            planned.count_hits(core, chunks.steps());
+            target.band(&planned.plan, &chunks, bg)?;
+            return target.finish(bg);
+        }
+        let bands = 0..planned.bands.len();
+        let producer = launch(core, &job, &planned, bands.clone(), &meter, depth);
+        for band in bands {
+            if band > 0 {
+                producer.more();
+            }
+            let chunks = producer.next().await?;
+            target.band(&planned.plan, &chunks, bg)?;
+        }
         return target.finish(bg);
     }
     let active = core.pool().begin_read();
@@ -673,73 +559,69 @@ async fn drive(
         mode,
         active: Some(&active),
     };
-    let tables = Tables::new(
-        &job.slide.desc.blobs,
-        core.meta(),
-        job.slide.id,
-        limits(core, job.slide),
-    );
-    for band in bands {
-        let chunks = produce(
-            core,
-            job,
-            sched,
-            planned,
-            band,
-            access,
-            grid,
-            depth.clone(),
-            &tables,
-            cancel,
-        )
-        .await?;
+    let read = Read::new(core, job, src, sched, meter, depth, cancel);
+    for band in 0..planned.bands.len() {
+        let chunks = read.make(&planned, band).await?;
         // a cancelled read stops between bands, as a dropped `Pool` read's producer does
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        target.band(planned, &chunks, bg)?;
+        target.band(&planned.plan, &chunks, bg)?;
     }
     target.finish(bg)
 }
 
-/// Starts the producer on the spawner's lane. A plain function, so the future it builds cannot
-/// capture the caller's sink: a sink is not [`Send`].
+/// A producer making bands on the spawner's lane, as the read sees it. Dropped, it stops the
+/// producer: the producer sees the flag, and an ack it waits for never comes.
+pub(super) struct Producer {
+    bands: Chan<Result<Got>>,
+    acks: CloseOnDrop<()>,
+    _stop: StopOnDrop,
+}
+
+impl Producer {
+    /// The next band.
+    pub(super) async fn next(&self) -> Result<Got> {
+        self.bands.recv().await.ok_or(Error::Cancelled)?
+    }
+
+    /// The last band is painted and dropped: the producer may make another.
+    fn more(&self) {
+        self.acks.0.push(());
+    }
+}
+
+/// Starts a producer of `bands` on the spawner's lane. A plain function, so the future it builds
+/// cannot capture the caller's sink: a sink is not [`Send`].
 ///
-/// The producer closes `bands_out` however it ends, including when the spawner drops it
-/// unpolled, so the read never waits for a band that will not come. It stops when `acks` is
-/// closed: the read is gone.
+/// The producer closes its bands however it ends, including when the spawner drops it unpolled,
+/// so the read never waits for a band that will not come.
 ///
 /// The producer keeps the group of an extra level: it may outlive the read, and the caller's
 /// handle with it, and the level's number would then go to another group's level.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn launch(
     core: &Core,
     job: &ReadJob<'_>,
-    planned: &Plan,
-    bands: &[Vec<u32>],
-    access: Access,
-    grid: Option<Grid>,
+    planned: &Arc<Planned>,
+    bands: Range<usize>,
+    meter: &Arc<Meter>,
     depth: Depth,
-    cancel: &Arc<AtomicBool>,
-    bands_out: &Chan<Result<Got>>,
-    acks: &Chan<()>,
-) {
-    let core_b = core.clone();
+) -> Producer {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let producer = Producer {
+        bands: Chan::new(),
+        acks: CloseOnDrop(Chan::new()),
+        _stop: StopOnDrop(Arc::clone(&cancel)),
+    };
+    let send = CloseOnDrop(producer.bands.clone());
+    let acks = producer.acks.0.clone();
     let slide = Arc::clone(job.slide);
     let group = slide.group_of(job.image, job.level);
-    let image = job.image;
-    let level = job.level;
-    let rect = job.rect;
-    let reduce = job.reduce;
-    let cache = job.cache;
-    let blocking = slide.blocking_io;
-    let planned_task = planned.clone();
-    let bands_task = bands.to_vec();
-    let flag = Arc::clone(cancel);
-    let send = CloseOnDrop(bands_out.clone());
-    let acks_b = acks.clone();
+    let (image, level, rect, reduce, cache) =
+        (job.image, job.level, job.rect, job.reduce, job.cache);
+    let (core_b, planned, meter) = (core.clone(), Arc::clone(planned), Arc::clone(meter));
     core.spawn_on(
-        blocking,
+        slide.blocking_io,
         Box::pin(async move {
             let send = send;
             let _group = group;
@@ -757,135 +639,27 @@ pub(super) fn launch(
                 mode: Mode::Pool,
                 active: Some(&active),
             };
-            let tables = Tables::new(
-                &slide.desc.blobs,
-                core_b.meta(),
-                slide.id,
-                limits(&core_b, &slide),
-            );
-            for (i, band) in bands_task.iter().enumerate() {
-                if flag.load(Ordering::Acquire) {
+            let src = level_src(&job, level);
+            let read = Read::new(&core_b, job, src, sched, meter, depth, &cancel);
+            for band in bands.clone() {
+                if band > bands.start && acks.recv().await.is_none() {
                     break;
                 }
-                let made = AssertUnwindSafe(produce(
-                    &core_b,
-                    &job,
-                    sched,
-                    &planned_task,
-                    band,
-                    access,
-                    grid,
-                    depth.clone(),
-                    &tables,
-                    &flag,
-                ))
-                .catch_unwind()
-                .await;
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
                 // a panic dropped the claims it unwound through; the read gets it as an error
-                let got = made.unwrap_or_else(|payload| Err(panicked(payload)));
+                let got = AssertUnwindSafe(read.make(&planned, band))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|payload| Err(panicked(payload)));
                 let failed = got.is_err();
                 send.0.push(got);
-                if failed || i + 1 == bands_task.len() {
-                    break;
-                }
-                if acks_b.recv().await.is_none() {
+                if failed {
                     break;
                 }
             }
         }),
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn pool_drive(
-    core: &Core,
-    job: &ReadJob<'_>,
-    sink: Out<'_>,
-    planned: &Plan,
-    bands: &[Vec<u32>],
-    bg: &[u8],
-    origin: Point,
-    access: Access,
-    grid: Option<Grid>,
-    depth: Depth,
-) -> Result<Option<Vec<u8>>> {
-    let mut target = Target::new(sink, origin, job.rect.size())?;
-    if planned.steps.is_empty() {
-        return target.finish(bg);
-    }
-    // A read whose every chunk is cached has nothing to produce: no producer is started
-    // (invariant I9, both modes).
-    if let Some(chunks) = all_cached(core, job, planned) {
-        count_step_hits(core, job, planned, chunks.steps());
-        target.band(planned, &chunks, bg)?;
-        return target.finish(bg);
-    }
-    let cancel = Arc::new(AtomicBool::new(false));
-    let bands_out: Chan<Result<Got>> = Chan::new();
-    let acks: Chan<()> = Chan::new();
-    launch(
-        core, job, planned, bands, access, grid, depth, &cancel, &bands_out, &acks,
-    );
-    // Dropped with this future: the producer sees the flag, and an ack it waits for never comes.
-    let _stop = StopOnDrop(Arc::clone(&cancel));
-    let acks = CloseOnDrop(acks);
-    for (i, _) in bands.iter().enumerate() {
-        let Some(got) = bands_out.recv().await else {
-            return Err(Error::Cancelled);
-        };
-        let chunks = got?;
-        target.band(planned, &chunks, bg)?;
-        drop(chunks);
-        if i + 1 < bands.len() {
-            acks.0.push(());
-        }
-    }
-    target.finish(bg)
-}
-
-/// Adds the hits of `steps` (indices in `planned`) to their caches' counts: one add per cache.
-pub(super) fn count_step_hits(
-    core: &Core,
-    job: &ReadJob<'_>,
-    planned: &Plan,
-    steps: impl Iterator<Item = u32>,
-) {
-    let (mut stored, mut derived) = (0u64, 0u64);
-    for step in steps {
-        match planned
-            .steps
-            .get(saturating_usize(u64::from(step)))
-            .map(|s| s.what)
-        {
-            Some(StepKind::Stored { .. }) => stored += 1,
-            Some(StepKind::Derived { .. }) => derived += 1,
-            None => {}
-        }
-    }
-    core.cache(CacheClass::Chunks).count_hits(stored);
-    if derived > 0
-        && let Ok(synth) = synth_of(job, planned, 0)
-    {
-        core.cache(synth.cache()).count_hits(derived);
-    }
-}
-
-/// Every step's chunk from the cache, or `None` at the first one it does not hold.
-pub(super) fn all_cached(core: &Core, job: &ReadJob<'_>, planned: &Plan) -> Option<Got> {
-    if !job.cache {
-        return None;
-    }
-    let mut out = Got::with_steps(planned.steps.len());
-    for (i, step) in planned.steps.iter().enumerate() {
-        let got = match step.what {
-            StepKind::Stored { .. } => core.cache(CacheClass::Chunks).get(&step.key)?,
-            StepKind::Derived { piece } => {
-                let synth = synth_of(job, planned, 0).ok()?;
-                let key = cached_key(job, synth.as_ref(), piece)?;
-                core.cache(synth.cache()).get(&key)?
-            }
-        };
-        out.insert(u32::try_from(i).ok()?, got);
-    }
-    Some(out)
+    producer
 }

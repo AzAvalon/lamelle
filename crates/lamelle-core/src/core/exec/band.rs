@@ -7,7 +7,7 @@ use std::{
 
 use super::{
     level::{LevelView, stored_grid},
-    read::{ReadJob, limits},
+    read::{Planned, ReadJob, limits},
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
@@ -15,7 +15,7 @@ use crate::core::{
     owner::Core,
     pixel::SampleLayout,
     plan::{Plan, StepKind, Tables},
-    source::{CacheClass, ChunkIndex, Layout},
+    source::{CacheClass, ChunkIndex, Layout, LevelSource},
 };
 
 pub(super) fn split_bands(
@@ -84,16 +84,8 @@ pub(super) fn split_bands(
         .collect()
 }
 
-pub(super) fn advise_rest(
-    core: &Core,
-    job: &ReadJob<'_>,
-    view: &LevelView<'_>,
-    plan: &Plan,
-    bands: &[Vec<u32>],
-) {
-    let LevelView::Stored(src) = view else {
-        return;
-    };
+/// Tells the blobs which bytes the bands after the first will ask for.
+pub(super) fn advise_rest(core: &Core, job: &ReadJob<'_>, src: &LevelSource, planned: &Planned) {
     let index: &dyn ChunkIndex = match &src.layout {
         Layout::Grid { index, .. } | Layout::Placed { index, .. } => index.as_ref(),
         Layout::Derived(_) => return,
@@ -101,9 +93,9 @@ pub(super) fn advise_rest(
     // Only chunks the cache does not hold: a warm read locates nothing.
     let cache = core.cache(CacheClass::Chunks);
     let mut chunks = Vec::new();
-    for band in bands.iter().skip(1) {
+    for band in planned.bands.iter().skip(1) {
         for &step in band {
-            if let Some(step) = plan.steps.get(saturating_usize(u64::from(step)))
+            if let Some(step) = planned.plan.steps.get(saturating_usize(u64::from(step)))
                 && let StepKind::Stored { chunk } = step.what
                 && (!job.cache || cache.get(&step.key).is_none())
             {

@@ -2,17 +2,18 @@
 
 use std::collections::HashMap;
 
-use super::read::ReadJob;
+use super::{
+    level::{cell_rect, level_src},
+    read::{Planned, ReadJob},
+};
 use crate::core::{
     cursor::saturating_usize,
     geom::{Grid, Rect, Size},
     owner::Core,
-    plan::{Plan, StepKind},
+    plan::StepKind,
     source::{Layout, RegionWorth},
     tuning::RegionDecode,
 };
-
-use super::level::{cell_rect, level_src};
 
 #[cfg(test)]
 thread_local! {
@@ -81,14 +82,14 @@ pub(super) fn part_worth(
 pub(super) fn part_boxes(
     core: &Core,
     job: &ReadJob<'_>,
-    planned: &Plan,
+    planned: &Planned,
     steps: &[u32],
-    grid: Option<Grid>,
     worth: RegionWorth,
 ) -> PartBoxes {
     #[cfg(test)]
     PART_BOX_RUNS.set(PART_BOX_RUNS.get() + 1);
     let none = PartBoxes(Vec::new());
+    let (planned, grid) = (&planned.plan, planned.grid);
     let mode = core.tuning().region_decode;
     if mode == RegionDecode::Off || planned.paints.is_empty() {
         return none;
