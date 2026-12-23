@@ -82,7 +82,7 @@ plan(rect)  ---------------------->  steps (which chunks)  +  paints (where they
 claim every step in the chunk cache:   Hit | Mine | Theirs
    |
    |  for Mine only:
-   |    resolve  -> locate bytes; may return Need(table bytes) -> fetch -> call again
+   |    locate   -> locate bytes; may return Need(table bytes) -> fetch -> call again
    |    fetch    -> Blob::try_get, else one Blob::get batch per blob
    |    decode   -> Codec on this thread or on the decode pool; publish at once
    |    compose  -> derived pieces once their inputs are present; publish at once
@@ -92,10 +92,11 @@ claim every step in the chunk cache:   Hit | Mine | Theirs
 paint band by band, in plan order, into the Sink; fill the gaps with the background
 ```
 
-`plan` and `resolve` are in `core/plan.rs`; the loop is in `core/exec/read.rs`. When table
-bytes are missing, `resolve` returns one `PlanError::Need` naming all of them; the executor
-fetches them and calls again. Claiming comes before locating, so a read whose chunks are all
-cached never calls `resolve`, and a warm read on a store fetches no table.
+`plan` is in `core/plan/window.rs`, `locate` in `core/plan/locate.rs`, and the loop is
+`Read::run` in `core/exec/produce.rs`. When table bytes are missing, `locate` returns one
+`PlanError::Need` naming all of them; the executor fetches them and calls again
+(`core/exec/need.rs`). Claiming comes before locating, so a read whose chunks are all cached
+never calls `locate`, and a warm read on a store fetches no table.
 
 Each read has a `Meter` (`core/exec/meter.rs`), shared by its bands, its nested reads and its
 producer. It counts the pixels of a chunk before the chunk is decoded, those the read decodes in
@@ -198,7 +199,7 @@ error as `Error::Shared`. Errors are not cached. Because every claim resolves an
 request has a deadline, a wait needs no timeout.
 
 A read never waits while it holds a claim it could publish. It first runs every step it can
-(expand derived pieces, resolve, fetch, decode, compose) and only then awaits other reads.
+(expand derived pieces, locate, fetch, decode, compose) and only then awaits other reads.
 
 A read may decode only the part of a chunk it paints, with the codecs that decode a region with
 the pixels of the whole decode (`Decoders::decodes_regions`: JPEG 2000, JPEG XR, and the
@@ -228,7 +229,7 @@ counted there to keep it as it is.
 There are three caches per engine, each with its own budget: decoded chunks (stored tiles and
 the pieces a format synthesises), Deep Zoom composed levels (`CacheClass::Derived`, so a pyramid
 never evicts stored tiles), and the metadata cache for parsed tables (`MetaCache` in
-`core/plan.rs`).
+`core/plan/meta.rs`).
 
 ### Modes
 
@@ -420,7 +421,7 @@ runs one engine per Web Worker and routes each read to the worker that holds its
 | # | Invariant | How it is checked |
 | --- | --- | --- |
 | I1 | A driver contains no fetch, cache, pool or paint code. | `tools/ci/module_rules.py`, and `tools/ci/invariants.py` (no `claim(`, `submit(` or `Sink` in `formats/`) |
-| I2 | `plan` and `resolve` do no I/O and never block. | executor tests with a blob that panics on `get` (`warm_read_resolves_nothing`) |
+| I2 | `plan` and `locate` do no I/O and never block. | executor tests with a blob that panics on `get` (`warm_read_resolves_nothing`) |
 | I3 | A read never waits while holding a claim it could publish. | `cross_claims_do_not_deadlock`, `stalled_future_does_not_block_others` |
 | I4 | The decode pool accepts only `DecodeJob` values. | `pool_runs_only_jobs` and a `compile_fail` doc test |
 | I5 | Every claim resolves: published, failed, or abandoned on drop. | `abandoned_claim_is_taken_over`, `shared_error_reaches_every_waiter`, `core/exec/claims.rs` |
