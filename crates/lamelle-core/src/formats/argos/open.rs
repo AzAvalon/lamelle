@@ -4,17 +4,16 @@
 use std::sync::Arc;
 
 use crate::core::{
-    error::{CorruptKind, Feature, Result, corrupt, unsupported},
+    error::{CorruptKind, Result, corrupt},
     geom::Region,
     io::ProfileId,
-    source::{AssociatedDesc, Container, IccSource, Vendor},
+    source::{Container, Vendor},
 };
 
 use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    main_file_fails_the_open, mean_downsample,
     properties::{Properties, tiff_resolution_mpp},
-    tiff::{BytesAt, Tiff, TiffImage, tag},
+    tiff::{Tiff, TiffImage, tag, tiff_image, tiff_levels},
 };
 
 use super::xml::{parse_int, properties};
@@ -44,10 +43,7 @@ impl Format for Argos {
     type Found = Found;
 
     async fn probe(p: &Probe<'_>) -> Result<Option<Found>> {
-        let Some(tiff) = p.tiff().await? else {
-            return Ok(None);
-        };
-        let Some(first) = tiff.ifds.first().filter(|_| !tiff.is_ndpi()) else {
+        let Some((tiff, first)) = p.plain_tiff().await? else {
             return Ok(None);
         };
         if !tiff.has(first, tag::TILE_WIDTH) || !tiff.has(first, METADATA) {
@@ -103,13 +99,7 @@ impl Format for Argos {
                     1 => "macro",
                     _ => continue,
                 };
-                // a damaged associated image is left out; a failure of the storage, a limit or a
-                // cancel fails the open
-                match TiffImage::new(&tiff, blob, i).await {
-                    Ok(img) => associated.push((name.to_string(), img)),
-                    Err(e) if main_file_fails_the_open(&e) => return Err(e),
-                    Err(_) => {}
-                }
+                associated.extend(tiff_image(name, main, blob, &tiff, i).await?);
             }
         }
         if levels.is_empty() {
@@ -147,7 +137,6 @@ impl Format for Argos {
         }
         tiff_resolution_mpp(&tiff, blob, ifd0, &mut props).await?;
         // scans are sparse: the rectangle of the level-0 tiles present (reads that tile table)
-        let tile_bytes = cx.limits().tile_bytes.as_bytes();
         if let Some(regions) = levels[0].regions_now(&tiff, blob, cx.limits()).await?
             && let Some(b) = region_bounds(&regions)
         {
@@ -157,43 +146,11 @@ impl Format for Argos {
             props.insert("openslide.bounds-height".into(), b.height.to_string());
         }
 
-        let base = (levels[0].width, levels[0].height);
-        let mut sources = Vec::with_capacity(levels.len());
-        for (i, img) in levels.iter().enumerate() {
-            let level = u16::try_from(i).map_err(|_| {
-                unsupported(
-                    Container::Tiff,
-                    Feature::Layout(format!("{} levels", levels.len()).into()),
-                )
-            })?;
-            let mut l = img.level(
-                main,
-                0,
-                level,
-                mean_downsample(base, (img.width, img.height)),
-            );
-            // missing tiles read as background: the groups of tiles present
-            l.regions = Some(img.regions(main, 0, level, tile_bytes));
-            sources.push(l);
-        }
-        let icc = tiff.bytes_at(ifd0, tag::ICC_PROFILE).map(|at| match at {
-            BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-            BytesAt::File(range) => IccSource::Range { blob: main, range },
-        });
-        let associated = associated
-            .into_iter()
-            .enumerate()
-            .map(|(k, (name, img))| AssociatedDesc {
-                name,
-                // tables of their own: image `u16::MAX` is no image of the slide's
-                source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
-            })
-            .collect();
         Ok(SlideParts {
             properties: props,
-            levels: sources,
+            levels: tiff_levels(cx, &levels)?,
             associated,
-            icc,
+            icc: tiff.icc(main, levels[0].ifd),
         })
     }
 }

@@ -128,7 +128,7 @@ pub(crate) use registry::by_name_first;
 pub(crate) use registry::fuzz_driver;
 pub(crate) use registry::{
     LazyFiles, Loose, OpenCtx, Probe, drivers, fails_the_open, main_file_fails_the_open,
-    mean_downsample, open_in,
+    mean_downsample, open_in, optional,
 };
 #[cfg(test)]
 pub(crate) use registry::{open, test_cx};

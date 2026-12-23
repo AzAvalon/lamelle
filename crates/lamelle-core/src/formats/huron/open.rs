@@ -4,16 +4,15 @@
 use std::sync::Arc;
 
 use crate::core::{
-    error::{CorruptKind, Feature, Result, corrupt, unsupported},
+    error::{Feature, Result, unsupported},
     io::ProfileId,
-    source::{AssociatedDesc, Container, IccSource, Vendor},
+    source::{Container, Vendor},
 };
 
 use crate::formats::{
     Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    main_file_fails_the_open, mean_downsample,
     properties::{Properties, tiff_resolution_mpp},
-    tiff::{BytesAt, Tiff, TiffImage, tag},
+    tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
 };
 
 /// Huron TissueScope: OpenSlide's rule, the first directory is tiled and its `Make` starts with
@@ -33,10 +32,7 @@ impl Format for Huron {
     type Found = Arc<Tiff>;
 
     async fn probe(p: &Probe<'_>) -> Result<Option<Arc<Tiff>>> {
-        let Some(tiff) = p.tiff().await? else {
-            return Ok(None);
-        };
-        let Some(first) = tiff.ifds.first().filter(|_| !tiff.is_ndpi()) else {
+        let Some((tiff, first)) = p.plain_tiff().await? else {
             return Ok(None);
         };
         if !tiff.has(first, tag::TILE_WIDTH) {
@@ -71,23 +67,10 @@ impl Format for Huron {
                 check_level_count(levels.len())?;
                 continue;
             }
-            // as Aperio: second directory = thumbnail, then NewSubfileType 1 = label, 9 = macro
-            let name = match (i, tiff.u64(ifd, tag::NEW_SUBFILE_TYPE)) {
-                (1, _) => "thumbnail",
-                (_, Some(1)) => "label",
-                (_, Some(9)) => "macro",
-                _ => continue,
+            let Some(name) = name_by_subfile(tiff, i) else {
+                continue;
             };
-            // a damaged associated image is left out; a failure of the storage, a limit or a
-            // cancel fails the open
-            match TiffImage::new(tiff, blob, i).await {
-                Ok(img) => associated.push((name.to_string(), img)),
-                Err(e) if main_file_fails_the_open(&e) => return Err(e),
-                Err(_) => {}
-            }
-        }
-        if levels.is_empty() {
-            return Err(corrupt(CorruptKind::Other, "Huron: no tiled level"));
+            associated.extend(tiff_image(name, main, blob, tiff, i).await?);
         }
 
         let mut props = Properties::new();
@@ -114,46 +97,11 @@ impl Format for Huron {
         // no objective power: the description gives the resolution only (OpenSlide sets none either)
         tiff_resolution_mpp(tiff, blob, d0, &mut props).await?;
 
-        let icc = tiff
-            .bytes_at(&tiff.ifds[levels[0].ifd], tag::ICC_PROFILE)
-            .map(|at| match at {
-                BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-                BytesAt::File(range) => IccSource::Range { blob: main, range },
-            });
-        let base = (levels[0].width, levels[0].height);
-        let tile_bytes = cx.limits().tile_bytes.as_bytes();
-        let mut sources = Vec::with_capacity(levels.len());
-        for (i, img) in levels.iter().enumerate() {
-            let level = u16::try_from(i).map_err(|_| {
-                unsupported(
-                    Container::Tiff,
-                    Feature::Layout(format!("{} levels", levels.len()).into()),
-                )
-            })?;
-            let mut l = img.level(
-                main,
-                0,
-                level,
-                mean_downsample(base, (img.width, img.height)),
-            );
-            // missing tiles read as background: the groups of tiles present
-            l.regions = Some(img.regions(main, 0, level, tile_bytes));
-            sources.push(l);
-        }
-        let associated = associated
-            .into_iter()
-            .enumerate()
-            .map(|(k, (name, img))| AssociatedDesc {
-                name,
-                // tables of their own: image `u16::MAX` is no image of the slide's
-                source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
-            })
-            .collect();
         Ok(SlideParts {
             properties: props,
-            levels: sources,
+            levels: tiff_levels(cx, &levels)?,
             associated,
-            icc,
+            icc: tiff.icc(main, levels[0].ifd),
         })
     }
 }

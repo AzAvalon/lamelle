@@ -9,7 +9,7 @@ use crate::{
     codecs::CodecSet,
     core::{
         cursor::wide,
-        error::{ErrorKind, Result, bail},
+        error::{Result, bail},
         geom::{Extent, Grid, Point, Rect, Region, Size},
         io::{Access, Blob, ProfileId},
         source::{
@@ -18,7 +18,7 @@ use crate::{
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, associated::jpeg_image,
-        check_level_count, placed::Items, properties::Properties,
+        check_level_count, optional, placed::Items, properties::Properties,
     },
 };
 
@@ -415,7 +415,7 @@ async fn associated_image(
 ) -> Result<Option<AssociatedDesc>> {
     match a.file_type.as_str() {
         "JPG" => {
-            let Some(len) = left_out(attachment_len(f, a).await)? else {
+            let Some(len) = optional(attachment_len(f, a).await)? else {
                 return Ok(None);
             };
             let pos = a.data_pos();
@@ -424,10 +424,10 @@ async fn associated_image(
                 .map(Some)
         }
         "CZI" => {
-            let Some(hdr) = left_out(file_header(f, a.data_pos()).await)? else {
+            let Some(hdr) = optional(file_header(f, a.data_pos()).await)? else {
                 return Ok(None);
             };
-            let Some(sbs) = left_out(directory(f, &hdr).await)? else {
+            let Some(sbs) = optional(directory(f, &hdr).await)? else {
                 return Ok(None);
             };
             match sbs.as_slice() {
@@ -438,16 +438,6 @@ async fn associated_image(
             }
         }
         _ => Ok(None),
-    }
-}
-
-/// `r`, or `None` when it failed on what the file holds (an attachment lamelle does not read is
-/// left out); a failed fetch or a limit fails the open.
-fn left_out<T>(r: Result<T>) -> Result<Option<T>> {
-    match r {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if matches!(e.kind(), ErrorKind::BadInput | ErrorKind::Unsupported) => Ok(None),
-        Err(e) => Err(e),
     }
 }
 

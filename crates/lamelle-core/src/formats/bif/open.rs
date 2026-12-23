@@ -7,15 +7,14 @@ use crate::core::{
     error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
     geom::{Extent, Size},
     io::ProfileId,
-    source::{AssociatedDesc, Container, IccSource, Layout, Vendor},
+    source::{Container, Layout, Vendor},
 };
 
 use crate::formats::{
     Format, FormatInfo, MAX_LEVEL_SIDE, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    main_file_fails_the_open,
     placed::{Items, Regions},
     properties::Properties,
-    tiff::{BytesAt, Tiff, TiffImage, tag},
+    tiff::{Tiff, TiffImage, tag, tiff_image},
     xml::{MAX_XML_NESTING, parse_xml},
 };
 
@@ -40,10 +39,7 @@ impl Format for Bif {
     type Found = Arc<Tiff>;
 
     async fn probe(p: &Probe<'_>) -> Result<Option<Arc<Tiff>>> {
-        let (Some(tiff), Some(main)) = (p.tiff().await?, p.main()) else {
-            return Ok(None);
-        };
-        let Some(first) = tiff.ifds.first().filter(|_| !tiff.is_ndpi()) else {
+        let (Some((tiff, first)), Some(main)) = (p.plain_tiff().await?, p.main()) else {
             return Ok(None);
         };
         let Some(xmp) = tiff.bytes(main.as_ref(), first, tag::XMP).await? else {
@@ -76,13 +72,7 @@ impl Format for Bif {
                 "Thumbnail" => Some("thumbnail"),
                 _ => None,
             } {
-                // a damaged associated image is left out; a failure of the storage, a limit or a
-                // cancel fails the open
-                match TiffImage::new(tiff, blob, i).await {
-                    Ok(img) => associated.push((name.to_string(), img)),
-                    Err(e) if main_file_fails_the_open(&e) => return Err(e),
-                    Err(_) => {}
-                }
+                associated.extend(tiff_image(name, main, blob, tiff, i).await?);
             }
         }
         if found.is_empty() {
@@ -263,26 +253,11 @@ impl Format for Bif {
             sources.push(src);
         }
 
-        let icc = tiff
-            .bytes_at(&tiff.ifds[levels[0].img.ifd], tag::ICC_PROFILE)
-            .map(|at| match at {
-                BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-                BytesAt::File(range) => IccSource::Range { blob: main, range },
-            });
-        let associated = associated
-            .into_iter()
-            .enumerate()
-            .map(|(k, (name, img))| AssociatedDesc {
-                name,
-                // tables of their own: image `u16::MAX` is no image of the slide's
-                source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
-            })
-            .collect();
         Ok(SlideParts {
             properties: props,
             levels: sources,
             associated,
-            icc,
+            icc: tiff.icc(main, levels[0].img.ifd),
         })
     }
 }

@@ -3,17 +3,16 @@
 use std::sync::Arc;
 
 use crate::core::{
-    error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
+    error::{CorruptKind, Feature, Result, corrupt, unsupported},
     io::{Blob, ProfileId},
     limits::Limits,
-    source::{Container, IccSource},
+    source::Container,
 };
 
 use crate::formats::{
-    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-    main_file_fails_the_open, mean_downsample,
+    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, optional,
     properties::{Properties, tiff_resolution_mpp},
-    tiff::{BytesAt, Tiff, TiffImage, tag},
+    tiff::{Tiff, TiffImage, tag, tiff_levels},
 };
 
 /// Uncompressed strips are read in parts of at most this many pixels (about 3 MiB of RGB);
@@ -39,7 +38,7 @@ impl Format for GenericTiff {
     async fn probe(p: &Probe<'_>) -> Result<Option<Arc<Tiff>>> {
         // an NDPI file is read by its own driver only: its directories use a dialect of
         // their own
-        Ok(p.tiff().await?.filter(|t| !t.is_ndpi()).map(Arc::clone))
+        Ok(p.plain_tiff().await?.map(|(t, _)| Arc::clone(t)))
     }
 
     async fn open(cx: &OpenCtx<'_>, tiff: Arc<Tiff>) -> Result<SlideParts> {
@@ -67,43 +66,13 @@ impl Format for GenericTiff {
             props.insert("openslide.comment".into(), d.to_string());
         }
         tiff_resolution_mpp(tiff, blob, first, &mut props).await?;
-        let icc = tiff.bytes_at(first, tag::ICC_PROFILE).map(|at| match at {
-            BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-            BytesAt::File(range) => IccSource::Range { blob: main, range },
-        });
-        let base = (levels[0].width, levels[0].height);
-        let tile_bytes = cx.limits().tile_bytes.as_bytes();
-        let sources = levels
-            .iter()
-            .enumerate()
-            .map(|(i, img)| {
-                let level = u16::try_from(i).map_err(|_| too_many_levels(levels.len()))?;
-                let mut l = img.level(
-                    main,
-                    0,
-                    level,
-                    mean_downsample(base, (img.width, img.height)),
-                );
-                // missing tiles read as background: the groups of tiles present
-                l.regions = Some(img.regions(main, 0, level, tile_bytes));
-                Ok(l)
-            })
-            .collect::<Result<Vec<_>>>()?;
         Ok(SlideParts {
             properties: props,
-            levels: sources,
+            levels: tiff_levels(cx, &levels)?,
             associated: Vec::new(),
-            icc,
+            icc: tiff.icc(main, levels[0].ifd),
         })
     }
-}
-
-#[cold]
-fn too_many_levels(n: usize) -> Error {
-    unsupported(
-        Container::Tiff,
-        Feature::Layout(format!("{n} levels").into()),
-    )
 }
 
 /// Fails unless rows run top to bottom, left to right: others would show mirrored or turned.
@@ -125,14 +94,14 @@ async fn tiled_levels(blob: &dyn Blob, tiff: &Tiff) -> Result<Vec<TiffImage>> {
     for (i, ifd) in tiff.ifds.iter().enumerate() {
         if tiff.has(ifd, tag::TILE_WIDTH) {
             check_orientation(tiff, i)?;
-            match TiffImage::new(tiff, blob, i).await {
-                Ok(img) => {
-                    levels.push(img);
-                    check_level_count(levels.len())?;
-                }
-                Err(e) if levels.is_empty() || main_file_fails_the_open(&e) => return Err(e),
-                Err(_) => {}
-            }
+            let image = TiffImage::new(tiff, blob, i).await;
+            let image = if levels.is_empty() {
+                Some(image?)
+            } else {
+                optional(image)?
+            };
+            levels.extend(image);
+            check_level_count(levels.len())?;
         }
     }
     if levels.is_empty() {
@@ -185,14 +154,8 @@ async fn stripped_levels(blob: &dyn Blob, tiff: &Tiff, limits: &Limits) -> Resul
         if check_orientation(tiff, i).is_err() {
             continue;
         }
-        match stripped_level(blob, tiff, i, limits).await {
-            Ok(img) => {
-                levels.push(img);
-                check_level_count(levels.len())?;
-            }
-            Err(e) if main_file_fails_the_open(&e) => return Err(e),
-            Err(_) => {}
-        }
+        levels.extend(optional(stripped_level(blob, tiff, i, limits).await)?);
+        check_level_count(levels.len())?;
     }
     Ok(levels)
 }

@@ -38,7 +38,7 @@ use super::{
     czi, dicom, generic_tiff, huron, isyntax, kfb,
     lazy::{LazyBlob, lasting},
     leica, mrxs, ndpi, ome_tiff, philips_tiff,
-    tiff::Tiff,
+    tiff::{Ifd, Tiff},
     trestle, vms, vsi,
 };
 
@@ -226,6 +226,23 @@ impl Probe<'_> {
         Ok(self.tiff.get_or_init(|| parsed).as_ref())
     }
 
+    /// [`Probe::tiff`] and its first directory, unless the file is an NDPI, whose directories use
+    /// a dialect of their own: its driver, before every other TIFF driver, is the only one to
+    /// read them.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or is a TIFF without directories.
+    pub async fn plain_tiff(&self) -> Result<Option<(&Arc<Tiff>, &Ifd)>> {
+        match self.tiff().await? {
+            Some(tiff) if !tiff.is_ndpi() => match tiff.ifds.first() {
+                Some(first) => Ok(Some((tiff, first))),
+                None => Err(corrupt(CorruptKind::Other, "TIFF without images")),
+            },
+            _ => Ok(None),
+        }
+    }
+
     /// The string of `tag` in TIFF directory `ifd`, `None` when the file is no TIFF, has no such
     /// directory or no such tag. Read once, then shared by every TIFF driver that asks.
     pub async fn tiff_string(&self, ifd: usize, tag: u16) -> Result<Option<Arc<str>>> {
@@ -312,6 +329,17 @@ pub(crate) fn fails_the_open(e: &Error) -> bool {
 /// sibling file ([`fails_the_open`]).
 pub(crate) fn main_file_fails_the_open(e: &Error) -> bool {
     fails_the_open(e) || !matches!(e.kind(), ErrorKind::BadInput | ErrorKind::Unsupported)
+}
+
+/// A part of the slide's main file the slide can do without, `None` when it is damaged or not
+/// read. A part the storage failed to give fails the open instead ([`main_file_fails_the_open`]):
+/// the slide would open without it, and say nothing.
+pub(crate) fn optional<T>(part: Result<T>) -> Result<Option<T>> {
+    match part {
+        Ok(part) => Ok(Some(part)),
+        Err(e) if main_file_fails_the_open(&e) => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// What a driver's open reaches: the limits, the slide's directory, and the blobs of the slide,
