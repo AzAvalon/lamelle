@@ -10,13 +10,14 @@ use smallvec::SmallVec;
 use crate::{
     codecs::CodecSet,
     core::{
+        ability::Ability,
         chunk::Chunk,
-        error::{CodecName, CorruptKind, Result, corrupt},
+        error::{CorruptKind, Result, corrupt},
         geom::{Region, Size},
         plan::{PlanError, Tables},
         source::{
             BlobId, ChunkDecoder, ChunkIndex, Codec, DataRegions, DecodeCx, DecodeReq, Decoders,
-            FrameInfo, Loc, RegionWorth,
+            FrameInfo, Loc,
         },
     },
 };
@@ -114,19 +115,12 @@ impl ChunkDecoder for CziDecoder {
             .decode(&self.inner, std::slice::from_ref(&data), req, cx)
     }
 
-    /// The codec of the subblock's data, as errors name it.
-    fn name(&self) -> CodecName {
-        self.set.name(&self.inner)
-    }
-
-    /// As the codec of the subblock's data: JPEG XR decodes regions.
-    fn decodes_regions(&self) -> bool {
-        self.set.decodes_regions(&self.inner)
-    }
-
-    /// As the codec of the subblock's data.
-    fn region_worth(&self) -> RegionWorth {
-        self.set.region_worth(&self.inner)
+    /// As the codec of the subblock's data, never reduced.
+    fn ability(&self) -> Ability {
+        Ability {
+            reduce: 0,
+            ..self.inner.ability()
+        }
     }
 }
 

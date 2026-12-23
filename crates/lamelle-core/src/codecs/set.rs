@@ -10,10 +10,7 @@ use crate::core::{
     geom::Size,
     log,
     pixel::SampleLayout,
-    source::{
-        Codec, DecodeCx, DecodeReq, Decoders, FrameInfo, FrameRule, J2kColor, RawLayout,
-        RegionWorth, SampleSpec,
-    },
+    source::{Codec, DecodeCx, DecodeReq, Decoders, FrameInfo, FrameRule, J2kColor, SampleSpec},
 };
 
 use super::{
@@ -29,23 +26,6 @@ use super::{
     sniff,
     ycbcr::Tables,
 };
-
-/// Decode cost threshold for parallel decodes, in pixels per chunk.
-pub(crate) const HEAVY_PIXELS: u64 = 256 * 1024;
-
-/// [`HEAVY_PIXELS`] for JPEG 2000 chunks, several times slower to decode per pixel than JPEG:
-/// a 256 x 256 one takes 0.7 to 1.6 ms.
-pub(crate) const HEAVY_PIXELS_J2K: u64 = 64 * 1024;
-
-/// [`HEAVY_PIXELS`] for TIFF samples coded with LZW or deflate: about 11 ns a pixel (a 750 x 32
-/// deflate strip, 24,000 pixels, takes 0.27 ms), several times JPEG's. A strip of a strip TIFF
-/// is then worth a pool hand-off, as one job a strip.
-pub(crate) const HEAVY_PIXELS_SLOW: u64 = 16 * 1024;
-
-/// [`HEAVY_PIXELS`] for Hamamatsu NGR (VMU) chunks: 16-bit samples narrowed to 8, a column
-/// 64 rows high (200 x 64 on the bench's VMU map, about 8 us). A window of a VMU level is tens
-/// of them; one job each ran 1.4 to 1.8 times faster than one thread.
-pub(crate) const HEAVY_PIXELS_NGR: u64 = 8 * 1024;
 
 /// Decodes chunks: one decoder a codec, and the YCbCr tables every decode shares. The core
 /// holds it as `Arc<dyn Decoders>`.
@@ -461,77 +441,6 @@ impl Decoders for CodecSet {
         };
         t.and_then(Tile::into_chunk).map_err(|e| located(e, req))
     }
-
-    fn can_reduce(&self, codec: &Codec, shift: u8) -> bool {
-        if let Codec::Items(inner) = codec {
-            return self.can_reduce(inner, shift);
-        }
-        // restart blocks (NDPI, VMS) are not reduced: no reduced read is planned
-        // for them
-        shift == 0 || (shift <= 3 && matches!(codec, Codec::Jpeg { .. } | Codec::J2k { .. }))
-    }
-
-    fn region_worth(&self, codec: &Codec) -> RegionWorth {
-        match codec {
-            Codec::Items(inner) => self.region_worth(inner),
-            Codec::Custom(d) => d.region_worth(),
-            // blocks of about 256 x 256 pixels: the decode of a part skips the inverse transform
-            // of the blocks outside it, which pays from half a block
-            Codec::RestartJpeg(_) => RegionWorth {
-                min_pixels: 1 << 15,
-                share: 2,
-            },
-            _ => RegionWorth::LARGE,
-        }
-    }
-
-    fn decodes_regions(&self, codec: &Codec) -> bool {
-        match codec {
-            Codec::Items(inner) => self.decodes_regions(inner),
-            Codec::Custom(d) => d.decodes_regions(),
-            Codec::J2k { .. } | Codec::JpegXr { .. } | Codec::RestartJpeg(_) => true,
-            _ => false,
-        }
-    }
-
-    fn heavy_pixels(&self, codec: &Codec) -> u64 {
-        match codec {
-            Codec::Items(inner) => self.heavy_pixels(inner),
-            Codec::J2k { .. } => HEAVY_PIXELS_J2K,
-            Codec::Samples(spec) if matches!(spec.compression, 5 | 8 | 32946) => HEAVY_PIXELS_SLOW,
-            Codec::Planes(inner) => self.heavy_pixels(inner),
-            Codec::Raw(RawLayout::Ngr) => HEAVY_PIXELS_NGR,
-            // decoded at memory speed: never worth a hand-off (MIRAX, the only
-            // images of these codecs)
-            Codec::Png | Codec::Bmp => u64::MAX,
-            Codec::Custom(d) => d.heavy_pixels().unwrap_or(HEAVY_PIXELS),
-            _ => HEAVY_PIXELS,
-        }
-    }
-
-    fn name(&self, codec: &Codec) -> CodecName {
-        match codec {
-            Codec::Items(inner) => self.name(inner),
-            Codec::Jpeg { .. } | Codec::JpegDeep { .. } | Codec::RestartJpeg(_) => CodecName::Jpeg,
-            // VSI levels hold JPEG 2000 tiles; a decode error names what the bytes held
-            Codec::J2k { .. } | Codec::Sniff { .. } => CodecName::J2k,
-            Codec::JpegXr { .. } => CodecName::JpegXr,
-            Codec::Samples(spec) => match spec.compression {
-                5 => CodecName::Lzw,
-                8 | 32946 => CodecName::Deflate,
-                32773 => CodecName::PackBits,
-                50000 => CodecName::Zstd,
-                _ => CodecName::Raw,
-            },
-            Codec::DicomRle(_) => CodecName::Rle,
-            Codec::Zstd { .. } => CodecName::Zstd,
-            Codec::Png => CodecName::Png,
-            Codec::Bmp => CodecName::Bmp,
-            Codec::Raw(_) => CodecName::Raw,
-            Codec::Custom(d) => d.name(),
-            Codec::Planes(inner) => self.name(inner),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -629,34 +538,11 @@ mod tests {
         assert_eq!(size(&e.unwrap()), (8, 8));
     }
 
-    /// JPEG and JPEG 2000 decode reduced; the others refuse, before decoding, as a caller's
-    /// error. Past 1/8 nothing reduces.
+    /// A reduction the codec does not decode is refused before decoding, as a caller's error:
+    /// any of a codec that decodes whole, past 1/8 of the others.
     #[test]
-    fn only_jpeg_and_jpeg_2000_reduce() {
-        let set = CodecSet::new();
+    fn reductions_a_codec_does_not_decode_are_refused() {
         let raw = Codec::Raw(RawLayout::Bgr { wide: false });
-        let j2k = Codec::J2k {
-            color: J2kColor::Rgb,
-            frame: FrameRule::Exact,
-        };
-        let restart = Codec::RestartJpeg(Arc::new(crate::core::source::RestartJpeg {
-            header: jpeg444(),
-            sof: 0,
-            segment: Size { w: 64, h: 64 },
-            ends_marked: false,
-            shift: 0,
-        }));
-        for shift in 1..=3 {
-            assert!(set.can_reduce(&jpeg(FrameRule::Exact), shift));
-            assert!(set.can_reduce(&j2k, shift));
-            assert!(!set.can_reduce(&raw, shift));
-            assert!(!set.can_reduce(&Codec::Png, shift));
-            // NDPI and VMS blocks: no reduced read
-            assert!(!set.can_reduce(&restart, shift));
-        }
-        assert!(set.can_reduce(&restart, 0));
-        assert!(set.can_reduce(&raw, 0));
-        assert!(!set.can_reduce(&jpeg(FrameRule::Exact), 4));
         let e = decode(&raw, &[Bytes::from(vec![0u8; 12])], &req(2, 2, 1))
             .err()
             .unwrap();
@@ -675,8 +561,7 @@ mod tests {
 
     /// A chunk stored in several ranges decodes as their bytes joined; none is an error.
     /// DICOM items: one filling the chunk, several, a last one cut at the chunk's end, a header
-    /// cut short, a length near `u32::MAX`; decoded and probed as their inner codec, which
-    /// reduces and names as it does.
+    /// cut short, a length near `u32::MAX`; decoded and probed as their inner codec.
     #[test]
     fn dicom_items_are_their_values_joined() {
         let item = |v: &[u8]| {
@@ -732,13 +617,6 @@ mod tests {
                 .size,
             Size { w: 64, h: 64 }
         );
-        assert!(set.can_reduce(&items, 2));
-        assert!(!set.can_reduce(
-            &Codec::Items(Arc::new(Codec::DicomRle(SampleLayout::RGB8))),
-            1
-        ));
-        assert_eq!(set.name(&items), CodecName::Jpeg);
-        assert_eq!(set.heavy_pixels(&items), HEAVY_PIXELS);
     }
 
     #[test]
@@ -761,7 +639,7 @@ mod tests {
 
     /// Separate planes: three grey parts of the inner codec, the first sample of each pixel
     /// interleaved into RGB. Another count of parts is an error, a reduced decode is refused,
-    /// the probe and the name are the first plane's.
+    /// the probe is the first plane's.
     #[test]
     fn separate_planes_are_interleaved() {
         use crate::core::source::{Samples, Ycbcr};
@@ -816,7 +694,6 @@ mod tests {
         let set = CodecSet::new();
         let info = set.probe(&planes, &[j.clone(), j.clone(), j]).unwrap();
         assert_eq!((info.size.w, info.size.h), (64, 64));
-        assert_eq!(set.name(&planes), CodecName::Jpeg);
     }
 
     /// A decode error names the chunk it comes from.
@@ -861,89 +738,6 @@ mod tests {
         assert!(
             set.probe(&Codec::Bmp, &[Bytes::from_static(b"BM")])
                 .is_err()
-        );
-    }
-
-    /// Names for errors and metrics: the TIFF sample codecs by their compression.
-    #[test]
-    fn names() {
-        let set = CodecSet::new();
-        let samples = |compression| {
-            Codec::Samples(Arc::new(SampleSpec {
-                compression,
-                samples: crate::core::source::Samples {
-                    per_pixel: 3,
-                    bits: 8,
-                    predictor: 1,
-                    photometric: 2,
-                    ycbcr: crate::core::source::Ycbcr::DEFAULT,
-                    big_endian: false,
-                },
-            }))
-        };
-        for (c, want) in [
-            (1, CodecName::Raw),
-            (5, CodecName::Lzw),
-            (8, CodecName::Deflate),
-            (32946, CodecName::Deflate),
-            (32773, CodecName::PackBits),
-            (50000, CodecName::Zstd),
-        ] {
-            assert_eq!(set.name(&samples(c)), want);
-        }
-        assert_eq!(set.heavy_pixels(&samples(1)), HEAVY_PIXELS);
-        for c in [5, 8, 32946] {
-            assert_eq!(set.heavy_pixels(&samples(c)), HEAVY_PIXELS_SLOW);
-            let planes = Codec::Planes(Arc::new(samples(c)));
-            assert_eq!(set.heavy_pixels(&planes), HEAVY_PIXELS_SLOW);
-        }
-        assert_eq!(
-            set.heavy_pixels(&Codec::Raw(RawLayout::Ngr)),
-            HEAVY_PIXELS_NGR
-        );
-        let bgr = Codec::Raw(RawLayout::Bgr { wide: false });
-        assert_eq!(set.heavy_pixels(&bgr), HEAVY_PIXELS);
-        for c in [32773, 50000] {
-            assert_eq!(set.heavy_pixels(&samples(c)), HEAVY_PIXELS);
-        }
-        let j2k = Codec::J2k {
-            color: J2kColor::Rgb,
-            frame: FrameRule::Exact,
-        };
-        assert_eq!(set.heavy_pixels(&j2k), HEAVY_PIXELS_J2K);
-        assert_eq!(set.heavy_pixels(&Codec::Png), u64::MAX);
-        assert_eq!(set.heavy_pixels(&Codec::Bmp), u64::MAX);
-        // a format's own decoder says, or takes the default
-        use crate::core::source::ChunkDecoder;
-
-        struct Own(Option<u64>);
-        impl ChunkDecoder for Own {
-            fn probe(&self, _: &[Bytes]) -> Result<FrameInfo> {
-                Err(decode_err(CodecName::Hulsken, "probe"))
-            }
-            fn decode(&self, _: &[Bytes], _: &DecodeReq, _: &DecodeCx<'_>) -> Result<Chunk> {
-                Err(decode_err(CodecName::Hulsken, "decode"))
-            }
-            fn heavy_pixels(&self) -> Option<u64> {
-                self.0
-            }
-            fn name(&self) -> CodecName {
-                CodecName::Png
-            }
-        }
-        assert_eq!(set.heavy_pixels(&Codec::Custom(Arc::new(Own(Some(1))))), 1);
-        assert_eq!(
-            set.heavy_pixels(&Codec::Custom(Arc::new(Own(None)))),
-            HEAVY_PIXELS
-        );
-        // and names its codec
-        assert_eq!(
-            set.name(&Codec::Custom(Arc::new(Own(None)))),
-            CodecName::Png
-        );
-        assert_eq!(
-            set.name(&Codec::DicomRle(SampleLayout::RGB8)),
-            CodecName::Rle
         );
     }
 

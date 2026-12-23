@@ -16,7 +16,7 @@ use crate::core::{
     error::{Limit, Result, exceeded},
     geom::{Rect, Size},
     limits::Limits,
-    source::{Codec, FrameRule},
+    source::Codec,
 };
 
 /// The pixels a read may hold at once and decode in all.
@@ -222,7 +222,7 @@ pub(super) fn charge(
     codec: &Codec,
     chunk: (Size, Option<Rect>, u8),
 ) -> Result<Paid> {
-    meter.work(frame_most(codec, chunk.0, limits))?;
+    meter.work(codec.ability().frame_pixels(chunk.0, limits))?;
     hold.add(meter, held(limits, codec, chunk))?;
     Ok(Paid(()))
 }
@@ -231,30 +231,10 @@ pub(super) fn charge(
 /// part, and the shift it is reduced by.
 pub(super) fn held(limits: &Limits, codec: &Codec, chunk: (Size, Option<Rect>, u8)) -> u64 {
     let (size, part, reduce) = chunk;
-    let frame = frame_most(codec, size, limits);
-    match (part, codec) {
-        (Some(part), _) => part.size().pixels(),
-        (None, Codec::RestartJpeg(jpeg)) => frame >> (2 * u32::from(jpeg.shift.min(8))),
-        (None, Codec::Custom(decoder)) => frame.saturating_mul(decoder.held_per_pixel()),
-        (None, _) => frame >> (2 * u32::from(reduce.min(8))),
-    }
-}
-
-/// The most pixels the stream of a chunk of `size` may declare without being refused.
-pub(super) fn frame_most(codec: &Codec, size: Size, limits: &Limits) -> u64 {
-    match codec {
-        Codec::Jpeg { frame, .. } | Codec::JpegDeep { frame, .. } | Codec::J2k { frame, .. } => {
-            match frame {
-                // a single strip may be declared 2^32 rows high; the decoder stops at its limit
-                FrameRule::Within(nominal) => nominal
-                    .pixels()
-                    .min(limits.decode_pixels)
-                    .max(size.pixels()),
-                FrameRule::Exact | FrameRule::AtMost => size.pixels(),
-            }
-        }
-        Codec::Items(inner) | Codec::Planes(inner) => frame_most(inner, size, limits),
-        _ => size.pixels(),
+    let ability = codec.ability();
+    match part {
+        Some(part) => part.size().pixels(),
+        None => ability.held_pixels(ability.frame_pixels(size, limits), reduce),
     }
 }
 
@@ -306,18 +286,5 @@ mod tests {
         let reduced = Budget::of(ReadKind::Plain, &Limits::DEFAULT, tile, 1);
         assert_eq!(reduced.held, b.held);
         assert_eq!(reduced.work, (32 << 27) + (64 << 20));
-    }
-
-    #[test]
-    fn a_strip_of_endless_rows_counts_as_the_largest_frame() {
-        let codec = Codec::J2k {
-            color: crate::core::source::J2kColor::Rgb,
-            frame: FrameRule::Within(Size {
-                w: 1000,
-                h: u32::MAX,
-            }),
-        };
-        let size = Size { w: 1000, h: 10 };
-        assert_eq!(frame_most(&codec, size, &Limits::DEFAULT), 1 << 27);
     }
 }

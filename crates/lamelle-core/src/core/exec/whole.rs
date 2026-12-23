@@ -6,7 +6,7 @@ use super::{
     canvas::{Canvas, OutLayout, Sink},
     extra::SlideState,
     level::cell_rect,
-    meter::{Budget, Meter, ReadKind, frame_most},
+    meter::{Budget, Meter, ReadKind},
     need::ask,
     paint::blit,
     produce::{Read, Work},
@@ -108,10 +108,9 @@ pub async fn whole(
     let (mut stored, mut decoded) = (0u64, 0u64);
     for loc in found.iter().flatten() {
         // a codec that is not on the level is refused with its chunk
-        let frame = src
-            .codecs
-            .get(usize::from(loc.codec))
-            .map_or(0, |codec| frame_most(codec, loc.size, limits(core, slide)));
+        let frame = src.codecs.get(usize::from(loc.codec)).map_or(0, |codec| {
+            codec.ability().frame_pixels(loc.size, limits(core, slide))
+        });
         decoded = decoded.saturating_add(frame);
         for r in &loc.ranges {
             stored = stored.saturating_add(r.end.saturating_sub(r.start));

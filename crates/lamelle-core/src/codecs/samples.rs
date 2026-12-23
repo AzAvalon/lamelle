@@ -3,6 +3,7 @@
 //! ([`Samples`], [`Ycbcr`]) are in `core::source`, where `Codec::Samples` names them.
 
 use crate::core::{
+    ability::compression_name,
     buf::PoolBuf,
     cursor::to_usize,
     error::{CodecName, Feature, Result, decode_err, unsupported},
@@ -52,14 +53,8 @@ fn check_short(compression: u16, got: usize, len: usize, width: u32, height: u32
     if len <= SHORT_FLOOR || got >= len / SHORT_RATIO {
         return Ok(());
     }
-    let codec = match compression {
-        5 => CodecName::Lzw,
-        32773 => CodecName::PackBits,
-        50000 => CodecName::Zstd,
-        _ => CodecName::Deflate,
-    };
     Err(decode_err(
-        codec,
+        compression_name(compression),
         format!(
             "{width}x{height} pixels decode to {got} of their {len} bytes: refused, not padded"
         ),

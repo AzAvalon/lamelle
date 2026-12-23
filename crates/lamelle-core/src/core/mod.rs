@@ -5,6 +5,7 @@
 // of it is used by its own tests only.
 #![allow(dead_code, reason = "not every build uses every item")]
 
+pub mod ability;
 /// Slide setups for the benches. `Blob` is crate-private, so an external bench cannot build one.
 // built for the benches only (feature `testing`), never in the library, never in the browser
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
