@@ -716,6 +716,30 @@ fn reads_come_back_from_the_disk_cache() {
     assert!(disk_stats(&engine)[0] > before, "read from the cache");
 }
 
+/// A slide opened again once its blocks left memory, its first block still on disk: the open
+/// asks only whether the object changed, and takes the block from disk. Replaced, its new bytes
+/// are fetched and read.
+#[test]
+fn a_reopen_takes_the_first_block_from_disk() {
+    let t = Scratch::new("dc-reopen-first");
+    let store = store_with(&["slide.tif"]);
+    let engine = engine_with(&store, DiskCache::new(t.0.join("cache")));
+    drop(open(&engine, "slide.tif"));
+    wait_quiet(&engine);
+    engine.clear();
+    let s = open(&engine, "slide.tif");
+    assert_eq!((store.conditional(), store.not_modified()), (1, 1));
+    assert_exact(&read(&s, 100, 100, 64, 64).unwrap(), 100, 100, "reopened");
+    drop(s);
+    wait_quiet(&engine);
+    engine.clear();
+    store.put("slide.tif", tiff_bytes(1900, H, 64));
+    let s = open(&engine, "slide.tif");
+    assert_eq!((store.conditional(), store.not_modified()), (2, 1));
+    assert_eq!(s.levels()[0].width, 1900, "the object that replaced it");
+    assert_exact(&read(&s, 100, 100, 64, 64).unwrap(), 100, 100, "replaced");
+}
+
 /// A step of [`kept_cache_serves_a_new_process`], a child process: opens the slide (`width` x
 /// 1500, the last object put at its name) through a disk cache kept in `dir`, reads a region,
 /// waits for the spans to be recorded; prints the pixels' hash and the requests sent.
