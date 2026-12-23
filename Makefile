@@ -339,9 +339,10 @@ MIRI := MIRIFLAGS=-Zmiri-disable-isolation cargo +$(NIGHTLY) miri test -p lamell
 miri:
 	$(MIRI) --no-run
 	pids=(); \
-	for shard in 'codecs::jpeg::decode::' 'core::pixel::' \
-		'codecs::j2k:: codecs::rle:: codecs::samples:: codecs::ycbcr::' \
-		'core::buf:: codecs::jpeg:: --skip codecs::jpeg::decode::'; do \
+	for shard in 'the_coding_decides_over_the_markers --skip subsampled_2_true' \
+		'the_coding_decides_over_the_markers --skip subsampled_1_false' \
+		'codecs::jpeg::decode:: core::pixel:: --skip the_coding_decides_over_the_markers' \
+		'core::buf:: codecs::jpeg:: codecs::j2k:: codecs::rle:: codecs::samples:: codecs::ycbcr:: --skip codecs::jpeg::decode::'; do \
 		$(MIRI) -- $$shard & pids+=($$!); \
 	done; \
 	failed=0; for pid in "$${pids[@]}"; do wait "$$pid" || failed=1; done; exit $$failed
