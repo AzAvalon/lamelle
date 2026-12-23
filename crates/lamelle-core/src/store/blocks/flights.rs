@@ -15,48 +15,29 @@ use crate::{
     store::{
         blob::RemoteBlob,
         flights::{Flight, FlightKey, InAir, Missed, Part, flight},
-        request::{SPREAD_PIECE_BYTES, SPREAD_REQUESTS},
+        request::{MAX_REQUEST_BYTES, piece},
     },
 };
 
-/// Most bytes in one request of blocks.
-pub(in crate::store) const MAX_RUN_BYTES: u64 = 8 << 20;
-
 /// The bytes of each request of a run of `bytes` bytes of blocks of `block` bytes that a
 /// metadata read misses (a scan of a file's structures: a DICOM walk over its items). Up to
-/// [`MAX_RUN_BYTES`], one request, as any run. Past it, the run is spread over parallel
-/// requests of [`SPREAD_PIECE_BYTES`] at least, `slots` of them at most (the store's request
-/// slots, [`SPREAD_REQUESTS`] at most): a long transfer is bound by the bandwidth of many
-/// streams, not by a few long ones (a DICOM walk's 32 windows of 2 MiB). Whole blocks.
+/// [`MAX_REQUEST_BYTES`], one request, as any run. Past it, the run is spread over parallel
+/// requests ([`piece`]) of whole blocks.
 pub(super) fn spread_run(bytes: u64, block: u64, slots: usize) -> u64 {
-    if bytes <= MAX_RUN_BYTES {
-        return MAX_RUN_BYTES;
+    if bytes <= MAX_REQUEST_BYTES {
+        return MAX_REQUEST_BYTES;
     }
     let block = block.max(1);
-    let most = wide(slots.clamp(1, SPREAD_REQUESTS));
-    bytes
-        .div_ceil(most)
-        .max(SPREAD_PIECE_BYTES)
-        .div_ceil(block)
-        .saturating_mul(block)
+    piece(bytes, slots).div_ceil(block).saturating_mul(block)
 }
 
-/// A speculative run may include the current read's own blocks (`first..=last`).
+/// Whom the blocks of a run are for.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::store) enum Spec {
+pub(in crate::store) enum Spec<'a> {
+    /// A read.
     Read,
-    Ahead { first: u64, last: u64 },
-}
-
-impl Spec {
-    pub(in crate::store) const AHEAD: Spec = Spec::Ahead { first: 1, last: 0 };
-
-    fn ahead(self, k: u64) -> bool {
-        match self {
-            Spec::Read => false,
-            Spec::Ahead { first, last } => !(first..=last).contains(&k),
-        }
-    }
+    /// Speculation, `but` the blocks of the read that started it.
+    Ahead { but: &'a Range<u64> },
 }
 
 impl RemoteBlob {
@@ -85,9 +66,8 @@ impl RemoteBlob {
         if !store.blocks.enabled() || r.start >= r.end || r.end > self.len {
             return false;
         }
-        let blocks = r.start / at.block..=(r.end - 1) / at.block;
         let air = store.flights.table();
-        blocks.into_iter().all(|k| {
+        at.holding(r).all(|k| {
             store.blocks.peek(at.id, k).is_some() || air.get(&self.block_flight(at, k)).is_some()
         })
     }
@@ -144,7 +124,7 @@ impl RemoteBlob {
         max_run: u64,
         air: &mut InAir,
         started: &mut Vec<Flight>,
-        spec: Spec,
+        spec: Spec<'_>,
     ) -> (u64, u64) {
         let store = &self.store;
         let (id, len, block) = (at.id, self.len, at.block);
@@ -152,6 +132,10 @@ impl RemoteBlob {
         let runs = missing
             .chunk_by(|a, b| *b == a + 1)
             .flat_map(|run| run.chunks(most));
+        let own = match spec {
+            Spec::Read => 0..u64::MAX,
+            Spec::Ahead { but } => but.clone(),
+        };
         let (mut requests, mut bytes) = (0, 0);
         for run in runs {
             let (first, last) = (run[0], run[run.len() - 1]);
@@ -166,12 +150,13 @@ impl RemoteBlob {
             // weak: a flight that waits to be run (a prefetch in its spawner's queue) does not
             // keep the store alive; it holds the store only while its request is in the air
             let (inner, t, landed) = (Arc::downgrade(store), self.target.clone(), keys.clone());
+            let own = own.clone();
             let run: BoxFut<'static, Result<Arc<[Bytes]>, Missed>> = Box::pin(async move {
                 let inner = inner.upgrade().ok_or(Missed::Absent)?;
                 let got = inner.fetch_blocks(&t, r, saturating_usize(block)).await;
                 if let Ok(blocks) = &got {
                     for (k, b) in (first..=last).zip(blocks) {
-                        inner.blocks.insert_as(id, k, b.clone(), spec.ahead(k));
+                        inner.blocks.insert_as(id, k, b.clone(), !own.contains(&k));
                     }
                 }
                 inner.flights.landed(serial, landed.into_iter());
@@ -194,9 +179,9 @@ impl RemoteBlob {
     /// meantime, and for every range without a block cache.
     ///
     /// The requests are sent when their flights are awaited, by whoever awaits them first. A
-    /// run of blocks is one request up to [`MAX_RUN_BYTES`]; for a metadata read (`why`), a
+    /// run of blocks is one request up to [`MAX_REQUEST_BYTES`]; for a metadata read (`why`), a
     /// longer run is spread over parallel requests ([`spread_run`]), for any other read cut
-    /// into requests of `MAX_RUN_BYTES`.
+    /// into requests of `MAX_REQUEST_BYTES`.
     pub(in crate::store) fn blocks_of(
         &self,
         at: Blocks,
@@ -213,7 +198,7 @@ impl RemoteBlob {
         at: Blocks,
         ranges: &[Range<u64>],
         why: Access,
-        spec: Spec,
+        spec: Spec<'_>,
     ) -> (Vec<Option<Vec<Part>>>, u64) {
         let store = &self.store;
         if self.profile.get().is_none() {
@@ -223,16 +208,13 @@ impl RemoteBlob {
             return (vec![None; ranges.len()], 0);
         }
         let (id, len, block) = (at.id, self.len, at.block);
-        let span = |r: &Range<u64>| r.start / block..=(r.end.min(len) - 1) / block;
-        let live = |r: &&Range<u64>| r.start < r.end && r.start < len;
+        // the blocks of a range, none for an empty one or past the end
+        let span = |r: &Range<u64>| at.holding(&(r.start..r.end.min(len)));
         // every block cached (the hits of headers and tile tables read again): no lock taken,
         // the reads of every other file go on
         let cached: Option<Vec<_>> = ranges
             .iter()
             .map(|r| {
-                if !live(&r) {
-                    return Some(Some(Vec::new()));
-                }
                 span(r)
                     .map(|b| store.blocks.get(id, b).map(Ok))
                     .collect::<Option<Vec<_>>>()
@@ -247,7 +229,6 @@ impl RemoteBlob {
         let mut air = store.flights.table();
         let mut missing: Vec<u64> = ranges
             .iter()
-            .filter(live)
             .flat_map(span)
             .filter(|&b| {
                 store.blocks.peek(id, b).is_none() && air.get(&self.block_flight(at, b)).is_none()
@@ -267,17 +248,21 @@ impl RemoteBlob {
                     .0;
             }
         } else {
-            // runs of consecutive blocks, each up to MAX_RUN_BYTES (one block at least)
+            // runs of consecutive blocks, each up to MAX_REQUEST_BYTES (one block at least)
             requests += self
-                .start_runs(at, &missing, MAX_RUN_BYTES, &mut air, &mut started, spec)
+                .start_runs(
+                    at,
+                    &missing,
+                    MAX_REQUEST_BYTES,
+                    &mut air,
+                    &mut started,
+                    spec,
+                )
                 .0;
         }
         let out = ranges
             .iter()
             .map(|r| {
-                if !live(&r) {
-                    return Some(Vec::new());
-                }
                 span(r)
                     .map(|b| match store.blocks.get(id, b) {
                         Some(v) => Some(Ok(v)),

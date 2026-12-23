@@ -42,14 +42,8 @@ pub(crate) trait DiskTier: MaybeSend + MaybeSync {
 
 /// The bytes of one object version on disk.
 pub(crate) trait DiskObject: MaybeSend + MaybeSync {
-    /// Every byte of `r` is on disk. A busy spans lock answers `true` so a prefetch skips the
-    /// chunk instead of waiting.
-    fn has(&self, r: &Range<u64>) -> bool;
-    /// [`DiskObject::has`] when the spans could be read. `None`: the lock was busy, which is
-    /// not evidence the bytes are on disk (a fetch must not count that as a disk hit).
-    fn has_if_free(&self, r: &Range<u64>) -> Option<bool> {
-        Some(self.has(r))
-    }
+    /// Whether every byte of `r` is on disk; `None` when that cannot be told without waiting.
+    fn has(&self, r: &Range<u64>) -> Option<bool>;
     /// The bytes of each of `ranges` without waiting for the disk: `Ok(None)` when they are not
     /// all on disk, `Err(OnDisk)` when they are but not in memory (read them with
     /// [`Self::read`]). One answer per range, in the order asked.
@@ -81,13 +75,14 @@ pub(crate) struct Claimed {
 /// What a disk tier did and holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DiskStats {
-    /// Requests served from disk instead of the store.
+    /// Requests served from disk instead of the store (a counter: it only grows).
     pub hits: u64,
-    /// Bytes of those requests.
+    /// Bytes of those requests (a counter).
     pub hit_bytes: u64,
-    /// Bytes on disk now.
+    /// Bytes on disk now (a gauge: it drops when objects are evicted), at most the budget give or
+    /// take the objects being written.
     pub bytes: u64,
-    /// Bytes fetched but not kept because the disk was behind.
+    /// Bytes fetched but not kept because the disk was behind (a counter).
     pub skipped: u64,
 }
 
@@ -225,8 +220,8 @@ mod tests {
     const HELD: Range<u64> = 100..200;
 
     impl DiskObject for Behind {
-        fn has(&self, r: &Range<u64>) -> bool {
-            HELD.start <= r.start && r.end <= HELD.end
+        fn has(&self, r: &Range<u64>) -> Option<bool> {
+            Some(HELD.start <= r.start && r.end <= HELD.end)
         }
 
         fn read_nowait(
@@ -236,7 +231,7 @@ mod tests {
             let held = |r: &Range<u64>| self.0.slice(r.start as usize..r.end as usize);
             ranges
                 .iter()
-                .map(|r| Ok(self.has(r).then(|| held(r))))
+                .map(|r| Ok((self.has(r) == Some(true)).then(|| held(r))))
                 .collect()
         }
 

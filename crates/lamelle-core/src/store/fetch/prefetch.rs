@@ -9,8 +9,9 @@ use crate::{
     core::io::Access,
     store::{
         blob::RemoteBlob,
-        blocks::{MAX_RUN_BYTES, Spec, block_span, runs_of, uncached_blocks},
+        blocks::{Spec, block_span, runs_of, uncached_blocks},
         flights::Flight,
+        request::MAX_REQUEST_BYTES,
     },
 };
 
@@ -39,7 +40,7 @@ impl RemoteBlob {
             // this prefetch runs once, at open, as the header's bytes are written: a chunk whose
             // spans lock is busy here is kept (not lost for good); its turn fetches only what
             // is still missing then
-            .filter(|c| disk.has_if_free(c) != Some(true))
+            .filter(|c| disk.has(c) != Some(true))
             .collect();
         if chunks.is_empty() {
             return;
@@ -80,7 +81,7 @@ impl RemoteBlob {
         if blocks.is_empty() {
             return;
         }
-        let runs = runs_of(&blocks, (MAX_RUN_BYTES / block).max(1));
+        let runs = runs_of(&blocks, (MAX_REQUEST_BYTES / block).max(1));
         let wanted: Vec<Range<u64>> = runs
             .iter()
             .map(|&(a, b)| {
@@ -88,7 +89,8 @@ impl RemoteBlob {
                     ..block_span(b.saturating_sub(1), block, self.len).end
             })
             .collect();
-        let (parts, requests) = self.blocks_started(at, &wanted, Access::Tiles, Spec::AHEAD);
+        let (parts, requests) =
+            self.blocks_started(at, &wanted, Access::Tiles, Spec::Ahead { but: &(0..0) });
         self.store.limiter.count_prefetches(requests);
         let flights: Vec<Flight> = parts
             .into_iter()

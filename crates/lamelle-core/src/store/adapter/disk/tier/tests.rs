@@ -57,8 +57,8 @@ fn bytes_written_are_read_back() {
     m.write(100, &bytes(100, 7));
     // past the object: cut at its end
     m.write(950, &bytes(100, 8));
-    assert!(m.has(&(100..200)) && m.has(&(950..1_000)));
-    assert!(!m.has(&(0..200)));
+    assert!(m.has(&(100..200)) == Some(true) && m.has(&(950..1_000)) == Some(true));
+    assert!(m.has(&(0..200)) == Some(false));
     assert_eq!(m.read(&(150..200)).unwrap(), vec![7; 50]);
     assert_eq!(m.read(&(950..1_000)).unwrap(), vec![8; 50]);
     assert_eq!(m.read(&(0..200)), None);
@@ -68,7 +68,7 @@ fn bytes_written_are_read_back() {
     };
     assert_eq!(m.read(&inverted), None, "an inverted range");
     let s = disk.stats();
-    assert_eq!((s.hits, s.hit_bytes, s.bytes_on_disk), (2, 100, 150));
+    assert_eq!((s.hits, s.hit_bytes, s.bytes), (2, 100, 150));
     // on disk once the writer is done
     while disk.unwritten.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(1));
@@ -129,9 +129,12 @@ fn eviction_drops_the_least_recently_used_objects() {
     objects[1].write(0, &bytes(400, 2));
     assert!(objects[0].read(&(0..10)).is_some(), "0 used after 1");
     objects[2].write(0, &bytes(400, 3));
-    assert!(!objects[1].has(&(0..1)), "the least recently used");
-    assert!(objects[0].has(&(0..400)) && objects[2].has(&(0..400)));
-    assert_eq!(disk.stats().bytes_on_disk, 800);
+    assert!(
+        objects[1].has(&(0..1)) == Some(false),
+        "the least recently used"
+    );
+    assert!(objects[0].has(&(0..400)) == Some(true) && objects[2].has(&(0..400)) == Some(true));
+    assert_eq!(disk.stats().bytes, 800);
     drop(objects);
     drop(disk);
     std::fs::remove_dir_all(&base).unwrap();
@@ -159,17 +162,17 @@ fn a_full_disk_lowers_the_budget() {
     disk.faults.disk_full.store(true, Ordering::Relaxed);
     objects[2].write(0, &bytes(400, 3));
     written();
-    assert!(!objects[2].has(&(0..1)), "not kept");
+    assert!(objects[2].has(&(0..1)) == Some(false), "not kept");
     assert!(
-        !objects[0].has(&(0..1)),
+        objects[0].has(&(0..1)) == Some(false),
         "the least recently used made room"
     );
-    assert!(objects[1].has(&(0..400)));
+    assert!(objects[1].has(&(0..400)) == Some(true));
     disk.faults.disk_full.store(false, Ordering::Relaxed);
     objects[2].write(0, &bytes(400, 3));
-    assert_eq!(disk.stats().bytes_on_disk, 800);
+    assert_eq!(disk.stats().bytes, 800);
     objects[0].write(0, &bytes(100, 1));
-    assert!(disk.stats().bytes_on_disk <= 800, "past what the disk held");
+    assert!(disk.stats().bytes <= 800, "past what the disk held");
     written();
     drop(objects);
     drop(disk);
@@ -204,7 +207,7 @@ fn a_tier_that_lost_its_directory_leaves_it_alone() {
     assert_eq!(theirs.read(&(0..100)).unwrap(), vec![5; 100], "holes");
     assert!(first.object("s3://b", "b", 1_000, "E").is_none(), "off");
     m.write(100, &bytes(100, 6));
-    assert!(!m.has(&(100..200)), "kept nothing more");
+    assert!(m.has(&(100..200)) == Some(false), "kept nothing more");
     // and the first trusts nothing the second may have emptied
     theirs.clear();
     assert_eq!(m.read(&(0..100)), None, "holes");
@@ -286,7 +289,7 @@ fn a_new_tier_empties_or_keeps_the_directory() {
     drop(m);
     drop(disk);
     let disk = Disk::new(opts());
-    assert_eq!(disk.stats().bytes_on_disk, 100);
+    assert_eq!(disk.stats().bytes, 100);
     let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
     assert_eq!(m.read(&(0..100)).unwrap(), vec![5; 100]);
     assert!(

@@ -146,7 +146,7 @@ impl RemoteDir {
                 return Some((k, None));
             }
             let d = on_disk(k.len, &k.version)?;
-            let held = d.has_if_free(&(0..block.min(k.len))) == Some(true);
+            let held = d.has(&(0..block.min(k.len))) == Some(true);
             held.then_some((k, Some(d)))
         });
         let asked = key.as_str();

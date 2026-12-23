@@ -12,10 +12,7 @@ use std::ops::Range;
 
 use super::policy::Policy;
 
-pub(super) use self::{
-    cache::BlockCache,
-    flights::{MAX_RUN_BYTES, Spec},
-};
+pub(super) use self::{cache::BlockCache, flights::Spec};
 
 /// The block size of a policy: `Policy::block_bytes`, a power of two from 4 KiB to 64 MiB.
 pub(super) fn block_size(p: &Policy) -> u64 {
@@ -127,13 +124,17 @@ impl Blocks {
         }
     }
 
-    /// The bytes of the blocks holding `r`, of an object of `len` bytes; none for an empty range.
-    pub(super) fn whole(&self, r: &Range<u64>, len: u64) -> Range<u64> {
+    /// The indices of the blocks holding `r`; none for an empty range.
+    pub(super) fn holding(&self, r: &Range<u64>) -> Range<u64> {
         if r.start >= r.end {
             return 0..0;
         }
-        let last = (r.end - 1) / self.block;
-        block_span(r.start / self.block, self.block, len).start
-            ..block_span(last, self.block, len).end
+        r.start / self.block..(r.end - 1) / self.block + 1
+    }
+
+    /// The bytes of the blocks holding `r`, of an object of `len` bytes; none for an empty range.
+    pub(super) fn whole(&self, r: &Range<u64>, len: u64) -> Range<u64> {
+        let k = self.holding(r);
+        block_span(k.start, self.block, len).start..block_span(k.end, self.block, len).start
     }
 }

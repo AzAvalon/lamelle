@@ -322,7 +322,7 @@ fn a_crash_after_the_snapshot_records_no_unwritten_span() {
     let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
     assert_eq!(m.read(&(0..100)).unwrap(), vec![1u8; 100], "recorded");
     assert!(
-        !m.has(&(100..200)),
+        m.has(&(100..200)) == Some(false),
         "a span recorded whose bytes never reached the disk"
     );
     assert_eq!(m.read(&(0..200)), None);
@@ -383,7 +383,7 @@ fn an_eviction_racing_a_flush_leaves_no_record_of_its_spans(#[case] race: Race) 
         .recv_timeout(Duration::from_secs(5))
         .expect("the hook ran");
     evictor.join().unwrap();
-    assert!(!m.has(&(0..100)), "evicted");
+    assert!(m.has(&(0..100)) == Some(false), "evicted");
     wait_until(|| Arc::strong_count(&m) == 1);
     let gone = Arc::downgrade(&disk);
     drop(m);
@@ -393,7 +393,7 @@ fn an_eviction_racing_a_flush_leaves_no_record_of_its_spans(#[case] race: Race) 
     let disk = Disk::new(opts());
     let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
     assert!(
-        !m.has(&(0..100)),
+        m.has(&(0..100)) == Some(false),
         "a record lists spans of the truncated file"
     );
     assert_eq!(m.read(&(0..100)), None);
@@ -427,7 +427,7 @@ fn a_file_made_anew_leaves_no_older_record() {
     drop(m);
     std::fs::remove_file(&file).unwrap();
     let m = disk.object("s3://b", "slide", 1000, "E").unwrap();
-    assert!(!m.has(&(0..1)), "its file made anew");
+    assert!(m.has(&(0..1)) == Some(false), "its file made anew");
     assert!(!record.exists(), "the record of the old file is left");
     // the process dies: nothing more is recorded
     drop(m);
@@ -548,7 +548,7 @@ fn bytes_whose_sync_failed_are_never_recorded(#[case] closed: bool) {
     record_now(m);
     let (_, spans, _) = read_spans(&record, &file).unwrap();
     assert_eq!(listed(&spans), [(500, 600)]);
-    assert_eq!(disk.stats().bytes_on_disk, 100);
+    assert_eq!(disk.stats().bytes, 100);
     drop(disk);
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -714,7 +714,7 @@ fn a_snapshot_never_lists_a_span_still_in_memory() {
     );
     assert!(snapshots.load(Ordering::Relaxed) >= ROUNDS);
     // every write is in memory, served from there
-    assert!(objects[0].has(&(0..1)));
+    assert!(objects[0].has(&(0..1)) == Some(true));
     drop(objects);
     drop(disk);
     std::fs::remove_dir_all(&base).unwrap();

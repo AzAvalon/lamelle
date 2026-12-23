@@ -263,8 +263,8 @@ fn readahead_stays_inside_the_file() {
     // a scan moving down the file, its requests past the end
     f.ra.down.store(100, Ordering::Relaxed);
     let far = 40 * MIB;
-    f.note(a, &(far..far + 100), true, false);
-    f.note(a, &(far - 200..far - 100), true, false);
+    f.note(a, &(far..far + 100), Found::Nowhere, Access::Tiles);
+    f.note(a, &(far - 200..far - 100), Found::Nowhere, Access::Tiles);
     assert_eq!(fetched(), 0, "nothing past the end");
     // chunks asked for past the end are not fetched; up to the end, they are
     let chunk = a.chunks.block;
@@ -282,8 +282,8 @@ fn readahead_stays_inside_the_file() {
     // an empty object has no chunk
     let e = rig.open("empty");
     e.ra.down.store(100, Ordering::Relaxed);
-    e.note(a, &(far..far + 100), true, false);
-    e.note(a, &(far - 200..far - 100), true, false);
+    e.note(a, &(far..far + 100), Found::Nowhere, Access::Tiles);
+    e.note(a, &(far - 200..far - 100), Found::Nowhere, Access::Tiles);
     e.prefetch_chunks(a, 0, u64::MAX, None);
     assert_eq!(e.ra.fetched.load(Ordering::Relaxed), 0);
 }
@@ -722,8 +722,8 @@ impl DiskTier for NoDisk {
 }
 
 impl DiskObject for NoDiskObject {
-    fn has(&self, _: &Range<u64>) -> bool {
-        false
+    fn has(&self, _: &Range<u64>) -> Option<bool> {
+        Some(false)
     }
 
     fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
@@ -778,7 +778,7 @@ impl DiskTier for GatedDisk {
 }
 
 impl DiskObject for GatedObject {
-    fn has(&self, _: &Range<u64>) -> bool {
+    fn has(&self, _: &Range<u64>) -> Option<bool> {
         let entered = lock(&self.0.entered).take();
         if let Some(tx) = entered {
             let _ = tx.send(());
@@ -787,7 +787,7 @@ impl DiskObject for GatedObject {
                 let _ = rx.recv();
             }
         }
-        false
+        Some(false)
     }
 
     fn read_nowait(&self, ranges: &[Range<u64>]) -> Vec<Result<Option<Bytes>, OnDisk>> {
@@ -829,7 +829,7 @@ fn a_prefetch_waiting_on_the_disk_holds_no_lock_of_the_fetches() {
     let (entered, go) = gate.arm();
     let scan = std::thread::spawn({
         let f = f.clone();
-        move || f.note(a, &(2 * MIB..2 * MIB + 10), true, true)
+        move || f.note(a, &(2 * MIB..2 * MIB + 10), Found::Nowhere, Access::Scan)
     });
     entered
         .recv_timeout(std::time::Duration::from_secs(10))
@@ -850,8 +850,7 @@ fn a_prefetch_waiting_on_the_disk_holds_no_lock_of_the_fetches() {
     assert!(f.ra.fetched() > 0, "the prefetch went on");
 }
 
-/// A disk tier whose spans lock is always busy: `has` answers `true` (a prefetch skips),
-/// `has_if_free` cannot tell, and no byte is on disk.
+/// A disk tier whose spans lock is always busy: `has` cannot tell, and no byte is on disk.
 struct BusyDisk;
 struct BusyObject;
 
@@ -866,11 +865,7 @@ impl DiskTier for BusyDisk {
 }
 
 impl DiskObject for BusyObject {
-    fn has(&self, _: &Range<u64>) -> bool {
-        true
-    }
-
-    fn has_if_free(&self, _: &Range<u64>) -> Option<bool> {
+    fn has(&self, _: &Range<u64>) -> Option<bool> {
         None
     }
 
@@ -938,7 +933,7 @@ fn the_on_disk_bitmap_of_a_huge_object_is_not_made() {
     block_on(f.get(&[0..10], Access::Scan)).unwrap();
     assert!(f.ra.fetched() > 0, "a prefetch was asked for");
     assert!(f.ra.on_disk.get().is_some_and(|b| b.is_empty()));
-    assert!(!f.prefetched(f.ahead_of(f.blocks()).unwrap(), &(0..10)));
+    assert!(!f.brought(f.ahead_of(f.blocks()).unwrap(), &(0..10)));
     // a file within the bound has its bitmap
     let g = block_on(dir.open_remote("f")).unwrap();
     g.advise(Advice::Sequential);

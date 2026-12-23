@@ -9,7 +9,6 @@ mod disk;
 pub(crate) mod faulty;
 #[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]
 mod hedge;
-mod lazy;
 mod native;
 mod noclients;
 #[cfg(all(feature = "object-store", not(target_arch = "wasm32")))]

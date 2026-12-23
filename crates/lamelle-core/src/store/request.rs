@@ -10,15 +10,15 @@ use crate::core::{
     error::{Corrupt, CorruptKind, Error, Result, StorageClass, StorageError},
 };
 
-/// Largest merged request.
-pub(super) const MAX_MERGED: u64 = 8 << 20;
+/// Most bytes in one request of merged ranges, or of a run of blocks (one block at least).
+pub(super) const MAX_REQUEST_BYTES: u64 = 8 << 20;
 
 /// Whether `r` (starting at or after `m.start`) joins the merged request `m`, whose ranges hold
 /// `useful` bytes. A gap is bridged when it is at most `gap` bytes, or when the bytes wasted
 /// stay below the useful bytes of the request (up to 1 MiB): requests cost more than bytes, but
 /// not unboundedly more. Large requests stay apart: parallel streams beat one long transfer.
 pub(super) fn joins(m: &Range<u64>, r: &Range<u64>, useful: u64, gap: u64) -> bool {
-    joins_within(m, r, useful, gap, MAX_MERGED)
+    joins_within(m, r, useful, gap, MAX_REQUEST_BYTES)
 }
 
 /// [`joins`] with merged requests of `max` bytes at most.
@@ -48,7 +48,7 @@ impl Batch {
     /// with `blocks` (the file reads whole blocks, which merge by themselves) only overlapping
     /// ranges do.
     pub(super) fn of(ranges: &[Range<u64>], gap: u64, blocks: bool) -> Batch {
-        Batch::merge(ranges, gap, blocks, MAX_MERGED)
+        Batch::merge(ranges, gap, blocks, MAX_REQUEST_BYTES)
     }
 
     /// The reads of `ranges` from a copy of the object that may lack some of its bytes. Ranges that
@@ -69,7 +69,7 @@ impl Batch {
             if let Some(m) = merged.last_mut() {
                 let both = m.range.start..m.range.end.max(r.end);
                 let near = r.start <= m.range.end || (r.start - m.range.end <= gap && holds(&both));
-                if near && both.end - both.start <= MAX_MERGED {
+                if near && both.end - both.start <= MAX_REQUEST_BYTES {
                     m.range = both;
                     m.members.end = k + 1;
                     continue;
@@ -117,23 +117,6 @@ impl Batch {
         }
         Batch { order, merged }
     }
-
-    /// The bytes of each of `ranges`, in the order asked, cut from `got`: the reply of each
-    /// request of the batch. A reply that does not hold a range of its request is a short read.
-    pub(super) fn slices(
-        &self,
-        ranges: &[Range<u64>],
-        got: &[Bytes],
-        location: &str,
-    ) -> Result<Vec<Bytes>> {
-        let mut out = vec![Bytes::new(); ranges.len()];
-        for (Merged { range: m, members }, b) in self.merged.iter().zip(got) {
-            for &i in &self.order[members.clone()] {
-                out[i] = reply_of(m, b, &ranges[i], location)?;
-            }
-        }
-        Ok(out)
-    }
 }
 
 /// The bytes of `r`, inside the request `m`, from `b`, its reply; a reply that does not hold
@@ -150,25 +133,29 @@ pub(super) fn reply_of(m: &Range<u64>, b: &Bytes, r: &Range<u64>, location: &str
 }
 
 /// Least bytes of one request of a run spread over parallel requests ([`spread`]).
-pub(super) const SPREAD_PIECE_BYTES: u64 = 2 << 20;
+const SPREAD_PIECE_BYTES: u64 = 2 << 20;
 
 /// Most parallel requests a run is spread over ([`spread`]), within the store's request
 /// slots.
-pub(super) const SPREAD_REQUESTS: usize = 32;
+const SPREAD_REQUESTS: usize = 32;
+
+/// The bytes of each request of `bytes` bytes spread over `slots` request slots, at least: a
+/// long transfer is bound by the bandwidth of many streams, not of a few long ones. No more than
+/// [`SPREAD_REQUESTS`] requests, of [`SPREAD_PIECE_BYTES`] at least.
+pub(super) fn piece(bytes: u64, slots: usize) -> u64 {
+    let most = wide(slots.clamp(1, SPREAD_REQUESTS));
+    bytes.div_ceil(most).max(SPREAD_PIECE_BYTES)
+}
 
 /// The requests `run` is sent as: the bytes of a run of exact metadata ranges, `members` its
-/// ranges clipped to it, by start. A long transfer is bound by the bandwidth of many streams,
-/// not of a few long ones (an iSyntax seek table's 2.5 MiB requests, a DICOM walk's
-/// windows of 2 MiB), so the run is spread over parallel requests of `piece` bytes at least:
-/// the run over `slots` of them (the store's request slots, [`SPREAD_REQUESTS`] at most), and
-/// [`SPREAD_PIECE_BYTES`] at least. A request ends where a range ends, once it holds `piece`
+/// ranges clipped to it, by start. The run (an iSyntax seek table, a DICOM walk's windows) is
+/// spread over parallel requests of [`piece`] bytes at least. A request ends where a range ends, once it holds `piece`
 /// bytes, so that each range is one request's (no copy), and the next starts where the next
 /// range starts (no gap fetched); a stretch over twice `piece` bytes with no such end (a long
 /// range) is cut evenly. A rest shorter than `piece` joins the request before it. A run shorter
 /// than twice `piece` is one request.
 pub(super) fn spread(run: &Range<u64>, members: &[Range<u64>], slots: usize) -> Vec<Range<u64>> {
-    let most = wide(slots.clamp(1, SPREAD_REQUESTS));
-    let piece = (run.end - run.start).div_ceil(most).max(SPREAD_PIECE_BYTES);
+    let piece = piece(run.end - run.start, slots);
     let mut out: Vec<Range<u64>> = Vec::new();
     let (mut at, mut end) = (run.start, run.start);
     for (i, m) in members.iter().enumerate() {
@@ -443,18 +430,17 @@ mod tests {
         r.map(|i| (i * 31 % 251) as u8).collect::<Vec<u8>>().into()
     }
 
-    /// Every range gets exactly its bytes back from the reply of its request, in the order
-    /// asked; a reply that ends before a range is a short read.
+    /// Every range gets exactly its bytes back from the reply of its request; a reply that ends
+    /// before a range is a short read.
     #[test]
     fn replies_are_sliced_back() {
         let ranges = [5000..5010, 20..30, 0..10, 25..25, 5005..5007];
-        let b = Batch::of(&ranges, 32 * KIB, false);
-        assert_eq!(requests(&b), [(0..5010, 0..5)]);
-        let got = b.slices(&ranges, &[pattern(0..5010)], "o").unwrap();
-        for (r, bytes) in ranges.iter().zip(&got) {
-            assert_eq!(bytes, &pattern(r.clone()), "{r:?}");
+        let m = 0..5010;
+        for r in &ranges {
+            let got = reply_of(&m, &pattern(m.clone()), r, "o").unwrap();
+            assert_eq!(got, pattern(r.clone()), "{r:?}");
         }
-        match b.slices(&ranges, &[pattern(0..5009)], "s3://k:secret@b/o?sig=1") {
+        match reply_of(&m, &pattern(0..5009), &ranges[0], "s3://k:secret@b/o?sig=1") {
             Err(Error::Storage(e)) => {
                 assert_eq!(e.class, StorageClass::ShortRead);
                 assert!(!e.location.contains("secret") && !e.location.contains("sig"));

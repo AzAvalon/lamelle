@@ -5,6 +5,7 @@ use std::ops::Range;
 use bytes::Bytes;
 use futures_util::future::try_join_all;
 
+use super::source::Source;
 use crate::{
     core::{
         cursor::{saturating_usize, wide},
@@ -14,19 +15,18 @@ use crate::{
     store::{
         blob::RemoteBlob,
         blocks::Blocks,
-        flights::Part,
         request::{Batch, short, spread},
     },
 };
 
 impl RemoteBlob {
-    /// The long ranges of a metadata read (over [`META_BLOCK_BYTES`] each), exactly: nothing
+    /// The long ranges of a metadata read (over [`METADATA_BLOCK_BYTES`] each), exactly: nothing
     /// is kept in the block cache. Ranges join into runs as exact ranges do, a run without a
     /// cap on its length. A run is served from disk or from its blocks when it is all there
     /// (an earlier read, a prefetch, the blocks of a replayed open), and joins its blocks'
     /// flights when they are all cached or on their way. Otherwise the cached blocks at its
     /// ends are taken off and the rest is sent as parallel requests ([`spread`]), each a flight
-    /// of exact bytes ([`Self::exact`]): the reads asking the same bytes at once share it, and
+    /// of exact bytes ([`Source::Exact`]): the reads asking the same bytes at once share it, and
     /// it goes through the disk tier and the request slots as any request.
     pub(super) async fn exact_metadata(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
         if ranges.is_empty() {
@@ -45,10 +45,10 @@ impl RemoteBlob {
                 if let Some(d) = disk
                     && let Some(Ok(Some(b))) = d.read_nowait(std::slice::from_ref(r)).pop()
                 {
-                    return Run::Ready(b);
+                    return Run::Whole(Source::Held(b));
                 }
                 if let Some(b) = self.store.blocks.range(at.id, at.block, self.len, r) {
-                    return Run::Ready(b);
+                    return Run::Whole(Source::Held(b));
                 }
                 if self.held_or_flying(at, r)
                     && let Some(parts) = self
@@ -56,7 +56,7 @@ impl RemoteBlob {
                         .pop()
                         .flatten()
                 {
-                    return Run::Blocks(parts);
+                    return Run::Whole(Source::Parts(at, parts));
                 }
                 let (head, rest, tail) = self.cached_ends(at, r);
                 let members: Vec<Range<u64>> = batch.order[q.members.clone()]
@@ -76,15 +76,11 @@ impl RemoteBlob {
         let runs = batch.merged.iter().zip(plans).map(|(q, plan)| async move {
             let start = q.range.start;
             Ok::<_, Error>(match plan {
-                Run::Ready(b) => vec![(start, b)],
-                Run::Blocks(parts) => {
-                    vec![(
-                        start,
-                        self.request(q.range.clone(), Some((at, parts))).await?,
-                    )]
-                }
+                Run::Whole(from) => vec![(start, self.bytes(q.range.clone(), from).await?)],
                 Run::Pieces { head, pieces, tail } => {
-                    let got = try_join_all(pieces.iter().map(|p| self.exact(p.clone()))).await?;
+                    let got =
+                        try_join_all(pieces.iter().map(|p| self.bytes(p.clone(), Source::Exact)))
+                            .await?;
                     let mut segs = Vec::with_capacity(got.len() + 2);
                     if let Some(h) = head {
                         segs.push((start, h));
@@ -111,10 +107,8 @@ impl RemoteBlob {
 
 /// How a run of an exact metadata read gets its bytes.
 enum Run {
-    /// All of it, from disk or from cached blocks.
-    Ready(Bytes),
-    /// From its blocks, cached or on their way.
-    Blocks(Vec<Part>),
+    /// All of it from one source.
+    Whole(Source),
     /// The cached blocks at its ends, and the requests for the rest.
     Pieces {
         head: Option<Bytes>,
