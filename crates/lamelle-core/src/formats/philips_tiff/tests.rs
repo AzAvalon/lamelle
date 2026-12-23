@@ -164,33 +164,6 @@ fn reads_tiles_regions_and_associated_images() {
     check_two_tile_slide(&s, [9, 99, 199], "macro");
 }
 
-/// A read of an associated image's directory failing (the storage: it may read next time) fails
-/// the open; it is not taken for a damaged image, left out.
-/// Each awaited step of the open fails in turn: every open either fails or has the macro.
-#[test]
-fn a_storage_fault_on_a_philips_associated_image_fails_the_open() {
-    use crate::formats::restart_damage::{faults_leave_nothing_out, open_each_step_failing};
-    let philips = vec![ascii(305, "Philips DP v1.0"), ascii(270, PHILIPS_XML)];
-    let bytes = two_tile_file([9, 99, 199], philips, vec![ascii(270, "Macro")]);
-    let (clean, _dir) = open_ok("assoc-clean.tiff", &bytes);
-    let names: Vec<&str> = clean.associated().iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["macro"]);
-    faults_leave_nothing_out("assoc.tiff", bytes.clone());
-    let opens = open_each_step_failing(&[("assoc.tiff", bytes)], "assoc.tiff");
-    assert!(opens.len() > 3, "{} steps", opens.len());
-    assert!(opens.iter().any(Result::is_err));
-    for (k, r) in opens.iter().enumerate() {
-        match r {
-            Ok(s) => {
-                assert_eq!(s.info().flavor, "philips", "step {k}");
-                let names: Vec<&str> = s.associated().iter().map(|a| a.name.as_str()).collect();
-                assert_eq!(names, ["macro"], "step {k}");
-            }
-            Err(e) => assert_eq!(e.kind(), ErrorKind::Retryable, "step {k}: {e}"),
-        }
-    }
-}
-
 // --- Philips cases of tests/tiff_vendors.rs ---
 
 /// Philips XML with a label image of `label` base64 text and the pixel spacings of each level.

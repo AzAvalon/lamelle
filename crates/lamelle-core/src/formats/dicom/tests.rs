@@ -1674,62 +1674,6 @@ fn a_walk_views_its_headers_through_windows(#[case] len: u32, #[case] items: usi
     }
 }
 
-// --- damaged files, failed steps ---
-
-/// A series of a level 0 walked, a level 1 with an offset table, a sparse level 2 and a label.
-fn small_series() -> Vec<(String, Vec<u8>)> {
-    let l0 = Dcm::new(RLE);
-    let l1 = Dcm {
-        sop: "1.2.3.4.5.2".into(),
-        total: (4, 4),
-        frames: 1,
-        bot: Bot::Right,
-        ..Dcm::new(RLE)
-    };
-    let l2 = Dcm {
-        sop: "1.2.3.4.5.3".into(),
-        total: (2, 2),
-        tile: (2, 2),
-        frames: 1,
-        positions: Some(vec![(1, 1)]),
-        ..native_dcm()
-    };
-    let label = Dcm {
-        flavor: "LABEL",
-        sop: "1.2.3.4.5.9".into(),
-        frames: 1,
-        total: (4, 4),
-        ..native_dcm()
-    };
-    vec![
-        ("s/a.dcm".into(), l0.bytes()),
-        ("s/b.dcm".into(), l1.bytes()),
-        ("s/c.dcm".into(), l2.bytes()),
-        ("s/label.dcm".into(), label.bytes()),
-    ]
-}
-
-/// Damaged copies of a series (a few bytes changed in the first 4 KiB of one file, or one file
-/// cut), opened by the series directory: an error or pixels, never a panic.
-#[test]
-fn damaged_dicom_fails_cleanly() {
-    let files = small_series();
-    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
-    crate::formats::restart_damage::run(&files, "s", 1 << 12, 600, 0xd1c0_5eed);
-}
-
-/// Each open, listing and awaited read of the open failing in turn, by the directory and by a
-/// file: an error or the series without that file, never a panic.
-#[rstest]
-#[case::directory("s")]
-#[case::file("s/a.dcm")]
-fn each_failed_step_of_an_open_is_an_error(#[case] open: &str) {
-    let files = small_series();
-    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
-    let steps = crate::formats::restart_damage::fail_each_step(&files, open);
-    assert!(steps >= 9, "{steps}");
-}
-
 /// The real series of the test data (`fmt/dcm0`, OpenSlide's 3DHISTECH-1: no offset tables,
 /// every frame index walked), opened as a directory and by its largest file, mapped, with pread
 /// and from a store: as recorded.

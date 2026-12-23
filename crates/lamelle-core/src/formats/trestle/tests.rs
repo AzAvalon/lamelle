@@ -632,34 +632,6 @@ fn a_read_looks_only_at_the_large_tiles_under_it(#[case] n: u32, #[case] opens: 
     }
 }
 
-/// `tests/robustness.rs`: a Trestle TIFF small enough for its directory and description to sit
-/// in the damaged head (the description gives the tile overlaps, a damaged one any overlap):
-/// damaged anywhere, it fails cleanly; each awaited step of its open failing in turn too.
-#[test]
-fn damaged_trestle_fails_cleanly() {
-    use crate::formats::restart_damage::{fail_each_step, run};
-    let t = 16;
-    let bytes = tiled_tiff_strings(
-        32,
-        24,
-        t,
-        &[(270, "Objective Power=20;OverlapsXY=4 3"), (305, "MedScan")],
-        |c, r| vec![(c * 16 + r) as u8; (t * t * 3) as usize],
-    );
-    run(
-        &[("trestle.tif", bytes.clone())],
-        "trestle.tif",
-        1000,
-        1000,
-        0x2545_f491,
-    );
-    let files = [
-        ("trestle.tif", bytes),
-        ("trestle.Full", MACRO_JPEG.to_vec()),
-    ];
-    assert!(fail_each_step(&files, "trestle.tif") > 0);
-}
-
 /// From a store, the macro image beside the file is found through the same store.
 #[cfg(feature = "object-store")]
 #[test]

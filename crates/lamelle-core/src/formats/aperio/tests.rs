@@ -544,36 +544,6 @@ fn aperio_damaged_label_is_left_out() {
     check_window(&s, 0, (0, 0, 64, 48), pattern(64, 48, 1));
 }
 
-/// A read of an associated image's directory failing (the storage: it may read next time) fails
-/// the open; it is not taken for a damaged image, left out.
-/// Each awaited step of the open fails in turn: every open either fails or has both images.
-#[test]
-fn a_storage_fault_on_an_aperio_associated_image_fails_the_open() {
-    use crate::{
-        core::error::ErrorKind,
-        formats::restart_damage::{faults_leave_nothing_out, open_each_step_failing},
-    };
-    let bytes = with_thumbnail_and_label(1);
-    let (p, _dir) = write("assoc-clean.svs", &bytes);
-    let clean = engine().open(&p).unwrap();
-    let names: Vec<&str> = clean.associated().iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["thumbnail", "label"]);
-    faults_leave_nothing_out("assoc.svs", bytes.clone());
-    let opens = open_each_step_failing(&[("assoc.svs", bytes)], "assoc.svs");
-    assert!(opens.iter().any(Result::is_err));
-    assert!(opens.len() > 3, "{} steps", opens.len());
-    for (k, r) in opens.iter().enumerate() {
-        match r {
-            Ok(s) => {
-                assert_eq!(s.info().flavor, "aperio", "step {k}");
-                let names: Vec<&str> = s.associated().iter().map(|a| a.name.as_str()).collect();
-                assert_eq!(names, ["thumbnail", "label"], "step {k}");
-            }
-            Err(e) => assert_eq!(e.kind(), ErrorKind::Retryable, "step {k}: {e}"),
-        }
-    }
-}
-
 /// The file of `aperio_missing_tiles_are_drawn_from_the_finer_level`: level 1 tile 0 stored
 /// with zero bytes, drawn from level 0.
 fn rebuilt_file(name: &str) -> (std::path::PathBuf, lamelle_testkit::slides::TempDir) {

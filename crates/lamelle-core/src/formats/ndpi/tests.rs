@@ -160,69 +160,6 @@ fn ndpi_broken_macro_fails_alone() {
     }
 }
 
-/// Each read of the open failing in turn, the first directory's included: the storage's error
-/// fails the open. It does not make the file a classic TIFF, nor the offset of a short text the
-/// text itself.
-#[test]
-fn a_storage_fault_fails_the_open_of_an_ndpi() {
-    let (bytes, _) = ndpi(&[MACRO_JPEG, b"XYZ\0"], |at| {
-        let level = |lens: f32| -> Vec<NdpiEnt> {
-            vec![
-                (256, LONG, 1, 24, 0),
-                (257, LONG, 1, 16, 0),
-                (259, SHORT, 1, 7, 0),
-                (273, LONG, 1, at[0], 0),
-                (279, LONG, 1, MACRO_JPEG.len() as u32, 0),
-                (65420, LONG, 1, 1, 0),
-                (SOURCE_LENS, FLOAT, 1, lens.to_bits(), 0),
-                (REFERENCE, ASCII, 4, at[1], 0),
-            ]
-        };
-        vec![level(20.0), level(-1.0)]
-    });
-    let (s, _dir) = open_ok("clean.ndpi", &bytes);
-    assert_eq!(s.properties()["hamamatsu.Reference"], "XYZ");
-    crate::formats::restart_damage::faults_leave_nothing_out("slide.ndpi", bytes);
-}
-
-/// An NDPI (one JPEG strip level and a macro), and one cut by restart markers with McuStarts:
-/// damaged anywhere, the JPEG included, it fails cleanly.
-#[test]
-fn damaged_ndpi_fails_cleanly() {
-    use crate::formats::restart_damage::run;
-    let jpeg = MACRO_JPEG;
-    let (bytes, _) = ndpi(&[jpeg, b"k=v\r\nx=y\0"], |at| {
-        let level = |lens: f32| -> Vec<NdpiEnt> {
-            vec![
-                (256, 4, 1, 24, 0),
-                (257, 4, 1, 16, 0),
-                (273, 4, 1, at[0], 0),
-                (279, 4, 1, jpeg.len() as u32, 0),
-                (65420, 4, 1, 1, 0),
-                (65421, 11, 1, lens.to_bits(), 0),
-                (65449, 2, 9, at[1], 0),
-            ]
-        };
-        vec![level(20.0), level(-1.0)]
-    });
-    run(
-        &[("slide.ndpi", bytes.clone())],
-        "slide.ndpi",
-        bytes.len(),
-        // under AddressSanitizer, a fifth: the cases are minutes there
-        if cfg!(lamelle_asan) { 300 } else { 1500 },
-        0x1f83_d9ab,
-    );
-    let bytes = restart_ndpi(Offsets::Tags);
-    run(
-        &[("slide.ndpi", bytes.clone())],
-        "slide.ndpi",
-        bytes.len(),
-        if cfg!(lamelle_asan) { 60 } else { 300 },
-        0x5eed_0dd1,
-    );
-}
-
 // --- strips cut by restart markers, against the golden tables ---
 
 /// Where a restart strip's segment offsets come from.

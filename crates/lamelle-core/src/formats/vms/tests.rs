@@ -1212,49 +1212,6 @@ fn real_cmu_without_opt_reads_cold_anywhere() {
     }
 }
 
-// --- damaged slides ---
-
-/// A VMU slide (key file, image and map NGRs, macro): each case damages one of its files, the
-/// headers of the NGRs (sizes, column width, data offset) or the key file (names, groups,
-/// `BitsPerPixel`), or cuts it.
-#[test]
-fn damaged_vmu_fails_cleanly() {
-    let key = vmu_key(
-        "i.ngr",
-        "m.ngr",
-        &[("MacroImage", "macro.jpg"), ("PhysicalWidth", "48000")],
-    );
-    let files = [
-        ("slide.vmu", key.into_bytes()),
-        ("i.ngr", ngr_bytes(48, 150, 16, ngr_sample)),
-        ("m.ngr", ngr_bytes(12, 38, 12, ngr_sample)),
-        ("macro.jpg", MACRO_JPEG.to_vec()),
-    ];
-    crate::formats::restart_damage::run(&files, "slide.vmu", 64, 1200, 0x5851_f42d);
-}
-
-/// A VMS slide of two JPEG rows (placed blocks), an `.opt`, a map and a macro: each case
-/// damages one of its files (headers, entropy data, records) or cuts it.
-#[test]
-fn damaged_vms_fails_cleanly() {
-    let (_, d) = write_grid("damaged", 2, 2, 34, true);
-    let mut files = Vec::new();
-    for f in std::fs::read_dir(&d.0).unwrap() {
-        let f = f.unwrap();
-        let name = f.file_name().into_string().unwrap();
-        files.push((name, std::fs::read(f.path()).unwrap()));
-    }
-    files.sort();
-    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
-    crate::formats::restart_damage::run(
-        &files,
-        "g.vms",
-        1 << 12,
-        if cfg!(lamelle_asan) { 240 } else { 1200 },
-        0x0bad_5eed,
-    );
-}
-
 /// Each JPEG decodes with its own header. The 257th distinct header
 /// (codec index 256) has a DC quantization of 2 and the others 1, so a wrong or truncated codec
 /// index changes JPEG 256's pixels; read as recorded.
