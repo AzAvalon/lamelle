@@ -12,17 +12,13 @@ use crate::{
         cursor::wide,
         error::{CorruptKind, Error, Result, bail, corrupt},
         geom::{Extent, Grid, Point, Size},
-        io::{Access, BoxFut, ProfileId, path::parent},
+        io::{Access, ProfileId, path::parent},
         log,
-        pixel::SampleLayout,
-        source::{
-            AssociatedDesc, ChunkIndex, Codec, Container, ImageDesc, Layout, LevelSource, Metadata,
-            Missing, Plane,
-        },
+        source::{AssociatedDesc, ChunkIndex, Codec, Container, Layout, LevelSource, Missing},
     },
     formats::{
-        Driver, Hit, Loose, OpenCtx, Probe, SlideParts, background, bounds, fails_the_open,
-        mean_downsample, mpp, properties::Properties,
+        Format, FormatInfo, Loose, OpenCtx, Paths, Probe, Sample, SlideParts, fails_the_open,
+        mean_downsample, properties::Properties,
     },
 };
 
@@ -42,58 +38,42 @@ fn is_dicom(head: &[u8]) -> bool {
     head.len() >= 132 && &head[128..132] == b"DICM"
 }
 
-fn hit(path: &str, file: bool) -> Hit {
-    Hit {
+/// The facts of both drivers: one slide opened by its directory or by a file of it is one slide.
+const fn info(samples: &'static [Sample]) -> FormatInfo {
+    FormatInfo {
+        name: "dicom",
+        container: Container::Dicom,
+        vendor: None,
+        flavor: "dicom",
         profile: ProfileId::DICOM,
-        state: Box::new((path.to_string(), file)),
+        paths: Paths::Directory(&["dcm"]),
+        samples,
     }
 }
 
-fn open_hit<'a>(cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-    Box::pin(async move {
-        let (path, file) = *hit
-            .state
-            .downcast::<(String, bool)>()
-            .map_err(|_| corrupt(CorruptKind::Other, "DICOM: a hit of another driver"))?;
-        open(cx, &path, file).await
-    })
-}
+impl Format for DicomSeries {
+    const INFO: FormatInfo = info(&[("dicom-series", "d", &["d/1.dcm", "d/2.dcm", "d/3.dcm"])]);
+    type Found = String;
 
-impl Driver for DicomSeries {
-    fn container(&self) -> Container {
-        Container::Dicom
+    async fn probe(p: &Probe<'_>) -> Result<Option<String>> {
+        Ok(p.is_dir().then(|| p.path().to_string()))
     }
 
-    fn name(&self) -> &'static str {
-        "dicom"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move { Ok(p.is_dir().then(|| hit(p.path(), false))) })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        open_hit(cx, hit)
+    async fn open(cx: &OpenCtx<'_>, path: String) -> Result<SlideParts> {
+        open(cx, &path, false).await
     }
 }
 
-impl Driver for Dicom {
-    fn container(&self) -> Container {
-        Container::Dicom
+impl Format for Dicom {
+    const INFO: FormatInfo = info(&[("dicom", "s.dcm", &["s.dcm"])]);
+    type Found = String;
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<String>> {
+        Ok((p.main().is_some() && is_dicom(p.head())).then(|| p.path().to_string()))
     }
 
-    fn name(&self) -> &'static str {
-        "dicom"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            Ok((p.main().is_some() && is_dicom(p.head())).then(|| hit(p.path(), true)))
-        })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        open_hit(cx, hit)
+    async fn open(cx: &OpenCtx<'_>, path: String) -> Result<SlideParts> {
+        open(cx, &path, true).await
     }
 }
 
@@ -401,28 +381,9 @@ async fn open(cx: &OpenCtx<'_>, path: &str, file: bool) -> Result<SlideParts> {
         )?;
         assoc.push(AssociatedDesc { name, source: src });
     }
-    let bg = background(&props);
-    let meta = Metadata {
-        container: Container::Dicom,
-        vendor: None,
-        flavor: "dicom",
-        mpp: mpp(&props),
-        objective_power: props
-            .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0),
-        bounds: bounds(&props),
-        background: bg,
-    };
     Ok(SlideParts {
-        meta,
         properties: props,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
-            levels: sources,
-        }],
+        levels: sources,
         associated: assoc,
         icc,
     })

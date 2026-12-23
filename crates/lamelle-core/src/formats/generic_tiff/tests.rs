@@ -530,31 +530,6 @@ fn the_open_is_send() {
     send(&open(&dir, "slide.tif", &limits));
 }
 
-/// `Metadata::bounds` comes from the four `openslide.bounds-*` properties, all of them.
-#[test]
-fn bounds_follow_the_properties() {
-    use std::collections::BTreeMap;
-
-    use crate::formats::bounds;
-    let mut p = BTreeMap::new();
-    for (k, v) in [("x", "3"), ("y", "-4"), ("width", "10"), ("height", "20")] {
-        p.insert(format!("openslide.bounds-{k}"), v.to_string());
-    }
-    assert_eq!(
-        bounds(&p),
-        Some(Region {
-            x: 3,
-            y: -4,
-            width: 10,
-            height: 20
-        })
-    );
-    p.remove("openslide.bounds-height");
-    assert_eq!(bounds(&p), None);
-    p.insert("openslide.bounds-height".into(), "-1".into());
-    assert_eq!(bounds(&p), None);
-}
-
 /// The storage failing on a later level's directory fails the open: it is not a damaged level,
 /// skipped.
 #[rstest]

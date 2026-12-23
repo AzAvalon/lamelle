@@ -6,14 +6,13 @@ use std::sync::Arc;
 use crate::core::{
     error::{CorruptKind, Feature, Result, corrupt, unsupported},
     geom::Region,
-    io::{BoxFut, ProfileId},
-    pixel::SampleLayout,
-    source::{AssociatedDesc, Container, IccSource, ImageDesc, Metadata, Plane, Vendor},
+    io::ProfileId,
+    source::{AssociatedDesc, Container, IccSource, Vendor},
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
-    main_file_fails_the_open, mean_downsample, mpp,
+    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
+    main_file_fails_the_open, mean_downsample,
     properties::{Properties, tiff_resolution_mpp},
     tiff::{BytesAt, Tiff, TiffImage, tag},
 };
@@ -27,208 +26,176 @@ const METADATA: u16 = 65000;
 pub(crate) struct Argos;
 
 /// What the probe found: the directories and the `argos.*` properties of the metadata.
-struct Found {
+pub(crate) struct Found {
     tiff: Arc<Tiff>,
     props: Properties,
 }
 
-impl Driver for Argos {
-    fn container(&self) -> Container {
-        Container::Tiff
-    }
-
-    fn name(&self) -> &'static str {
-        "argos"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            let Some(tiff) = p.tiff().await? else {
-                return Ok(None);
-            };
-            let Some(first) = tiff.ifds.first().filter(|_| !tiff.is_ndpi()) else {
-                return Ok(None);
-            };
-            if !tiff.has(first, tag::TILE_WIDTH) || !tiff.has(first, METADATA) {
-                return Ok(None);
-            }
-            let tiff = Arc::clone(tiff);
-            let xml = p.tiff_string(0, METADATA).await?.unwrap_or_default();
-            Ok(properties(&xml).map(|props| Hit {
-                profile: ProfileId::GENERIC_TIFF,
-                state: Box::new(Found { tiff, props }),
-            }))
-        })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        Box::pin(async move {
-            let found = hit
-                .state
-                .downcast::<Found>()
-                .map_err(|_| corrupt(CorruptKind::Other, "ARGOS: a hit of another driver"))?;
-            open(cx, *found).await
-        })
-    }
-}
-
-async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
-    let Found { tiff, mut props } = found;
-    let main = cx.main();
-    let main_blob = cx.blob(main)?;
-    let blob = main_blob.as_ref();
-    // the planes run MinZ..=MaxZ; OpenSlide shows the one at (MaxZ - MinZ) / 2
-    let z = |k: &str| props.get(k).and_then(|v| parse_int(v));
-    let (Some(min_z), Some(max_z)) = (z("argos.MinZ"), z("argos.MaxZ")) else {
-        return Err(corrupt(
-            CorruptKind::Other,
-            "ARGOS: no focal plane indices (MinZ, MaxZ)",
-        ));
-    };
-    let plane = max_z
-        .checked_sub(min_z)
-        .filter(|d| *d >= 0)
-        .ok_or_else(|| {
-            corrupt(
-                CorruptKind::Other,
-                format!("ARGOS: focal planes {min_z} to {max_z}"),
-            )
-        })?
-        / 2;
-
-    // each plane is a pyramid, largest first: a directory no smaller than the one before
-    // starts the next plane
-    let count = tiff.ifds.len();
-    let (mut levels, mut associated) = (Vec::new(), Vec::new());
-    let (mut current, mut prev_width) = (0i64, u64::MAX);
-    for (i, ifd) in tiff.ifds.iter().enumerate() {
-        if tiff.has(ifd, tag::TILE_WIDTH) {
-            let width = tiff.u64(ifd, tag::IMAGE_WIDTH).unwrap_or(0);
-            if width >= prev_width {
-                current += 1;
-            }
-            prev_width = width;
-            if current == plane {
-                levels.push(TiffImage::new(&tiff, blob, i).await?);
-                check_level_count(levels.len())?;
-            }
-        } else {
-            let name = match count - i {
-                2 => "thumbnail",
-                1 => "macro",
-                _ => continue,
-            };
-            // a damaged associated image is left out; a failure of the storage, a limit or a
-            // cancel fails the open
-            match TiffImage::new(&tiff, blob, i).await {
-                Ok(img) => associated.push((name.to_string(), img)),
-                Err(e) if main_file_fails_the_open(&e) => return Err(e),
-                Err(_) => {}
-            }
-        }
-    }
-    if levels.is_empty() {
-        return Err(corrupt(
-            CorruptKind::Other,
-            format!("ARGOS: no level in focal plane {plane}"),
-        ));
-    }
-
-    props.insert("openslide.vendor".into(), "argos".into());
-    if let Some(p) = props
-        .get("argos.ObjectiveMagnification")
-        .and_then(|v| parse_int(v))
-    {
-        props.insert("openslide.objective-power".into(), p.to_string());
-    }
-    if let Some(b) = props.get("argos.Barcode").cloned() {
-        props.insert("openslide.barcode".into(), b);
-    }
-    let i0 = levels[0].ifd;
-    let ifd0 = &tiff.ifds[i0];
-    for (t, k) in [
-        (tag::IMAGE_DESCRIPTION, "tiff.ImageDescription"),
-        (tag::MAKE, "tiff.Make"),
-        (tag::MODEL, "tiff.Model"),
-        (tag::SOFTWARE, "tiff.Software"),
-        (tag::DATE_TIME, "tiff.DateTime"),
-    ] {
-        if let Some(v) = cx.tiff_string(&tiff, i0, t).await? {
-            props.insert(k.into(), v.to_string());
-        }
-    }
-    if let Some(d) = props.get("tiff.ImageDescription").cloned() {
-        props.insert("openslide.comment".into(), d);
-    }
-    tiff_resolution_mpp(&tiff, blob, ifd0, &mut props).await?;
-    // scans are sparse: the rectangle of the level-0 tiles present (reads that tile table)
-    let tile_bytes = cx.limits().tile_bytes.as_bytes();
-    if let Some(regions) = levels[0].regions_now(&tiff, blob, cx.limits()).await?
-        && let Some(b) = region_bounds(&regions)
-    {
-        props.insert("openslide.bounds-x".into(), b.x.to_string());
-        props.insert("openslide.bounds-y".into(), b.y.to_string());
-        props.insert("openslide.bounds-width".into(), b.width.to_string());
-        props.insert("openslide.bounds-height".into(), b.height.to_string());
-    }
-
-    let base = (levels[0].width, levels[0].height);
-    let mut sources = Vec::with_capacity(levels.len());
-    for (i, img) in levels.iter().enumerate() {
-        let level = u16::try_from(i).map_err(|_| {
-            unsupported(
-                Container::Tiff,
-                Feature::Layout(format!("{} levels", levels.len()).into()),
-            )
-        })?;
-        let mut l = img.level(
-            main,
-            0,
-            level,
-            mean_downsample(base, (img.width, img.height)),
-        );
-        // missing tiles read as background: the groups of tiles present
-        l.regions = Some(img.regions(main, 0, level, tile_bytes));
-        sources.push(l);
-    }
-    let icc = tiff.bytes_at(ifd0, tag::ICC_PROFILE).map(|at| match at {
-        BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-        BytesAt::File(range) => IccSource::Range { blob: main, range },
-    });
-    let associated = associated
-        .into_iter()
-        .enumerate()
-        .map(|(k, (name, img))| AssociatedDesc {
-            name,
-            // tables of their own: image `u16::MAX` is no image of the slide's
-            source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
-        })
-        .collect();
-    let bg = background(&props);
-    let meta = Metadata {
+impl Format for Argos {
+    const INFO: FormatInfo = FormatInfo {
+        name: "argos",
         container: Container::Tiff,
         vendor: Some(Vendor::Argos),
         flavor: "argos",
-        mpp: mpp(&props),
-        objective_power: props
-            .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0),
-        bounds: bounds(&props),
-        background: bg,
+        profile: ProfileId::GENERIC_TIFF,
+        paths: Paths::Single(&["avs"]),
+        samples: &[("argos", "s.avs", &["s.avs"])],
     };
-    Ok(SlideParts {
-        meta,
-        properties: props,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
+    type Found = Found;
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<Found>> {
+        let Some(tiff) = p.tiff().await? else {
+            return Ok(None);
+        };
+        let Some(first) = tiff.ifds.first().filter(|_| !tiff.is_ndpi()) else {
+            return Ok(None);
+        };
+        if !tiff.has(first, tag::TILE_WIDTH) || !tiff.has(first, METADATA) {
+            return Ok(None);
+        }
+        let tiff = Arc::clone(tiff);
+        let xml = p.tiff_string(0, METADATA).await?.unwrap_or_default();
+        Ok(properties(&xml).map(|props| Found { tiff, props }))
+    }
+
+    async fn open(cx: &OpenCtx<'_>, Found { tiff, mut props }: Found) -> Result<SlideParts> {
+        let main = cx.main();
+        let main_blob = cx.blob(main)?;
+        let blob = main_blob.as_ref();
+        // the planes run MinZ..=MaxZ; OpenSlide shows the one at (MaxZ - MinZ) / 2
+        let z = |k: &str| props.get(k).and_then(|v| parse_int(v));
+        let (Some(min_z), Some(max_z)) = (z("argos.MinZ"), z("argos.MaxZ")) else {
+            return Err(corrupt(
+                CorruptKind::Other,
+                "ARGOS: no focal plane indices (MinZ, MaxZ)",
+            ));
+        };
+        let plane = max_z
+            .checked_sub(min_z)
+            .filter(|d| *d >= 0)
+            .ok_or_else(|| {
+                corrupt(
+                    CorruptKind::Other,
+                    format!("ARGOS: focal planes {min_z} to {max_z}"),
+                )
+            })?
+            / 2;
+
+        // each plane is a pyramid, largest first: a directory no smaller than the one before
+        // starts the next plane
+        let count = tiff.ifds.len();
+        let (mut levels, mut associated) = (Vec::new(), Vec::new());
+        let (mut current, mut prev_width) = (0i64, u64::MAX);
+        for (i, ifd) in tiff.ifds.iter().enumerate() {
+            if tiff.has(ifd, tag::TILE_WIDTH) {
+                let width = tiff.u64(ifd, tag::IMAGE_WIDTH).unwrap_or(0);
+                if width >= prev_width {
+                    current += 1;
+                }
+                prev_width = width;
+                if current == plane {
+                    levels.push(TiffImage::new(&tiff, blob, i).await?);
+                    check_level_count(levels.len())?;
+                }
+            } else {
+                let name = match count - i {
+                    2 => "thumbnail",
+                    1 => "macro",
+                    _ => continue,
+                };
+                // a damaged associated image is left out; a failure of the storage, a limit or a
+                // cancel fails the open
+                match TiffImage::new(&tiff, blob, i).await {
+                    Ok(img) => associated.push((name.to_string(), img)),
+                    Err(e) if main_file_fails_the_open(&e) => return Err(e),
+                    Err(_) => {}
+                }
+            }
+        }
+        if levels.is_empty() {
+            return Err(corrupt(
+                CorruptKind::Other,
+                format!("ARGOS: no level in focal plane {plane}"),
+            ));
+        }
+
+        props.insert("openslide.vendor".into(), "argos".into());
+        if let Some(p) = props
+            .get("argos.ObjectiveMagnification")
+            .and_then(|v| parse_int(v))
+        {
+            props.insert("openslide.objective-power".into(), p.to_string());
+        }
+        if let Some(b) = props.get("argos.Barcode").cloned() {
+            props.insert("openslide.barcode".into(), b);
+        }
+        let i0 = levels[0].ifd;
+        let ifd0 = &tiff.ifds[i0];
+        for (t, k) in [
+            (tag::IMAGE_DESCRIPTION, "tiff.ImageDescription"),
+            (tag::MAKE, "tiff.Make"),
+            (tag::MODEL, "tiff.Model"),
+            (tag::SOFTWARE, "tiff.Software"),
+            (tag::DATE_TIME, "tiff.DateTime"),
+        ] {
+            if let Some(v) = cx.tiff_string(&tiff, i0, t).await? {
+                props.insert(k.into(), v.to_string());
+            }
+        }
+        if let Some(d) = props.get("tiff.ImageDescription").cloned() {
+            props.insert("openslide.comment".into(), d);
+        }
+        tiff_resolution_mpp(&tiff, blob, ifd0, &mut props).await?;
+        // scans are sparse: the rectangle of the level-0 tiles present (reads that tile table)
+        let tile_bytes = cx.limits().tile_bytes.as_bytes();
+        if let Some(regions) = levels[0].regions_now(&tiff, blob, cx.limits()).await?
+            && let Some(b) = region_bounds(&regions)
+        {
+            props.insert("openslide.bounds-x".into(), b.x.to_string());
+            props.insert("openslide.bounds-y".into(), b.y.to_string());
+            props.insert("openslide.bounds-width".into(), b.width.to_string());
+            props.insert("openslide.bounds-height".into(), b.height.to_string());
+        }
+
+        let base = (levels[0].width, levels[0].height);
+        let mut sources = Vec::with_capacity(levels.len());
+        for (i, img) in levels.iter().enumerate() {
+            let level = u16::try_from(i).map_err(|_| {
+                unsupported(
+                    Container::Tiff,
+                    Feature::Layout(format!("{} levels", levels.len()).into()),
+                )
+            })?;
+            let mut l = img.level(
+                main,
+                0,
+                level,
+                mean_downsample(base, (img.width, img.height)),
+            );
+            // missing tiles read as background: the groups of tiles present
+            l.regions = Some(img.regions(main, 0, level, tile_bytes));
+            sources.push(l);
+        }
+        let icc = tiff.bytes_at(ifd0, tag::ICC_PROFILE).map(|at| match at {
+            BytesAt::Inline(b) => IccSource::Bytes(b.into()),
+            BytesAt::File(range) => IccSource::Range { blob: main, range },
+        });
+        let associated = associated
+            .into_iter()
+            .enumerate()
+            .map(|(k, (name, img))| AssociatedDesc {
+                name,
+                // tables of their own: image `u16::MAX` is no image of the slide's
+                source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
+            })
+            .collect();
+        Ok(SlideParts {
+            properties: props,
             levels: sources,
-        }],
-        associated,
-        icc,
-    })
+            associated,
+            icc,
+        })
+    }
 }
 
 /// The box around `regions`, `None` when there are none.

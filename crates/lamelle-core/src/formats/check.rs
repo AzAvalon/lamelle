@@ -4,7 +4,7 @@
 
 use crate::core::{
     error::{CorruptKind, Result, corrupt},
-    source::{ImageDesc, LevelSource},
+    source::LevelSource,
 };
 
 /// Most levels of an image: a real pyramid has a dozen, and some formats draw a level from the
@@ -26,23 +26,13 @@ pub(crate) fn check_level_count(n: usize) -> Result<()> {
     Ok(())
 }
 
-/// Checks that a slide has an image, and the levels of its main one, the first ([`check_levels`]).
-/// A slide whose main image is good opens whatever its other images are.
-///
-/// # Errors
-///
-/// No image, or a level of the main image that breaks a rule.
-pub(crate) fn check_images(images: &[ImageDesc]) -> Result<()> {
-    check_levels(images.first().map_or(&[], |main| &main.levels))
-}
-
 /// Checks that an image has 1 to [`MAX_LEVELS`] levels of sides 1 to [`MAX_LEVEL_SIDE`], of tiles
 /// with pixels and a positive downsample.
 ///
 /// # Errors
 ///
 /// A level that breaks one of these.
-fn check_levels(levels: &[LevelSource]) -> Result<()> {
+pub(crate) fn check_levels(levels: &[LevelSource]) -> Result<()> {
     if levels.is_empty() {
         return Err(corrupt(CorruptKind::Other, "0 levels"));
     }
@@ -74,33 +64,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        core::{
-            geom::{Extent, Size},
-            pixel::SampleLayout,
-            source::Plane,
-        },
+        core::geom::{Extent, Size},
         formats::restart::failed,
     };
-
-    #[rstest]
-    #[case::none(&[], false)]
-    #[case::one(&[1], true)]
-    #[case::bad_main(&[0, 1], false)]
-    #[case::bad_second(&[1, 0], true)]
-    fn the_main_image_is_checked(#[case] sides: &[u64], #[case] ok: bool) {
-        let image = |&side: &u64| ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: [255; 3],
-            levels: vec![LevelSource {
-                extent: Extent { w: side, h: side },
-                tile_hint: Size { w: 1, h: 1 },
-                ..failed("level", corrupt(CorruptKind::Other, "not read")).source
-            }],
-        };
-        let images: Vec<_> = sides.iter().map(image).collect();
-        assert_eq!(check_images(&images).is_ok(), ok);
-    }
 
     #[rstest]
     #[case::one_pixel(1, [1, 1], [1, 1], 1.0, true)]

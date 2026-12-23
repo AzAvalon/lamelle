@@ -21,7 +21,7 @@ pub(crate) use self::blob::{METADATA_BLOCK_BYTES, local_file, read, read_many, w
 pub use self::{
     blob::{Access, Advice, Blob, Dir, Entry, ProfileId, Version},
     browser::*,
-    mem::{MemBlob, MemDir, slide_path},
+    mem::{MemBlob, MemDir},
     native::*,
     read_at::{ReadAt, ReadAtBlob},
 };

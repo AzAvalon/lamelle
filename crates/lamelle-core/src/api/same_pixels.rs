@@ -31,7 +31,7 @@ use crate::{
     },
     deepzoom::{DeepZoom, DeepZoomOptions},
     formats::fuzz_driver,
-    fuzzing::{DRIVER_TARGETS, files},
+    fuzzing::{driver_targets, files},
     local::LocalOptions,
     store::{DiskCache, StoreOptions},
 };
@@ -64,8 +64,8 @@ fn subjects() -> Vec<Subject> {
         .filter(|s| opened_by(s).is_some())
         .collect();
     let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
-    for &(target, _, _) in DRIVER_TARGETS {
-        let driver = fuzz_driver(target).unwrap().name();
+    for (target, _, _) in driver_targets() {
+        let driver = fuzz_driver(target).unwrap().0.info().name;
         let mut paths: Vec<_> = std::fs::read_dir(seeds.join(target))
             .unwrap()
             .map(|f| f.unwrap().path())

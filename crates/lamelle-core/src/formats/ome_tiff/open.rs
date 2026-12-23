@@ -6,14 +6,13 @@ use std::sync::Arc;
 use crate::core::{
     cursor::saturating_usize,
     error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
-    io::{BoxFut, ProfileId},
-    pixel::SampleLayout,
-    source::{AssociatedDesc, Container, IccSource, ImageDesc, Metadata, Plane},
+    io::ProfileId,
+    source::{AssociatedDesc, Container, IccSource},
 };
 
 use crate::formats::{
-    Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count,
-    main_file_fails_the_open, mean_downsample, mpp,
+    Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
+    main_file_fails_the_open, mean_downsample,
     properties::Properties,
     tiff::{BytesAt, Tiff, TiffImage, tag},
 };
@@ -24,59 +23,187 @@ use super::xml::{Ome, OmeImage, add_openslide_properties, parse};
 pub(crate) struct OmeTiff;
 
 /// What the probe found: the directories, the description and its OME-XML.
-struct Found {
+pub(crate) struct Found {
     tiff: Arc<Tiff>,
     desc: Arc<str>,
     ome: Ome,
 }
 
-impl Driver for OmeTiff {
-    fn container(&self) -> Container {
-        Container::Tiff
+impl Format for OmeTiff {
+    const INFO: FormatInfo = FormatInfo {
+        name: "ome-tiff",
+        container: Container::Tiff,
+        vendor: None,
+        flavor: "ome-tiff",
+        profile: ProfileId::GENERIC_TIFF,
+        paths: Paths::Single(&["tif", "tiff"]),
+        samples: &[("ome-tiff", "s.ome.tiff", &["s.ome.tiff"])],
+    };
+    type Found = Found;
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<Found>> {
+        let Some(tiff) = p.tiff().await? else {
+            return Ok(None);
+        };
+        if tiff.is_ndpi() || tiff.ifds.is_empty() {
+            return Ok(None);
+        }
+        let tiff = Arc::clone(tiff);
+        let desc = p
+            .tiff_string(0, tag::IMAGE_DESCRIPTION)
+            .await?
+            .unwrap_or_else(|| Arc::from(""));
+        // a description that is not OME-XML (or does not parse) is a generic TIFF
+        let samples = |ifd: u64| {
+            usize::try_from(ifd)
+                .ok()
+                .and_then(|i| tiff.ifds.get(i))
+                .and_then(|d| tiff.u64(d, tag::SAMPLES_PER_PIXEL))
+                .unwrap_or(1)
+        };
+        let Some(ome) = parse(&desc, samples) else {
+            return Ok(None);
+        };
+        Ok(Some(Found { tiff, desc, ome }))
     }
 
-    fn name(&self) -> &'static str {
-        "ome-tiff"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            let Some(tiff) = p.tiff().await? else {
-                return Ok(None);
-            };
-            if tiff.is_ndpi() || tiff.ifds.is_empty() {
-                return Ok(None);
+    async fn open(cx: &OpenCtx<'_>, Found { tiff, desc, ome }: Found) -> Result<SlideParts> {
+        let main_blob = cx.blob(cx.main())?;
+        let blob = main_blob.as_ref();
+        let main_ifds = tiff.ifds.len();
+        // the main image: the largest RGB one not named as an associated image
+        let mut chosen: Option<&OmeImage> = None;
+        let mut refused = None;
+        for img in ome
+            .images
+            .iter()
+            .filter(|i| associated_name(&i.name).is_none())
+        {
+            match not_rgb8(&tiff, main_ifds, img) {
+                None => {
+                    let area = |i: &OmeImage| i.size_x.saturating_mul(i.size_y);
+                    if chosen.is_none_or(|m| area(img) > area(m)) {
+                        chosen = Some(img);
+                    }
+                }
+                Some(why) => {
+                    refused.get_or_insert(why);
+                }
             }
-            let tiff = Arc::clone(tiff);
-            let desc = p
-                .tiff_string(0, tag::IMAGE_DESCRIPTION)
-                .await?
-                .unwrap_or_else(|| Arc::from(""));
-            // a description that is not OME-XML (or does not parse) is a generic TIFF
-            let samples = |ifd: u64| {
-                usize::try_from(ifd)
-                    .ok()
-                    .and_then(|i| tiff.ifds.get(i))
-                    .and_then(|d| tiff.u64(d, tag::SAMPLES_PER_PIXEL))
-                    .unwrap_or(1)
-            };
-            let Some(ome) = parse(&desc, samples) else {
-                return Ok(None);
-            };
-            Ok(Some(Hit {
-                profile: ProfileId::GENERIC_TIFF,
-                state: Box::new(Found { tiff, desc, ome }),
-            }))
-        })
-    }
+        }
+        let Some(chosen) = chosen else {
+            return Err(not_read(refused.unwrap_or_else(|| "no image".into())));
+        };
+        // a directory of the file: `not_rgb8` checked it
+        let ifd0 = saturating_usize(chosen.ifd);
+        let dir = tiff.ifds.get(ifd0).ok_or_else(|| {
+            corrupt(
+                CorruptKind::Other,
+                format!("OME-TIFF: directory {}", chosen.ifd),
+            )
+        })?;
+        let orientation = tiff.u64(dir, tag::ORIENTATION).unwrap_or(1);
+        if orientation != 1 {
+            return Err(unsupported(
+                Container::Tiff,
+                Feature::Layout(format!("OME-TIFF: orientation {orientation}").into()),
+            ));
+        }
 
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        Box::pin(async move {
-            let found = hit
-                .state
-                .downcast::<Found>()
-                .map_err(|_| corrupt(CorruptKind::Other, "OME-TIFF: a hit of another driver"))?;
-            open(cx, *found).await
+        // levels: the full resolution directory, then its SubIFDs, each smaller than the one before;
+        // the directories the probes share are not changed: the SubIFDs are added to a copy
+        let mut tiff = Tiff::clone(&tiff);
+        let subs = tiff.load_sub_ifds(blob, ifd0).await?;
+        let mut levels = vec![TiffImage::with_planes(&tiff, blob, ifd0).await?];
+        for i in subs {
+            // turned or mirrored against the full resolution: no level of it
+            if tiff.u64(&tiff.ifds[i], tag::ORIENTATION).unwrap_or(1) != 1 {
+                continue;
+            }
+            // a damaged SubIFD or associated image is left out; a failure of the storage, a limit
+            // or a cancel fails the open
+            let img = match TiffImage::with_planes(&tiff, blob, i).await {
+                Ok(img) => img,
+                Err(e) if main_file_fails_the_open(&e) => return Err(e),
+                Err(_) => continue,
+            };
+            let last = &levels[levels.len() - 1];
+            if img.width < last.width && img.height < last.height {
+                levels.push(img);
+                check_level_count(levels.len())?;
+            }
+        }
+
+        let mut associated: Vec<(String, TiffImage)> = Vec::new();
+        for img in &ome.images {
+            let Some(name) = associated_name(&img.name) else {
+                continue;
+            };
+            if associated.iter().any(|(n, _)| n == name)
+                || not_rgb8(&tiff, main_ifds, img).is_some()
+            {
+                continue;
+            }
+            // a directory of the file: `not_rgb8` checked it
+            let i = saturating_usize(img.ifd);
+            // its pixels would show turned or mirrored
+            if tiff.u64(&tiff.ifds[i], tag::ORIENTATION).unwrap_or(1) != 1 {
+                continue;
+            }
+            match TiffImage::with_planes(&tiff, blob, i).await {
+                Ok(t) => associated.push((name.to_string(), t)),
+                Err(e) if main_file_fails_the_open(&e) => return Err(e),
+                Err(_) => {}
+            }
+        }
+
+        let mut props = Properties::new();
+        props.insert("openslide.vendor".into(), "ome-tiff".into());
+        props.insert("openslide.comment".into(), desc.to_string());
+        add_openslide_properties(&ome, chosen, &mut props);
+        ome.add_properties(&mut props);
+
+        let main = cx.main();
+        let icc = tiff
+            .bytes_at(&tiff.ifds[levels[0].ifd], tag::ICC_PROFILE)
+            .map(|at| match at {
+                BytesAt::Inline(b) => IccSource::Bytes(b.into()),
+                BytesAt::File(range) => IccSource::Range { blob: main, range },
+            });
+        let base = (levels[0].width, levels[0].height);
+        let tile_bytes = cx.limits().tile_bytes.as_bytes();
+        let mut sources = Vec::with_capacity(levels.len());
+        for (i, img) in levels.iter().enumerate() {
+            let level = u16::try_from(i).map_err(|_| {
+                unsupported(
+                    Container::Tiff,
+                    Feature::Layout(format!("{} levels", levels.len()).into()),
+                )
+            })?;
+            let mut l = img.level(
+                main,
+                0,
+                level,
+                mean_downsample(base, (img.width, img.height)),
+            );
+            // missing tiles read as background: the groups of tiles present
+            l.regions = Some(img.regions(main, 0, level, tile_bytes));
+            sources.push(l);
+        }
+        let associated = associated
+            .into_iter()
+            .enumerate()
+            .map(|(k, (name, img))| AssociatedDesc {
+                name,
+                // tables of their own: image `u16::MAX` is no image of the slide's
+                source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
+            })
+            .collect();
+        Ok(SlideParts {
+            properties: props,
+            levels: sources,
+            associated,
+            icc,
         })
     }
 }
@@ -141,163 +268,6 @@ fn not_read(what: String) -> Error {
     )
 }
 
-async fn open(cx: &OpenCtx<'_>, found: Found) -> Result<SlideParts> {
-    let Found { tiff, desc, ome } = found;
-    let main_blob = cx.blob(cx.main())?;
-    let blob = main_blob.as_ref();
-    let main_ifds = tiff.ifds.len();
-    // the main image: the largest RGB one not named as an associated image
-    let mut chosen: Option<&OmeImage> = None;
-    let mut refused = None;
-    for img in ome
-        .images
-        .iter()
-        .filter(|i| associated_name(&i.name).is_none())
-    {
-        match not_rgb8(&tiff, main_ifds, img) {
-            None => {
-                let area = |i: &OmeImage| i.size_x.saturating_mul(i.size_y);
-                if chosen.is_none_or(|m| area(img) > area(m)) {
-                    chosen = Some(img);
-                }
-            }
-            Some(why) => {
-                refused.get_or_insert(why);
-            }
-        }
-    }
-    let Some(chosen) = chosen else {
-        return Err(not_read(refused.unwrap_or_else(|| "no image".into())));
-    };
-    // a directory of the file: `not_rgb8` checked it
-    let ifd0 = saturating_usize(chosen.ifd);
-    let dir = tiff.ifds.get(ifd0).ok_or_else(|| {
-        corrupt(
-            CorruptKind::Other,
-            format!("OME-TIFF: directory {}", chosen.ifd),
-        )
-    })?;
-    let orientation = tiff.u64(dir, tag::ORIENTATION).unwrap_or(1);
-    if orientation != 1 {
-        return Err(unsupported(
-            Container::Tiff,
-            Feature::Layout(format!("OME-TIFF: orientation {orientation}").into()),
-        ));
-    }
-
-    // levels: the full resolution directory, then its SubIFDs, each smaller than the one before;
-    // the directories the probes share are not changed: the SubIFDs are added to a copy
-    let mut tiff = Tiff::clone(&tiff);
-    let subs = tiff.load_sub_ifds(blob, ifd0).await?;
-    let mut levels = vec![TiffImage::with_planes(&tiff, blob, ifd0).await?];
-    for i in subs {
-        // turned or mirrored against the full resolution: no level of it
-        if tiff.u64(&tiff.ifds[i], tag::ORIENTATION).unwrap_or(1) != 1 {
-            continue;
-        }
-        // a damaged SubIFD or associated image is left out; a failure of the storage, a limit
-        // or a cancel fails the open
-        let img = match TiffImage::with_planes(&tiff, blob, i).await {
-            Ok(img) => img,
-            Err(e) if main_file_fails_the_open(&e) => return Err(e),
-            Err(_) => continue,
-        };
-        let last = &levels[levels.len() - 1];
-        if img.width < last.width && img.height < last.height {
-            levels.push(img);
-            check_level_count(levels.len())?;
-        }
-    }
-
-    let mut associated: Vec<(String, TiffImage)> = Vec::new();
-    for img in &ome.images {
-        let Some(name) = associated_name(&img.name) else {
-            continue;
-        };
-        if associated.iter().any(|(n, _)| n == name) || not_rgb8(&tiff, main_ifds, img).is_some() {
-            continue;
-        }
-        // a directory of the file: `not_rgb8` checked it
-        let i = saturating_usize(img.ifd);
-        // its pixels would show turned or mirrored
-        if tiff.u64(&tiff.ifds[i], tag::ORIENTATION).unwrap_or(1) != 1 {
-            continue;
-        }
-        match TiffImage::with_planes(&tiff, blob, i).await {
-            Ok(t) => associated.push((name.to_string(), t)),
-            Err(e) if main_file_fails_the_open(&e) => return Err(e),
-            Err(_) => {}
-        }
-    }
-
-    let mut props = Properties::new();
-    props.insert("openslide.vendor".into(), "ome-tiff".into());
-    props.insert("openslide.comment".into(), desc.to_string());
-    add_openslide_properties(&ome, chosen, &mut props);
-    ome.add_properties(&mut props);
-
-    let main = cx.main();
-    let icc = tiff
-        .bytes_at(&tiff.ifds[levels[0].ifd], tag::ICC_PROFILE)
-        .map(|at| match at {
-            BytesAt::Inline(b) => IccSource::Bytes(b.into()),
-            BytesAt::File(range) => IccSource::Range { blob: main, range },
-        });
-    let base = (levels[0].width, levels[0].height);
-    let tile_bytes = cx.limits().tile_bytes.as_bytes();
-    let mut sources = Vec::with_capacity(levels.len());
-    for (i, img) in levels.iter().enumerate() {
-        let level = u16::try_from(i).map_err(|_| {
-            unsupported(
-                Container::Tiff,
-                Feature::Layout(format!("{} levels", levels.len()).into()),
-            )
-        })?;
-        let mut l = img.level(
-            main,
-            0,
-            level,
-            mean_downsample(base, (img.width, img.height)),
-        );
-        // missing tiles read as background: the groups of tiles present
-        l.regions = Some(img.regions(main, 0, level, tile_bytes));
-        sources.push(l);
-    }
-    let associated = associated
-        .into_iter()
-        .enumerate()
-        .map(|(k, (name, img))| AssociatedDesc {
-            name,
-            // tables of their own: image `u16::MAX` is no image of the slide's
-            source: img.level(main, u16::MAX, u16::try_from(k).unwrap_or(u16::MAX), 1.0),
-        })
-        .collect();
-    let bg = background(&props);
-    let meta = Metadata {
-        container: Container::Tiff,
-        vendor: None,
-        flavor: "ome-tiff",
-        mpp: mpp(&props),
-        objective_power: props
-            .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0),
-        bounds: bounds(&props),
-        background: bg,
-    };
-    Ok(SlideParts {
-        meta,
-        properties: props,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
-            levels: sources,
-        }],
-        associated,
-        icc,
-    })
-}
 #[cfg(test)]
 mod tests {
     use super::*;

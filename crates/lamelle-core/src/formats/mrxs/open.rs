@@ -1,11 +1,7 @@
 //! Opening a MIRAX slide: `Slidedat.ini`, then `Index.dat` for the camera positions, the stored
 //! images of each level and the pieces they are cut into, as OpenSlide places them.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    io::Read,
-    sync::Arc,
-};
+use std::{collections::HashMap, io::Read, sync::Arc};
 
 use smallvec::SmallVec;
 
@@ -17,17 +13,16 @@ use crate::{
         },
         geom::{Extent, Size},
         io::{
-            Access, BoxFut, ProfileId,
+            Access, ProfileId,
             path::{child, strip_extension},
         },
-        pixel::SampleLayout,
         source::{
-            AssociatedDesc, BlobId, Container, ImageDesc, Layout, LevelSource, Metadata, Missing,
-            Placed, Plane, SpatialIndex, Vendor,
+            AssociatedDesc, BlobId, Container, Layout, LevelSource, Missing, Placed, SpatialIndex,
+            Vendor,
         },
     },
     formats::{
-        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, mpp,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
         properties::Properties,
         restart::{WholeFormat, broken, failed, sized_on_read},
     },
@@ -68,38 +63,40 @@ const MAX_INDEX: u64 = 256 << 20;
 /// `Index.dat` and the data files.
 pub(crate) struct Mirax;
 
-impl Driver for Mirax {
-    fn container(&self) -> Container {
-        Container::Mirax
+impl Format for Mirax {
+    const INFO: FormatInfo = FormatInfo {
+        name: "mrxs",
+        container: Container::Mirax,
+        vendor: Some(Vendor::ThreeDHistech),
+        flavor: "mirax",
+        profile: ProfileId::MRXS,
+        paths: Paths::Index(&["mrxs"]),
+        samples: &[(
+            "mrxs",
+            "s.mrxs",
+            &[
+                "s.mrxs",
+                "s/Slidedat.ini",
+                "s/Index.dat",
+                "s/Data0000.dat",
+                "s/Data0001.dat",
+            ],
+        )],
+    };
+    type Found = String;
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<String>> {
+        let Some(dir) = data_dir(p.path()) else {
+            return Ok(None);
+        };
+        if !p.exists(&child(&dir, "Slidedat.ini")?).await? {
+            return Ok(None);
+        }
+        Ok(Some(dir))
     }
 
-    fn name(&self) -> &'static str {
-        "mrxs"
-    }
-
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            let Some(dir) = data_dir(p.path()) else {
-                return Ok(None);
-            };
-            if !p.exists(&child(&dir, "Slidedat.ini")?).await? {
-                return Ok(None);
-            }
-            Ok(Some(Hit {
-                profile: ProfileId::MRXS,
-                state: Box::new(dir),
-            }))
-        })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, hit: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        Box::pin(async move {
-            let dir = *hit
-                .state
-                .downcast::<String>()
-                .map_err(|_| corrupt(CorruptKind::Other, "MRXS: a hit of another driver"))?;
-            open(cx, &dir).await
-        })
+    async fn open(cx: &OpenCtx<'_>, dir: String) -> Result<SlideParts> {
+        open(cx, &dir).await
     }
 }
 
@@ -879,30 +876,9 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
             None => {}
         }
     }
-
-    let bg = background(&props);
-    let meta = Metadata {
-        container: Container::Mirax,
-        vendor: Some(Vendor::ThreeDHistech),
-        flavor: "mirax",
-        mpp: mpp(&props),
-        objective_power: props
-            .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0),
-        bounds: bounds(&props),
-        background: bg,
-    };
-    let properties: BTreeMap<String, String> = props;
     Ok(SlideParts {
-        meta,
-        properties,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
-            levels: out_levels,
-        }],
+        properties: props,
+        levels: out_levels,
         associated,
         icc: None,
     })

@@ -15,8 +15,8 @@ A driver target opens its input with that driver only, on an engine with low lim
 caches (`lamelle::fuzzing::engine`). A slide of one file is the input itself. A slide of
 several files (`dicom-series`, `mrxs`, `vsi`, `vms`, `vmu`, `trestle` with its `.Full` macro)
 takes each file but the last as a 4-byte little-endian length and that many bytes; the last file
-takes what is left. The paths are in `lamelle::fuzzing::DRIVER_TARGETS`. A new driver adds one line there and one in
-`formats::registry::fuzz_driver`; a unit test checks that every driver has a target.
+takes what is left. The paths are in the `samples` of each format's
+`FormatInfo` (`lamelle::fuzzing::driver_targets`); a unit test checks that every driver has one.
 
 ## Running
 

@@ -11,16 +11,14 @@ use crate::{
         cursor::wide,
         error::{ErrorKind, Result, bail},
         geom::{Extent, Grid, Point, Rect, Region, Size},
-        io::{Access, Blob, BoxFut, ProfileId},
-        pixel::SampleLayout,
+        io::{Access, Blob, ProfileId},
         source::{
-            AssociatedDesc, BlobId, Codec, Container, ImageDesc, Layout, LevelSource, Metadata,
-            Missing, Placed, Plane, Vendor,
+            AssociatedDesc, BlobId, Codec, Container, Layout, LevelSource, Missing, Placed, Vendor,
         },
     },
     formats::{
-        Driver, Hit, OpenCtx, Probe, SlideParts, background, bounds, check_level_count, mpp,
-        placed::Items, properties::Properties, restart::jpeg_image,
+        Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count, placed::Items,
+        properties::Properties, restart::jpeg_image,
     },
 };
 
@@ -37,27 +35,181 @@ use super::{
 /// Zeiss CZI: a file starting with the `ZISRAWFILE` segment.
 pub(crate) struct Czi;
 
-impl Driver for Czi {
-    fn container(&self) -> Container {
-        Container::Czi
+impl Format for Czi {
+    const INFO: FormatInfo = FormatInfo {
+        name: "czi",
+        container: Container::Czi,
+        vendor: Some(Vendor::Zeiss),
+        flavor: "zeiss",
+        // one range per subblock, often megabytes: exact ranges, as the VSI tiles
+        profile: ProfileId::VSI,
+        paths: Paths::Single(&["czi"]),
+        samples: &[("czi", "s.czi", &["s.czi"])],
+    };
+    type Found = ();
+
+    async fn probe(p: &Probe<'_>) -> Result<Option<()>> {
+        Ok((p.main().is_some() && is_czi(p.head())).then_some(()))
     }
 
-    fn name(&self) -> &'static str {
-        "czi"
-    }
+    async fn open(cx: &OpenCtx<'_>, (): ()) -> Result<SlideParts> {
+        let main = cx.main();
+        let file = cx.blob(main)?;
+        let f = file.as_ref();
+        let hdr = file_header(f, 0).await?;
+        let subblocks = directory(f, &hdr).await?;
+        let meta = xml::parse(&metadata_xml(f, &hdr).await?, cx.limits())?;
+        let mut props = meta.props;
+        props.insert("openslide.vendor".into(), "zeiss".into());
 
-    fn probe<'a>(&'a self, p: &'a Probe<'a>) -> BoxFut<'a, Result<Option<Hit>>> {
-        Box::pin(async move {
-            // one range per subblock, often megabytes: exact ranges, as the VSI tiles
-            Ok((p.main().is_some() && is_czi(p.head())).then(|| Hit {
-                profile: ProfileId::VSI,
-                state: Box::new(()),
-            }))
+        // coordinates from the top-left of every subblock (they may be negative)
+        let Some(x0) = subblocks.iter().map(|s| i64::from(s.x)).min() else {
+            bail!(Inconsistent, "CZI: no subblocks");
+        };
+        let y0 = subblocks.iter().map(|s| i64::from(s.y)).min().unwrap_or(0);
+
+        let max_ds = scenes(&subblocks, meta.scenes, x0, y0, &mut props)?;
+        let mut downsamples: Vec<u32> = subblocks
+            .iter()
+            .map(|s| s.downsample)
+            .filter(|&d| d <= max_ds)
+            // a level has a pixel at least
+            .filter(|&d| meta.width.min(meta.height) >= u64::from(d))
+            .collect();
+        downsamples.sort_unstable();
+        downsamples.dedup();
+        // before the levels are built, each by a pass over every subblock
+        check_level_count(downsamples.len())?;
+
+        let atts = attachments(f, &hdr).await?;
+        // the other segments a subblock's bytes stop at
+        let others: Vec<u64> = [hdr.directory, hdr.metadata, hdr.attachments]
+            .into_iter()
+            .filter(|&p| p > 0)
+            .map(|p| hdr.base.saturating_add(p))
+            .chain(atts.iter().map(|a| a.pos))
+            .collect();
+        let starts = starts(f.len(), &subblocks, &others);
+
+        let mut codecs = Codecs {
+            set: Arc::new(CodecSet::new()),
+            keys: Vec::new(),
+            list: SmallVec::new(),
+        };
+        // at most 2^32 subblocks: the directory's count is a u32
+        let mut segments: Vec<Option<Segment>> = vec![None; subblocks.len()];
+        let mut levels = Vec::new();
+        // the levels' items, then their spatial indices, charged to `tile_table_bytes` before each
+        // is built, as the other placed drivers charge theirs
+        let mut placed = Items::default();
+        for ds in downsamples {
+            let (width, height) = (meta.width / u64::from(ds), meta.height / u64::from(ds));
+            let mut tiles = Vec::new();
+            for (i, s) in subblocks
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.downsample == ds)
+            {
+                pixels::check(s, cx.limits())?;
+                let sb = u32::try_from(i).unwrap_or(u32::MAX);
+                let Some(codec) = codecs.of(s) else {
+                    bail!(Other, "CZI: subblock {i} of no codec");
+                };
+                segments[i] = Some(Segment {
+                    pos: s.pos,
+                    extent: extent(&starts, s),
+                    codec,
+                    size: Size { w: s.w, h: s.h },
+                });
+                tiles.push(Tile {
+                    x: to_level(i64::from(s.x) - x0, ds),
+                    y: to_level(i64::from(s.y) - y0, ds),
+                    sb,
+                });
+            }
+            tiles.sort_by_key(|t| paint_order(&subblocks[t.sb as usize]));
+            let tile_w = tiles
+                .iter()
+                .map(|t| subblocks[t.sb as usize].w)
+                .max()
+                .unwrap_or(1);
+            let tile_h = tiles
+                .iter()
+                .map(|t| subblocks[t.sb as usize].h)
+                .max()
+                .unwrap_or(1);
+            let regions = scene_boxes(&tiles, &subblocks, meta.scenes);
+            placed.charge(cx.limits(), wide(tiles.len()))?;
+            let items = items(&tiles, &subblocks, width, height);
+            levels.push((
+                width,
+                height,
+                ds,
+                Size {
+                    w: tile_w,
+                    h: tile_h,
+                },
+                items,
+                regions,
+            ));
+        }
+        if levels.is_empty() {
+            bail!(Inconsistent, "CZI: no levels");
+        }
+        let segments: Arc<[Option<Segment>]> = segments.into();
+        // each level's spatial index charged before it is built: positions from the file may file
+        // an item in up to 64 buckets
+        let mut out_levels = Vec::with_capacity(levels.len());
+        for (width, height, ds, tile_hint, items, regions) in levels {
+            let (items, spatial) = placed.index(cx.limits(), items)?;
+            out_levels.push(LevelSource {
+                extent: Extent {
+                    w: width,
+                    h: height,
+                },
+                downsample: f64::from(ds),
+                tile_hint,
+                layout: Layout::Placed {
+                    items,
+                    spatial,
+                    index: Arc::new(CziIndex {
+                        blob: main,
+                        segments: Arc::clone(&segments),
+                    }),
+                },
+                codecs: codecs.list.clone(),
+                missing: Missing::Background,
+                access: Access::Tiles,
+                regions: Some(Arc::new(CziRegions(regions))),
+            });
+        }
+
+        let mut associated = Vec::new();
+        let mut named = Vec::new();
+        for a in &atts {
+            let name = match a.name.as_str() {
+                "Label" => "label",
+                "SlidePreview" => "macro",
+                "Thumbnail" => "thumbnail",
+                _ => continue,
+            };
+            // the first attachment of a name only: a directory may list one thousands of times
+            if named.contains(&name) {
+                continue;
+            }
+            named.push(name);
+            // an image lamelle cannot read is left out, the slide still opens
+            if let Some(img) = associated_image(cx, f, a, name, &starts).await? {
+                associated.push(img);
+            }
+        }
+        associated.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(SlideParts {
+            properties: props,
+            levels: out_levels,
+            associated,
+            icc: None,
         })
-    }
-
-    fn open<'a>(&'a self, cx: &'a OpenCtx<'a>, _: Hit) -> BoxFut<'a, Result<SlideParts>> {
-        Box::pin(open(cx))
     }
 }
 
@@ -94,186 +246,6 @@ impl Codecs {
         })));
         Some(i)
     }
-}
-
-async fn open(cx: &OpenCtx<'_>) -> Result<SlideParts> {
-    let main = cx.main();
-    let file = cx.blob(main)?;
-    let f = file.as_ref();
-    let hdr = file_header(f, 0).await?;
-    let subblocks = directory(f, &hdr).await?;
-    let meta = xml::parse(&metadata_xml(f, &hdr).await?, cx.limits())?;
-    let mut props = meta.props;
-    props.insert("openslide.vendor".into(), "zeiss".into());
-
-    // coordinates from the top-left of every subblock (they may be negative)
-    let Some(x0) = subblocks.iter().map(|s| i64::from(s.x)).min() else {
-        bail!(Inconsistent, "CZI: no subblocks");
-    };
-    let y0 = subblocks.iter().map(|s| i64::from(s.y)).min().unwrap_or(0);
-
-    let max_ds = scenes(&subblocks, meta.scenes, x0, y0, &mut props)?;
-    let mut downsamples: Vec<u32> = subblocks
-        .iter()
-        .map(|s| s.downsample)
-        .filter(|&d| d <= max_ds)
-        // a level has a pixel at least
-        .filter(|&d| meta.width.min(meta.height) >= u64::from(d))
-        .collect();
-    downsamples.sort_unstable();
-    downsamples.dedup();
-    // before the levels are built, each by a pass over every subblock
-    check_level_count(downsamples.len())?;
-
-    let atts = attachments(f, &hdr).await?;
-    // the other segments a subblock's bytes stop at
-    let others: Vec<u64> = [hdr.directory, hdr.metadata, hdr.attachments]
-        .into_iter()
-        .filter(|&p| p > 0)
-        .map(|p| hdr.base.saturating_add(p))
-        .chain(atts.iter().map(|a| a.pos))
-        .collect();
-    let starts = starts(f.len(), &subblocks, &others);
-
-    let mut codecs = Codecs {
-        set: Arc::new(CodecSet::new()),
-        keys: Vec::new(),
-        list: SmallVec::new(),
-    };
-    // at most 2^32 subblocks: the directory's count is a u32
-    let mut segments: Vec<Option<Segment>> = vec![None; subblocks.len()];
-    let mut levels = Vec::new();
-    // the levels' items, then their spatial indices, charged to `tile_table_bytes` before each
-    // is built, as the other placed drivers charge theirs
-    let mut placed = Items::default();
-    for ds in downsamples {
-        let (width, height) = (meta.width / u64::from(ds), meta.height / u64::from(ds));
-        let mut tiles = Vec::new();
-        for (i, s) in subblocks
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.downsample == ds)
-        {
-            pixels::check(s, cx.limits())?;
-            let sb = u32::try_from(i).unwrap_or(u32::MAX);
-            let Some(codec) = codecs.of(s) else {
-                bail!(Other, "CZI: subblock {i} of no codec");
-            };
-            segments[i] = Some(Segment {
-                pos: s.pos,
-                extent: extent(&starts, s),
-                codec,
-                size: Size { w: s.w, h: s.h },
-            });
-            tiles.push(Tile {
-                x: to_level(i64::from(s.x) - x0, ds),
-                y: to_level(i64::from(s.y) - y0, ds),
-                sb,
-            });
-        }
-        tiles.sort_by_key(|t| paint_order(&subblocks[t.sb as usize]));
-        let tile_w = tiles
-            .iter()
-            .map(|t| subblocks[t.sb as usize].w)
-            .max()
-            .unwrap_or(1);
-        let tile_h = tiles
-            .iter()
-            .map(|t| subblocks[t.sb as usize].h)
-            .max()
-            .unwrap_or(1);
-        let regions = scene_boxes(&tiles, &subblocks, meta.scenes);
-        placed.charge(cx.limits(), wide(tiles.len()))?;
-        let items = items(&tiles, &subblocks, width, height);
-        levels.push((
-            width,
-            height,
-            ds,
-            Size {
-                w: tile_w,
-                h: tile_h,
-            },
-            items,
-            regions,
-        ));
-    }
-    if levels.is_empty() {
-        bail!(Inconsistent, "CZI: no levels");
-    }
-    let segments: Arc<[Option<Segment>]> = segments.into();
-    // each level's spatial index charged before it is built: positions from the file may file
-    // an item in up to 64 buckets
-    let mut out_levels = Vec::with_capacity(levels.len());
-    for (width, height, ds, tile_hint, items, regions) in levels {
-        let (items, spatial) = placed.index(cx.limits(), items)?;
-        out_levels.push(LevelSource {
-            extent: Extent {
-                w: width,
-                h: height,
-            },
-            downsample: f64::from(ds),
-            tile_hint,
-            layout: Layout::Placed {
-                items,
-                spatial,
-                index: Arc::new(CziIndex {
-                    blob: main,
-                    segments: Arc::clone(&segments),
-                }),
-            },
-            codecs: codecs.list.clone(),
-            missing: Missing::Background,
-            access: Access::Tiles,
-            regions: Some(Arc::new(CziRegions(regions))),
-        });
-    }
-
-    let mut associated = Vec::new();
-    let mut named = Vec::new();
-    for a in &atts {
-        let name = match a.name.as_str() {
-            "Label" => "label",
-            "SlidePreview" => "macro",
-            "Thumbnail" => "thumbnail",
-            _ => continue,
-        };
-        // the first attachment of a name only: a directory may list one thousands of times
-        if named.contains(&name) {
-            continue;
-        }
-        named.push(name);
-        // an image lamelle cannot read is left out, the slide still opens
-        if let Some(img) = associated_image(cx, f, a, name, &starts).await? {
-            associated.push(img);
-        }
-    }
-    associated.sort_by(|a, b| a.name.cmp(&b.name));
-
-    let bg = background(&props);
-    let meta = Metadata {
-        container: Container::Czi,
-        vendor: Some(Vendor::Zeiss),
-        flavor: "zeiss",
-        mpp: mpp(&props),
-        objective_power: props
-            .get("openslide.objective-power")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0),
-        bounds: bounds(&props),
-        background: bg,
-    };
-    Ok(SlideParts {
-        meta,
-        properties: props,
-        images: vec![ImageDesc {
-            plane: Plane::default(),
-            layout: SampleLayout::RGB8,
-            background: bg,
-            levels: out_levels,
-        }],
-        associated,
-        icc: None,
-    })
 }
 
 /// A level-0 offset to the level, rounded to the nearest pixel (pyramid subblocks start at any
