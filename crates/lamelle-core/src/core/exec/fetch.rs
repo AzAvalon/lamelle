@@ -2,197 +2,191 @@
 
 use std::ops::Range;
 
-use bytes::Bytes;
 use futures_util::future::join_all;
 
-use super::{read::ReadJob, unit::Item};
+use super::{
+    produce::Read,
+    unit::{At, Make, PieceInput, Place, Step, Stored, stored_at},
+};
 use crate::core::{
     cursor::saturating_usize,
     error::{CorruptKind, Result, corrupt},
-    io::{Access, read_many},
+    io::read_many,
 };
-
-/// Fetches every located chunk not fetched yet, the read's items and their stored inputs. Each
-/// gets its parts, one per range of its location: a location of no ranges (an iSyntax tile
-/// without codeblocks) gets none and is decoded as it is. Left unfetched, its claim would never
-/// be published, and a piece of the same read waiting on that chunk would wait forever
-/// (invariant I5).
-/// A chunk's parts as they are fetched: a slot per range.
-pub(super) type Parts = Vec<Option<Bytes>>;
 
 /// The bytes one blob is asked for in one batch from which its ranges are looked over for those
 /// it would give several times: a read of a few chunks asks for less and pays nothing.
-pub(super) const SHARED_FROM: u64 = 16 << 20;
+const SHARED_FROM: u64 = 16 << 20;
 
 /// How many times over the ranges of such a batch may cover the bytes they name, identical ranges
 /// counted once. The chunks of a file do not overlap, or by the few bytes a writer rounds up; a
 /// source that copies (a store, a file not mapped) allocates each range it is asked for.
-pub(super) const OVERLAP: u64 = 4;
+const OVERLAP: u64 = 4;
 
-pub(super) async fn fetch(job: &ReadJob<'_>, access: Access, items: &mut [Item]) -> Result<bool> {
-    enum At {
-        Item(usize, usize),
-        Input(usize, usize),
+/// The ranges one blob is asked for.
+struct Ask {
+    blob: u32,
+    ranges: Vec<Range<u64>>,
+    /// Where each range wanted is in the request, when some were wanted twice; empty when the
+    /// request is what was wanted.
+    places: Vec<usize>,
+}
+
+impl Ask {
+    /// Asks once for each range of a large batch: chunks may name the same bytes (one blank tile
+    /// stored once).
+    fn share(&mut self) -> Result<()> {
+        if self.ranges.len() < 2 || bytes(&self.ranges) <= SHARED_FROM {
+            return Ok(());
+        }
+        let ranges = &self.ranges;
+        let mut order: Vec<usize> = (0..ranges.len()).collect();
+        order.sort_unstable_by_key(|&i| (ranges[i].start, ranges[i].end));
+        let mut once: Vec<Range<u64>> = Vec::new();
+        let mut places = vec![0; ranges.len()];
+        // the bytes named, each counted once, and the end of those counted
+        let (mut named, mut upto) = (0u64, 0u64);
+        for i in order {
+            let r = &ranges[i];
+            if once.last() != Some(r) {
+                named += r.end.saturating_sub(upto.max(r.start));
+                upto = upto.max(r.end);
+                once.push(r.clone());
+            }
+            places[i] = once.len() - 1;
+        }
+        let asked = bytes(&once);
+        if asked > named.saturating_mul(OVERLAP) {
+            return Err(corrupt(
+                CorruptKind::Inconsistent,
+                format!(
+                    "chunks of a read ask blob {} for {asked} bytes in ranges that overlap, of \
+                     {named} bytes",
+                    self.blob
+                ),
+            ));
+        }
+        if once.len() < ranges.len() {
+            self.ranges = once;
+            self.places = places;
+        }
+        Ok(())
     }
-    // what each range fetched is for: a chunk's slot (an index in `item_parts` or
-    // `input_parts`) and its range there, and where it is in its blob's request (`asks`)
-    let mut wants: Vec<(At, usize, usize)> = Vec::new();
-    // the parts of each chunk fetched, a slot per range: by item, and by (item, input)
-    let mut item_parts: Vec<(usize, Parts)> = Vec::new();
-    let mut input_parts: Vec<((usize, usize), Parts)> = Vec::new();
-    // one request per blob: its ranges in the order wanted (a read names one blob or a few)
-    let mut asks: Vec<(u32, Vec<Range<u64>>)> = Vec::new();
-    let mut ask = |blob: u32, range: Range<u64>| -> (usize, usize) {
-        let a = match asks.iter().position(|(b, _)| *b == blob) {
-            Some(a) => a,
-            None => {
-                asks.push((blob, Vec::new()));
-                asks.len() - 1
+}
+
+fn bytes(ranges: &[Range<u64>]) -> u64 {
+    ranges.iter().fold(0, |sum, r| {
+        sum.saturating_add(r.end.saturating_sub(r.start))
+    })
+}
+
+/// A chunk whose ranges are `first..first + n` of an [`Ask`].
+struct Want {
+    place: Place,
+    ask: usize,
+    first: usize,
+    n: usize,
+}
+
+impl Read<'_> {
+    /// Reads the bytes of every located chunk this read makes.
+    ///
+    /// A chunk another read makes is left alone: reading it would decode it too. A chunk of no
+    /// ranges (an iSyntax tile without codeblocks) goes on with no bytes, else its claim would
+    /// never end.
+    pub(super) async fn fetch(&self, steps: &mut [Step]) -> Result<bool> {
+        let mut wants: Vec<Want> = Vec::new();
+        // a read names one blob or a few
+        let mut asks: Vec<Ask> = Vec::new();
+        let mut want = |place: Place, stored: &Stored| {
+            let At::Located { loc, .. } = &stored.at else {
+                return;
+            };
+            if !stored.flight.ours() {
+                return;
             }
-        };
-        asks[a].1.push(range);
-        (a, asks[a].1.len() - 1)
-    };
-    for (i, item) in items.iter().enumerate() {
-        if item.ready.is_some() {
-            continue;
-        }
-        if let Some(stored) = &item.stored
-            && stored.parts.is_none()
-            && let Some(loc) = &stored.loc
-        {
-            let k = item_parts.len();
-            item_parts.push((i, vec![None; loc.ranges.len()]));
-            for (r, range) in loc.ranges.iter().cloned().enumerate() {
-                let (a, n) = ask(loc.blob.0, range);
-                wants.push((At::Item(k, r), a, n));
-            }
-        }
-        if let Some(dv) = &item.derived
-            && let Some(inputs) = &dv.inputs
-        {
-            for (j, inp) in inputs.iter().enumerate() {
-                // A waiter does not fetch the chunk another read owns. Fetching it
-                // would decode it too, so a shared input would be produced twice.
-                if inp.ready.is_some() || inp.parts.is_some() || inp.waiter.is_some() {
-                    continue;
+            let ask = match asks.iter().position(|a| a.blob == loc.blob.0) {
+                Some(ask) => ask,
+                None => {
+                    asks.push(Ask {
+                        blob: loc.blob.0,
+                        ranges: Vec::new(),
+                        places: Vec::new(),
+                    });
+                    asks.len() - 1
                 }
-                if let Some(loc) = &inp.loc {
-                    let k = input_parts.len();
-                    input_parts.push(((i, j), vec![None; loc.ranges.len()]));
-                    for (r, range) in loc.ranges.iter().cloned().enumerate() {
-                        let (a, n) = ask(loc.blob.0, range);
-                        wants.push((At::Input(k, r), a, n));
+            };
+            let first = asks[ask].ranges.len();
+            asks[ask].ranges.extend(loc.ranges.iter().cloned());
+            wants.push(Want {
+                place,
+                ask,
+                first,
+                n: loc.ranges.len(),
+            });
+        };
+        for (step, one) in steps.iter().enumerate() {
+            match &one.make {
+                Make::Stored(stored) => want(Place { step, input: None }, stored),
+                Make::Piece(piece) => {
+                    for (i, input) in piece.inputs.iter().flatten().enumerate() {
+                        if let PieceInput::Stored(stored) = input {
+                            let input = Some(i);
+                            want(Place { step, input }, stored);
+                        }
                     }
                 }
             }
         }
-    }
-    if item_parts.is_empty() && input_parts.is_empty() {
-        return Ok(false);
-    }
-    // chunks may name the same bytes (one blank tile stored once): past `SHARED_FROM` each range
-    // is asked for once, and `places` holds, by blob, where each one wanted is in the request
-    let mut places: Vec<Vec<usize>> = Vec::new();
-    for (blob_id, ranges) in &mut asks {
-        let mut place = Vec::new();
-        let bytes = |ranges: &[Range<u64>]| {
-            ranges
-                .iter()
-                .fold(0u64, |sum, r| sum.saturating_add(r.end - r.start))
-        };
-        if ranges.len() > 1 && bytes(ranges) > SHARED_FROM {
-            let mut order: Vec<usize> = (0..ranges.len()).collect();
-            order.sort_unstable_by_key(|&i| (ranges[i].start, ranges[i].end));
-            let mut once: Vec<Range<u64>> = Vec::new();
-            place.resize(ranges.len(), 0);
-            // the bytes named, each counted once, and the end of those counted
-            let (mut named, mut upto) = (0u64, 0u64);
-            for i in order {
-                let r = &ranges[i];
-                if once.last() != Some(r) {
-                    named += r.end.saturating_sub(upto.max(r.start));
-                    upto = upto.max(r.end);
-                    once.push(r.clone());
-                }
-                place[i] = once.len() - 1;
+        if wants.is_empty() {
+            return Ok(false);
+        }
+        let mut blobs = Vec::with_capacity(asks.len());
+        for ask in &mut asks {
+            ask.share()?;
+            let blob = self.blobs().get(saturating_usize(u64::from(ask.blob)));
+            blobs.push(blob.ok_or_else(|| {
+                corrupt(
+                    CorruptKind::OutOfRange,
+                    format!("blob {} is not one of this slide's blobs", ask.blob),
+                )
+            })?);
+        }
+        // all in the air together: a read over several data files (MIRAX) waits for the slowest,
+        // not for their sum
+        let replies = join_all(
+            asks.iter()
+                .zip(&blobs)
+                .map(|(ask, blob)| read_many(blob.as_ref(), &ask.ranges, self.access)),
+        )
+        .await;
+        let mut got = Vec::with_capacity(replies.len());
+        for reply in replies {
+            got.push(reply?);
+        }
+        for want in wants {
+            let (ask, got) = (&asks[want.ask], &got[want.ask]);
+            let mut parts = Vec::with_capacity(want.n);
+            for i in want.first..want.first + want.n {
+                let i = ask.places.get(i).copied().unwrap_or(i);
+                parts.push(got.get(i).cloned().ok_or_else(|| {
+                    corrupt(
+                        CorruptKind::Inconsistent,
+                        "a chunk range was fetched and then missing",
+                    )
+                })?);
             }
-            let asked = bytes(&once);
-            if asked > named.saturating_mul(OVERLAP) {
-                return Err(corrupt(
-                    CorruptKind::Inconsistent,
-                    format!(
-                        "chunks of a read ask blob {blob_id} for {asked} bytes in ranges that \
-                         overlap, of {named} bytes"
-                    ),
-                ));
-            }
-            // nothing named twice: asked for in the order wanted
-            if once.len() < ranges.len() {
-                *ranges = once;
-            } else {
-                place.clear();
+            if let Some(stored) = stored_at(steps, want.place)
+                && let At::Located { loc, heavy } = &stored.at
+            {
+                stored.at = At::Fetched {
+                    codec: loc.codec,
+                    size: loc.size,
+                    heavy: *heavy,
+                    parts,
+                };
             }
         }
-        places.push(place);
+        Ok(true)
     }
-    let mut blobs = Vec::with_capacity(asks.len());
-    for (blob_id, _) in &asks {
-        let Some(blob) = job
-            .slide
-            .desc
-            .blobs
-            .get(saturating_usize(u64::from(*blob_id)))
-        else {
-            return Err(corrupt(
-                CorruptKind::OutOfRange,
-                format!("blob {blob_id} is not one of this slide's blobs"),
-            ));
-        };
-        blobs.push(blob.as_ref());
-    }
-    // One request batch per blob, all in the air together: a read over several data files
-    // (MIRAX) waits for the slowest, not for their sum.
-    let replies = join_all(
-        asks.iter()
-            .zip(&blobs)
-            .map(|((_, ranges), blob)| read_many(*blob, ranges, access)),
-    )
-    .await;
-    let mut got = Vec::with_capacity(replies.len());
-    for bytes in replies {
-        got.push(bytes?);
-    }
-    for (at, a, n) in wants {
-        let n = places.get(a).and_then(|p| p.get(n)).copied().unwrap_or(n);
-        let bytes = got.get(a).and_then(|b| b.get(n)).cloned().ok_or_else(|| {
-            corrupt(
-                CorruptKind::Inconsistent,
-                "a chunk range was fetched and then missing",
-            )
-        })?;
-        let slot = match at {
-            At::Item(k, r) => item_parts.get_mut(k).and_then(|(_, p)| p.get_mut(r)),
-            At::Input(k, r) => input_parts.get_mut(k).and_then(|(_, p)| p.get_mut(r)),
-        };
-        if let Some(slot) = slot {
-            *slot = Some(bytes);
-        }
-    }
-    for (i, parts) in item_parts {
-        if let Some(stored) = items[i].stored.as_mut() {
-            stored.parts = Some(parts.into_iter().flatten().collect());
-        }
-    }
-    for ((i, j), parts) in input_parts {
-        if let Some(inp) = items[i]
-            .derived
-            .as_mut()
-            .and_then(|d| d.inputs.as_mut())
-            .and_then(|inps| inps.get_mut(j))
-        {
-            inp.parts = Some(parts.into_iter().flatten().collect());
-        }
-    }
-    Ok(true)
 }

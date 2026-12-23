@@ -7,7 +7,7 @@ use crate::core::{
     error::{InvalidRequest, Result},
     geom::{Grid, Rect},
     pixel::SampleLayout,
-    plan::{self},
+    plan,
     source::{Layout, LevelSource, Synthesize},
 };
 
@@ -108,13 +108,4 @@ pub(super) fn level_src<'a>(job: &ReadJob<'a>, level: u16) -> Option<&'a LevelSo
         .get(usize::from(job.image))?
         .levels
         .get(usize::from(level))
-}
-
-/// The cell of stored chunk `index` of the job's level at full resolution, whatever the read's
-/// reduce: the rectangle a rebuild draws.
-pub(super) fn full_cell(job: &ReadJob<'_>, index: u64) -> Option<Rect> {
-    let Layout::Grid { grid, .. } = &level_src(job, job.level)?.layout else {
-        return None;
-    };
-    cell_rect(grid, index)
 }
