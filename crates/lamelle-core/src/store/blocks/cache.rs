@@ -29,6 +29,8 @@ pub(in crate::store) struct BlockCache {
     pub(super) cache: Option<ByteCache>,
     pub(super) chunks: Option<ByteCache>,
     bytes: u64,
+    /// Of these, those for readahead chunks.
+    chunk_budget: u64,
     meter: Arc<Meter>,
 }
 
@@ -96,12 +98,18 @@ impl BlockCache {
             cache: byte_cache(bytes - chunks),
             chunks: byte_cache(chunks),
             bytes,
+            chunk_budget: chunks,
             meter,
         }
     }
 
     pub(in crate::store) fn enabled(&self) -> bool {
         self.cache.is_some()
+    }
+
+    /// The most bytes of readahead chunks kept.
+    pub(in crate::store) fn chunk_budget(&self) -> u64 {
+        self.chunk_budget
     }
 
     /// The part of the cache that keeps the blocks `id`: readahead chunks have their own.

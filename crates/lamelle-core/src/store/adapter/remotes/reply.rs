@@ -10,11 +10,11 @@ use object_store::{GetResult, GetResultPayload};
 use super::errors::wrong;
 use crate::{
     core::{cursor::saturating_usize, error::Result},
-    store::backend::in_blocks,
+    store::{backend::in_blocks, request::MAX_REQUEST_BYTES},
 };
 
 /// What a body reserves before it knows its length.
-const BODY_RESERVE: u64 = 8 << 20;
+const BODY_RESERVE: u64 = MAX_REQUEST_BYTES;
 
 /// The body of a GET, at most `max` bytes, in blocks of `block` bytes (the last one may be
 /// shorter), each filled in place as the chunks arrive. A longer body fails as soon as its

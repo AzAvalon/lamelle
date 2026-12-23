@@ -4,7 +4,7 @@ use bytes::Bytes;
 use futures_util::FutureExt;
 use rstest::rstest;
 
-use super::super::{files::private_dir, record::FLUSH};
+use super::super::{files::private_dir, record::FLUSH, writer::WRITE_COST};
 use super::{
     evict::SingleFlight,
     threads::{LOCK_RETRY, LOCK_WAIT},
@@ -32,6 +32,63 @@ fn one_eviction_at_a_time() {
     );
 }
 
+/// What may wait for the disk follows the memory the store was given.
+#[rstest]
+#[case::the_default(1 << 30, 256 << 20)]
+#[case::a_quarter(256 << 20, 64 << 20)]
+#[case::little(8 << 20, 16 << 20)]
+#[case::none(0, 16 << 20)]
+#[case::a_lot(16 << 30, 256 << 20)]
+fn bytes_waiting_follow_the_block_cache(#[case] block_cache: u64, #[case] most: u64) {
+    assert_eq!(max_unwritten(block_cache), most);
+}
+
+/// Bytes past what may wait for the disk are not kept, and are counted.
+#[test]
+fn bytes_the_disk_is_too_far_behind_for_are_not_kept() {
+    let base = scratch("behind");
+    let opts = DiskOptions {
+        max_unwritten: 100 + WRITE_COST,
+        ..DiskOptions::new(&base)
+    };
+    // nothing handed to the writer reaches the disk
+    let disk = Disk::with_faults(opts, |f| f.writer_dead.store(true, Ordering::Relaxed));
+    let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+    m.write(0, &bytes(101, 1));
+    assert_eq!(m.has(&(0..1)), Some(false));
+    assert_eq!(disk.stats().skipped, 101);
+    m.write(0, &bytes(100, 1));
+    assert_eq!(m.has(&(0..100)), Some(true));
+    drop(m);
+    drop(disk);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// Writes of a few bytes are bounded too, by what each takes in memory: thousands of them wait for
+/// the disk writer, none is made by the request that brought its bytes.
+#[test]
+fn small_writes_wait_within_the_bound() {
+    let base = scratch("small");
+    let opts = DiskOptions {
+        max_unwritten: 2 << 20,
+        ..DiskOptions::new(&base)
+    };
+    let disk = Disk::new(opts);
+    let m = disk.object("s3://b", "a", 40_000, "E").unwrap();
+    // the writer waits for this lock before each write
+    let stopped = lock(&disk.writing);
+    for i in 0..20_000 {
+        m.write(2 * i, &bytes(1, 1));
+    }
+    let waiting = lock(&m.unwritten).len();
+    assert!((4_100..20_000).contains(&waiting), "{waiting} writes wait");
+    assert_eq!(disk.stats().skipped, 20_000 - waiting as u64);
+    drop(stopped);
+    drop(m);
+    drop(disk);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lamelle-unit-disk-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -54,12 +111,15 @@ fn bytes_written_are_read_back() {
         &m,
         &disk.object("s3://b", "a", 1_000, "E").unwrap()
     ));
+    // the writer waits for this lock before each write: the pieces stay in memory
+    let stopped = lock(&disk.writing);
     m.write(100, &bytes(100, 7));
     // past the object: cut at its end
     m.write(950, &bytes(100, 8));
     assert!(m.has(&(100..200)) == Some(true) && m.has(&(950..1_000)) == Some(true));
     assert!(m.has(&(0..200)) == Some(false));
-    assert_eq!(m.read(&(150..200)).unwrap(), vec![7; 50]);
+    let part = m.read(&(150..200)).unwrap();
+    assert_eq!(part, vec![7; 50]);
     assert_eq!(m.read(&(950..1_000)).unwrap(), vec![8; 50]);
     assert_eq!(m.read(&(0..200)), None);
     let inverted = Range {
@@ -69,6 +129,8 @@ fn bytes_written_are_read_back() {
     assert_eq!(m.read(&inverted), None, "an inverted range");
     let s = disk.stats();
     assert_eq!((s.hits, s.hit_bytes, s.bytes), (2, 100, 150));
+    assert!(part.is_unique(), "it keeps the larger piece");
+    drop(stopped);
     // on disk once the writer is done
     while disk.unwritten.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(1));

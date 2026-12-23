@@ -26,7 +26,7 @@ use self::{
     runtime::IoRuntime,
 };
 use super::{
-    disk::{Disk, DiskOptions, OnRuntime},
+    disk::{Disk, DiskOptions, OnRuntime, max_unwritten},
     hedge::{Hedger, Latencies},
     noclients::{NoClients, refuse},
     trace_files::TraceDir,
@@ -202,6 +202,7 @@ impl Remotes {
             let mut o = DiskOptions::new(dc.dir.clone());
             o.max_bytes = dc.max_bytes.as_bytes();
             o.keep = dc.keep;
+            o.max_unwritten = max_unwritten(self.opts.block_cache_bytes.as_bytes());
             store.set_disk(Arc::new(OnRuntime::new(Disk::new(o), runtime.handle())));
         }
         let l = Arc::new(Live {
