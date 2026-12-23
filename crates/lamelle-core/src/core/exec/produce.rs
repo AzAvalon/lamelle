@@ -17,7 +17,7 @@ use super::{
     fetch::fetch,
     level::{LevelView, cell_rect, codec_of, full_cell, level_codec, level_src, open_level},
     meter::{self, Hold, Meter},
-    need::satisfy,
+    need::ask,
     paint::Got,
     part::{PartBoxes, part_boxes, part_worth},
     pool::{ActiveRead, DecodeJob},
@@ -598,8 +598,7 @@ pub(super) async fn expand(
     hold: &mut Hold,
 ) -> Result<bool> {
     let mut progress = false;
-    let _claims = tables.need_loop();
-    loop {
+    ask(&job.slide.desc.blobs, tables, |tables| {
         // Every piece is asked before anything is fetched: the table bytes all of them miss
         // are one round, not one round per piece.
         let mut need: Option<plan::Need> = None;
@@ -624,12 +623,15 @@ pub(super) async fn expand(
                                 limits(core, job.slide),
                             )
                         {
-                            return Err(fail_piece(&depth.meter, item, e));
+                            return Err(PlanError::Fail(fail_piece(&depth.meter, item, e)));
                         }
                     }
                     let pixels = dv.piece.size().pixels();
-                    depth.meter.work(pixels)?;
-                    hold.add(&depth.meter, pixels)?;
+                    depth
+                        .meter
+                        .work(pixels)
+                        .and_then(|()| hold.add(&depth.meter, pixels))
+                        .map_err(PlanError::Fail)?;
                     let inputs: Vec<Inp> = list
                         .into_iter()
                         .map(|input| claim_input(core, job, input))
@@ -639,7 +641,7 @@ pub(super) async fn expand(
                     dv.inputs = Some(inputs);
                     progress = true;
                 }
-                // duplicates are left to `satisfy`, which drops them in linear time
+                // duplicates are left to the need round, which drops them in linear time
                 Err(PlanError::Need(n)) => match &mut need {
                     None => need = Some(n),
                     Some(all) => all.wants.extend(n.wants),
@@ -648,21 +650,20 @@ pub(super) async fn expand(
                 Err(PlanError::Wait(w)) => {
                     wait.get_or_insert(w);
                 }
-                Err(PlanError::Fail(e)) => return Err(fail_piece(&depth.meter, item, e)),
+                Err(PlanError::Fail(e)) => {
+                    return Err(PlanError::Fail(fail_piece(&depth.meter, item, e)));
+                }
             }
         }
-        if let Some(w) = wait {
-            tables.wait(w).await?;
-            progress = true;
-            continue;
+        progress |= wait.is_some() || need.is_some();
+        match (wait, need) {
+            (Some(wait), _) => Err(PlanError::Wait(wait)),
+            (None, Some(need)) => Err(PlanError::Need(need)),
+            (None, None) => Ok(()),
         }
-        if let Some(n) = need {
-            satisfy(&job.slide.desc.blobs, tables, n).await?;
-            progress = true;
-            continue;
-        }
-        return Ok(progress);
-    }
+    })
+    .await?;
+    Ok(progress)
 }
 
 pub(super) fn claim_input(core: &Core, job: &ReadJob<'_>, input: Input) -> Inp {
@@ -749,33 +750,30 @@ pub(super) async fn locate(
     grid: Option<Grid>,
     refused: &mut bool,
 ) -> Result<bool> {
-    let mut progress = false;
-    let _claims = tables.need_loop();
-    loop {
-        let mine: Vec<(usize, u32)> = items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| {
-                let stored = item.stored.as_ref()?;
-                (item.ready.is_none() && stored.loc.is_none()).then_some((i, item.step))
-            })
-            .collect();
-        let theirs = |pending: &&mut Pending| {
-            let step = planned.steps.get(saturating_usize(u64::from(pending.step)));
-            let what = step.map(|step| &step.what);
-            pending.found.is_none() && matches!(what, Some(StepKind::Stored { .. }))
-        };
-        let mut indices: Vec<u32> = mine.iter().map(|(_, step)| *step).collect();
-        indices.extend(
-            waiting
-                .iter_mut()
-                .filter(theirs)
-                .map(|pending| pending.step),
-        );
-        if indices.is_empty() {
-            return Ok(progress);
-        }
-        match plan::resolve(
+    let mine: Vec<(usize, u32)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let stored = item.stored.as_ref()?;
+            (item.ready.is_none() && stored.loc.is_none()).then_some((i, item.step))
+        })
+        .collect();
+    let theirs = |pending: &&mut Pending| {
+        let step = planned.steps.get(saturating_usize(u64::from(pending.step)));
+        let what = step.map(|step| &step.what);
+        pending.found.is_none() && matches!(what, Some(StepKind::Stored { .. }))
+    };
+    let mut indices: Vec<u32> = mine.iter().map(|(_, step)| *step).collect();
+    let waited = waiting
+        .iter_mut()
+        .filter(theirs)
+        .map(|pending| pending.step);
+    indices.extend(waited);
+    if indices.is_empty() {
+        return Ok(false);
+    }
+    let mut resolved = ask(&job.slide.desc.blobs, tables, |tables| {
+        plan::resolve(
             &job.slide.desc,
             job.image,
             job.level,
@@ -784,26 +782,15 @@ pub(super) async fn locate(
             tables,
             core.decoders(),
             limits(core, job.slide),
-        ) {
-            Ok(mut resolved) => {
-                let others = resolved.split_off(mine.len().min(resolved.len()));
-                for (pending, found) in waiting.iter_mut().filter(theirs).zip(others) {
-                    pending.found = Some(found);
-                }
-                *refused |= apply_resolved(core, job, planned, items, &mine, resolved, grid)?;
-                return Ok(true);
-            }
-            Err(PlanError::Need(n)) => {
-                satisfy(&job.slide.desc.blobs, tables, n).await?;
-                progress = true;
-            }
-            Err(PlanError::Wait(w)) => {
-                tables.wait(w).await?;
-                progress = true;
-            }
-            Err(PlanError::Fail(e)) => return Err(e),
-        }
+        )
+    })
+    .await?;
+    let others = resolved.split_off(mine.len().min(resolved.len()));
+    for (pending, found) in waiting.iter_mut().filter(theirs).zip(others) {
+        pending.found = Some(found);
     }
+    *refused |= apply_resolved(core, job, planned, items, &mine, resolved, grid)?;
+    Ok(true)
 }
 
 pub(super) fn apply_resolved(

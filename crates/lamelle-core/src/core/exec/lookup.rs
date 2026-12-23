@@ -5,7 +5,7 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use super::{
     extra::SlideState,
     level::{LevelView, open_level},
-    need::satisfy,
+    need::ask,
     read::limits,
 };
 use crate::core::{
@@ -15,7 +15,7 @@ use crate::core::{
     geom::{Rect, Region},
     io::Advice,
     owner::Core,
-    plan::{self, PlanError, StepKind, Tables},
+    plan::{self, StepKind, Tables},
     source::{CacheClass, ChunkIndex, Layout, Loc},
 };
 
@@ -56,18 +56,11 @@ pub async fn locate_indices(
         limits(core, slide),
     );
     let mut out = Vec::new();
-    {
-        let _claims = tables.need_loop();
-        loop {
-            out.clear();
-            match index.locate_many(indices, &tables, &mut out) {
-                Ok(()) => break,
-                Err(PlanError::Fail(e)) => return Err(e),
-                Err(PlanError::Need(need)) => satisfy(&slide.desc.blobs, &tables, need).await?,
-                Err(PlanError::Wait(w)) => tables.wait(w).await?,
-            }
-        }
-    }
+    ask(&slide.desc.blobs, &tables, |t| {
+        out.clear();
+        index.locate_many(indices, t, &mut out)
+    })
+    .await?;
     if out.len() != indices.len() {
         return Err(corrupt(
             CorruptKind::Inconsistent,
@@ -285,13 +278,5 @@ pub async fn data_regions(
         slide.id,
         limits(core, slide),
     );
-    let _claims = tables.need_loop();
-    loop {
-        match regions.regions(&tables) {
-            Ok(r) => return Ok(r),
-            Err(PlanError::Fail(e)) => return Err(e),
-            Err(PlanError::Need(n)) => satisfy(&slide.desc.blobs, &tables, n).await?,
-            Err(PlanError::Wait(w)) => tables.wait(w).await?,
-        }
-    }
+    ask(&slide.desc.blobs, &tables, |t| regions.regions(t)).await
 }

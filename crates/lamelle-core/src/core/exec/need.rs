@@ -82,11 +82,31 @@ pub(super) fn of_windows(blob: &dyn Blob, range: &Range<u64>, parts: &[Bytes]) -
     })
 }
 
-pub(super) async fn satisfy(
+/// The answer of `question`, asked again each time the bytes it misses are read, or another read
+/// has built a table it waited for. It is asked at most
+/// [`Limits::plan_rounds`](crate::core::limits::Limits::plan_rounds) charged times, and the
+/// claims of the tables it was to build are given up when this ends, however it ends.
+///
+/// # Errors
+///
+/// Those of `question`, or its tables cannot be read.
+pub(super) async fn ask<T>(
     blobs: &[Arc<dyn Blob>],
     tables: &Tables<'_>,
-    need: plan::Need,
-) -> Result<()> {
+    mut question: impl FnMut(&Tables<'_>) -> std::result::Result<T, PlanError>,
+) -> Result<T> {
+    let _claims = tables.need_loop();
+    loop {
+        match question(tables) {
+            Ok(answer) => return Ok(answer),
+            Err(PlanError::Need(need)) => satisfy(blobs, tables, need).await?,
+            Err(PlanError::Wait(wait)) => tables.wait(wait).await?,
+            Err(PlanError::Fail(e)) => return Err(e),
+        }
+    }
+}
+
+async fn satisfy(blobs: &[Arc<dyn Blob>], tables: &Tables<'_>, need: plan::Need) -> Result<()> {
     let mut seen: std::collections::HashSet<(u32, u64, u64)> =
         std::collections::HashSet::with_capacity(need.wants.len());
     let mut unique = Vec::with_capacity(need.wants.len());
