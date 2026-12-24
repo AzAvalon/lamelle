@@ -267,13 +267,25 @@ impl<'a> Read<'a> {
             && core.near_recent((job.slide.id, job.image, job.level, job.reduce), job.rect);
         let worth = worth.filter(|_| !near);
         let mut parts: Option<PartBoxes> = None;
-        for &step in band {
+        // A chunk that another read is making: that read claims in the same order, so this one goes
+        // on from the other end of the band. Two reads of one window started together then make
+        // half of it each, instead of one that makes it all while the other waits.
+        let mut rest = band;
+        let mut from_end = false;
+        // the steps claimed from the end, last one first
+        let mut tail = Vec::new();
+        while let Some((&step, others)) = match from_end {
+            true => rest.split_last(),
+            false => rest.split_first(),
+        } {
+            rest = others;
+            let in_tail = from_end;
             let Some(planned_step) = planned.plan.steps.get(saturating_usize(u64::from(step)))
             else {
                 continue;
             };
             let key = planned_step.key;
-            match planned_step.what {
+            let claimed = match planned_step.what {
                 StepKind::Stored { chunk } => {
                     // a read that may decode parts looks in the cache first, a step the cache
                     // holds needing no box; any other claims its steps at once, the claim looking
@@ -302,7 +314,7 @@ impl<'a> Read<'a> {
                         work.out.insert(step, chunk);
                         continue;
                     }
-                    work.add(Step {
+                    Step {
                         step,
                         make: Make::Stored(Stored {
                             flight,
@@ -313,7 +325,7 @@ impl<'a> Read<'a> {
                             at: At::Unknown,
                         }),
                         awaited: None,
-                    });
+                    }
                 }
                 StepKind::Derived { piece } => {
                     let synth = planned.synth()?;
@@ -326,14 +338,23 @@ impl<'a> Read<'a> {
                         Some(key) => Flight::claim(core, class, key),
                         None => Flight::alone(None),
                     };
-                    work.add(Step {
+                    Step {
                         step,
                         make: Make::Piece(Piece::new(flight, piece, Arc::clone(synth), 0)),
                         awaited: None,
-                    });
+                    }
                 }
+            };
+            from_end ^= claimed.flight().waiting();
+            let made = work.steps.len();
+            work.add(claimed);
+            if in_tail {
+                tail.extend(work.steps.drain(made..));
             }
         }
+        // fetched and decoded in the order of the band: read backwards, a mapped file gets no
+        // read-ahead
+        work.steps.extend(tail.into_iter().rev());
         // the steps found cached, counted once for the read
         planned.count_hits(core, work.out.steps());
         Ok(work)
