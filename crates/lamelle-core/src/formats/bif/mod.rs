@@ -6,6 +6,8 @@
 
 mod open;
 mod reader;
+#[cfg(all(test, unix))]
+mod seams;
 mod stitching;
 #[cfg(test)]
 mod tests;
