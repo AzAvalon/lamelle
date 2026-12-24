@@ -18,7 +18,7 @@ use crate::core::source::Container;
 use crate::core::{
     error::{CorruptKind, Error, ErrorKind, Limit, Result, corrupt, exceeded},
     io::{
-        Access, Advice, Blob, BoxFut, Dir, Entry, ProfileId, Version,
+        Access, Advice, Blob, BoxFut, Dir, Entry, ProfileId, ToFetch, Version,
         path::{jail, join, parent},
         read, read_many,
     },
@@ -211,6 +211,10 @@ impl Blob for Counted {
             self.requests.charge()?;
             self.inner.get_spare(ranges, why).await
         })
+    }
+
+    fn to_fetch(&self, ranges: &[Range<u64>]) -> ToFetch {
+        self.inner.to_fetch(ranges)
     }
 
     fn advise(&self, advice: Advice) {

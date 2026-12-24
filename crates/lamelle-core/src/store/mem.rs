@@ -37,7 +37,7 @@ use crate::core::{
 
 /// Bytes that tell their offset apart.
 pub(crate) fn pattern(n: usize) -> Vec<u8> {
-    (0..n).map(|i| (i * 31 % 251) as u8).collect()
+    (0..n).map(|i| (i % 251 * 31 % 251) as u8).collect()
 }
 
 /// A spawner that runs what it is given at once, on the calling thread.

@@ -148,6 +148,10 @@ impl RemoteBlob {
             self.remember(r);
             return;
         }
+        if self.ra.is_led() {
+            self.remember(r);
+            return;
+        }
         let scan = why == Access::Scan;
         match found {
             Found::InMemory { chunks, started } => {

@@ -12,20 +12,29 @@ use super::source::{Request, Source};
 use crate::{
     core::{
         error::{Error, Result},
-        io::{Access, METADATA_BLOCK_BYTES},
+        io::{Access, METADATA_BLOCK_BYTES, ToFetch},
     },
     store::{
         blob::RemoteBlob,
         blocks::{Blocks, block_span},
         flights::{Missed, Part, assemble, error_of_one},
         limiter::{Reserved, Target},
-        request::{Batch, MAX_REQUEST_BYTES, reply_of},
+        policy::Policy,
+        request::{Batch, reply_of},
     },
 };
 
 /// Most times one part of a spare fetch asks for bytes that are gone when it comes to read them.
 /// Speculation then gives up.
 const TRIES: usize = 3;
+
+/// Most bytes of one request: more go out on several connections, each of which gives a share of
+/// what the link can.
+const REQUEST_BYTES: u64 = 2 << 20;
+
+/// Blocks at most this far apart share a request: a scan comes to those between them with its next
+/// lines.
+const GAP_BYTES: u64 = 512 << 10;
 
 impl RemoteBlob {
     /// [`RemoteBlob::fetch_ranges`] on the slots no read needs. Readahead is not told: this is no
@@ -50,19 +59,38 @@ impl RemoteBlob {
         let (on_disk, absent) = self.on_disk(at, &policy, &wanted, why);
         let rest: Vec<Range<u64>> = absent.iter().map(|&i| wanted[i].clone()).collect();
         let blocks = policy.block_reads || why == Access::Metadata;
+        let whole = self.whole(at, &policy, why);
+        if !blocks && whole.is_some() {
+            // chunks an earlier window brought are of use to this one
+            let asked = ranges.iter().fold(0u64, |sum, r| {
+                sum.saturating_add(r.end.saturating_sub(r.start))
+            });
+            self.ra.spare(asked, self.missing(&rest).bytes);
+        }
         // cut into requests as the reads are, so that a read of the same ranges is recognised
-        let batch = Batch::of(&rest, policy.merge_gap, blocks);
-        let fetched = batch.merged.iter().map(|q| async {
-            let long =
-                why == Access::Metadata && q.range.end - q.range.start > METADATA_BLOCK_BYTES;
-            let b = if blocks && !long && self.store.blocks.enabled() {
-                self.spare_blocks(at, &q.range).await?
-            } else {
-                self.spare_exact(at, &q.range).await?
-            };
-            let members = batch.order[q.members.clone()].iter().map(|&i| absent[i]);
-            Ok::<_, Error>((q.range.clone(), members.collect::<Vec<_>>(), b))
-        });
+        let batch = Batch::of(&rest, policy.merge_gap, blocks || whole.is_some());
+        let long =
+            |r: &Range<u64>| why == Access::Metadata && r.end - r.start > METADATA_BLOCK_BYTES;
+        let (in_blocks, exact): (Vec<_>, Vec<_>) = batch
+            .merged
+            .iter()
+            .partition(|q| whole.is_some() && !long(&q.range));
+        let fetched = async {
+            let asked: Vec<Range<u64>> = in_blocks.iter().map(|q| q.range.clone()).collect();
+            let of_blocks = self.spare_blocks(whole.unwrap_or(at), &asked);
+            let of_bytes = try_join_all(exact.iter().map(|q| self.spare_exact(at, &q.range)));
+            let (of_blocks, of_bytes) = try_join(of_blocks, of_bytes).await?;
+            let requests = in_blocks.iter().zip(of_blocks);
+            let requests = requests.chain(exact.iter().zip(of_bytes));
+            Ok::<_, Error>(
+                requests
+                    .map(|(q, b)| {
+                        let members = batch.order[q.members.clone()].iter().map(|&i| absent[i]);
+                        (q.range.clone(), members.collect::<Vec<_>>(), b)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
         let read = on_disk.into_iter().map(
             |Request {
                  range,
@@ -77,7 +105,7 @@ impl RemoteBlob {
                 Ok((range, members, b))
             },
         );
-        let (read, fetched) = try_join(try_join_all(read), try_join_all(fetched)).await?;
+        let (read, fetched) = try_join(try_join_all(read), fetched).await?;
         for (m, members, b) in read.into_iter().chain(fetched) {
             for i in members {
                 out[left[i]] = Some(reply_of(&m, &b, &wanted[i], &self.target.key)?);
@@ -96,20 +124,97 @@ impl RemoteBlob {
         })
     }
 
-    /// The bytes of `m` in a file read by blocks. Each run of blocks that are neither in memory nor
-    /// on their way is admitted as the one request it is.
-    async fn spare_blocks(&self, at: Blocks, m: &Range<u64>) -> Result<Bytes> {
-        if m.is_empty() {
-            return Ok(Bytes::new());
+    /// The blocks or chunks fetched whole for ranges read as `why`; `None` when their exact bytes
+    /// are. A file read by exact ranges gives its tiles in its readahead chunks, or in its blocks if
+    /// they are smaller: the windows of the next lines share them, and side by side they share a
+    /// request.
+    fn whole(&self, at: Blocks, policy: &Policy, why: Access) -> Option<Blocks> {
+        if policy.block_reads || why == Access::Metadata {
+            return self.store.blocks.enabled().then_some(at);
         }
-        let most = (MAX_REQUEST_BYTES / at.block).max(1);
+        let chunks = self.ahead_of(at)?.chunks;
+        let smallest = if at.block < chunks.block { at } else { chunks };
+        self.ra.spare_pays().then_some(smallest)
+    }
+
+    /// What a spare fetch of the tiles `ranges` would ask the store for now. A range past the end of
+    /// the file counts for nothing: its fetch fails.
+    pub(in crate::store) fn missing(&self, ranges: &[Range<u64>]) -> ToFetch {
+        let policy = self.policy();
+        let at = Blocks::of(self.id, &policy);
+        let whole = self.whole(at, &policy, Access::Tiles);
+        let chunks = self.ahead_of(at).map(|a| a.chunks);
+        let disk = self.target.disk.as_deref();
+        let mut need = ToFetch::default();
+        let mut blocks: Vec<u64> = Vec::new();
+        for r in ranges {
+            if r.is_empty()
+                || r.end > self.len
+                || self.at_hand(at, r).is_some()
+                || chunks.is_some_and(|chunks| self.at_hand(chunks, r).is_some())
+            {
+                continue;
+            }
+            if disk.is_some_and(|d| d.has(r) == Some(true)) {
+                need.on_disk = true;
+            } else if let Some(whole) = whole {
+                blocks.extend(whole.holding(r));
+            } else if self.exact_flight(r).is_none() {
+                need.bytes = need.bytes.saturating_add(r.end - r.start);
+            }
+        }
+        // what is sent between them is not counted: it is no more than those that are missing
+        blocks.sort_unstable();
+        blocks.dedup();
+        let at = whole.unwrap_or(at);
+        for k in blocks {
+            let r = block_span(k, at.block, self.len);
+            if self.at_hand(at, &r).is_none() {
+                need.bytes = need.bytes.saturating_add(r.end - r.start);
+            }
+        }
+        need
+    }
+
+    /// `blocks` in order, each once, with those between two that are missing and near: as many as are
+    /// missing at most.
+    fn joined(&self, at: Blocks, mut blocks: Vec<u64>) -> Vec<u64> {
+        blocks.sort_unstable();
+        blocks.dedup();
+        let is_missing = |k: &u64| {
+            let r = block_span(*k, at.block, self.len);
+            self.at_hand(at, &r).is_none()
+        };
+        let missing: Vec<u64> = blocks.iter().copied().filter(is_missing).collect();
+        let most = GAP_BYTES / at.block;
+        let between: Vec<u64> = missing
+            .windows(2)
+            .filter(|pair| pair[1] - pair[0] - 1 <= most)
+            .flat_map(|pair| pair[0] + 1..pair[1])
+            .filter(is_missing)
+            .take(missing.len())
+            .collect();
+        blocks.extend(between);
+        blocks.sort_unstable();
+        // one that is wanted and here may be between two that are missing
+        blocks.dedup();
+        blocks
+    }
+
+    /// The bytes of `ranges`, from whole blocks. Each run of blocks that are neither in memory nor on
+    /// their way is admitted as the one request it is.
+    async fn spare_blocks(&self, at: Blocks, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
+        let blocks = self.joined(at, ranges.iter().flat_map(|m| at.holding(m)).collect());
+        let most = (REQUEST_BYTES / at.block).max(1);
         let mut runs: Vec<(bool, Range<u64>)> = Vec::new();
-        for k in at.holding(m) {
+        for &k in &blocks {
             let known = self
                 .at_hand(at, &block_span(k, at.block, self.len))
                 .is_some();
             match runs.last_mut() {
-                Some((same, r)) if *same == known && (known || r.end - r.start < most) => {
+                Some((same, r))
+                    if *same == known && r.end == k && (known || r.end - r.start < most) =>
+                {
                     r.end = k + 1;
                 }
                 _ => runs.push((known, k..k + 1)),
@@ -121,10 +226,25 @@ impl RemoteBlob {
             self.spare_run(at, &r).await
         }))
         .await?;
-        let parts: Vec<Part> = parts.into_iter().flatten().map(Ok).collect();
-        assemble(m, at.block, parts)
-            .await
-            .map_err(|_| Error::NotAdmitted)
+        let bytes: Vec<Bytes> = parts.into_iter().flatten().collect();
+        let mut out = Vec::with_capacity(ranges.len());
+        for m in ranges.iter() {
+            if m.is_empty() {
+                out.push(Bytes::new());
+                continue;
+            }
+            let of = at.holding(m);
+            let parts: Vec<Part> = blocks
+                .iter()
+                .zip(&bytes)
+                .skip(blocks.partition_point(|&k| k < of.start))
+                .take_while(|(k, _)| **k < of.end)
+                .map(|(_, b)| Ok(b.clone()))
+                .collect();
+            let whole = assemble(m, at.block, parts).await;
+            out.push(whole.map_err(|_| Error::NotAdmitted)?);
+        }
+        Ok(out)
     }
 
     /// The blocks of `r` (whole blocks), each here.

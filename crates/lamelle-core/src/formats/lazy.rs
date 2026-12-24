@@ -12,7 +12,7 @@ use futures_util::future::{FutureExt, WeakShared};
 
 use crate::core::{
     error::{CorruptKind, Error, Result, corrupt},
-    io::{Access, Advice, Blob, BoxFut, Dir, ProfileId, Version, read_many},
+    io::{Access, Advice, Blob, BoxFut, Dir, ProfileId, ToFetch, Version, read_many},
     sync::lock,
 };
 
@@ -198,6 +198,12 @@ impl Blob for LazyBlob {
             self.check(blob.as_ref(), ranges)?;
             blob.get_spare(ranges, why).await
         })
+    }
+
+    fn to_fetch(&self, ranges: &[Range<u64>]) -> ToFetch {
+        self.open
+            .get()
+            .map_or_else(ToFetch::default, |blob| blob.to_fetch(ranges))
     }
 
     fn advise(&self, advice: Advice) {
