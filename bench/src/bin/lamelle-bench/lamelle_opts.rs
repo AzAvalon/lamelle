@@ -64,6 +64,7 @@ impl LamelleSettings {
             let (k, v) = split(kv, "--tuning")?;
             match k {
                 "fan_out" => s.tuning.fan_out = flag(kv, v)?,
+                "look_ahead" => s.tuning.look_ahead = flag(kv, v)?,
                 "recycle" => s.tuning.recycle = flag(kv, v)?,
                 "band_bytes" => s.tuning.band_bytes = number(kv, v)?,
                 "decode_on" => {
@@ -143,6 +144,7 @@ mod tests {
             "band_bytes=65536",
             "decode_on=pool",
             "region_decode=off",
+            "look_ahead=off",
         ]);
         let s = LamelleSettings::parse(&os, &tuning, Some(Path::new("/x/dc"))).unwrap();
         let st = &s.store;
@@ -176,6 +178,7 @@ mod tests {
                 band_bytes: 65536,
                 recycle: false,
                 region_decode: RegionDecode::Off,
+                look_ahead: false,
             }
         );
     }

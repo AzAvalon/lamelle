@@ -47,7 +47,7 @@ mod calls {
             path: &str,
         ) -> Result<Location> {
             let (dir, name) = self.remotes().store_dir(store, path)?;
-            Ok(Location::Dir(dir, name))
+            Ok(Location::Store(dir, name))
         }
     }
 

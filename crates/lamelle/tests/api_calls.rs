@@ -273,6 +273,7 @@ fn tuning_changes_no_pixel() {
             decode_on: DecodeOn::Pool,
             recycle: false,
             region_decode: RegionDecode::Always,
+            look_ahead: false,
         },
     ];
     let engines: Vec<Engine> = tunings

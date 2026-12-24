@@ -16,7 +16,7 @@ use crate::{
         Core, CoreParts,
         cache::CacheStats,
         error::{Error, Result, panicked},
-        exec::{PoolStats, SlideState},
+        exec::{Ahead, AheadBudget, PoolStats, SlideState},
         io::{Dir, MaybeSend, MemDir, Version},
         limits::Limits,
         log,
@@ -81,6 +81,9 @@ struct Inner {
     local: LocalOptions,
     /// The object stores, built on the first URL.
     remotes: Remotes,
+    /// [`StoreOptions::readahead`], and what the scans of all the slides may hold of the block cache.
+    room: u64,
+    ahead: Arc<AheadBudget>,
     /// The ids of slide contents, shared with the pins of the open slides.
     ids: Arc<Mutex<Ids>>,
 }
@@ -274,6 +277,20 @@ impl EngineBuilder {
             Some(s) => s,
             None => default_lanes(threads)?,
         };
+        // work ahead of the reads leaves them a request slot: with one, there is none for it
+        let slots = match self.store.max_requests_per_backend {
+            0 => self.store.max_requests,
+            own => own.min(self.store.max_requests),
+        };
+        let room = match self.store.readahead.as_bytes() {
+            _ if slots < 2 => 0,
+            bytes => bytes,
+        };
+        let ahead = AheadBudget::new(
+            self.store.block_cache_bytes.as_bytes() / 4,
+            self.store.readahead.as_bytes(),
+            slots,
+        );
         let remotes = Remotes::new(self.limits, Arc::clone(&spawner), self.store);
         let core = Core::new_shared(
             CoreParts {
@@ -296,6 +313,8 @@ impl EngineBuilder {
                 core,
                 local: self.local,
                 remotes,
+                room,
+                ahead,
                 ids: Arc::new(Mutex::new(Ids::new(KEEP_UNPINNED))),
             }),
         })
@@ -511,7 +530,7 @@ impl Engine {
         desc.identity.limits = own
             .filter(|l| l != self.core().limits())
             .map(|l| l.values());
-        self.adopt(desc, place.blocking_io, shared, own)
+        self.adopt(desc, place.blocking_io, place.ahead, shared, own)
     }
 
     /// The directory of the slide, its path in it, and whether its reads block their thread.
@@ -526,6 +545,7 @@ impl Engine {
                     dir,
                     path: name,
                     blocking_io: true,
+                    ahead: Ahead::local(self.core(), &self.inner.ahead),
                     location: Some(Named::Local(p)),
                     trace: None,
                 })
@@ -536,16 +556,26 @@ impl Engine {
                     dir,
                     path: name,
                     blocking_io: false,
+                    ahead: self.ahead_in_store(),
                     location: Some(Named::Url(url)),
                     trace,
                 })
             }
-            // a caller's directory or blob names no place: its address is reused once it is
+            // a caller's store, directory or blob names no place: its address is reused once it is
             // dropped, so each open of one is a slide of its own
+            Location::Store(dir, path) => Ok(Place {
+                dir,
+                path,
+                blocking_io: false,
+                ahead: self.ahead_in_store(),
+                location: None,
+                trace: None,
+            }),
             Location::Dir(dir, path) => Ok(Place {
                 dir,
                 path,
                 blocking_io: false,
+                ahead: Ahead::default(),
                 location: None,
                 trace: None,
             }),
@@ -557,10 +587,19 @@ impl Engine {
                     dir: Arc::new(dir),
                     path: "blob".into(),
                     blocking_io: false,
+                    ahead: Ahead::default(),
                     location: None,
                     trace: None,
                 })
             }
+        }
+    }
+
+    /// What is prepared for the scans of a slide in a store.
+    fn ahead_in_store(&self) -> Ahead {
+        match self.inner.room {
+            0 => Ahead::default(),
+            room => Ahead::in_store(self.core(), room, &self.inner.ahead),
         }
     }
 
@@ -573,6 +612,7 @@ impl Engine {
         &self,
         desc: SlideDesc,
         blocking_io: bool,
+        ahead: Ahead,
         shared: bool,
         limits: Option<Limits>,
     ) -> Result<Slide> {
@@ -597,6 +637,7 @@ impl Engine {
             id,
             blocking_io,
             extra: RwLock::default(),
+            ahead,
         });
         Ok(Slide::new(self.clone(), state, levels, pinned))
     }
@@ -624,7 +665,7 @@ impl Engine {
             self.core().limits(),
         )
         .await?;
-        self.adopt(desc, true, false, None)
+        self.adopt(desc, true, Ahead::default(), false, None)
     }
 
     /// The engine's object stores: [`Engine::store_location`] adds a caller's client to them, and
@@ -644,6 +685,7 @@ struct Place {
     dir: Arc<dyn Dir>,
     path: String,
     blocking_io: bool,
+    ahead: Ahead,
     /// What names the place for the slide's identity; `None`: nothing does.
     location: Option<Named>,
     /// The store's trace of this open, ended once the open is over.

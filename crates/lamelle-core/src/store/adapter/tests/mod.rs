@@ -1,6 +1,7 @@
 //! The store adapter's tests, run against stores in memory
 //! behind the engine's URLs.
 
+mod ahead;
 mod disk;
 mod disk_tables;
 mod faults;

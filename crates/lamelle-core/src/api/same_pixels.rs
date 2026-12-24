@@ -483,13 +483,7 @@ fn every_way_reads_the_same(
         .into_iter()
         .map(|s| {
             let (slide, asks, want) = reference(&plain, &s, &mut rng);
-            for (name, bytes) in &s.files {
-                let path = dir.0.join(&s.name).join(name);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, bytes).unwrap();
-                let key = ObjPath::from(format!("{}/{name}", s.name));
-                block_on(objects.put(&key, bytes.clone().into())).unwrap();
-            }
+            save(&s, &dir, &objects);
             (s, slide, asks, want)
         })
         .collect();
@@ -513,12 +507,8 @@ fn every_way_reads_the_same(
         }
         for (s, reference, asks, want) in &answers {
             let what = format!("{} ({pass} pass)", s.name);
-            let location: Location = match place {
-                Place::Files | Place::Unmapped => dir.0.join(&s.name).join(&s.open).into(),
-                Place::Memory => in_memory(s),
-                Place::Store | Place::Disk => format!("mem://same/{}/{}", s.name, s.open).into(),
-            };
-            let slide = open(&engine, location, calls).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let slide = open(&engine, location(s, &dir, place), calls)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_eq!(slide.levels(), reference.levels(), "{what}");
             assert_eq!(slide.properties(), reference.properties(), "{what}");
             assert_eq!(slide.associated(), reference.associated(), "{what}");
@@ -528,6 +518,105 @@ fn every_way_reads_the_same(
             let stats = engine.stats().store.unwrap();
             assert!(stats.disk_hits > 0, "nothing was read from the disk cache");
         }
+    }
+}
+
+/// Windows in a line of a scan, and its lines at most.
+const COLUMNS: i64 = 16;
+const LINES: i64 = 4;
+
+/// The windows of a scan over `level` of `s`, line by line, by rows or by columns. None on a level
+/// too small for windows that differ.
+fn windows(s: &Slide, level: usize, reduce: u8, columns: bool) -> Vec<ReadRequest> {
+    let l = &s.levels()[level];
+    let (long, short) = if columns {
+        (l.height, l.width)
+    } else {
+        (l.width, l.height)
+    };
+    let step = i64::try_from(long >> reduce).unwrap() / COLUMNS;
+    if step == 0 {
+        return Vec::new();
+    }
+    let lines = i64::try_from(short >> reduce).unwrap() / step;
+    let side = u32::try_from(step).unwrap();
+    let window = move |line: i64, at: i64| {
+        let (x, y) = if columns { (line, at) } else { (at, line) };
+        ReadRequest::at_level(level, x * step, y * step, side, side).with_reduce(reduce)
+    };
+    (0..lines.min(LINES))
+        .flat_map(|line| (0..COLUMNS).map(move |at| window(line, at)))
+        .collect()
+}
+
+/// The windows of a scan have the pixels of the reference when they were prepared before their reads.
+#[rstest]
+#[case::files(Place::Files)]
+#[case::files_unmapped(Place::Unmapped)]
+#[case::store(Place::Store)]
+#[case::disk(Place::Disk)]
+fn a_scan_prepared_ahead_reads_the_same(
+    #[case] place: Place,
+    #[values(false, true)] columns: bool,
+) {
+    let dir = TempDir::new("same-scans");
+    let objects: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let plain = plain();
+    let store = match place {
+        Place::Disk => {
+            StoreOptions::default().disk_cache(Some(DiskCache::new(dir.0.join("disk-cache"))))
+        }
+        _ => StoreOptions::default(),
+    };
+    let engine = engine(Setting::Default, store, place);
+    engine
+        .remotes()
+        .with_client("mem://same", Arc::clone(&objects))
+        .unwrap();
+    let (mut scans, mut prepared) = (0, 0);
+    for s in subjects() {
+        save(&s, &dir, &objects);
+        let reference = plain.open(in_memory(&s)).unwrap();
+        let levels = 0..reference.levels().len();
+        for (level, reduce) in levels.flat_map(|level| [(level, 0), (level, 1)]) {
+            // opened for each scan: nothing of it is decoded yet
+            let slide = engine.open(location(&s, &dir, place)).unwrap();
+            let (mut pixels, mut ready) = (false, false);
+            for window in windows(&slide, level, reduce, columns) {
+                let ask = Ask::Window(window);
+                let want = answer(&reference, &ask, Calls::Blocking);
+                ready |= slide.state().ahead.has_ready();
+                slide.state().ahead.lose();
+                let got = answer(&slide, &ask, Calls::Blocking);
+                assert!(got == want, "{}: {window:?}", s.name);
+                pixels |= matches!(got, Answer::Pixels(..));
+            }
+            scans += usize::from(pixels);
+            prepared += usize::from(ready);
+        }
+    }
+    println!("{prepared} of {scans} scans were prepared ahead");
+    // half of the scans by rows, one in five by columns: fewer on a machine with much else to do
+    assert!(prepared * 10 >= scans, "{prepared} of {scans}");
+}
+
+/// Puts the files of `s` in `dir` and in `objects`.
+fn save(s: &Subject, dir: &TempDir, objects: &Arc<dyn ObjectStore>) {
+    for (name, bytes) in &s.files {
+        let path = dir.0.join(&s.name).join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        let key = ObjPath::from(format!("{}/{name}", s.name));
+        block_on(objects.put(&key, bytes.clone().into())).unwrap();
+    }
+}
+
+/// Where `place` finds `s`, once saved.
+fn location(s: &Subject, dir: &TempDir, place: Place) -> Location {
+    match place {
+        Place::Files | Place::Unmapped => dir.0.join(&s.name).join(&s.open).into(),
+        Place::Memory => in_memory(s),
+        Place::Store | Place::Disk => format!("mem://same/{}/{}", s.name, s.open).into(),
     }
 }
 

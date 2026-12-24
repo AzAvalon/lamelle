@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{extra::SlideState, read::ReadJob};
 use crate::core::{
     error::{InvalidRequest, Result},
-    geom::{Grid, Rect},
+    geom::{Extent, Grid, Rect},
     pixel::SampleLayout,
     plan,
     source::{Layout, LevelSource, Synthesize},
@@ -97,6 +97,31 @@ pub(super) fn cell_rect(grid: &Grid, index: u64) -> Option<Rect> {
             .saturating_add_unsigned(row.saturating_mul(u64::from(grid.tile.h))),
         w: size.w,
         h: size.h,
+    })
+}
+
+/// The size of a level at 1/2^`reduce`; `None` when the slide has no such level.
+pub(super) fn level_extent(
+    slide: &SlideState,
+    image: u16,
+    level: u16,
+    reduce: u8,
+) -> Option<Extent> {
+    let levels = &slide.desc.images.get(usize::from(image))?.levels;
+    let whole = match usize::from(level).checked_sub(levels.len()) {
+        None => levels.get(usize::from(level))?.extent,
+        Some(slot) => {
+            let extra = slide
+                .extra
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            extra.levels.get(slot)?.as_ref()?.extent
+        }
+    };
+    let part = 1u64.checked_shl(u32::from(reduce))?;
+    Some(Extent {
+        w: whole.w.div_ceil(part),
+        h: whole.h.div_ceil(part),
     })
 }
 

@@ -23,10 +23,12 @@ use super::{
     level::{LevelView, cell_rect, level_src, open_level, stored_grid},
     meter::{Budget, Meter, ReadKind},
     paint::{Got, Out, Target, background_pixel, bytes_of},
+    prepare::follow,
     produce::{Read, derived_key},
     sched::{Mode, Sched},
 };
 use crate::core::{
+    ahead::depth::Found,
     chunk::{Chunk, ChunkKey, ChunkKind},
     cursor::saturating_usize,
     error::{CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, exceeded, panicked},
@@ -76,7 +78,7 @@ impl Depth {
     /// A read a caller asks for. Under the default `derive_depth`, a read of an extra level
     /// may nest as deep as its level says ([`ExtraLevel::depth`](super::ExtraLevel::depth)) when that is more, never past
     /// the ceiling; a `derive_depth` the caller set, lower or higher, is the bound.
-    fn top(core: &Core, job: &ReadJob<'_>) -> Depth {
+    pub(super) fn top(core: &Core, job: &ReadJob<'_>) -> Depth {
         let mut d = Depth::stored(core, job.slide);
         if d.max == Limits::DEFAULT.derive_depth
             && let Some(extra) = extra_depth(job.slide, job.image, job.level)
@@ -268,6 +270,7 @@ pub async fn chunk_until(
             .await?
     } else {
         let active = core.pool().begin_read();
+        let _reading = slide.ahead.begin_read();
         let sched = Sched {
             core,
             mode,
@@ -289,7 +292,7 @@ pub async fn chunk_until(
 }
 
 /// What a read of `job` may cost, by the kind of its level.
-fn budget(core: &Core, job: &ReadJob<'_>, src: Option<&LevelSource>) -> Budget {
+pub(super) fn budget(core: &Core, job: &ReadJob<'_>, src: Option<&LevelSource>) -> Budget {
     let kind = match src {
         None => ReadKind::Composed,
         Some(src) => match (&src.layout, &src.missing) {
@@ -480,6 +483,7 @@ pub(crate) fn read_owned_cached(
         return Ok(None);
     }
     planned.count_hits(core, chunks.steps());
+    follow(core, &job, Found::Ready);
     target.band(&planned.plan, &chunks, &planned.background)?;
     target.finish(&planned.background)
 }
@@ -539,6 +543,7 @@ async fn read_with(
         // (invariant I9, both modes).
         if let Some(chunks) = planned.all_cached(core, &job) {
             planned.count_hits(core, chunks.steps());
+            follow(core, &job, Found::Ready);
             target.band(&planned.plan, &chunks, bg)?;
             return target.finish(bg);
         }
@@ -554,6 +559,7 @@ async fn read_with(
         return target.finish(bg);
     }
     let active = core.pool().begin_read();
+    let _reading = job.slide.ahead.begin_read();
     let sched = Sched {
         core,
         mode,
@@ -634,6 +640,7 @@ pub(super) fn launch(
                 cache,
             };
             let active = core_b.pool().begin_read();
+            let _reading = slide.ahead.begin_read();
             let sched = Sched {
                 core: &core_b,
                 mode: Mode::Pool,

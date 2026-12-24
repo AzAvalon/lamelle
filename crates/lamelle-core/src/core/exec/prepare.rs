@@ -1,0 +1,1366 @@
+//! Prepares the windows a scan reads next: tells the slide's predictor what each read found, and
+//! runs what it announces through the read path, on the engine's lanes.
+
+use std::{
+    collections::{HashMap, HashSet},
+    future::poll_fn,
+    panic::AssertUnwindSafe,
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    task::{Poll, Waker},
+};
+
+use futures_util::FutureExt;
+
+#[allow(
+    unused_imports,
+    reason = "native or browser says it; the other file is empty"
+)]
+use super::{
+    browser::*, level::level_extent, native::*, paint::format_of, read::ReadJob,
+    window::prepare_window,
+};
+use crate::core::{
+    ahead::{
+        depth::{Found, Loss},
+        predictor::{Predictor, Read, Run},
+    },
+    chunk::ChunkKey,
+    error::{Error, Result},
+    io::ToFetch,
+    owner::Core,
+    source::CacheClass,
+    sync::lock,
+    telemetry::Stamp,
+    tuning::RegionDecode,
+};
+
+/// The windows prepared and not read yet hold this share of the chunk cache, for all the slides that
+/// are being read.
+const CACHE_SHARE: u64 = 4;
+
+/// Reads the mean time lost is taken over.
+const LATELY: u64 = 64;
+
+/// Runs in a row whose bytes are on disk before a scan is taken to read from there.
+const ON_DISK: u32 = 4;
+
+/// Bytes of a local file held ahead of its reads at most, unless more is asked for.
+const LOCAL_ROOM: u64 = 32 << 20;
+
+/// Times the slides of an engine ask for a part of its budget before one that did not ask meanwhile
+/// loses its own.
+const IDLE: u64 = 4096;
+
+/// The same before its tiles do not count any more for the others, which decode ahead in its place:
+/// they are the oldest of the cache, and leave it first. Each of the others asks [`ROUNDS`] times
+/// meanwhile at least: slides read at once, however many, all count.
+const LATE: u64 = 256;
+const ROUNDS: u64 = 4;
+
+/// What the slides of an engine hold ahead of their reads.
+#[derive(Debug)]
+pub struct AheadBudget {
+    shares: Mutex<Shares>,
+    /// The most bytes fetched and not read yet: those of stores, and those of local files.
+    stores: u64,
+    local: u64,
+    /// The requests in flight to one back-end at most.
+    slots: usize,
+}
+
+#[derive(Debug, Default)]
+struct Shares {
+    /// Counts the times a slide asked.
+    now: u64,
+    next: u64,
+    of: HashMap<u64, Share>,
+}
+
+/// What the other slides of the engine hold.
+#[derive(Clone, Copy, Debug, Default)]
+struct Others {
+    /// Bytes fetched from where the slide is: on this machine, or in stores.
+    fetched: u64,
+    /// The slides read lately, and the bytes they hold decoded.
+    slides: u64,
+    decoded: u64,
+}
+
+/// What one slide holds.
+#[derive(Debug, Default)]
+struct Share {
+    /// It is on this machine.
+    local: bool,
+    /// Bytes fetched and not read yet.
+    fetched: u64,
+    /// Bytes of the tiles decoded for windows not read yet, or being decoded.
+    decoded: u64,
+    /// When it last asked.
+    at: u64,
+    /// The runs that hold them.
+    runs: Vec<Weak<Going>>,
+}
+
+impl AheadBudget {
+    /// At most `stores` bytes of stores, on `slots` requests in flight, and `readahead` bytes of local
+    /// files, 32 MiB at least.
+    #[must_use]
+    pub fn new(stores: u64, readahead: u64, slots: usize) -> Arc<AheadBudget> {
+        Arc::new(AheadBudget {
+            shares: Mutex::default(),
+            stores,
+            local: readahead.max(LOCAL_ROOM),
+            slots,
+        })
+    }
+}
+
+impl Shares {
+    /// What the slides but `slide`, which asks now and is on this machine (`local`) or in a store,
+    /// hold. The runs of a slide that nobody reads any more stop, and it holds nothing.
+    fn others(&mut self, slide: u64, local: bool) -> Others {
+        self.now = self.now.saturating_add(1);
+        let now = self.now;
+        self.of.retain(|id, share| {
+            let is_read = *id == slide || now.saturating_sub(share.at) < IDLE;
+            if !is_read {
+                for run in share.runs.iter().filter_map(Weak::upgrade) {
+                    run.end();
+                }
+            }
+            is_read
+        });
+        let slides = u64::try_from(self.of.len()).unwrap_or(u64::MAX);
+        let late = LATE.max(slides.saturating_mul(ROUNDS));
+        let mut others = Others::default();
+        for (_, share) in self.of.iter().filter(|(id, _)| **id != slide) {
+            if share.local == local {
+                others.fetched = others.fetched.saturating_add(share.fetched);
+            }
+            if now.saturating_sub(share.at) < late {
+                others.slides += 1;
+                others.decoded = others.decoded.saturating_add(share.decoded);
+            }
+        }
+        others
+    }
+}
+
+/// What a run asks for: stored bytes, the pixels stored in them, and the bytes it leaves decoded.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Asked {
+    pub(super) bytes: u64,
+    pub(super) pixels: u64,
+    pub(super) decoded: u64,
+}
+
+/// What a run waits for. Opened once.
+#[derive(Debug, Default)]
+pub(super) struct Gate(Mutex<(bool, Option<Waker>)>);
+
+impl Gate {
+    pub(super) fn open(&self) {
+        let waker = {
+            let mut gate = lock(&self.0);
+            gate.0 = true;
+            gate.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub(super) async fn opened(&self) {
+        poll_fn(|cx| {
+            let mut gate = lock(&self.0);
+            if gate.0 {
+                return Poll::Ready(());
+            }
+            gate.1 = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
+}
+
+/// A run under way.
+#[derive(Debug)]
+pub(super) struct Going {
+    pub(super) id: u64,
+    pub(super) stop: AtomicBool,
+    /// Its bytes may be fetched.
+    pub(super) admitted: Gate,
+    /// The reads are close enough for it to be decoded.
+    pub(super) near: Gate,
+}
+
+impl Going {
+    pub(super) fn new(id: u64) -> Arc<Going> {
+        Arc::new(Going {
+            id,
+            stop: AtomicBool::new(false),
+            admitted: Gate::default(),
+            near: Gate::default(),
+        })
+    }
+
+    fn end(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.admitted.open();
+        self.near.open();
+    }
+}
+
+/// The scans of one slide's readers.
+#[derive(Default)]
+pub struct Ahead {
+    /// Stored bytes held ahead of the reads at most; 0 when nothing is prepared.
+    room: u64,
+    /// The slide is on this machine.
+    local: bool,
+    /// What the slides of the engine hold together, and the number of this one there; `None` for a
+    /// slide that prepares nothing.
+    budget: Option<(Arc<AheadBudget>, u64)>,
+    state: Mutex<State>,
+    /// Nanoseconds reads lost since the last one was followed ([`Losses`]).
+    lost: AtomicU64,
+    /// How many of them lost some.
+    waits: AtomicU64,
+    /// The reads of the slide in progress.
+    reading: AtomicUsize,
+    /// The reads of the whole engine in progress lately, at most: with fewer than its threads, a core
+    /// is idle.
+    of_engine: AtomicUsize,
+    /// [`Ahead::leads`].
+    leads: AtomicBool,
+    /// Reads until a slide on this machine is followed again ([`Ahead::leaves_cores`]).
+    crowded: AtomicU64,
+    /// Held while a run is priced and its requests are recorded.
+    asking: Mutex<()>,
+    /// The chunks the runs under way are bringing: no other run asks for their bytes.
+    coming: Mutex<HashSet<ChunkKey>>,
+}
+
+/// Chunks one run brings, until it ends.
+pub(super) struct Coming<'a> {
+    of: &'a Ahead,
+    keys: HashSet<ChunkKey>,
+}
+
+impl Coming<'_> {
+    /// Whether this run brings the chunk; not when another one does.
+    pub(super) fn takes(&mut self, key: ChunkKey) -> bool {
+        let takes = lock(&self.of.coming).insert(key);
+        if takes {
+            self.keys.insert(key);
+        }
+        takes
+    }
+
+    pub(super) fn has(&self, key: &ChunkKey) -> bool {
+        self.keys.contains(key)
+    }
+}
+
+impl Drop for Coming<'_> {
+    fn drop(&mut self) {
+        let mut coming = lock(&self.of.coming);
+        for key in &self.keys {
+            coming.remove(key);
+        }
+    }
+}
+
+/// A read of a slide in progress, until it is dropped.
+pub(super) struct Reading<'a>(&'a AtomicUsize);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The most reads in progress at once over the last ones.
+#[derive(Debug, Default)]
+struct Most {
+    lately: usize,
+    /// Since `lately` was last set.
+    peak: usize,
+}
+
+impl Most {
+    /// Read number `reads` comes while `open` are in progress. One at least, itself.
+    fn note(&mut self, open: usize, reads: u64) -> usize {
+        self.peak = self.peak.max(open).max(1);
+        if reads.is_multiple_of(LATELY) || self.lately < self.peak {
+            self.lately = std::mem::take(&mut self.peak);
+        }
+        self.lately
+    }
+}
+
+#[derive(Default)]
+struct State {
+    predictor: Predictor,
+    /// Nobody reads the slide any more: nothing is started.
+    closed: bool,
+    /// As they were when this one last asked.
+    others: Others,
+    /// Averages: what a read loses, and the time from one read to the next.
+    lost: u64,
+    /// The reads that lost something lately, in 1,024ths ([`Loss::waits`]).
+    waits: u64,
+    every: u64,
+    last: Option<Stamp>,
+    reads: u64,
+    /// The reads in progress in the engine, and those of this slide.
+    of_engine: Most,
+    of_slide: Most,
+    /// The runs under way.
+    going: HashMap<u64, Arc<Going>>,
+    /// Averages of what is prepared: the stored bytes of 1,024 pixels, and the time they take.
+    stored: u64,
+    arrival: u64,
+    /// Runs since something was last fetched whose bytes were on disk, and whether something was
+    /// fetched since they last were.
+    from_disk: u32,
+    from_store: bool,
+}
+
+impl State {
+    /// Bytes of tiles this slide may hold decoded ahead of its reads: an equal part, once the others
+    /// have come down to theirs.
+    fn decoded_room(&self, core: &Core) -> u64 {
+        let all = core.cache(CacheClass::Chunks).budget() / CACHE_SHARE;
+        let equal = all / self.others.slides.saturating_add(1);
+        all.saturating_sub(self.others.decoded).min(equal)
+    }
+
+    /// Tells the runs what the ledger decided of them.
+    fn tell(&mut self) {
+        let changes = self.predictor.take_changes();
+        for id in &changes.done {
+            if let Some(going) = self.going.remove(id) {
+                going.end();
+            }
+        }
+        for going in changes.admitted.iter().filter_map(|id| self.going.get(id)) {
+            going.admitted.open();
+        }
+        for going in changes.near.iter().filter_map(|id| self.going.get(id)) {
+            going.near.open();
+        }
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        if let Some((budget, slide)) = &self.budget {
+            lock(&budget.shares).of.remove(slide);
+        }
+    }
+}
+
+impl Ahead {
+    /// For a slide in a store, with at most `room` bytes held ahead of its reads, and those of all
+    /// the slides within `budget`.
+    #[must_use]
+    pub fn in_store(core: &Core, room: u64, budget: &Arc<AheadBudget>) -> Ahead {
+        Ahead::of(core, room, budget)
+    }
+
+    /// For a slide on this machine, within `budget` too. With one thread, a local file has nothing to
+    /// wait for but the decodes of that thread.
+    #[must_use]
+    pub fn local(core: &Core, budget: &Arc<AheadBudget>) -> Ahead {
+        if core.pool().threads() < 2 {
+            return Ahead::default();
+        }
+        let room = budget.local;
+        let mut ahead = Ahead::of(core, room, budget);
+        ahead.local = true;
+        // bytes read from this machine for nothing are not billed: with more room, more guesses
+        if room > LOCAL_ROOM {
+            let state = ahead.state.get_mut();
+            let state = state.unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.predictor.ledger.may_guess(room / 4);
+        }
+        ahead
+    }
+
+    fn of(core: &Core, room: u64, budget: &Arc<AheadBudget>) -> Ahead {
+        let mut ahead = Ahead::default();
+        let tuning = core.tuning();
+        // a window prepared ahead is decoded whole
+        if PREPARES && tuning.look_ahead && tuning.region_decode != RegionDecode::Always {
+            ahead.room = room;
+            let slide = {
+                let mut shares = lock(&budget.shares);
+                shares.next = shares.next.saturating_add(1);
+                shares.next
+            };
+            ahead.budget = Some((Arc::clone(budget), slide));
+        }
+        ahead
+    }
+
+    /// Counts a read of the slide while the guard lives.
+    #[must_use = "dropping the guard ends the read"]
+    pub(super) fn begin_read(&self) -> Reading<'_> {
+        self.reading.fetch_add(1, Ordering::Relaxed);
+        Reading(&self.reading)
+    }
+
+    pub(super) fn coming(&self) -> Coming<'_> {
+        Coming {
+            of: self,
+            keys: HashSet::new(),
+        }
+    }
+
+    /// The scans of this slide have their windows prepared.
+    pub(super) fn prepares(&self) -> bool {
+        self.room > 0
+    }
+
+    /// Windows are being prepared: they bring what the scans read next, and a read that has to fetch
+    /// some bytes itself does not read ahead of them again.
+    pub(super) fn leads(&self) -> bool {
+        self.leads.load(Ordering::Relaxed)
+    }
+
+    /// Whether the readers of a slide on this machine leave the cores to prepare anything, now and for the
+    /// last [`LATELY`] reads. Its bytes are at hand: a read that waits does not free its core for long.
+    /// A tile decoded on another core costs a third more: with fewer than a third of the cores left,
+    /// that is more than they win.
+    fn leaves_cores(&self, core: &Core) -> bool {
+        let crowded = self.crowded.load(Ordering::Relaxed);
+        if core.pool().open() * 3 > core.pool().threads() * 2 {
+            if crowded != LATELY {
+                self.crowded.store(LATELY, Ordering::Relaxed);
+            }
+            return false;
+        }
+        if crowded > 0 {
+            self.crowded.store(crowded - 1, Ordering::Relaxed);
+        }
+        crowded == 0
+    }
+
+    /// Whether `reads` in progress in the engine leave request slots for a slide in a store to prepare
+    /// more: a quarter of them. With fewer the requests wait for one another, and a scan is as fast as
+    /// its requests are few: what is prepared adds some, and keeps the files from reading ahead by
+    /// themselves in larger ones.
+    fn leaves_slots(&self, reads: usize) -> bool {
+        let slots = self.budget.as_ref().map_or(0, |(budget, _)| budget.slots);
+        self.local || reads.saturating_mul(4) <= slots.saturating_mul(3)
+    }
+
+    /// Nobody reads the slide any more: what is being prepared stops.
+    pub(crate) fn close(&self) {
+        let mut state = lock(&self.state);
+        state.closed = true;
+        for run in state.going.values() {
+            run.end();
+        }
+    }
+
+    /// Held while a run is priced and its requests are recorded: two runs that need the same bytes
+    /// would both pay for them.
+    pub(super) fn asking(&self) -> MutexGuard<'_, ()> {
+        lock(&self.asking)
+    }
+
+    /// Whether run `run` may fetch what it needs now. If not, it asks again once [`Going::admitted`]
+    /// opens.
+    ///
+    /// How far to prepare was learnt from the time bytes take to arrive. When the scan comes to
+    /// bytes that are on disk, that says nothing any more: it is learnt again.
+    ///
+    /// # Errors
+    ///
+    /// It never may: it asks for more than the slide may ever hold.
+    pub(super) fn may_fetch(
+        &self,
+        core: &Core,
+        run: u64,
+        need: ToFetch,
+        asked: Asked,
+    ) -> Result<bool> {
+        if self.budget.is_none() {
+            return Ok(true);
+        }
+        let mut state = lock(&self.state);
+        if state.predictor.ledger.decodes(run, asked.decoded) && asked.bytes > 0 {
+            let one = asked.bytes.saturating_mul(1024) / asked.pixels.max(1);
+            state.stored = averaged(state.stored, one);
+        }
+        if need.bytes > self.room {
+            return Err(Error::Cancelled);
+        }
+        if need.bytes > 0 {
+            state.from_disk = 0;
+            state.from_store = true;
+        } else if need.on_disk {
+            state.from_disk = state.from_disk.saturating_add(1);
+            if state.from_store && state.from_disk >= ON_DISK {
+                state.from_store = false;
+                state.predictor.forget_distance();
+                (state.lost, state.waits, state.reads) = (0, 0, 0);
+            }
+        }
+        let may = self.within_budget(&mut state, |state, room| {
+            let decoded = state.decoded_room(core);
+            state.predictor.ledger.bring_near(decoded);
+            state.predictor.ledger.may_fetch(run, need.bytes, room)
+        });
+        state.tell();
+        Ok(may)
+    }
+
+    /// Runs `ask`, which may change what the slide holds, with the bytes it may have fetched now.
+    fn within_budget<T>(&self, state: &mut State, ask: impl FnOnce(&mut State, u64) -> T) -> T {
+        let Some((budget, slide)) = &self.budget else {
+            return ask(state, self.room);
+        };
+        let mut shares = lock(&budget.shares);
+        state.others = shares.others(*slide, self.local);
+        let most = if self.local {
+            budget.local
+        } else {
+            budget.stores
+        };
+        let room = self.room.min(most.saturating_sub(state.others.fetched));
+        let got = ask(state, room);
+        let now = shares.now;
+        let share = shares.of.entry(*slide).or_default();
+        share.local = self.local;
+        share.at = now;
+        share.fetched = state.predictor.ledger.held();
+        share.decoded = state.predictor.ledger.decoded();
+        share.runs.clear();
+        share.runs.extend(state.going.values().map(Arc::downgrade));
+        got
+    }
+
+    /// The next read counts as one that lost much time, so that its scan is prepared whatever the
+    /// machine.
+    #[cfg(test)]
+    pub(crate) fn lose(&self) {
+        self.lost.store(1 << 40, Ordering::Relaxed);
+        self.waits.store(3, Ordering::Relaxed);
+    }
+
+    /// Whether windows are ready for the reads to come.
+    #[cfg(test)]
+    pub(crate) fn has_ready(&self) -> bool {
+        lock(&self.state).predictor.ledger.ready() > 0
+    }
+
+    /// Whether no window is named that is still to be read.
+    #[cfg(test)]
+    pub(crate) fn names_nothing(&self) -> bool {
+        lock(&self.state).predictor.ledger.is_empty()
+    }
+
+    /// The bytes of a run arrived in `ns`.
+    pub(super) fn arrived(&self, ns: u64) {
+        let mut state = lock(&self.state);
+        state.arrival = averaged(state.arrival, ns);
+    }
+}
+
+/// `average` moved towards `one`, which is the first when it is 0.
+fn averaged(average: u64, one: u64) -> u64 {
+    if average == 0 {
+        one
+    } else {
+        average - average / 8 + one / 8
+    }
+}
+
+/// No request to a store takes less.
+pub(super) const STORE_NS: u64 = 1_000_000;
+
+/// The time a read loses, measured only when its slide is followed. With an idle core, it is all
+/// the time its chunks take; else its waits.
+#[derive(Default)]
+pub(super) struct Losses {
+    from: Option<Stamp>,
+    idle: bool,
+    waited: u64,
+}
+
+impl Losses {
+    pub(super) fn begin(core: &Core, slide: &Ahead) -> Losses {
+        Losses {
+            from: Some(Stamp::now()),
+            idle: slide.of_engine.load(Ordering::Relaxed) < core.pool().threads(),
+            waited: 0,
+        }
+    }
+
+    pub(super) fn now(&self) -> Option<Stamp> {
+        self.from.map(|_| Stamp::now())
+    }
+
+    /// The read waited since `from`, if that is `least` nanoseconds at least: less was work.
+    pub(super) fn waited(&mut self, from: Option<Stamp>, least: u64) {
+        let ns = from.map_or(0, Stamp::elapsed_ns);
+        if ns >= least {
+            self.waited = self.waited.saturating_add(ns);
+        }
+    }
+
+    pub(super) fn end(&self, slide: &Ahead) {
+        if let Some(from) = self.from {
+            let ns = if self.idle {
+                from.elapsed_ns()
+            } else {
+                self.waited
+            };
+            if ns > 0 {
+                slide.lost.fetch_add(ns, Ordering::Relaxed);
+                slide.waits.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Notes a read of `job`, which `found` its chunks so, and starts preparing the windows its scan
+/// reads next. Whether the slide is followed: the time its reads lose is then worth knowing.
+pub(super) fn follow(core: &Core, job: &ReadJob<'_>, found: Found) -> bool {
+    let slide = &job.slide.ahead;
+    if !slide.prepares() || !job.cache || job.slide.blocking_io && !slide.leaves_cores(core) {
+        return false;
+    }
+    let Some(extent) = level_extent(job.slide, job.image, job.level, job.reduce) else {
+        return false;
+    };
+    let Some(pixel) = bytes_per_pixel(job) else {
+        return false;
+    };
+    let mut state = lock(&slide.state);
+    if state.closed {
+        return false;
+    }
+    let now = Stamp::now();
+    let since = state.last.replace(now).map_or(0, |last| last.until(now));
+    state.every = state.every - state.every / LATELY + since / LATELY;
+    state.lost = state.lost - state.lost / LATELY + slide.lost.swap(0, Ordering::Relaxed) / LATELY;
+    let waits = slide.waits.swap(0, Ordering::Relaxed);
+    state.waits = (state.waits - state.waits / LATELY).saturating_add(waits.saturating_mul(1024));
+    state.reads = state.reads.wrapping_add(1);
+    let reads = state.reads;
+    let of_engine = state.of_engine.note(core.pool().open(), reads);
+    slide.of_engine.store(of_engine, Ordering::Relaxed);
+    let reading = slide.reading.load(Ordering::Relaxed);
+    let readers = u64::try_from(state.of_slide.note(reading, reads)).unwrap_or(u64::MAX);
+    let read = Read {
+        image: job.image,
+        level: job.level,
+        reduce: job.reduce,
+        rect: job.rect,
+        extent,
+        found,
+        loss: Loss {
+            lost_ns: state.lost,
+            waits: state.waits / 1024,
+            read_ns: state.every.saturating_mul(readers),
+            reads: state.reads,
+            every_ns: state.every,
+            arrival_ns: state.arrival,
+        },
+        windows: state.decoded_room(core) / job.rect.size().pixels().saturating_mul(pixel).max(1),
+        stored: job.rect.size().pixels().saturating_mul(state.stored.max(1)) / 1024,
+        room: if slide.leaves_slots(of_engine) {
+            slide.room
+        } else {
+            0
+        },
+    };
+    let held = !state.predictor.ledger.is_empty();
+    let runs: Vec<(Run, Arc<Going>)> = state
+        .predictor
+        .read(&read)
+        .into_iter()
+        .map(|run| {
+            let going = Going::new(run.id);
+            (run, going)
+        })
+        .collect();
+    for (run, going) in &runs {
+        state.going.insert(run.id, Arc::clone(going));
+    }
+    // this also tells the engine that the slide is read
+    if held {
+        slide.within_budget(&mut state, |state, room| {
+            let decoded = state.decoded_room(core);
+            state.predictor.ledger.admit(room);
+            state.predictor.ledger.bring_near(decoded);
+        });
+    }
+    state.tell();
+    let leads = state.predictor.leads();
+    slide.leads.store(leads, Ordering::Relaxed);
+    drop(state);
+    for (run, going) in runs {
+        prepare(core, job, run, going);
+    }
+    true
+}
+
+/// The bytes of a decoded pixel of the image `job` reads.
+fn bytes_per_pixel(job: &ReadJob<'_>) -> Option<u64> {
+    let image = job.slide.desc.images.get(usize::from(job.image))?;
+    u64::try_from(format_of(image.layout).ok()?.bytes_per_pixel()).ok()
+}
+
+/// Prepares `run`, a part of the level `job` reads.
+fn prepare(core: &Core, job: &ReadJob<'_>, run: Run, going: Arc<Going>) {
+    let slide = Arc::clone(job.slide);
+    // the level of a Deep Zoom pyramid lives as long as its group
+    let group = slide.group_of(job.image, job.level);
+    let (image, level, reduce) = (job.image, job.level, job.reduce);
+    let then = core.clone();
+    core.spawn_ahead(
+        slide.blocking_io,
+        Box::pin(async move {
+            let _group = group;
+            let ahead = &slide.ahead;
+            let window = ReadJob {
+                slide: &slide,
+                image,
+                level,
+                rect: run.rect,
+                reduce,
+                cache: true,
+            };
+            let made = AssertUnwindSafe(prepare_window(&then, &window, &going))
+                .catch_unwind()
+                .await;
+            let mut state = lock(&ahead.state);
+            state.going.remove(&run.id);
+            match made {
+                Ok(Ok(true)) => state.predictor.ledger.prepared(run.id),
+                // a read makes a part of it: it was wanted, and came late
+                Ok(Ok(false)) => {}
+                // the reads of these windows meet the same error, and report it
+                Ok(Err(_)) | Err(_) => {
+                    state.predictor.failed(run.id);
+                    // the slide may not be read again: what it held is for the others now
+                    ahead.within_budget(&mut state, |_, _| ());
+                }
+            }
+        }),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeSet, future::Future, ops::Range, sync::mpsc, task::Context};
+
+    use rstest::rstest;
+
+    use super::*;
+    use crate::api::lanes::default_lanes;
+    use crate::core::{
+        ahead::ledger::Trust,
+        cursor::saturating_usize,
+        exec::{
+            claims::{
+                Ctl, Dec, Threads, core, ended, is_tile, no_claims, read_on_thread, slide, until,
+            },
+            extra::SlideState,
+            read::read_owned,
+            sched::Mode,
+        },
+        geom::Rect,
+        pixel::{PixelFormat, SampleLayout, SampleType},
+    };
+
+    const COLS: u32 = 4;
+
+    /// Windows of a run of [`ask`].
+    const RUN: u64 = 8;
+
+    /// A slide of [`COLS`] chunks side by side, in a store.
+    fn in_store(blob: &Arc<Ctl>) -> Arc<SlideState> {
+        let mut slide = slide(COLS, Arc::clone(blob), None);
+        Arc::get_mut(&mut slide).unwrap().blocking_io = false;
+        slide
+    }
+
+    /// A slide of `cols` chunks side by side on this machine.
+    fn local(core: &Core, cols: u32) -> Arc<SlideState> {
+        let mut slide = slide(cols, Ctl::new(u64::from(cols) * 4), None);
+        Arc::get_mut(&mut slide).unwrap().ahead =
+            Ahead::local(core, &AheadBudget::new(32 << 20, 0, 64));
+        slide
+    }
+
+    fn whole_of(slide: &Arc<SlideState>) -> ReadJob<'_> {
+        ReadJob {
+            slide,
+            image: 0,
+            level: 0,
+            rect: Rect::new(0, 0, COLS * 4, 4),
+            reduce: 0,
+            cache: true,
+        }
+    }
+
+    /// Prepares the whole slide, as [`follow`] does.
+    fn prepare_all(core: &Core, slide: &Arc<SlideState>) -> Arc<Going> {
+        let run = Run {
+            id: 7,
+            rect: Rect::new(0, 0, COLS * 4, 4),
+        };
+        let going = Going::new(run.id);
+        lock(&slide.ahead.state)
+            .going
+            .insert(run.id, Arc::clone(&going));
+        let job = ReadJob {
+            slide,
+            image: 0,
+            level: 0,
+            rect: run.rect,
+            reduce: 0,
+            cache: true,
+        };
+        prepare(core, &job, run, Arc::clone(&going));
+        going
+    }
+
+    fn until_ended(slide: &SlideState) {
+        until(
+            || lock(&slide.ahead.state).going.is_empty(),
+            "the run did not end",
+        );
+    }
+
+    /// Reads chunk `index`, and checks its pixels.
+    fn reads(core: &Core, slide: &Arc<SlideState>, index: u32) {
+        let rect = Rect::new(i64::from(index) * 4, 0, 4, 4);
+        let got = ended(&read_on_thread(core, slide, 0, rect, Mode::Caller));
+        let got = got.expect("no panic").expect("the read ends well");
+        assert!(is_tile(&got, u64::from(index)), "chunk {index}");
+    }
+
+    /// The bytes of a run are asked for once, each chunk is decoded once, and the reads find them.
+    #[test]
+    fn a_prepared_run_serves_the_reads() {
+        let (blob, dec) = (Ctl::new(16), Dec::new());
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let slide = in_store(&blob);
+        prepare_all(&core, &slide).near.open();
+        until_ended(&slide);
+        no_claims(&core);
+        for index in 0..COLS {
+            reads(&core, &slide, index);
+        }
+        assert_eq!(dec.decoded(), [0, 1, 2, 3]);
+        assert_eq!(blob.gets.load(Ordering::SeqCst), 1);
+    }
+
+    /// A run far from the reads holds bytes and no claim: a read that comes first makes its chunk
+    /// itself, and the run makes the others.
+    #[test]
+    fn a_read_overtakes_a_run_that_waits() {
+        let (blob, dec) = (Ctl::new(16), Dec::new());
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let slide = in_store(&blob);
+        let going = prepare_all(&core, &slide);
+        until(
+            || blob.gets.load(Ordering::SeqCst) == 1,
+            "the bytes were not asked for",
+        );
+        reads(&core, &slide, 2);
+        assert_eq!(dec.decoded(), [2], "the run waits");
+        going.near.open();
+        until_ended(&slide);
+        assert_eq!(dec.decoded(), [2, 0, 1, 3]);
+    }
+
+    /// A read that meets a chunk the run is decoding makes the others from the other end, and waits
+    /// for that one: each is decoded once, by one of the two.
+    #[test]
+    fn a_read_shares_its_window_with_a_run() {
+        let (blob, dec) = (Ctl::new(16), Dec::with(BTreeSet::from([0]), 1));
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let slide = in_store(&blob);
+        prepare_all(&core, &slide).near.open();
+        until(|| dec.decoded() == [0], "the run decodes no chunk");
+        let window = Rect::new(0, 0, COLS * 4, 4);
+        let read = read_on_thread(&core, &slide, 0, window, Mode::Caller);
+        until(
+            || dec.decoded().len() == saturating_usize(u64::from(COLS)),
+            "the read does not go on",
+        );
+        dec.release(0);
+        ended(&read).expect("no panic").expect("the read ends well");
+        until_ended(&slide);
+        let mut decoded = dec.decoded();
+        decoded.sort_unstable();
+        assert_eq!(decoded, [0, 1, 2, 3]);
+        no_claims(&core);
+    }
+
+    /// A local file is followed while its readers leave a third of the cores, and again a while after.
+    #[test]
+    fn readers_need_to_leave_cores() {
+        for (threads, most) in [(2, 1), (3, 2), (4, 2), (16, 10)] {
+            let core = core(Dec::new(), Arc::new(Threads), threads);
+            let slide = local(&core, COLS);
+            let mut reads = Vec::new();
+            for readers in 1..=threads {
+                reads.push(core.pool().begin_read());
+                assert_eq!(
+                    slide.ahead.leaves_cores(&core),
+                    readers <= most,
+                    "{readers} of {threads}"
+                );
+            }
+            reads.clear();
+            let after = (0..2 * LATELY).take_while(|_| !slide.ahead.leaves_cores(&core));
+            assert_eq!(after.count(), 64);
+        }
+    }
+
+    /// Nobody reads the slide any more: a run that waits ends, and nothing keeps the slide.
+    #[test]
+    fn a_closed_slide_is_freed_under_its_runs() {
+        let (blob, dec) = (Ctl::new(16), Dec::new());
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let slide = in_store(&blob);
+        prepare_all(&core, &slide);
+        until(
+            || blob.gets.load(Ordering::SeqCst) == 1,
+            "the bytes were not asked for",
+        );
+        let alive = Arc::downgrade(&slide);
+        slide.ahead.close();
+        drop(slide);
+        until(|| alive.strong_count() == 0, "the run keeps the slide");
+        assert_eq!(dec.decoded(), [0u64; 0]);
+        no_claims(&core);
+    }
+
+    /// A run of a local slide gives its thread back while a read sent to such a thread has not begun:
+    /// that read may be behind it.
+    #[test]
+    fn a_local_run_stops_for_a_read_that_arrives() {
+        let dec = Dec::new();
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let slide = local(&core, COLS);
+        let run = Going::new(7);
+        lock(&slide.ahead.state).going.insert(7, Arc::clone(&run));
+        run.near.open();
+        let job = whole_of(&slide);
+        let mut made = Box::pin(prepare_window(&core, &job, &run));
+        let mut cx = Context::from_waker(Waker::noop());
+        let arriving = core.pool().arrives();
+        for _ in 0..10 * COLS {
+            assert!(made.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(dec.decoded(), [0u64; 0]);
+        drop(arriving);
+        assert!((0..10 * COLS).any(|_| made.as_mut().poll(&mut cx).is_ready()));
+        assert_eq!(dec.decoded(), [0, 1, 2, 3]);
+    }
+
+    /// A read that has begun waits for a tile, and a run is prepared on its thread meanwhile: the read
+    /// goes on after the tile being decoded when its own is ready, not after the run.
+    #[test]
+    fn a_read_that_waits_goes_on_before_a_run() {
+        const LONG: u32 = 20;
+        let dec = Dec::with(BTreeSet::from([0, 1]), u64::MAX);
+        let core = core(dec.clone(), default_lanes(1).unwrap(), 4);
+        let slide = local(&core, LONG);
+        let first = Rect::new(0, 0, 4, 4);
+        let other = read_on_thread(&core, &slide, 0, first, Mode::Caller);
+        until(|| dec.decoded() == [0], "the first tile is not begun");
+        let (tx, rx) = mpsc::channel();
+        let (of_read, slide_read, seen) = (core.clone(), Arc::clone(&slide), dec.clone());
+        core.spawn_on(
+            true,
+            Box::pin(async move {
+                let job = ReadJob {
+                    rect: first,
+                    ..whole_of(&slide_read)
+                };
+                let got = read_owned(&of_read, job, PixelFormat::Rgb8, Mode::Lane).await;
+                tx.send((got.is_ok(), seen.decoded().len())).unwrap();
+            }),
+        );
+        // the one thread takes the read first
+        let run = Run {
+            id: 7,
+            rect: Rect::new(4, 0, (LONG - 1) * 4, 4),
+        };
+        let going = Going::new(run.id);
+        going.near.open();
+        lock(&slide.ahead.state).going.insert(7, Arc::clone(&going));
+        prepare(&core, &whole_of(&slide), run, going);
+        until(|| dec.decoded() == [0, 1], "the run does not begin");
+        dec.release(0);
+        ended(&other)
+            .expect("no panic")
+            .expect("the read ends well");
+        dec.release(1);
+        assert_eq!(rx.recv().unwrap(), (true, 2));
+        until_ended(&slide);
+    }
+
+    /// The bytes of a local file that is not mapped are read a tile at a time: a read that comes to
+    /// the thread meanwhile does not wait for those of a whole run.
+    #[test]
+    fn a_local_run_reads_a_tile_at_a_time() {
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let blob = Ctl::new(16);
+        let mut slide = slide(COLS, Arc::clone(&blob), None);
+        Arc::get_mut(&mut slide).unwrap().ahead =
+            Ahead::local(&core, &AheadBudget::new(32 << 20, 0, 64));
+        let run = Going::new(7);
+        lock(&slide.ahead.state).going.insert(7, Arc::clone(&run));
+        let job = whole_of(&slide);
+        let mut made = Box::pin(prepare_window(&core, &job, &run));
+        let mut cx = Context::from_waker(Waker::noop());
+        for tile in 0..saturating_usize(u64::from(COLS)) {
+            assert!(made.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(blob.gets.load(Ordering::SeqCst), tile);
+        }
+    }
+
+    /// While nothing of a scan may be fetched, a read has its file read ahead by itself.
+    #[test]
+    fn a_run_that_waits_does_not_lead() {
+        for full in [false, true] {
+            let core = core(Dec::new(), Arc::new(Threads), 4);
+            let budget = AheadBudget::new(0, 0, 64);
+            let other = Ahead::local(&core, &budget);
+            if full {
+                assert_eq!(ask(&core, &other, LOCAL_ROOM, 0), Some(true));
+            }
+            let mut slide = slide(64, Ctl::new(256), None);
+            Arc::get_mut(&mut slide).unwrap().ahead = Ahead::local(&core, &budget);
+            scans(&core, &slide, 0..20);
+            let decided = || {
+                let ledger = &lock(&slide.ahead.state).predictor.ledger;
+                ledger.held() > 0 || ledger.is_holding()
+            };
+            until(decided, "no run asks for its bytes");
+            scans(&core, &slide, 20..21);
+            assert_eq!(slide.ahead.leads(), !full);
+            slide.ahead.close();
+        }
+    }
+
+    /// Notes reads of the chunks `at` of `slide`, which lose much time.
+    fn scans(core: &Core, slide: &Arc<SlideState>, at: Range<i64>) {
+        for x in at {
+            let job = ReadJob {
+                rect: Rect::new(x * 4, 0, 4, 4),
+                ..whole_of(slide)
+            };
+            slide.ahead.lose();
+            follow(core, &job, Found::Own);
+        }
+    }
+
+    /// Once the last windows prepared are read, or their run has failed, the slide holds nothing
+    /// against the others, whether or not it is read again.
+    #[test]
+    fn a_slide_gives_back_what_it_held() {
+        let core = core(Dec::new(), Arc::new(Threads), 4);
+        let budget = AheadBudget::new(0, 0, 64);
+        let decoded = || {
+            let shares = lock(&budget.shares);
+            shares.of.values().map(|share| share.decoded).sum::<u64>()
+        };
+        let mut read = slide(24, Ctl::new(96), None);
+        Arc::get_mut(&mut read).unwrap().ahead = Ahead::local(&core, &budget);
+        scans(&core, &read, 0..20);
+        until(|| decoded() > 0, "nothing is prepared");
+        scans(&core, &read, 20..24);
+        until_ended(&read);
+        assert_eq!(decoded(), 0, "all is read");
+
+        let blob = Ctl::new(16);
+        blob.panics.store(1, Ordering::SeqCst);
+        let mut failed = slide(COLS, blob, None);
+        Arc::get_mut(&mut failed).unwrap().ahead = Ahead::local(&core, &budget);
+        prepare_all(&core, &failed);
+        until_ended(&failed);
+        assert_eq!(decoded(), 0, "the run failed");
+    }
+
+    /// A larger readahead is the room of local files too, and their share of guesses. What stores hold
+    /// stays within a budget of its own.
+    #[test]
+    fn a_larger_readahead_holds_for_local_files() {
+        const MIB: u64 = 1 << 20;
+        let core = core(Dec::new(), Arc::new(Threads), 4);
+        for (readahead, room) in [(0, 32), (8, 32), (32, 32), (128, 128), (256, 256)] {
+            let budget = AheadBudget::new(16 * MIB, readahead * MIB, 64);
+            let store = Ahead::in_store(&core, 64 * MIB, &budget);
+            let local = Ahead::local(&core, &budget);
+            let fits = |ahead: &Ahead| {
+                (0..64)
+                    .take_while(|_| ask(&core, ahead, 8 * MIB, 0) == Some(true))
+                    .count()
+            };
+            assert_eq!(fits(&store), 2, "{readahead}");
+            assert_eq!(fits(&local), room / 8, "{readahead}");
+        }
+    }
+
+    /// The bytes of a local run count, as those of a store do.
+    #[test]
+    fn a_local_run_is_bounded_by_the_room() {
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let slide = local(&core, COLS);
+        let id = lock(&slide.ahead.state)
+            .predictor
+            .ledger
+            .add(4, Trust::Sure);
+        let run = Going::new(id);
+        lock(&slide.ahead.state).going.insert(id, Arc::clone(&run));
+        let job = whole_of(&slide);
+        let mut made = Box::pin(prepare_window(&core, &job, &run));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(made.as_mut().poll(&mut cx).is_pending());
+        assert!(lock(&slide.ahead.state).predictor.ledger.held() > 0);
+    }
+
+    /// What is decoded ahead counts by the size of its samples.
+    #[test]
+    fn decoded_tiles_count_by_their_samples() {
+        let deep = SampleLayout {
+            sample: SampleType::U16,
+            ..SampleLayout::RGB8
+        };
+        for (layout, bytes) in [(SampleLayout::RGB8, 3), (deep, 6)] {
+            let core = core(Dec::new(), Arc::new(Threads), 2);
+            let mut slide = local(&core, COLS);
+            let of = Arc::get_mut(&mut slide).unwrap();
+            Arc::get_mut(&mut of.desc).unwrap().images[0].layout = layout;
+            let id = lock(&slide.ahead.state)
+                .predictor
+                .ledger
+                .add(4, Trust::Sure);
+            let run = Going::new(id);
+            lock(&slide.ahead.state).going.insert(id, Arc::clone(&run));
+            let job = whole_of(&slide);
+            let mut made = Box::pin(prepare_window(&core, &job, &run));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(made.as_mut().poll(&mut cx).is_pending());
+            let decoded = lock(&slide.ahead.state).predictor.ledger.decoded();
+            assert_eq!(decoded, 4 * 16 * bytes);
+        }
+    }
+
+    /// A read that ends after its slide was closed starts nothing more.
+    #[test]
+    fn a_closed_slide_starts_no_run() {
+        for closed in [false, true] {
+            let core = core(Dec::new(), Arc::new(Threads), 4);
+            let slide = local(&core, 64);
+            if closed {
+                slide.ahead.close();
+            }
+            scans(&core, &slide, 0..32);
+            // runs are numbered from 0
+            let next = lock(&slide.ahead.state)
+                .predictor
+                .ledger
+                .add(1, Trust::Sure);
+            assert_eq!(next > 0, !closed);
+        }
+    }
+
+    /// A run that fails or panics, in its fetch or in a decode, is not seen by the reads.
+    #[test]
+    fn a_failed_run_harms_no_read() {
+        for in_fetch in [true, false] {
+            let (blob, dec) = (Ctl::new(16), Dec::new());
+            if in_fetch {
+                blob.panics.store(1, Ordering::SeqCst);
+            } else {
+                dec.panic_once.lock().unwrap().insert(1);
+            }
+            let core = core(dec.clone(), Arc::new(Threads), 2);
+            let slide = in_store(&blob);
+            prepare_all(&core, &slide).near.open();
+            until_ended(&slide);
+            no_claims(&core);
+            for index in 0..COLS {
+                reads(&core, &slide, index);
+            }
+        }
+    }
+
+    /// A new run of `ahead` asks for `bytes`, to leave `decoded` bytes decoded: whether it may fetch
+    /// them now, or `None` when it never may.
+    fn ask(core: &Core, ahead: &Ahead, bytes: u64, decoded: u64) -> Option<bool> {
+        let run = {
+            let mut state = lock(&ahead.state);
+            let id = state.predictor.ledger.add(RUN, Trust::Sure);
+            let run = Going::new(id);
+            state.going.insert(id, Arc::clone(&run));
+            run
+        };
+        let need = ToFetch {
+            bytes,
+            on_disk: false,
+        };
+        let asked = Asked {
+            bytes,
+            pixels: 1 << 20,
+            decoded,
+        };
+        let may = ahead.may_fetch(core, run.id, need, asked).ok();
+        if may.is_none() {
+            lock(&ahead.state).predictor.failed(run.id);
+        }
+        may
+    }
+
+    /// Sixteen slides scanned at once hold no more than their engine allows, and a slide closed gives
+    /// its part back. So does one that nobody reads any more, whose runs stop.
+    #[test]
+    fn the_slides_of_an_engine_share_one_budget() {
+        const MIB: u64 = 1 << 20;
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let budget = AheadBudget::new(32 * MIB, 0, 64);
+        let mut slides: Vec<Ahead> = (0..16)
+            .map(|_| Ahead::in_store(&core, 9 * MIB, &budget))
+            .collect();
+        let held = || {
+            let shares = lock(&budget.shares);
+            shares.of.values().map(|share| share.fetched).sum::<u64>()
+        };
+        let ask = |ahead: &Ahead| ask(&core, ahead, 4 * MIB, 0) == Some(true);
+        for round in 0..3 {
+            let may = slides.iter().filter(|ahead| ask(ahead)).count();
+            // two runs for each slide until the 32 MiB are taken
+            assert_eq!(may, if round == 0 { 8 } else { 0 }, "round {round}");
+            assert_eq!(held(), 32 * MIB);
+        }
+        slides.remove(0);
+        assert_eq!(held(), 28 * MIB);
+        ask(&slides[0]);
+        assert_eq!(held(), 32 * MIB, "a run that waited goes out");
+        let last = &slides[14];
+        for _ in 0..IDLE {
+            last.within_budget(&mut lock(&last.state), |_, _| ());
+        }
+        ask(last);
+        assert_eq!(held(), 8 * MIB, "nobody reads the others");
+        let stopped = |run: &Arc<Going>| run.stop.load(Ordering::SeqCst);
+        assert!(lock(&slides[0].state).going.values().all(stopped));
+        assert!(!lock(&last.state).going.values().any(stopped));
+        drop(slides);
+        assert_eq!(held(), 0);
+    }
+
+    /// A run that asks for more than the slide may ever hold is not made: it holds back none of those
+    /// behind it.
+    #[test]
+    fn a_run_larger_than_the_room_holds_nothing_back() {
+        const MIB: u64 = 1 << 20;
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let ahead = Ahead::in_store(&core, 9 * MIB, &AheadBudget::new(64 * MIB, 0, 64));
+        let leads = || lock(&ahead.state).predictor.ledger.held() > 0;
+        assert_eq!(ask(&core, &ahead, 24 * MIB, 0), None);
+        assert!(!leads());
+        assert_eq!(ask(&core, &ahead, 4 * MIB, 0), Some(true));
+        assert!(leads());
+    }
+
+    /// The tiles decoded ahead for all the slides of an engine take a quarter of its cache at most,
+    /// counted by their own size. A run with no room for its own brings its bytes, and is decoded
+    /// once there is some.
+    #[test]
+    fn tiles_decoded_ahead_share_a_quarter_of_the_cache() {
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let half = core.cache(CacheClass::Chunks).budget() / CACHE_SHARE / 2;
+        let budget = AheadBudget::new(1 << 30, 0, 64);
+        let [one, two] = [(); 2].map(|()| Ahead::local(&core, &budget));
+        assert!(is_near(&decodes(&core, &one, half)));
+        assert!(is_near(&decodes(&core, &two, half)));
+        let waits = decodes(&core, &two, half);
+        assert!(!is_near(&waits));
+        drop(one);
+        let last = decodes(&core, &two, half);
+        assert!(is_near(&waits));
+        assert!(!is_near(&last), "it comes after");
+    }
+
+    /// A slide alone has the whole quarter. When another is read too, it comes down to its part as its
+    /// windows are read. Left in the middle of its scan, it does not count any more, and its own runs
+    /// go on.
+    #[test]
+    fn a_slide_leaves_the_cache_to_the_others() {
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let quarter = core.cache(CacheClass::Chunks).budget() / CACHE_SHARE;
+        let budget = AheadBudget::new(1 << 30, 0, 64);
+        let [left, read] = [(); 2].map(|()| Ahead::local(&core, &budget));
+        let of_left = [(); 2].map(|()| decodes(&core, &left, quarter / 2));
+        assert!(of_left.iter().all(|run| is_near(run)));
+        let of_read = [(); 2].map(|()| decodes(&core, &read, quarter / 2));
+        assert!(!is_near(&of_read[0]));
+        for _ in 0..RUN {
+            lock(&left.state).predictor.ledger.took(of_left[0].id);
+        }
+        let more = decodes(&core, &left, quarter / 2);
+        assert!(!is_near(&more), "it has its part");
+        decodes(&core, &read, 0);
+        assert!(is_near(&of_read[0]));
+        assert!(!is_near(&of_read[1]));
+        for _ in 0..LATE {
+            decodes(&core, &read, 0);
+        }
+        assert!(is_near(&of_read[1]));
+        assert!(!of_left[1].stop.load(Ordering::SeqCst));
+    }
+
+    /// However many slides are read at once, each in its turn, they hold no more decoded than what is
+    /// for all of them.
+    #[rstest]
+    #[case(3, 8)]
+    #[case(100, 250)]
+    #[case(500, 1250)]
+    fn what_many_slides_decode_ahead_is_bounded(#[case] slides: usize, #[case] parts: u64) {
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let quarter = core.cache(CacheClass::Chunks).budget() / CACHE_SHARE;
+        let budget = AheadBudget::new(1 << 40, 0, 64);
+        let slides: Vec<Ahead> = (0..slides).map(|_| Ahead::local(&core, &budget)).collect();
+        for _ in 0..3 {
+            for slide in &slides {
+                decodes(&core, slide, quarter / parts);
+                let held = lock(&budget.shares)
+                    .of
+                    .values()
+                    .map(|s| s.decoded)
+                    .sum::<u64>();
+                assert!(held <= quarter, "{held} of {quarter}");
+            }
+        }
+    }
+
+    /// A new run of `ahead`, once it may fetch its bytes, to leave `decoded` bytes decoded.
+    fn decodes(core: &Core, ahead: &Ahead, decoded: u64) -> Arc<Going> {
+        assert_eq!(ask(core, ahead, 1, decoded), Some(true));
+        let state = lock(&ahead.state);
+        let last = state.going.values().max_by_key(|run| run.id);
+        Arc::clone(last.unwrap())
+    }
+
+    fn is_near(run: &Going) -> bool {
+        lock(&run.near.0).0
+    }
+}

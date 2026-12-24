@@ -180,6 +180,11 @@ struct Exec {
     /// Reads in progress that are not parked. A hint the scheduling rule re-reads; no other
     /// memory depends on it.
     active: AtomicUsize,
+    /// Reads in progress, the parked ones too.
+    open: AtomicUsize,
+    /// What was given to a thread for local files and has not begun there: a thread that prepares
+    /// something has to stop for it.
+    arriving: AtomicUsize,
     /// Jobs waiting for a pool thread, the oldest read's first (see [`Queued`]).
     queue: Mutex<BinaryHeap<Queued>>,
     /// The next number of a read, or of a job submitted for no read.
@@ -187,6 +192,7 @@ struct Exec {
     decoders: Arc<dyn Decoders>,
     bufs: BufPool,
     limits: Limits,
+    ahead: AheadGate,
     /// What the jobs took, by thread.
     meter: Sharded<PoolShard>,
 }
@@ -229,6 +235,85 @@ impl Exec {
         DecodeCx {
             bufs: &self.bufs,
             limits: limits.unwrap_or(&self.limits),
+        }
+    }
+}
+
+/// The number of the reads that prepare windows nobody has asked for yet ([`ActiveRead`]). Those
+/// in progress have greater ones.
+const AHEAD: u64 = 0;
+
+/// Work nobody has asked for yet, and what of it waits for an idle core.
+#[derive(Default)]
+struct AheadGate {
+    state: Mutex<AheadState>,
+    /// Those in `state.waiting`, and those about to be: read without the lock.
+    waiting: AtomicUsize,
+}
+
+#[derive(Default)]
+struct AheadState {
+    running: usize,
+    /// By the order they were begun in: the first is the nearest to the reads.
+    waiting: std::collections::BTreeMap<(u64, u64), Waker>,
+    next: u64,
+}
+
+/// One that waits for an idle core. Dropped before it has one, it gives its turn to the next.
+struct Turn<'a> {
+    exec: &'a Exec,
+    place: (u64, u64),
+    /// It waited, and has no core yet.
+    waited: bool,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let was_woken = self.waited
+            && lock(&self.exec.ahead.state)
+                .waiting
+                .remove(&self.place)
+                .is_none();
+        self.exec.ahead.waiting.fetch_sub(1, Ordering::SeqCst);
+        if was_woken {
+            self.exec.core_freed();
+        }
+    }
+}
+
+/// Something given to a thread for local files, until it begins there ([`DecodePool::arrives`]).
+pub(crate) struct Arriving {
+    exec: Arc<Exec>,
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        self.exec.arriving.fetch_sub(1, Ordering::SeqCst);
+        self.exec.core_freed();
+    }
+}
+
+/// An idle core lent to work nobody has asked for yet, until this drops.
+pub(crate) struct Idle {
+    exec: Arc<Exec>,
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        lock(&self.exec.ahead.state).running -= 1;
+        self.exec.core_freed();
+    }
+}
+
+impl Exec {
+    /// A core may have nothing to do: work ahead of the reads may take it.
+    fn core_freed(&self) {
+        if self.ahead.waiting.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let next = lock(&self.ahead.state).waiting.pop_first();
+        if let Some((_, waker)) = next {
+            waker.wake();
         }
     }
 }
@@ -338,11 +423,14 @@ impl DecodePool {
                     threads,
                     slots: Slots::new(threads),
                     active: AtomicUsize::new(0),
+                    open: AtomicUsize::new(0),
+                    arriving: AtomicUsize::new(0),
                     queue: Mutex::new(BinaryHeap::new()),
-                    next: AtomicU64::new(0),
+                    next: AtomicU64::new(AHEAD + 1),
                     decoders,
                     bufs,
                     limits,
+                    ahead: AheadGate::default(),
                     meter: Sharded::default(),
                 }),
             }),
@@ -375,10 +463,96 @@ impl DecodePool {
     #[must_use = "dropping the guard ends the read"]
     pub fn begin_read(&self) -> ActiveRead {
         self.inner.exec.active.fetch_add(1, Ordering::Relaxed);
+        self.inner.exec.open.fetch_add(1, Ordering::Relaxed);
         ActiveRead {
             seq: self.inner.exec.next.fetch_add(1, Ordering::Relaxed),
             exec: Arc::clone(&self.inner.exec),
             counted: AtomicBool::new(true),
+        }
+    }
+
+    /// A read whose windows nobody has asked for yet. It is not a read in progress. It queues a job
+    /// only once it has an idle core, and claims the tile before: a read may wait for that tile, so
+    /// the job goes before those the reads queued meanwhile.
+    pub(crate) fn begin_ahead(&self) -> ActiveRead {
+        ActiveRead {
+            seq: AHEAD,
+            exec: Arc::clone(&self.inner.exec),
+            counted: AtomicBool::new(false),
+        }
+    }
+
+    /// Reads in progress, the parked ones too.
+    pub(crate) fn open(&self) -> usize {
+        self.inner.exec.open.load(Ordering::Relaxed)
+    }
+
+    /// Counts what a thread for local files is given, until it begins: nothing is prepared meanwhile.
+    pub(crate) fn arrives(&self) -> Arriving {
+        self.inner.exec.arriving.fetch_add(1, Ordering::SeqCst);
+        Arriving {
+            exec: Arc::clone(&self.inner.exec),
+        }
+    }
+
+    /// Some work is there that no thread has begun.
+    fn has_unbegun(&self) -> bool {
+        self.inner.exec.arriving.load(Ordering::SeqCst) > 0 || self.queued() > 0
+    }
+
+    /// The core `held` while the reads leave it, else [`DecodePool::idle_core`]: work that goes on
+    /// where it is wakes no other thread.
+    pub(crate) async fn keep_core(&self, held: Option<Idle>, order: u64) -> Idle {
+        let exec = &self.inner.exec;
+        if let Some(idle) = held {
+            let running = lock(&exec.ahead.state).running;
+            let used = exec.active.load(Ordering::SeqCst).saturating_add(running);
+            if !self.has_unbegun() && used <= exec.threads {
+                return idle;
+            }
+        }
+        self.idle_core(order).await
+    }
+
+    /// Waits until a core has nothing to do for the reads; the least `order` is served first.
+    pub(crate) async fn idle_core(&self, order: u64) -> Idle {
+        let exec = &self.inner.exec;
+        exec.ahead.waiting.fetch_add(1, Ordering::SeqCst);
+        let mut turn = Turn {
+            exec,
+            place: {
+                let mut state = lock(&exec.ahead.state);
+                state.next += 1;
+                (order, state.next)
+            },
+            waited: false,
+        };
+        std::future::poll_fn(|cx| {
+            // under the lock: what frees a core meanwhile finds this waiting
+            let mut state = lock(&exec.ahead.state);
+            let used = exec
+                .active
+                .load(Ordering::SeqCst)
+                .saturating_add(state.running);
+            if !self.has_unbegun() && used < exec.threads {
+                state.running += 1;
+                state.waiting.remove(&turn.place);
+                turn.waited = false;
+                // a core more is idle: one wake-up may stand for several of them
+                let more = used + 1 < exec.threads;
+                drop(state);
+                if more {
+                    exec.core_freed();
+                }
+                return Poll::Ready(());
+            }
+            state.waiting.insert(turn.place, cx.waker().clone());
+            turn.waited = true;
+            Poll::Pending
+        })
+        .await;
+        Idle {
+            exec: Arc::clone(exec),
         }
     }
 
@@ -512,12 +686,18 @@ impl Drop for Parked<'_> {
 }
 
 impl ActiveRead {
+    /// It prepares windows nobody has asked for yet ([`DecodePool::begin_ahead`]).
+    pub(crate) fn is_ahead(&self) -> bool {
+        self.seq == AHEAD
+    }
+
     /// Uncounts this read until the guard drops. A nested park, or a park of a read that is
     /// already parked, changes nothing.
     pub fn parked(&self) -> Parked<'_> {
         let was = self.counted.swap(false, Ordering::Relaxed);
         if was {
-            self.exec.active.fetch_sub(1, Ordering::Relaxed);
+            self.exec.active.fetch_sub(1, Ordering::SeqCst);
+            self.exec.core_freed();
         }
         Parked { read: self, was }
     }
@@ -531,8 +711,12 @@ impl ActiveRead {
 
 impl Drop for ActiveRead {
     fn drop(&mut self) {
+        if !self.is_ahead() {
+            self.exec.open.fetch_sub(1, Ordering::Relaxed);
+        }
         if self.counted.swap(false, Ordering::Relaxed) {
-            self.exec.active.fetch_sub(1, Ordering::Relaxed);
+            self.exec.active.fetch_sub(1, Ordering::SeqCst);
+            self.exec.core_freed();
         }
     }
 }
@@ -740,6 +924,8 @@ fn run_next(exec: &Exec) {
         if drive(exec, &next.shared, true) {
             return;
         }
+        // its caller ran it: one job less is queued
+        exec.core_freed();
     }
 }
 
@@ -754,7 +940,7 @@ fn drive(exec: &Exec, shared: &Shared, block: bool) -> bool {
     } else {
         exec.slots.try_acquire()
     };
-    let Some(_hold) = hold else {
+    let Some(hold) = hold else {
         return false;
     };
     let Some(work) = shared.take() else {
@@ -771,6 +957,8 @@ fn drive(exec: &Exec, shared: &Shared, block: bool) -> bool {
                 .collect(),
         ),
     });
+    drop(hold);
+    exec.core_freed();
     true
 }
 
@@ -1007,6 +1195,16 @@ mod tests {
         }
     }
 
+    /// Counts the wake-ups of one task.
+    #[derive(Default)]
+    struct Woken(AtomicUsize);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     type Queue = Arc<Mutex<Vec<Box<dyn UnitJob>>>>;
 
     struct Manual {
@@ -1070,6 +1268,84 @@ mod tests {
     fn run_one(jobs: &Queue) {
         let job = lock(jobs).remove(0);
         job.run();
+    }
+
+    /// A tile prepared ahead is claimed before it is queued, and a read may wait for it: it runs
+    /// before the jobs the reads queued meanwhile.
+    #[test]
+    fn a_tile_claimed_ahead_runs_first() {
+        let (pool, jobs) = queued(2, Arc::new(OkDec));
+        let ahead = pool.begin_ahead();
+        let read = pool.begin_read();
+        let of_read: Vec<_> = (0..8)
+            .map(|_| pool.submit_for(stored(), Some(&read)))
+            .collect();
+        let claimed = pool.submit_for(stored(), Some(&ahead));
+        run_one(&jobs);
+        assert!(claimed.shared.is_done());
+        assert!(!of_read.iter().any(|t| t.shared.is_done()));
+        drain(&jobs);
+    }
+
+    /// Work that waits for a core is woken when the last job queued is dropped, its caller having
+    /// run it, and what is dropped while it waits leaves nothing behind and passes its turn on.
+    #[test]
+    fn work_that_waits_for_a_core_is_always_woken() {
+        let (pool, jobs) = queued(2, Arc::new(OkDec));
+        let read = pool.begin_read();
+        let ticket = pool.submit_for(stored(), Some(&read));
+        assert!(ticket.try_run_inline());
+        let woken = [(); 2].map(|()| Arc::new(Woken::default()));
+        let wakers = woken.each_ref().map(|w| Waker::from(Arc::clone(w)));
+        let count = |i: usize| woken[i].0.load(Ordering::SeqCst);
+        let mut first = Box::pin(pool.idle_core(1));
+        let mut second = Box::pin(pool.idle_core(2));
+        for (wait, waker) in [(&mut first, &wakers[0]), (&mut second, &wakers[1])] {
+            assert!(
+                wait.as_mut()
+                    .poll(&mut Context::from_waker(waker))
+                    .is_pending()
+            );
+        }
+        run_one(&jobs);
+        assert_eq!((count(0), count(1)), (1, 0));
+        drop(first);
+        assert_eq!(count(1), 1, "the turn is passed on");
+        let got = second.as_mut().poll(&mut Context::from_waker(&wakers[1]));
+        assert!(got.is_ready());
+        drop((got, second));
+        assert_eq!(pool.inner.exec.ahead.waiting.load(Ordering::SeqCst), 0);
+        assert!(lock(&pool.inner.exec.ahead.state).waiting.is_empty());
+    }
+
+    /// A thread that prepares something stops for a read sent to it, which has not begun: the core it
+    /// holds is not kept. Once the read has begun, all that waited for the idle cores are woken.
+    #[test]
+    fn nothing_is_prepared_while_a_read_arrives() {
+        let (pool, _jobs) = queued(2, Arc::new(OkDec));
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(idle) = Box::pin(pool.idle_core(1)).as_mut().poll(&mut cx) else {
+            panic!("no core is idle");
+        };
+        let arriving = pool.arrives();
+        let woken = [(); 2].map(|()| Arc::new(Woken::default()));
+        let wakers = woken.each_ref().map(|w| Waker::from(Arc::clone(w)));
+        let mut waits = [
+            Box::pin(pool.keep_core(Some(idle), 1)),
+            Box::pin(pool.keep_core(None, 2)),
+        ];
+        for (wait, waker) in waits.iter_mut().zip(&wakers) {
+            let got = wait.as_mut().poll(&mut Context::from_waker(waker));
+            assert!(got.is_pending());
+        }
+        drop(arriving);
+        let mut held = Vec::new();
+        for (i, (wait, waker)) in waits.iter_mut().zip(&wakers).enumerate() {
+            assert_eq!(woken[i].0.load(Ordering::SeqCst), 1, "{i}");
+            let got = wait.as_mut().poll(&mut Context::from_waker(waker));
+            assert!(got.is_ready());
+            held.push(got);
+        }
     }
 
     /// Stats: `reads` counts the reads in progress, `queued` the jobs no thread has taken.

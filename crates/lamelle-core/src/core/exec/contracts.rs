@@ -302,6 +302,7 @@ fn slide(levels: Vec<LevelSource>, blob: Arc<dyn Blob>) -> Arc<SlideState> {
         id: SlideId(7),
         blocking_io: false,
         extra: std::sync::RwLock::default(),
+        ahead: Default::default(),
     })
 }
 

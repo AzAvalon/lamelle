@@ -23,6 +23,7 @@ use super::{
     paint::{Got, band_paints, chunk_from_buf, format_of},
     part::{PartBoxes, part_boxes, part_worth},
     pool::{ActiveRead, DecodeJob},
+    prepare::{Losses, STORE_NS, follow},
     read::{Depth, Planned, ReadJob, launch, limits, prepare},
     sched::{Mode, Sched},
     shrink::compose_job,
@@ -32,6 +33,7 @@ use super::{
     },
 };
 use crate::core::{
+    ahead::depth::Found,
     chunk::{Chunk, ChunkKey, ChunkKind, pack_region},
     cursor::{saturating_usize, wide},
     error::{ChunkAt, CorruptKind, Error, InvalidRequest, Result, corrupt, refuses_reduce},
@@ -61,6 +63,8 @@ pub(super) struct Read<'a> {
     pub(super) depth: Depth,
     /// Set when the caller is gone: the read then makes only the chunks others wait for.
     pub(super) cancel: &'a AtomicBool,
+    /// Nothing is claimed before it is decoded ([`Flight::claim_late`]).
+    pub(super) claims_late: bool,
 }
 
 /// The chunks of one band, by how far they are.
@@ -75,7 +79,8 @@ pub(super) struct Work {
     /// Those done.
     pub(super) out: Got,
     /// The level refuses this reduced read for a chunk of the window.
-    refused: bool,
+    pub(super) refused: bool,
+    lost: Losses,
 }
 
 impl Work {
@@ -173,7 +178,13 @@ impl<'a> Read<'a> {
             meter,
             depth,
             cancel,
+            claims_late: false,
         }
+    }
+
+    /// It prepares a window nobody has asked for yet.
+    pub(super) fn is_ahead(&self) -> bool {
+        self.sched.active.is_some_and(ActiveRead::is_ahead)
     }
 
     pub(super) fn limits(&self) -> &'a Limits {
@@ -208,7 +219,21 @@ impl<'a> Read<'a> {
     pub(super) async fn make(&self, planned: &Arc<Planned>, band: usize) -> Result<Got> {
         let mut work = self.claim(planned, planned.bands.get(band).map_or(&[], Vec::as_slice))?;
         // every step a hit: nothing to make, nothing to wait for
-        if work.steps.is_empty() && work.waiting.is_empty() {
+        let ready = work.steps.is_empty() && work.waiting.is_empty();
+        if self.depth.at == 0 && !self.is_ahead() {
+            let shared = |step: &Step| step.is_stored() || step.flight().claimed();
+            let found = if ready {
+                Found::Ready
+            } else if !work.waiting.is_empty() || work.steps.iter().any(shared) {
+                Found::Waited
+            } else {
+                Found::Own
+            };
+            if follow(self.core, &self.job, found) && !ready {
+                work.lost = Losses::begin(self.core, &self.job.slide.ahead);
+            }
+        }
+        if ready {
             return Ok(work.out);
         }
         let counted = self.meter.counted();
@@ -221,7 +246,10 @@ impl<'a> Read<'a> {
             }
         };
         match ended {
-            Poll::Ready(Ok(())) => Ok(work.out),
+            Poll::Ready(Ok(())) => {
+                work.lost.end(&self.job.slide.ahead);
+                Ok(work.out)
+            }
             Poll::Ready(Err(err)) if err.storage_failed() => Err(work.fail_held(err)),
             Poll::Ready(Err(err)) => Err(err),
             Poll::Pending => {
@@ -257,7 +285,8 @@ impl<'a> Read<'a> {
         };
         // the boxes of the parts the read may decode ([`part_boxes`]), worked out at the first
         // stored step the cache does not hold: a read the cache serves pays nothing for them
-        let worth = part_worth(core, job, planned.grid);
+        // work ahead of the reads makes whole chunks, and says nothing of where the reads are
+        let worth = part_worth(core, job, planned.grid).filter(|_| !self.is_ahead());
         // a read near the last ones is a viewer or a scan: it reads the chunks around it next,
         // so it decodes them whole, to be cached (`Always` takes every read through the parts).
         // Every read of a level that can take parts is remembered, those the cache serves too: a
@@ -388,10 +417,26 @@ impl<'a> Read<'a> {
                     break;
                 }
             }
+            let from = work.lost.now();
             let mut progress = self.expand(work).await?;
             progress |= self.locate(work).await?;
+            // tables that came from a store are waited for like tiles; the rest is work
+            work.lost.waited(from, STORE_NS);
             self.hold_awaited(work)?;
-            progress |= self.fetch(&mut work.steps, &mut work.out.hold).await?;
+            let from = work.lost.now();
+            let slide = self.job.slide;
+            let fetched = {
+                // a read that waits for a store leaves its core to the windows prepared ahead
+                let leaves = !slide.blocking_io && slide.ahead.prepares();
+                let _parked = self.sched.active.filter(|_| leaves).map(ActiveRead::parked);
+                self.fetch(&mut work.steps, &mut work.out.hold).await?
+            };
+            if fetched {
+                // bytes of a store that are on disk are read by this core
+                let least = if slide.blocking_io { 0 } else { STORE_NS };
+                work.lost.waited(from, least);
+            }
+            progress |= fetched;
             progress |= self.decode(&mut work.steps).await?;
             progress |= self.compose(&mut work.steps, 0..usize::MAX).await?;
             // Nested reads last: one may wait for another read, and every piece whose inputs are
@@ -428,7 +473,9 @@ impl<'a> Read<'a> {
                 break;
             };
             if let Some(waiter) = step.flight_mut().take_waiter() {
+                let from = work.lost.now();
                 let outcome = self.sched.wait(waiter).await;
+                work.lost.waited(from, 0);
                 step.flight_mut().settle(self.core, outcome)?;
                 if step.flight().done().is_some() {
                     work.out.hold.join(step.awaited.take().unwrap_or_default());
@@ -501,7 +548,7 @@ impl<'a> Read<'a> {
     }
 
     /// Lists the inputs of the pieces, and claims those stored.
-    async fn expand(&self, work: &mut Work) -> Result<bool> {
+    pub(super) async fn expand(&self, work: &mut Work) -> Result<bool> {
         let listed = |step: &Step| match &step.make {
             Make::Piece(piece) => piece.listed(),
             Make::Stored(_) => true,
@@ -599,10 +646,10 @@ impl<'a> Read<'a> {
                     loc.size.pixels() >= self.core.decoders().heavy_pixels(codec)
                 });
                 PieceInput::Stored(Stored {
-                    flight: if self.job.cache {
-                        Flight::claim(self.core, CacheClass::Chunks, key)
-                    } else {
-                        Flight::alone(None)
+                    flight: match self.job.cache {
+                        true if self.claims_late => Flight::alone(Some((CacheClass::Chunks, key))),
+                        true => Flight::claim(self.core, CacheClass::Chunks, key),
+                        false => Flight::alone(None),
                     },
                     level,
                     index,
@@ -644,7 +691,7 @@ impl<'a> Read<'a> {
 
     /// Finds the stored chunks not found yet, all in one call: those the read makes, and those it
     /// waits for, whose size it counts and which it may have to make in the end.
-    async fn locate(&self, work: &mut Work) -> Result<bool> {
+    pub(super) async fn locate(&self, work: &mut Work) -> Result<bool> {
         let mut unknown: Vec<&mut Stored> = Vec::new();
         let waiting = (!work.counted).then_some(&mut work.waiting);
         let waiting = waiting.into_iter().flatten().inspect(|_| {
@@ -777,7 +824,7 @@ impl<'a> Read<'a> {
     }
 
     /// Decodes every chunk fetched.
-    async fn decode(&self, steps: &mut [Step]) -> Result<bool> {
+    pub(super) async fn decode(&self, steps: &mut [Step]) -> Result<bool> {
         let mut places = Vec::new();
         let mut jobs = Vec::new();
         let mut heavies = Vec::new();
