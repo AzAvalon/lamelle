@@ -217,8 +217,11 @@ The futures run on any executor: lamelle does not need tokio to be running.
 
 ## Object storage
 
-With the feature `s3` (or `gcs`, `azure`, `http`), a URL opens a slide in a store. Only the
-bytes a read needs are fetched.
+With the feature `s3` (or `gcs`, `azure`, `http`), a URL opens a slide in a store. Without
+a disk cache, only the bytes a read needs are fetched, with some read ahead. With one, as below, a
+file of 64 MiB or less is also downloaded whole, in the background, when it is opened: a slide of
+many small files (DICOM, MIRAX) can be downloaded in full. `DiskCache::whole_object_bytes` changes
+that size, and `ByteSize::ZERO` turns it off, for a slow or a paid link.
 
 ```rust no_run
 use std::time::Duration;

@@ -196,7 +196,14 @@ Credentials and endpoints come from the usual environment variables (`AWS_ACCESS
 `max_block="64KiB"` fetches much less. `request_timeout` defaults to 30 seconds and goes up to 120
 for large reads on a slow link. A request is not tried again once `retry_timeout` is over, twice
 `request_timeout` by default and at most 240: by default, a read of a store that does not answer
-fails after 60 to 90 seconds.
+fails after 60 to 90 seconds. `retries` defaults to 3 and goes up to 10, for a store that refuses
+requests when it is busy.
+
+With a disk cache, a file of 64 MiB or less is downloaded whole, in the background, when it is
+opened. `DiskCache(whole_object_size=...)` changes that size. With 0, only what is read is
+downloaded: use it on a slow or a paid link. The size is for each file, not for the slide: a slide
+of many small files (DICOM, MIRAX) can be downloaded in full. A file larger than the cache
+(`max_size`) never is.
 
 ## Coming from openslide-python
 

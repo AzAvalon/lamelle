@@ -66,7 +66,7 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
             request_timeout=5,
             retries=1,
             retry_timeout=2,
-            disk_cache=lamelle.DiskCache(directory=tmp_path, max_size="1GiB", keep=True),
+            disk_cache=lamelle.DiskCache(directory=tmp_path, max_size="1GiB", keep=True, whole_object_size=0),
             max_block="64KiB",
             open_traces_dir=str(tmp_path),
         ),
@@ -80,6 +80,7 @@ def test_settings_are_read_back(tmp_path: Path) -> None:
     open_traces_dir: Path | None = cfg["open_traces_dir"]
     assert disk_cache_dir == open_traces_dir == tmp_path
     assert (cfg["disk_cache_max"], cfg["disk_cache_keep"]) == (1 << 30, True)
+    assert cfg["disk_cache_whole_object"] == 0
     assert cfg["max_block"] == 64 << 10
 
 
@@ -292,7 +293,7 @@ def test_limits_take_any_mapping() -> None:
 def test_settings_show_their_values(tmp_path: Path) -> None:
     assert repr(lamelle.LocalOptions(mmap=False)) == "LocalOptions(mmap=False)"
     cache = lamelle.DiskCache(directory=tmp_path, max_size="1GiB", keep=True)
-    shown = f"DiskCache(directory={str(tmp_path)!r}, max_size={1 << 30}, keep=True)"
+    shown = f"DiskCache(directory={str(tmp_path)!r}, max_size={1 << 30}, keep=True, whole_object_size={64 << 20})"
     assert repr(cache) == shown
     store = lamelle.StoreOptions(io_threads=2, retries=1, retry_timeout=5, hedge=False, disk_cache=cache)
     assert repr(store).startswith("StoreOptions(io_threads=2, max_requests=64, ")

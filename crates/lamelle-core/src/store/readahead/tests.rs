@@ -14,7 +14,6 @@ use crate::{
         StoreOptions,
         blocks::CHUNK_BYTES,
         mem::{Inline, MemDisk, Parked, Rig, pattern},
-        tuning::without_whole_prefetch,
     },
 };
 
@@ -711,8 +710,7 @@ fn readahead_chunks_stay_within_their_budget() {
 #[case::on_disk(true, 3)]
 fn chunks_on_disk_are_waited_for(#[case] on_disk: bool, #[case] prefetches: u64) {
     let opts = StoreOptions::default().block_cache_bytes(ByteSize::mib(8));
-    let rig =
-        without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Parked::default())));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Parked::default()));
     if on_disk {
         rig.store.set_disk(Arc::new(MemDisk::default()));
     }
@@ -792,7 +790,7 @@ fn a_busy_spans_lock_is_not_a_disk_hit_for_a_fetch() {
 #[case::absent(false, true)]
 #[case::unknown(true, false)]
 fn a_prefetch_leaves_the_chunks_it_cannot_tell_of(#[case] busy: bool, #[case] ahead: bool) {
-    let rig = without_whole_prefetch(Rig::new);
+    let rig = Rig::new();
     let disk = Arc::new(MemDisk::default());
     if busy {
         disk.be_busy();

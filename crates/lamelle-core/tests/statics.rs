@@ -27,8 +27,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("formats/registry.rs", "TWO"),
     // per-thread decode memory: the codestreams whose region decode failed (bounded)
     ("codecs/j2k/codestream.rs", "REFUSED"),
-    // a per-thread test switch of the store's tuning
-    ("store/tuning.rs", "WHOLE_OFF"),
     // Thread-to-shard selection and browser clock, never engine totals.
     ("core/telemetry/mod.rs", "SHARD"),
     ("core/telemetry/mod.rs", "NEXT_SHARD"),

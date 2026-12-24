@@ -124,11 +124,12 @@ pub(crate) struct PyDisk(DiskCache);
 #[pymethods]
 impl PyDisk {
     #[new]
-    #[pyo3(signature = (*, directory, max_size = None, keep = None))]
+    #[pyo3(signature = (*, directory, max_size = None, keep = None, whole_object_size = None))]
     fn new(
         directory: PathBuf,
         max_size: Option<Bound<'_, PyAny>>,
         keep: Option<bool>,
+        whole_object_size: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut cache = DiskCache::new(directory);
         if let Some(size) = max_size {
@@ -136,6 +137,10 @@ impl PyDisk {
         }
         if let Some(keep) = keep {
             cache = cache.keep(keep);
+        }
+        if let Some(size) = whole_object_size {
+            let size = ByteSize::bytes(bytes(&size, "whole_object_size")?);
+            cache = cache.whole_object_bytes(size);
         }
         Ok(Self(cache))
     }
@@ -147,12 +152,17 @@ impl PyDisk {
 
 /// `cache` as the call that makes it, each value as Python shows it.
 fn disk_cache_repr<'py>(py: Python<'py>, cache: &DiskCache) -> PyResult<Bound<'py, PyAny>> {
-    PyString::new(py, "DiskCache(directory={!r}, max_size={!r}, keep={!r})").call_method1(
+    PyString::new(
+        py,
+        "DiskCache(directory={!r}, max_size={!r}, keep={!r}, whole_object_size={!r})",
+    )
+    .call_method1(
         "format",
         (
             cache.dir.as_os_str(),
             cache.max_bytes.as_bytes(),
             cache.keep,
+            cache.whole_object_bytes.as_bytes(),
         ),
     )
 }
@@ -457,6 +467,8 @@ impl Engine {
         d.set_item("disk_cache_dir", dc.map(|c| c.dir.clone()))?;
         d.set_item("disk_cache_max", dc.map(|c| c.max_bytes.as_bytes()))?;
         d.set_item("disk_cache_keep", dc.map(|c| c.keep))?;
+        let whole = dc.map(|c| c.whole_object_bytes.as_bytes());
+        d.set_item("disk_cache_whole_object", whole)?;
         d.set_item("open_traces_dir", st.open_traces.clone())?;
         let limits = PyDict::new(py);
         for (name, v) in [

@@ -18,7 +18,6 @@ use crate::{
     store::{
         StoreOptions,
         mem::{Inline, MemBackend, MemDisk, Rig, pattern},
-        tuning::without_whole_prefetch,
     },
 };
 
@@ -229,7 +228,7 @@ fn a_fetch_dropped_after_it_is_sent(
 #[rstest]
 fn bytes_at_hand_need_no_slot(#[values(ProfileId::DEFAULT, ProfileId::VMS)] profile: ProfileId) {
     let opts = StoreOptions::default().readahead(false).max_requests(1);
-    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let bytes = data(4);
     rig.mem.put("f", bytes.clone());
     rig.store.set_disk(Arc::new(MemDisk::default()));
@@ -272,7 +271,7 @@ fn spare_fetches_answer_as_reads(
     #[values(false, true)] disk: bool,
 ) {
     let opts = StoreOptions::default().max_requests(4);
-    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let bytes = data(7);
     rig.mem.put("f", bytes.clone());
     if disk {
@@ -424,7 +423,7 @@ fn a_fetch_of_many_gaps_holds_one_slot(
     #[values(ProfileId::DEFAULT, ProfileId::VMS)] profile: ProfileId,
 ) {
     let opts = StoreOptions::default().readahead(false).max_requests(4);
-    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let bytes = data(4);
     rig.mem.put("f", bytes.clone());
     rig.store.set_disk(Arc::new(MemDisk::default()));
@@ -449,7 +448,7 @@ fn a_fetch_of_many_gaps_holds_one_slot(
 #[test]
 fn memory_comes_before_the_disk() {
     let opts = StoreOptions::default().readahead(false);
-    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     rig.mem.put("f", data(1));
     rig.store.set_disk(Arc::new(MemDisk::default()));
     let f = rig.open("f");
@@ -467,7 +466,7 @@ fn memory_comes_before_the_disk() {
 #[test]
 fn bytes_on_disk_are_read_alone() {
     let opts = StoreOptions::default().readahead(false);
-    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let bytes = data(4);
     rig.mem.put("f", bytes.clone());
     let disk = Arc::new(MemDisk::default());

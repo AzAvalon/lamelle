@@ -16,11 +16,11 @@ use crate::{
 };
 
 impl RemoteBlob {
-    /// With the disk tier, a small object (64 MiB at most) is fetched whole onto disk in the
-    /// background from byte `from` on, in parallel chunks: a small slide then reads from local
-    /// disk after a few round trips, instead of paying the store's latency on every miss.
-    /// Bytes already on disk or being fetched are skipped (the disk tier claims them); failures
-    /// are left to the reads that need the bytes.
+    /// With the disk tier, an object of `DiskCache::whole_object_bytes` at most is fetched whole
+    /// onto disk in the background from byte `from` on, in parallel chunks: a small slide then
+    /// reads from local disk after a few round trips, instead of paying the store's latency on
+    /// every miss. Bytes already on disk or being fetched are skipped (the disk tier claims them);
+    /// failures are left to the reads that need the bytes.
     pub(in crate::store) fn prefetch_whole(&self, from: u64) {
         use futures_util::StreamExt;
 

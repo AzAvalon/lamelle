@@ -81,7 +81,7 @@ impl JsEngine {
     /// with a strong ETag kept across visits in the browser's private storage, every worker's
     /// together; 0 or absent: off); `requestTimeoutMs` (one request's deadline, more than 0
     /// and at most 120000, default 30000), `maxRetries` (tries again of a request that met no
-    /// answer, throttling or a server error, default 3, at most 3), `maxRequests` (requests in
+    /// answer, throttling or a server error, default 3, at most 10), `maxRequests` (requests in
     /// flight at once, every slide's together, default 64), `logLevel` (lamelle's records on
     /// the console, default "warn"), `hedge` (false: no twin of a slow request),
     /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a

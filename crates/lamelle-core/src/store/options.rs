@@ -45,7 +45,10 @@ pub struct StoreOptions {
     /// Longest wait for one request, its body included (default 30 s, at most 120 s: a read of a
     /// large block on a slow link needs more than the default).
     pub request_timeout: Duration,
-    /// Retries of a failed request (default 3, and at most 3; 0 for none).
+    /// Retries of a failed request (default 3, at most 10; 0 for none). Raise it for a job that a
+    /// store slows down: when each try is refused at once, 3 retries wait about half a second in
+    /// all, 10 about three seconds and at most one minute, which the default `retry_timeout`
+    /// allows. When a store does not answer, `retry_timeout` ends the tries first.
     pub max_retries: usize,
     /// How long a request is tried again for, from its first try, at most 240 s. No try begins
     /// after it, and one that began before has its whole `request_timeout`: a read of a store that
@@ -119,6 +122,11 @@ pub struct DiskCache {
     /// without dropping its engine (the global one is never dropped) may leave out the bytes of
     /// its last 2 seconds: the next process fetches them again.
     pub keep: bool,
+    /// A file of this size or less is downloaded whole, in the background, when it is opened
+    /// (default 64 MiB). With 0, only what is read is downloaded: use it on a slow or a paid link.
+    /// The limit holds for each file, not for the slide: a slide of many small files (DICOM,
+    /// MIRAX) can be downloaded in full. A file larger than `max_bytes` never is.
+    pub whole_object_bytes: ByteSize,
 }
 
 /// The most objects a listing may read (a limit is never raised).
@@ -134,6 +142,8 @@ pub(crate) const DISK_CACHE_BYTES: ByteSize = ByteSize::gib(16);
 /// The longest a request may be given (`request_timeout`), and half the longest its retries may
 /// (`retry_timeout`): a request covers its body, and blocks are up to 64 MiB.
 const MAX_TIMEOUT: Duration = Duration::from_secs(120);
+/// The most retries of one request.
+const MAX_RETRIES: usize = 10;
 /// The most threads of the request runtime: four times the default request slots.
 const MAX_IO_THREADS: usize = 256;
 
@@ -174,6 +184,7 @@ impl DiskCache {
             dir: dir.into(),
             max_bytes: DISK_CACHE_BYTES,
             keep: false,
+            whole_object_bytes: ByteSize::mib(64),
         }
     }
 
@@ -188,6 +199,13 @@ impl DiskCache {
     #[must_use]
     pub fn keep(mut self, on: bool) -> DiskCache {
         self.keep = on;
+        self
+    }
+
+    /// The largest file downloaded whole when it is opened (0 for none).
+    #[must_use]
+    pub fn whole_object_bytes(mut self, bytes: ByteSize) -> DiskCache {
+        self.whole_object_bytes = bytes;
         self
     }
 }
@@ -221,7 +239,7 @@ impl StoreOptions {
         self
     }
 
-    /// Retries of a failed request (at most 3), and how long they may go on for (at most 240 s; 0
+    /// Retries of a failed request (at most 10), and how long they may go on for (at most 240 s; 0
     /// for twice the deadline of one request, 30 s at least).
     #[must_use]
     pub fn retries(mut self, n: usize, within: Duration) -> StoreOptions {
@@ -345,8 +363,8 @@ impl StoreOptions {
         if self.retry_timeout > 2 * MAX_TIMEOUT {
             return refuse("retries go on for at most 240 s (retry_timeout)");
         }
-        if self.max_retries > d.max_retries {
-            return refuse("a request is retried 3 times at most (max_retries)");
+        if self.max_retries > MAX_RETRIES {
+            return refuse("a request is retried 10 times at most (max_retries)");
         }
         if !FILES && (self.disk_cache.is_some() || self.open_traces.is_some()) {
             return refuse("no files in a browser: no disk cache, no traces on disk");
@@ -399,6 +417,7 @@ mod tests {
         assert_eq!((o.disk_cache, o.open_traces), (None, None));
         let d = DiskCache::new("d");
         assert_eq!((d.max_bytes, d.keep), (ByteSize::gib(16), false));
+        assert_eq!(d.whole_object_bytes, ByteSize::mib(64));
     }
 
     /// The setters set their field and nothing else.
@@ -417,7 +436,10 @@ mod tests {
             .hedge(false)
             .readahead(false)
             .disk_cache(Some(
-                DiskCache::new("c").max_bytes(ByteSize::bytes(9)).keep(true),
+                DiskCache::new("c")
+                    .max_bytes(ByteSize::bytes(9))
+                    .keep(true)
+                    .whole_object_bytes(ByteSize::bytes(6)),
             ))
             .open_traces(Some("t".into()));
         assert_eq!(
@@ -437,8 +459,8 @@ mod tests {
         assert!(!o.hedge && !o.readahead);
         let d = o.disk_cache.clone().unwrap();
         assert_eq!(
-            (d.dir, d.max_bytes, d.keep),
-            ("c".into(), ByteSize::bytes(9), true)
+            (d.dir, d.max_bytes, d.keep, d.whole_object_bytes),
+            ("c".into(), ByteSize::bytes(9), true, ByteSize::bytes(6))
         );
         assert_eq!(o.open_traces, Some("t".into()));
     }
@@ -464,7 +486,7 @@ mod tests {
             StoreOptions::default().max_clients(0),
             StoreOptions::default().request_timeout(MAX_TIMEOUT + Duration::from_nanos(1)),
             StoreOptions::default().request_timeout(Duration::MAX),
-            StoreOptions::default().retries(4, Duration::from_secs(30)),
+            StoreOptions::default().retries(MAX_RETRIES + 1, Duration::from_secs(30)),
             StoreOptions::default().retries(3, 2 * MAX_TIMEOUT + Duration::from_nanos(1)),
             StoreOptions::default().retries(usize::MAX, Duration::MAX),
             StoreOptions::default().io_threads(257),
@@ -535,11 +557,11 @@ mod tests {
             .io_threads(1);
         assert!(low.check().is_ok());
         assert!(StoreOptions::default().io_threads(256).check().is_ok());
-        // the timeouts go up to 120 s and 240 s, not past
+        // the timeouts go up to 120 s and 240 s and the retries to 10, not past
         assert!(
             StoreOptions::default()
                 .request_timeout(MAX_TIMEOUT)
-                .retries(3, 2 * MAX_TIMEOUT)
+                .retries(MAX_RETRIES, 2 * MAX_TIMEOUT)
                 .check()
                 .is_ok()
         );
