@@ -94,4 +94,12 @@ impl DiskObject for Object {
     fn write(&self, offset: u64, data: &Bytes) {
         self.mirror.write(offset, data);
     }
+
+    fn table(&self, name: &str) -> Option<Bytes> {
+        self.mirror.table(name)
+    }
+
+    fn keep_table(&self, name: &str, table: &dyn Fn() -> Bytes) {
+        self.mirror.keep_table(name, table);
+    }
 }

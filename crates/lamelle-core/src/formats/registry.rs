@@ -187,6 +187,14 @@ impl Blob for Counted {
         self.inner.place()
     }
 
+    fn kept_table(&self, name: &str) -> Option<Bytes> {
+        self.inner.kept_table(name)
+    }
+
+    fn keep_table(&self, name: &str, table: &dyn Fn() -> Bytes) {
+        self.inner.keep_table(name, table);
+    }
+
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], why: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
         Box::pin(async move {
             self.requests.charge()?;

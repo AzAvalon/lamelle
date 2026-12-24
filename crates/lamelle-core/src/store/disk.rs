@@ -56,6 +56,14 @@ pub(crate) trait DiskObject: MaybeSend + MaybeSync {
     fn claim(&self, r: &Range<u64>, bridge: u64) -> Claimed;
     /// Keeps the bytes fetched at `offset`.
     fn write(&self, offset: u64, data: &Bytes);
+    /// The table kept under `name` for this version of the object. It may wait for the disk, for
+    /// a few pages.
+    fn table(&self, _name: &str) -> Option<Bytes> {
+        None
+    }
+    /// Keeps the bytes `table` makes as the table `name` of this version of the object, in the budget of the
+    /// tier, in place of the one kept before.
+    fn keep_table(&self, _name: &str, _table: &dyn Fn() -> Bytes) {}
 }
 
 /// The bytes are on disk, not in memory: a read of them may block.

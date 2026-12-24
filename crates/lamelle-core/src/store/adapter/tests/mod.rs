@@ -2,6 +2,7 @@
 //! behind the engine's URLs.
 
 mod disk;
+mod disk_tables;
 mod faults;
 mod hedge;
 #[cfg(feature = "http")]

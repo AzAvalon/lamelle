@@ -7,6 +7,7 @@
 //! * `writer.rs`: the thread that writes fetched bytes behind the reads.
 //! * `record.rs`: the persistent record of the spans (`keep`), from one snapshot.
 //! * `files.rs`: the private directory, file names and how files are opened.
+//! * `tables.rs`: parsed tables kept beside the objects they were built from.
 //! * `pread.rs`: reads that do not wait for the disk (FFI).
 
 mod files;
@@ -15,6 +16,7 @@ mod pread;
 mod record;
 mod spans;
 mod store;
+mod tables;
 mod tier;
 mod writer;
 

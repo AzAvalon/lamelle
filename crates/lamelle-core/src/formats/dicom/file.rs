@@ -633,14 +633,15 @@ impl DcmFile {
         else {
             return t.parsed::<FrameIndex>(id, build);
         };
-        // walked over the whole pixel data: shared with a browser page's other workers
+        // walked over the whole pixel data: shared with a browser page's other workers, or kept in
+        // the disk cache
         let (len, frames) = (self.len, self.frames);
         t.parsed_shared::<FrameIndex>(
             id,
             self.blob,
             SHARED_INDEX,
             |t, b| {
-                // the table's bytes are checked before another engine's index is allocated
+                // the table's bytes are checked before an index from elsewhere is allocated
                 t.within(weight).ok()?;
                 let i = decode_index(b, len, first, frames)?;
                 Some((i, usize::try_from(weight).unwrap_or(usize::MAX)))

@@ -215,7 +215,7 @@ impl Mirror {
     /// The bytes of `r`, for [`Mirror::read`] and [`Mirror::read_nowait`]: they check that the
     /// directory is still this tier's, which this does not, before they give the bytes. A tier
     /// known to be off is not read at all.
-    fn read_with(&self, r: &Range<u64>, nowait: bool) -> Result<Option<Bytes>, OnDisk> {
+    pub(super) fn read_with(&self, r: &Range<u64>, nowait: bool) -> Result<Option<Bytes>, OnDisk> {
         if self.disk.is_off() {
             return Ok(None);
         }
