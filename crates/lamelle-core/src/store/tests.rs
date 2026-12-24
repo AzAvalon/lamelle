@@ -19,7 +19,6 @@ use super::{
     StoreOptions,
     blob::RemoteBlob,
     mem::{MemDisk, Parked, Rig, pattern},
-    tuning::without_whole_prefetch,
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
@@ -189,7 +188,7 @@ fn reads_give_the_bytes_of_the_version_opened(
         .max_block_bytes(ByteSize::kib(64))
         .block_cache_bytes(ByteSize::kib(1024));
     let parked = Arc::new(Parked::default());
-    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), parked.clone()));
+    let rig = Rig::with(opts, Limits::default(), parked.clone());
     let disk = Arc::new(MemDisk::default());
     if with_disk {
         rig.store.set_disk(disk.clone());

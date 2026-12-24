@@ -22,10 +22,7 @@ use object_store::{
     path::Path,
 };
 
-use crate::{
-    api::Engine,
-    store::{StoreOptions, tuning::without_whole_prefetch},
-};
+use crate::{api::Engine, core::size::ByteSize, store::StoreOptions};
 
 /// What a faulty ranged GET does instead of answering its range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,12 +458,12 @@ pub(crate) fn engine_over(bucket: &str, store: Arc<Faulty>, opts: StoreOptions) 
 pub(crate) fn engine_over_unprefetched(
     bucket: &str,
     store: Arc<Faulty>,
-    opts: StoreOptions,
+    mut opts: StoreOptions,
 ) -> Engine {
-    let engine = without_whole_prefetch(|| engine_over(bucket, store, opts));
-    // the store is made by `with_client`, inside: the setting is its
-    assert!(engine.stats().store.is_some(), "the store made later");
-    engine
+    if let Some(disk) = &mut opts.disk_cache {
+        disk.whole_object_bytes = ByteSize::ZERO;
+    }
+    engine_over(bucket, store, opts)
 }
 
 /// The settings of a test that counts requests: no hedges.

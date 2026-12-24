@@ -71,7 +71,7 @@ impl Store {
                 readahead: opts.readahead,
                 traces: OnceLock::new(),
                 disk: OnceLock::new(),
-                tuning: StoreTuning::default(),
+                tuning: StoreTuning::of(&opts),
                 spawner,
             }),
         })

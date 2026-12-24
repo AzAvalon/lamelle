@@ -66,7 +66,7 @@ export interface StoreOptions {
   diskCacheMiB?: number | null;
   /** Longest wait for one request, ms: more than 0, at most 120000 (default 30000). */
   requestTimeoutMs?: number | null;
-  /** Tries again of a request that got no answer, 429 or 5xx (default 3, at most 3). */
+  /** Tries again of a request that got no answer, 429 or 5xx (default 3, at most 10). */
   maxRetries?: number | null;
   /** Requests in flight at once per worker, every slide's together (default 64). */
   maxRequests?: number | null;

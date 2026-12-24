@@ -144,11 +144,22 @@ class DiskCache:
     """A cache on disk of the bytes fetched from object storage, for
     ``StoreOptions(disk_cache=...)``."""
 
-    def __new__(cls, *, directory: Location, max_size: Bytes | None = None, keep: bool | None = None) -> Self:
+    def __new__(
+        cls,
+        *,
+        directory: Location,
+        max_size: Bytes | None = None,
+        keep: bool | None = None,
+        whole_object_size: Bytes | None = None,
+    ) -> Self:
         """``directory``: a directory of the cache's own, used by one process at a time
         (required). ``max_size``: its budget (16 GiB by default), past which the least
         recently used objects are dropped. ``keep``: keep the cache for later processes
-        (off by default: its files are removed on first use)."""
+        (off by default: its files are removed on first use). ``whole_object_size``: a file
+        of this size or less is downloaded whole, in the background, when it is opened (64 MiB by
+        default). With 0, only what is read is downloaded: use it on a slow or a paid link. The
+        limit holds for each file, not for the slide: a slide of many small files (DICOM, MIRAX)
+        can be downloaded in full. A file larger than ``max_size`` never is."""
 
 @final
 class StoreOptions:
@@ -175,7 +186,8 @@ class StoreOptions:
         flight for the whole store (64). ``max_requests_per_backend``: requests in flight to
         one bucket or host, 0 for no cap of its own (at most ``max_requests``).
         ``request_timeout``: longest wait for one request (30 s, at most 120). ``retries``:
-        retries of a failed request (3); ``retry_timeout``: how long after its first try a
+        retries of a failed request (3, at most 10: more help when a busy store refuses
+        requests); ``retry_timeout``: how long after its first try a
         request may be tried again (at most 240 s; default 0: twice ``request_timeout``, 30 s at
         least; needs ``retries``): a read of a store that does not answer fails after 60 to 90 s
         by default. ``block_cache``: the in-memory cache of fetched blocks (1 GiB). ``max_block``: the largest block a remote
@@ -312,6 +324,7 @@ class _Config(TypedDict):
     disk_cache_dir: Path | None
     disk_cache_max: int | None
     disk_cache_keep: bool | None
+    disk_cache_whole_object: int | None
     open_traces_dir: Path | None
     limits: _Limits
 

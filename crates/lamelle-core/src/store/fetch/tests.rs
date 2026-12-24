@@ -19,12 +19,11 @@ use crate::{
         task::block_on,
     },
     store::{
-        StoreOptions,
+        DiskCache, StoreOptions,
         backend::Remote,
         mem::{Inline, MemDisk, Parked, Rig, pattern},
         state::Store,
         trace::TraceFiles,
-        tuning::without_whole_prefetch,
     },
 };
 
@@ -1179,7 +1178,7 @@ fn a_read_given_up_frees_its_slot() {
 fn reads_from_disk_keep_the_blocks_of_small_tiles(#[case] profile: ProfileId, #[case] kept: bool) {
     let data = pattern(saturating_usize(4 * BLOCK));
     let opts = StoreOptions::default().readahead(false);
-    let rig = without_whole_prefetch(|| Rig::with(opts, Limits::default(), Arc::new(Inline)));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
     let disk = Arc::new(MemDisk::default());
     rig.store.set_disk(disk.clone());
     rig.mem.put("f", data.clone());
@@ -1202,7 +1201,7 @@ fn bytes_on_disk_without_their_block_are_enough(
     #[values(ProfileId::NDPI, ProfileId::APERIO)] profile: ProfileId,
 ) {
     let data = pattern(saturating_usize(4 * BLOCK));
-    let rig = without_whole_prefetch(Rig::new);
+    let rig = Rig::new();
     let disk = Arc::new(MemDisk::default());
     disk.be_cold(true);
     rig.store.set_disk(disk);
@@ -1215,6 +1214,35 @@ fn bytes_on_disk_without_their_block_are_enough(
     let got = fetch(&f, std::slice::from_ref(&tile));
     assert_eq!(got, [bytes]);
     assert_eq!(rig.mem.gets(), 0);
+}
+
+/// With a disk cache, an object is downloaded whole at its open up to `whole_object_bytes`, and
+/// never when the disk's budget does not hold it.
+#[rstest]
+#[case::the_defaults(None, None, 3 * BLOCK)]
+#[case::as_large_as_the_limit(Some(4 * BLOCK), None, 3 * BLOCK)]
+#[case::past_the_limit(Some(4 * BLOCK - 1), None, 0)]
+#[case::turned_off(Some(0), None, 0)]
+#[case::past_the_budget(None, Some(4 * BLOCK - 1), 0)]
+fn an_object_within_both_limits_is_downloaded_whole(
+    #[case] limit: Option<u64>,
+    #[case] budget: Option<u64>,
+    #[case] downloaded: u64,
+) {
+    let mut cache = DiskCache::new("unused");
+    if let Some(n) = limit {
+        cache.whole_object_bytes = ByteSize::bytes(n);
+    }
+    if let Some(n) = budget {
+        cache.max_bytes = ByteSize::bytes(n);
+    }
+    let opts = StoreOptions::default().disk_cache(Some(cache));
+    let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
+    rig.store.set_disk(Arc::new(MemDisk::default()));
+    rig.mem.put("f", pattern(saturating_usize(4 * BLOCK)));
+    rig.open("f").prefetch_whole(0);
+    // the first block came with the open
+    assert_eq!(rig.mem.bytes(), downloaded);
 }
 
 /// Without a block cache every read asks the store, and gets the right bytes.

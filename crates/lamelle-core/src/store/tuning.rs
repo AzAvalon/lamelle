@@ -1,5 +1,8 @@
-//! The store's numbers that are not settings: what the benchmarks measured. Not exposed: a
-//! benchmark that must switch one asks for it in `Tuning`.
+//! The store's numbers: what the benchmarks measured, and what the settings say. Those that are
+//! not settings are not exposed: a benchmark that must switch one asks for it in `Tuning`.
+
+use super::options::StoreOptions;
+use crate::core::size::ByteSize;
 
 /// The numbers of one store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +20,7 @@ pub(crate) struct StoreTuning {
 /// parallel chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WholePrefetch {
-    /// Largest object fetched whole (64 MiB; 0 never).
+    /// Largest object fetched whole (`DiskCache::whole_object_bytes`, within its budget; 0 never).
     pub max_object_bytes: u64,
     /// Size of one request (2 MiB): reads of bytes being prefetched wait for their chunk, so
     /// chunks stay small enough to arrive about as fast as a read of its own would.
@@ -26,12 +29,17 @@ pub(crate) struct WholePrefetch {
     pub parallel: usize,
 }
 
-impl Default for StoreTuning {
-    /// The whole-object prefetch and the disk cache's smallest readahead.
-    fn default() -> StoreTuning {
+impl StoreTuning {
+    /// The numbers of a store with the settings `opts`.
+    pub(crate) fn of(opts: &StoreOptions) -> StoreTuning {
+        // an object that does not fit the disk's budget would be evicted as it comes
+        let whole = opts
+            .disk_cache
+            .as_ref()
+            .map(|d| d.whole_object_bytes.min(d.max_bytes));
         StoreTuning {
             whole: WholePrefetch {
-                max_object_bytes: max_whole_bytes(),
+                max_object_bytes: whole.unwrap_or(ByteSize::ZERO).as_bytes(),
                 chunk_bytes: 2 << 20,
                 parallel: 8,
             },
@@ -39,39 +47,4 @@ impl Default for StoreTuning {
             disk_ahead_bytes: 8 << 20,
         }
     }
-}
-
-/// The largest object fetched whole: 64 MiB.
-#[cfg(not(test))]
-const fn max_whole_bytes() -> u64 {
-    64 << 20
-}
-
-/// The largest object fetched whole: 64 MiB, or 0 for the stores made inside
-/// [`without_whole_prefetch`].
-#[cfg(test)]
-fn max_whole_bytes() -> u64 {
-    if WHOLE_OFF.get() { 0 } else { 64 << 20 }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// For the tests: the stores made on this thread fetch no object whole.
-    static WHOLE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// For the tests: runs `f`, the stores it makes (on this thread) without the whole-object
-/// prefetch: they fetch only the bytes the
-/// reads ask for.
-#[cfg(test)]
-pub(crate) fn without_whole_prefetch<T>(f: impl FnOnce() -> T) -> T {
-    /// Puts the setting back, a panic too.
-    struct Back(bool);
-    impl Drop for Back {
-        fn drop(&mut self) {
-            WHOLE_OFF.set(self.0);
-        }
-    }
-    let _back = Back(WHOLE_OFF.replace(true));
-    f()
 }
