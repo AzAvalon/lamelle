@@ -58,7 +58,7 @@ use crate::core::{
 const DEADLINE: Duration = Duration::from_secs(20);
 
 /// Runs each spawned future on a thread of its own, detached.
-struct Threads;
+pub(super) struct Threads;
 
 impl Spawn for Threads {
     fn spawn(&self, fut: BoxFut<'static, ()>) {
@@ -78,9 +78,9 @@ pub(super) struct Ctl {
     gated: Mutex<HashSet<u64>>,
     wakers: Mutex<Vec<Waker>>,
     entered: AtomicUsize,
-    panics: AtomicUsize,
+    pub(super) panics: AtomicUsize,
     chaos: AtomicUsize,
-    gets: AtomicUsize,
+    pub(super) gets: AtomicUsize,
 }
 
 impl Ctl {
@@ -129,6 +129,9 @@ impl Blob for Ctl {
     }
 
     fn get<'a>(&'a self, ranges: &'a [Range<u64>], _: Access) -> BoxFut<'a, Result<Vec<Bytes>>> {
+        if ranges.is_empty() {
+            return Box::pin(async { Ok(Vec::new()) });
+        }
         self.entered.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             poll_fn(|cx| {
@@ -417,7 +420,7 @@ fn piece(cell: u64) -> ChunkKey {
     }
 }
 
-type Answer = mpsc::Receiver<thread::Result<Result<Vec<u8>>>>;
+pub(super) type Answer = mpsc::Receiver<thread::Result<Result<Vec<u8>>>>;
 
 /// Reads `rect` of `level` on a thread of its own; the answer, or the panic, comes on the
 /// channel.
@@ -456,7 +459,7 @@ fn wait_listener(core: &Core, class: CacheClass, key: &ChunkKey) {
     );
 }
 
-fn is_tile(buf: &[u8], index: u64) -> bool {
+pub(super) fn is_tile(buf: &[u8], index: u64) -> bool {
     (0..4u32).all(|y| {
         (0..4u32).all(|x| {
             let at = ((y * 4 + x) * 3) as usize;
@@ -466,7 +469,7 @@ fn is_tile(buf: &[u8], index: u64) -> bool {
 }
 
 /// The read's result; a panic of the read is `None`.
-fn ended(rx: &Answer) -> Option<Result<Vec<u8>>> {
+pub(super) fn ended(rx: &Answer) -> Option<Result<Vec<u8>>> {
     rx.recv_timeout(DEADLINE)
         .expect("a read waited on a claim nobody resolved")
         .ok()
@@ -478,7 +481,7 @@ fn owner_fetches(mode: Mode) -> usize {
     if mode == Mode::Here { 2 } else { 1 }
 }
 
-fn no_claims(core: &Core) {
+pub(super) fn no_claims(core: &Core) {
     until(
         || {
             core.cache(CacheClass::Chunks).claimed() == 0

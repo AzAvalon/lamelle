@@ -103,6 +103,12 @@ struct Shared {
     _pin: Option<IdPin>,
 }
 
+impl Drop for Shared {
+    fn drop(&mut self) {
+        self.state.ahead.close();
+    }
+}
+
 /// Most regions a level reports: more (a crafted file, thousands of isolated tiles) become the
 /// box around them all.
 const MAX_REGIONS: usize = 1 << 16;

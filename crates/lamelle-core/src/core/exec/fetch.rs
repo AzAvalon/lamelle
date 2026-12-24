@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use bytes::Bytes;
 use futures_util::future::join_all;
 
 use super::{
@@ -12,7 +13,7 @@ use super::{
 use crate::core::{
     cursor::saturating_usize,
     error::{CorruptKind, Result, corrupt},
-    io::read_many,
+    io::{Advice, Blob, read_many},
 };
 
 /// The bytes one blob is asked for in one batch from which its ranges are looked over for those
@@ -91,6 +92,20 @@ struct Want {
 }
 
 impl Read<'_> {
+    /// The bytes of `ranges`. While the windows of a slide's scans are prepared, its files do not
+    /// read ahead of its reads.
+    async fn bytes_of(&self, blob: &dyn Blob, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
+        let slide = self.job.slide;
+        if !slide.blocking_io && slide.ahead.prepares() {
+            // what is claimed already may have a read waiting for it
+            if self.claims_late {
+                return blob.get_spare(ranges, self.access).await;
+            }
+            blob.advise(Advice::Led(slide.ahead.leads()));
+        }
+        read_many(blob, ranges, self.access).await
+    }
+
     /// Reads the bytes of every located chunk this read makes. Each chunk is counted first: a
     /// read past what it may decode or hold asks for nothing.
     ///
@@ -171,7 +186,7 @@ impl Read<'_> {
         let replies = join_all(
             asks.iter()
                 .zip(&blobs)
-                .map(|(ask, blob)| read_many(blob.as_ref(), &ask.ranges, self.access)),
+                .map(|(ask, blob)| self.bytes_of(blob.as_ref(), &ask.ranges)),
         )
         .await;
         let mut got = Vec::with_capacity(replies.len());

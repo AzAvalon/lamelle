@@ -1,4 +1,4 @@
-//! Where a slide is: a local path, a URL, a directory or a single blob of the caller's.
+//! Where a slide is: a local path, a URL, a store, a directory or a single blob of the caller's.
 
 use std::{
     fmt,
@@ -16,9 +16,14 @@ pub enum Location {
     Path(PathBuf),
     /// `s3://`, `gs://`, `az://`, `abfs(s)://`, `http(s)://`.
     Url(String),
-    /// A path in the caller's own directory.
+    /// A path in the directory of a store that has a client of the caller's: what
+    /// `Engine::store_location` gives.
+    Store(Arc<dyn Dir>, String),
+    /// A path in the caller's own directory. Its scans are not read ahead: nothing tells what a read
+    /// of it costs.
     Dir(Arc<dyn Dir>, String),
-    /// One blob of the caller's: a slide of one file; companions are not found.
+    /// One blob of the caller's: a slide of one file; companions are not found. Its scans are not
+    /// read ahead either.
     Blob(Arc<dyn Blob>),
 }
 
@@ -28,7 +33,7 @@ impl Location {
         match self {
             Location::Path(p) => p.display().to_string(),
             Location::Url(u) => redact(u).into_owned(),
-            Location::Dir(_, p) => redact(p).into_owned(),
+            Location::Store(_, p) | Location::Dir(_, p) => redact(p).into_owned(),
             Location::Blob(b) => format!("a blob of {} bytes", b.len()),
         }
     }
@@ -39,6 +44,7 @@ impl fmt::Debug for Location {
         match self {
             Location::Path(p) => f.debug_tuple("Path").field(p).finish(),
             Location::Url(u) => f.debug_tuple("Url").field(&redact(u)).finish(),
+            Location::Store(_, p) => f.debug_tuple("Store").field(p).finish(),
             Location::Dir(_, p) => f.debug_tuple("Dir").field(p).finish(),
             Location::Blob(b) => f.debug_tuple("Blob").field(&b.len()).finish(),
         }

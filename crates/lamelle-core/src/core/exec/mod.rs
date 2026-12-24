@@ -14,6 +14,7 @@ mod need;
 mod paint;
 mod part;
 mod pool;
+mod prepare;
 mod produce;
 mod read;
 mod runner;
@@ -21,6 +22,7 @@ mod sched;
 mod shrink;
 mod unit;
 mod whole;
+mod window;
 
 #[cfg(test)]
 mod checks;
@@ -48,6 +50,7 @@ pub use lookup::{
 };
 #[allow(unused_imports, reason = "not every build uses all of the pool")]
 pub use pool::{ActiveRead, DecodeJob, DecodePool, PoolStats, Ticket, decode_on_pool, fan_out};
+pub use prepare::{Ahead, AheadBudget};
 pub(crate) use read::read_owned_cached;
 #[allow(unused_imports, reason = "the facade, not every build uses all of it")]
 pub use read::{ReadJob, chunk, chunk_until, read, read_owned, read_owned_until};

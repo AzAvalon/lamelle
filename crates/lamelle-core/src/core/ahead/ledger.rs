@@ -168,7 +168,7 @@ impl Ledger {
     }
 
     /// Those of them that are in the cache.
-    pub(super) fn ready(&self) -> u64 {
+    pub(crate) fn ready(&self) -> u64 {
         self.sums.ready
     }
 

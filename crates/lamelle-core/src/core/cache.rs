@@ -240,6 +240,11 @@ impl ChunkCache {
         lock(self.inner.table(key)).contains_key(key)
     }
 
+    /// Most bytes the cache may hold.
+    pub(crate) fn budget(&self) -> u64 {
+        self.inner.budget.load(Ordering::Relaxed)
+    }
+
     /// Changes the budget; chunks past the new one are dropped.
     pub fn resize(&self, bytes: u64) {
         let inner = &self.inner;

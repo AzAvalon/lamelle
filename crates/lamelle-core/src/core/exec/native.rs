@@ -1,5 +1,9 @@
 //! The native decode pool: a rayon pool private to one [`DecodePool`](super::pool::DecodePool).
 
+/// Whether windows are prepared before their reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub const PREPARES: bool = true;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod rayon_pool {
     use crate::core::{

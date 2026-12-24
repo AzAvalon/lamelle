@@ -331,6 +331,20 @@ impl Core {
     /// `blocking`: the future may block its thread (a local slide). Otherwise it only awaits.
     pub(crate) fn spawn_on(&self, blocking: bool, fut: BoxFut<'static, ()>) {
         if blocking {
+            // the thread may be preparing something: it stops at its next tile, and begins this
+            let arriving = self.pool().arrives();
+            self.inner.spawner.spawn_blocking(Box::pin(async move {
+                drop(arriving);
+                fut.await;
+            }));
+        } else {
+            self.inner.spawner.spawn(fut);
+        }
+    }
+
+    /// As [`Core::spawn_on`], for work nobody has asked for yet.
+    pub(crate) fn spawn_ahead(&self, blocking: bool, fut: BoxFut<'static, ()>) {
+        if blocking {
             self.inner.spawner.spawn_blocking(fut);
         } else {
             self.inner.spawner.spawn(fut);

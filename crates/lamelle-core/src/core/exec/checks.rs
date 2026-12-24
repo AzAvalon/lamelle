@@ -19,7 +19,13 @@ use std::{
 use bytes::Bytes;
 use smallvec::smallvec;
 
-use super::{Mode, OutLayout, ReadJob, Sink, SlideState, chunk, meter::Budget, read, whole};
+use super::{
+    Mode, OutLayout, ReadJob, Sink, SlideState, chunk,
+    meter::Budget,
+    prepare::{Gate, Going},
+    read, whole,
+    window::prepare_window,
+};
 use crate::core::{
     chunk::{Chunk, SlideId},
     error::{CodecName, Error, InvalidRequest, Result},
@@ -330,6 +336,7 @@ pub(super) fn state(desc: SlideDesc) -> Arc<SlideState> {
         id: SlideId(1),
         blocking_io: true,
         extra: std::sync::RwLock::default(),
+        ahead: Default::default(),
     })
 }
 
@@ -1739,6 +1746,52 @@ fn a_part_beside_a_whole_chunk(made: bool) {
     spawn.join();
 }
 
+/// A read far from the others decodes its part of a chunk. The window prepared then holds the whole
+/// of each chunk, is no read of its level (the next far read is still far), and serves the reads
+/// after it.
+#[test]
+fn a_window_prepared_after_a_part_holds_whole_chunks() {
+    let slide = state(grid_slide(4, 1, 1024).0);
+    let (dec, spawn) = (PartPattern::new(), CountSpawn::new());
+    let core = part_core(dec.clone(), spawn.clone(), RegionDecode::Large);
+    let read = |x: i64| {
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect: Rect::new(x, 20, 30, 40),
+            reduce: 0,
+            cache: true,
+        };
+        let got = read::read_owned(&core, job, PixelFormat::Rgb8, Mode::Caller);
+        let (chunk, x) = (x as u64 / 1024, x as u32 % 1024);
+        assert_eq!(&block_on(got).unwrap()[..3], &pixel(chunk, x, 20));
+        let parts = dec.parts.lock().unwrap().len();
+        (parts, dec.whole.load(Ordering::SeqCst))
+    };
+    assert_eq!(read(10), (1, 0));
+    let run = Going {
+        id: 1,
+        stop: std::sync::atomic::AtomicBool::new(false),
+        admitted: Gate::default(),
+        near: Gate::default(),
+    };
+    run.near.open();
+    let window = ReadJob {
+        slide: &slide,
+        image: 0,
+        level: 0,
+        rect: Rect::new(0, 0, 2048, 1024),
+        reduce: 0,
+        cache: true,
+    };
+    assert!(block_on(prepare_window(&core, &window, &run)).unwrap());
+    assert_eq!(read(10), (1, 2), "from the cache");
+    assert_eq!(read(1500), (1, 2), "from the cache");
+    assert_eq!(read(3500), (2, 2), "far from the reads: a part");
+    spawn.join();
+}
+
 /// What a read finds of a tile of its window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Found {
@@ -1793,6 +1846,7 @@ fn a_read_decodes_what_no_other_makes_whatever_it_finds() {
                     id,
                     blocking_io: true,
                     extra: std::sync::RwLock::default(),
+                    ahead: Default::default(),
                 });
                 let claim = |index: u64| {
                     let key = ChunkKey {

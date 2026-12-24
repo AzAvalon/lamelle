@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use super::prepare::Ahead;
 use crate::core::{
     error::{CorruptKind, Error, InvalidRequest, Result, corrupt},
     geom::Extent,
@@ -22,6 +23,8 @@ pub struct SlideState {
     /// Levels added after open, and the groups that added them. Locked only when a job names
     /// an extra level, or a group is registered or released.
     pub extra: std::sync::RwLock<ExtraLevels>,
+    /// The scans of its readers.
+    pub ahead: Ahead,
 }
 
 /// A level added after open.

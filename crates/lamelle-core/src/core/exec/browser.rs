@@ -1,5 +1,10 @@
 //! The browser has one thread. A job runs on it, before the runner's `spawn` returns.
 
+/// Whether windows are prepared before their reads. Decoding one would hold up the reads the
+/// browser's thread serves.
+#[cfg(target_arch = "wasm32")]
+pub const PREPARES: bool = false;
+
 #[cfg(target_arch = "wasm32")]
 mod inline {
     use crate::core::error::Result;

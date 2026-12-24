@@ -41,7 +41,7 @@ pub enum RegionDecode {
     #[default]
     Large,
     /// Every chunk the cache does not hold of which the read paints a part, each time: the
-    /// tests' switch, which takes every such read through the part decodes.
+    /// tests' switch, which takes every such read through the part decodes. No window is prepared ahead then.
     Always,
 }
 
@@ -61,6 +61,8 @@ pub struct Tuning {
     pub recycle: bool,
     /// When a read decodes a part of a chunk instead of all of it.
     pub region_decode: RegionDecode,
+    /// Prepare the next windows of a scan before they are asked for, where the settings allow it.
+    pub look_ahead: bool,
 }
 
 impl Default for Tuning {
@@ -71,6 +73,7 @@ impl Default for Tuning {
             band_bytes: 128 << 20,
             recycle: true,
             region_decode: RegionDecode::Large,
+            look_ahead: true,
         }
     }
 }

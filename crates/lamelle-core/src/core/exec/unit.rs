@@ -75,6 +75,11 @@ impl Flight {
         }
     }
 
+    /// Where the chunk is cached, or will be once it is claimed.
+    pub(super) fn key(&self) -> Option<ChunkKey> {
+        self.key.map(|(_, key)| key)
+    }
+
     /// The flight, taken for another way to make the same chunk.
     pub(super) fn take(&mut self) -> Flight {
         std::mem::replace(self, Flight::alone(None))
@@ -343,6 +348,15 @@ impl Piece {
         )
     }
 
+    /// Its inputs the file stores.
+    pub(super) fn stored_inputs_mut(&mut self) -> impl Iterator<Item = &mut Stored> {
+        let inputs = self.inputs.iter_mut().flatten();
+        inputs.filter_map(|input| match input {
+            PieceInput::Stored(stored) => Some(stored),
+            PieceInput::Nested(_) => None,
+        })
+    }
+
     /// Drops its inputs: the piece is composed, and they were held for it alone.
     pub(super) fn composed(&mut self) {
         self.inputs = Some(Vec::new());
@@ -364,6 +378,11 @@ pub(super) struct Step {
 }
 
 impl Step {
+    /// It is a chunk the file stores, as far as is known.
+    pub(super) fn is_stored(&self) -> bool {
+        matches!(self.make, Make::Stored(_))
+    }
+
     pub(super) fn flight(&self) -> &Flight {
         match &self.make {
             Make::Stored(stored) => &stored.flight,

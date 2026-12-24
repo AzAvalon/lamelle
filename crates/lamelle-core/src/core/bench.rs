@@ -178,6 +178,7 @@ impl WarmRead {
             id: super::chunk::SlideId(1),
             blocking_io: true,
             extra: std::sync::RwLock::default(),
+            ahead: Default::default(),
         });
         let pixels = usize::try_from(tile).unwrap_or(0);
         let mut dst = vec![0u8; pixels * pixels * 3];

@@ -756,6 +756,7 @@ fn whole_holds_one_chunk_at_a_time_within_image_bytes() {
         id: crate::core::chunk::SlideId(2),
         blocking_io: true,
         extra: std::sync::RwLock::default(),
+        ahead: Default::default(),
     });
     let decodes = calls.calls.load(Ordering::SeqCst);
     let got = block_on(whole(
@@ -848,6 +849,7 @@ fn own_limits(desc: crate::core::source::SlideDesc, decode_pixels: u64) -> Arc<s
         id: crate::core::chunk::SlideId(3),
         blocking_io: true,
         extra: std::sync::RwLock::default(),
+        ahead: Default::default(),
     })
 }
 

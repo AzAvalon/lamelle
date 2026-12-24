@@ -3209,6 +3209,7 @@ fn a_compose_runs_under_the_slides_limits() {
             id: SlideId(id),
             blocking_io: true,
             extra: std::sync::RwLock::default(),
+            ahead: Default::default(),
         });
         let spawn = CountSpawn::new();
         let core = engine(as_dec(&pattern()), Arc::clone(&spawn));

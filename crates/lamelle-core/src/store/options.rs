@@ -9,8 +9,11 @@ use crate::core::{
     size::ByteSize,
 };
 
-/// The default of [`StoreOptions::readahead`], and the most the readahead of one file uses.
+/// The default of [`StoreOptions::readahead`], and the most the readahead of one file uses: more
+/// is for the look-ahead of walks.
 const DEFAULT_READAHEAD: u64 = 8 << 20;
+/// The largest `readahead`.
+const MAX_READAHEAD: u64 = 256 << 20;
 
 /// How an engine reads slides in object stores: its requests, its caches of object bytes, and
 /// the work it does ahead of the reads.
@@ -84,15 +87,35 @@ pub struct StoreOptions {
     /// request slot, at most one request in twenty.
     pub hedge: bool,
     /// The most bytes one slide asks for ahead of its reads (default 8 MiB). 0: none, and no
-    /// request is sent for bytes no read asked for.
+    /// request is sent that no read needs.
     ///
-    /// Up to 8 MiB, a read that continues one of the last reads of its file fetches up to this many
-    /// of the next bytes of the file in the background, and the reads after it wait for those
-    /// instead of sending their own. Less than a block of the file (1 MiB or less, 2 MiB with a
-    /// disk cache) is none.
+    /// The engine recognises reads that walk a level row by row or column by column. It fetches the
+    /// tiles of the windows they read next, this many bytes ahead at most, and decodes them on the
+    /// cores that have nothing else to do. A request may also bring what lies between two of them,
+    /// which the next rows read: as much again at most. Not in a browser, which has one thread.
     ///
-    /// More than 8 MiB changes nothing. Random reads do not start it, and it backs off on files where
-    /// the bytes it fetched go unused.
+    /// Until such a walk is recognised, a read that continues one of the last reads of its file
+    /// fetches up to 8 MiB of the next bytes of the file in the background, or this many if that is
+    /// less, and the reads after it wait for those instead of sending their own. Less than a block of
+    /// the file (1 MiB or less, 2 MiB with a disk cache) is none.
+    ///
+    /// Random reads and the reads of a viewer start neither, unless its window is 12 tiles wide or more
+    /// and read tile by tile in rows: that is such a walk. Both back off when the bytes they fetched go
+    /// unused. The amount is per slide, but the slides of an engine that are in stores hold at most a
+    /// quarter of [`StoreOptions::block_cache_bytes`] together ahead of the reads of walks: 256 MiB needs
+    /// 1 GiB there, the default. Of what is fetched, about a quarter of the tile cache is decoded
+    /// ahead for all of them, 64 MiB of pixels with the default cache; the rest waits as it is stored.
+    /// Many slides at once may pass that quarter for a while, never the tile cache itself.
+    ///
+    /// While the reads in progress in the engine are more than three quarters of
+    /// [`StoreOptions::max_requests`], or of [`StoreOptions::max_requests_per_backend`] when it is set,
+    /// nothing more is prepared: these reads need the requests.
+    ///
+    /// The windows that walks read next are prepared for local files too, whatever this is, with two
+    /// threads or more. All the local files of an engine hold 32 MiB together ahead of their reads, or
+    /// this many bytes if that is more: raise it for the scans of files on a slow disk.
+    ///
+    /// More than 256 MiB is refused.
     pub readahead: ByteSize,
     /// A cache of the bytes fetched on local disk (default `None`: off). Not in a browser.
     pub disk_cache: Option<DiskCache>,
@@ -365,6 +388,9 @@ impl StoreOptions {
         if block != 0 && !(MIN_BLOCK..=MAX_BLOCK).contains(&block) {
             return refuse("a block is 4 KiB to 64 MiB (max_block_bytes)");
         }
+        if self.readahead.as_bytes() > MAX_READAHEAD {
+            return refuse("at most 256 MiB are asked for ahead of the reads (readahead)");
+        }
         if self.io_threads == 0 || self.io_threads > MAX_IO_THREADS {
             return refuse("the request runtime runs 1 to 256 threads (io_threads)");
         }
@@ -439,6 +465,15 @@ mod tests {
         let d = DiskCache::new("d");
         assert_eq!((d.max_bytes, d.keep), (ByteSize::gib(16), false));
         assert_eq!(d.whole_object_bytes, ByteSize::mib(64));
+    }
+
+    /// What is asked for ahead of the reads is 256 MiB at most.
+    #[test]
+    fn readahead_is_bounded() {
+        let with = |bytes| StoreOptions::default().readahead(bytes).check();
+        assert!(with(ByteSize::mib(256)).is_ok());
+        let err = with(ByteSize::bytes((256 << 20) + 1)).unwrap_err();
+        assert!(err.to_string().contains("256 MiB"), "{err}");
     }
 
     /// The setters set their field and nothing else.
