@@ -87,16 +87,16 @@ impl Area {
 
 /// A joint between two neighbouring tiles of an area, as the scanner measured it.
 #[derive(Clone, Copy, Debug)]
-struct Joint {
+pub(super) struct Joint {
     /// `RIGHT` or `LEFT`: tile 2 right of tile 1; otherwise `UP`: tile 2 above tile 1.
-    horizontal: bool,
-    tile1: i64,
-    tile2: i64,
+    pub(super) horizontal: bool,
+    pub(super) tile1: i64,
+    pub(super) tile2: i64,
     /// Overlap along the joint's axis (`OverlapX` of a horizontal joint, `OverlapY` of a vertical
     /// one) and offset across it (the other value).
-    overlap: f64,
-    cross: f64,
-    confidence: f64,
+    pub(super) overlap: f64,
+    pub(super) cross: f64,
+    pub(super) confidence: f64,
 }
 
 fn attr_f(n: roxmltree::Node, a: &str) -> Result<f64> {
@@ -120,8 +120,20 @@ pub(super) fn xml_text(b: &[u8]) -> String {
 /// level 0 of 1024 x 1360 tiles).
 const MAX_TILES: i64 = 1 << 22;
 
-/// Areas and mean advances from the level-0 `<EncodeInfo>`.
-pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64, f64))> {
+/// What the level-0 `<EncodeInfo>` says, no tile placed yet.
+pub(super) struct Scan {
+    /// The scanned areas at their stage positions, Y pointing up.
+    pub(super) areas: Vec<Area>,
+    /// The joints of each area.
+    pub(super) joints: Vec<Vec<Joint>>,
+    /// The mean advance from a tile to the next, over the joints of every area.
+    pub(super) advance: (f64, f64),
+    /// Whether a joint is `LEFT`, as DP 200 scanners write them.
+    left: bool,
+}
+
+/// Reads and checks the level-0 `<EncodeInfo>`.
+pub(super) fn scan(xml: &str, tw: u32, th: u32) -> Result<Scan> {
     let doc = parse_xml(xml, "BIF EncodeInfo")?;
     let root = doc.root_element();
     let infos: Vec<_> = root
@@ -225,6 +237,22 @@ pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64,
             "BIF: tile advance {adv_x}x{adv_y} for {tw}x{th} tiles"
         )));
     }
+    Ok(Scan {
+        areas,
+        joints,
+        advance: (adv_x, adv_y),
+        left,
+    })
+}
+
+/// Areas and mean advances from the level-0 `<EncodeInfo>`.
+pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64, f64))> {
+    let Scan {
+        mut areas,
+        joints,
+        advance: (adv_x, adv_y),
+        left,
+    } = scan(xml, tw, th)?;
     // the Pos-X of LEFT slides (DP 200) counts from the glass's edge, not the scan's: the
     // leftmost area starts at 0 and the others keep their distance to it
     if left {
@@ -259,7 +287,7 @@ pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64,
 
 /// Column and row (from the top) of tile `n` of an area, as OpenSlide numbers them: from 1, rows
 /// from the bottom, every other row right to left.
-fn tile_at(n: i64, across: i64, down: i64) -> Result<(i64, i64)> {
+pub(super) fn tile_at(n: i64, across: i64, down: i64) -> Result<(i64, i64)> {
     if !(1..=across * down).contains(&n) {
         return Err(damaged(format!("BIF: tile {n} of {across}x{down}")));
     }
