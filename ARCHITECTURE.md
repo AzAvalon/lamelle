@@ -259,6 +259,24 @@ In `Caller` mode a read decodes on its own thread under load, and sends its heav
 pool while cores are idle; pool threads and helping callers share one set of slots, so they
 never run more decodes than the pool has threads. In `Pool` mode every decode is a pool job.
 
+### Ahead of a scan
+
+`core/ahead/` recognises the reads that walk a level in rows or columns and says what to prepare.
+It is two plain state machines, without I/O, clock or lock. The predictor (`predictor.rs`, with
+`walk.rs` and `depth.rs`) names the next windows, in runs of up to 8, and says whether each run is
+sure to be read or a guess. The ledger (`ledger.rs`) knows runs by their numbers only. It decides
+which may fetch its bytes and which may be decoded, in the order they will be read. It bounds the
+bytes held ahead of the reads, the pixels decoded ahead (about a quarter of the tile cache for all
+the slides being read) and the bytes fetched for nothing (10 % of what is read). A run over one of
+the first two waits: a window left out would cost its read a request, and the scan its lead.
+
+`core/exec/prepare.rs` tells them what each read found and runs what they allow through the read
+path. The bytes come through `Blob::get_spare`, in requests of 2 MiB at most, and a run is decoded
+only on a core no read needs. Nothing more is prepared for slides in stores while the reads in
+progress are more than three quarters of the request slots. Slides on local files prepare windows
+when the engine has two threads or more; slides in a store unless `StoreOptions::readahead` is 0. A
+browser prepares nothing.
+
 ### Bands and the canvas
 
 A large read is cut into bands: runs of whole chunk rows whose decoded bytes fit
