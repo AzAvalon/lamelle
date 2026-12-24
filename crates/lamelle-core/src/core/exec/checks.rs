@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
-    task::{Context, Waker},
+    task::{Context, Poll, Waker},
     thread,
     time::{Duration, Instant},
 };
@@ -565,12 +565,14 @@ fn a_cached_16_bit_window_is_not_painted_on_the_caller() {
 }
 
 /// `Pattern` for a codec that decodes regions: a part asked for is the part of the whole
-/// decode, each pixel as it has it. It counts whole decodes and keeps the parts it was asked.
+/// decode, each pixel as it has it. It counts whole decodes, and keeps the parts it was asked
+/// and the chunks it decoded, in order.
 /// `Codec::Png` stands for a codec of no region decode: a part of one is refused, as
 /// `CodecSet` refuses it.
 struct PartPattern {
     whole: AtomicUsize,
     parts: Mutex<Vec<Rect>>,
+    order: Mutex<Vec<u64>>,
 }
 
 impl PartPattern {
@@ -578,6 +580,7 @@ impl PartPattern {
         Arc::new(PartPattern {
             whole: AtomicUsize::new(0),
             parts: Mutex::new(Vec::new()),
+            order: Mutex::new(Vec::new()),
         })
     }
 }
@@ -600,6 +603,7 @@ impl Decoders for PartPattern {
                 "a part of a chunk of no region decode",
             ));
         }
+        self.order.lock().unwrap().push(req.at.index);
         let d = 1u32 << req.reduce.min(3);
         let (w, h) = ((req.expect.w / d).max(1), (req.expect.h / d).max(1));
         // the region cut to the picture
@@ -1733,6 +1737,128 @@ fn a_part_beside_a_whole_chunk(made: bool) {
     assert_eq!(dec.whole.load(Ordering::SeqCst), 0);
     assert_eq!(&got[..3], &pixel(0, 10, 20));
     spawn.join();
+}
+
+/// What a read finds of a tile of its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    Free,
+    Cached,
+    /// Another read is making it, and does.
+    Made,
+    /// Another read is making it, and gives it up.
+    GivenUp,
+}
+
+/// A read claims from the other end of its window when it meets a tile another read is making.
+/// Whatever it finds of each of its six tiles, it decodes the free ones first, in the order of the
+/// window, then those the other read gave up, each once and no other, and its pixels are right:
+/// with whole tiles and with parts, for a window of whole tiles and for one that takes two rows of
+/// each.
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri (thousands of reads)")]
+fn a_read_decodes_what_no_other_makes_whatever_it_finds() {
+    use crate::core::{
+        cache::Claimed,
+        chunk::{ChunkKey, ChunkKind},
+        source::CacheClass,
+    };
+    const FOUND: [Found; 4] = [Found::Free, Found::Cached, Found::Made, Found::GivenUp];
+    let desc = state(grid_slide(6, 1, 4).0).desc.clone();
+    let tile = |index: u64| Chunk::U8 {
+        size: Size { w: 4, h: 4 },
+        layout: SampleLayout::RGB8,
+        data: crate::core::buf::PoolBuf::detached(
+            (0..16).flat_map(|i| pixel(index, i % 4, i / 4)).collect(),
+        ),
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    for mode in [RegionDecode::Off, RegionDecode::Always] {
+        let (dec, spawn) = (PartPattern::new(), CountSpawn::new());
+        let core = part_core(dec.clone(), spawn.clone(), mode);
+        let cache = core.cache(CacheClass::Chunks);
+        for window in [Rect::new(0, 0, 24, 4), Rect::new(0, 1, 24, 2)] {
+            let want: Vec<u8> = (window.y as u32..window.y as u32 + window.h)
+                .flat_map(|y| (0..24).flat_map(move |x| pixel(u64::from(x / 4), x % 4, y)))
+                .collect();
+            for case in 0..4u32.pow(6) {
+                let found: [Found; 6] =
+                    std::array::from_fn(|tile| FOUND[(case >> (2 * tile)) as usize % 4]);
+                let of = |kind: Found| (0..6).filter(move |&i| found[i as usize] == kind);
+                // a slide of its own: nothing of the cases before is in the cache
+                let id = SlideId(1 + case + window.h * 4096);
+                let slide = Arc::new(SlideState {
+                    limits: None,
+                    desc: Arc::clone(&desc),
+                    id,
+                    blocking_io: true,
+                    extra: std::sync::RwLock::default(),
+                });
+                let claim = |index: u64| {
+                    let key = ChunkKey {
+                        slide: id,
+                        image: 0,
+                        level: 0,
+                        kind: ChunkKind::Pixels { reduce: 0 },
+                        index,
+                    };
+                    let Claimed::Mine(claim) = cache.claim(key) else {
+                        panic!("tile {index} is claimed");
+                    };
+                    claim
+                };
+                for index in of(Found::Cached) {
+                    claim(index).publish(Ok(tile(index))).unwrap();
+                }
+                let made: Vec<_> = of(Found::Made).map(|i| (i, claim(i))).collect();
+                let given_up: Vec<_> = of(Found::GivenUp).map(claim).collect();
+                dec.order.lock().unwrap().clear();
+                dec.parts.lock().unwrap().clear();
+
+                let job = ReadJob {
+                    slide: &slide,
+                    image: 0,
+                    level: 0,
+                    rect: window,
+                    reduce: 0,
+                    cache: true,
+                };
+                let budget = Budget {
+                    work: u64::MAX,
+                    held: u64::MAX,
+                };
+                let name = || format!("{mode:?} {window:?} {found:?}");
+                let read = read::read_within(&core, job, PixelFormat::Rgb8, Mode::Lane, budget);
+                let mut read = pin!(read);
+                let mut got = read.as_mut().poll(&mut cx);
+                let waits = !made.is_empty() || !given_up.is_empty();
+                assert_eq!(got.is_pending(), waits, "{}", name());
+                let free: Vec<u64> = of(Found::Free).collect();
+                assert_eq!(*dec.order.lock().unwrap(), free, "{}", name());
+                for (index, claim) in made {
+                    claim.publish(Ok(tile(index))).unwrap();
+                }
+                drop(given_up);
+                if waits {
+                    got = read.as_mut().poll(&mut cx);
+                }
+                let Poll::Ready(Ok(Some(pixels))) = got else {
+                    panic!("{}: {got:?}", name());
+                };
+                assert!(pixels == want, "{}", name());
+                let mut order = dec.order.lock().unwrap().clone();
+                order[free.len()..].sort_unstable();
+                let decoded: Vec<u64> = free.into_iter().chain(of(Found::GivenUp)).collect();
+                assert_eq!(order, decoded, "{}", name());
+                let parts = match mode {
+                    RegionDecode::Always if window.h < 4 => order.len(),
+                    _ => 0,
+                };
+                assert_eq!(dec.parts.lock().unwrap().len(), parts, "{}", name());
+            }
+        }
+        spawn.join();
+    }
 }
 
 /// [`PartPattern`], whose decodes panic or fail now and then.
