@@ -262,6 +262,8 @@ pub(super) struct Nest {
     inputs_entered: AtomicUsize,
     chaos: AtomicUsize,
     n: AtomicUsize,
+    /// The cells whose key was asked, in order: by the plan of a read, then by its claims.
+    keyed: Mutex<Vec<u64>>,
 }
 
 impl Nest {
@@ -274,6 +276,7 @@ impl Nest {
             inputs_entered: AtomicUsize::new(0),
             chaos: AtomicUsize::new(0),
             n: AtomicUsize::new(0),
+            keyed: Mutex::new(Vec::new()),
         })
     }
 
@@ -300,7 +303,9 @@ impl Synthesize for Nest {
     }
 
     fn key(&self, piece: Rect) -> DerivedKey {
-        DerivedKey::Chunk(Nest::cell(piece))
+        let cell = Nest::cell(piece);
+        self.keyed.lock().unwrap().push(cell);
+        DerivedKey::Chunk(cell)
     }
 
     fn inputs(&self, piece: Rect, _: &Tables<'_>) -> std::result::Result<Vec<Input>, PlanError> {
@@ -1418,6 +1423,57 @@ fn a_chunk_waited_for_is_held_while_the_read_goes_on() {
             panic!("{held}: the read still waits");
         };
         assert_eq!(served(&got, "two pieces"), enough, "{held}");
+    }
+}
+
+/// A read that meets a chunk another read makes claims from the other end of its window: that read
+/// claims in the same order, and two reads started together make a part of the window each. What it
+/// claimed is still made in the order of the window. This holds for stored chunks (level 0) and for
+/// composed ones (level 1).
+#[test]
+fn a_read_that_meets_another_claims_from_the_other_end() {
+    for (level, theirs, claimed) in [
+        (0, 0..0, None),
+        (0, 0..1, None),
+        (0, 0..3, None),
+        (1, 0..0, Some([0, 1, 2, 3, 4, 5])),
+        (1, 0..1, Some([0, 5, 4, 3, 2, 1])),
+        // each tile met turns the read round
+        (1, 0..3, Some([0, 5, 4, 3, 2, 1])),
+        (1, 0..6, Some([0, 5, 1, 4, 2, 3])),
+    ] {
+        let case = format!("level {level}, {theirs:?}");
+        let (dec, nest) = (Dec::new(), Nest::new());
+        let slide = slide(6, Ctl::new(6), Some(Arc::clone(&nest)));
+        let core = core(Arc::clone(&dec) as Arc<dyn Decoders>, Arc::new(Threads), 2);
+        let key = if level == 0 { pixels } else { piece };
+        let claims: Vec<Claim> = theirs
+            .clone()
+            .map(|index| claim_of(&core, key(index)))
+            .collect();
+        let mut got = pin!(read::read_within(
+            &core,
+            job(&slide, level, Rect::new(0, 0, 24, 4)),
+            PixelFormat::Rgb8,
+            Mode::Lane,
+            holding(u64::MAX),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        let end = got.as_mut().poll(&mut cx);
+        assert_eq!(end.is_pending(), !theirs.is_empty(), "{case}: {end:?}");
+        let made: Vec<u64> = (theirs.end..6).collect();
+        assert_eq!(dec.decoded(), made, "{case}: in the order of the window");
+        if let Some(claimed) = claimed {
+            // the plan asked for the six keys first, in the order of the window
+            assert_eq!(nest.keyed.lock().unwrap()[6..], claimed, "{case}");
+        }
+        for (index, claim) in theirs.zip(claims) {
+            claim.publish(Ok(tile(index))).expect("a chunk of its size");
+        }
+        if end.is_pending() {
+            let end = got.as_mut().poll(&mut cx);
+            assert!(matches!(end, Poll::Ready(Ok(_))), "{case}: {end:?}");
+        }
     }
 }
 
