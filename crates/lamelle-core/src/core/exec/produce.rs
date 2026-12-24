@@ -70,6 +70,8 @@ pub(super) struct Work {
     pub(super) steps: Vec<Step>,
     /// Those other reads make.
     waiting: VecDeque<Step>,
+    /// Every step of `waiting` is located and counted ([`Read::hold_awaited`]).
+    counted: bool,
     /// Those done.
     pub(super) out: Got,
     /// The level refuses this reduced read for a chunk of the window.
@@ -81,6 +83,7 @@ impl Work {
         if let Some(chunk) = step.flight_mut().take_done() {
             self.out.insert(step.step, chunk);
         } else if step.flight().waiting() {
+            self.counted &= step.awaited.is_some();
             self.waiting.push_back(step);
         } else {
             // a part is decoded without a claim, as if no read had been decoding the whole chunk
@@ -361,7 +364,7 @@ impl<'a> Read<'a> {
             }
             let mut progress = self.expand(work).await?;
             progress |= self.locate(work).await?;
-            self.hold_awaited(&mut work.waiting)?;
+            self.hold_awaited(work)?;
             progress |= self.fetch(&mut work.steps, &mut work.out.hold).await?;
             progress |= self.decode(&mut work.steps).await?;
             progress |= self.compose(&mut work.steps, 0..usize::MAX).await?;
@@ -418,14 +421,24 @@ impl<'a> Read<'a> {
 
     /// Counts the chunks other reads make as held, before this read decodes its own: past its
     /// limit, it is refused at once.
-    fn hold_awaited(&self, waiting: &mut VecDeque<Step>) -> Result<()> {
-        for step in waiting.iter_mut().filter(|step| step.awaited.is_none()) {
+    fn hold_awaited(&self, work: &mut Work) -> Result<()> {
+        // looked at again after each wait, the list would cost the square of its length
+        if work.counted {
+            return Ok(());
+        }
+        for step in &mut work.waiting {
+            #[cfg(test)]
+            AWAITED_VISITS.set(AWAITED_VISITS.get() + 1);
+            if step.awaited.is_some() {
+                continue;
+            }
             let pixels = match &step.make {
                 Make::Stored(stored) => self.awaited_pixels(stored)?,
                 Make::Piece(piece) => piece.rect.size().pixels(),
             };
             step.awaited = Some(Hold::of(&self.meter, pixels)?);
         }
+        work.counted = true;
         Ok(())
     }
 
@@ -606,7 +619,12 @@ impl<'a> Read<'a> {
     /// waits for, whose size it counts and which it may have to make in the end.
     async fn locate(&self, work: &mut Work) -> Result<bool> {
         let mut unknown: Vec<&mut Stored> = Vec::new();
-        for step in work.steps.iter_mut().chain(&mut work.waiting) {
+        let waiting = (!work.counted).then_some(&mut work.waiting);
+        let waiting = waiting.into_iter().flatten().inspect(|_| {
+            #[cfg(test)]
+            AWAITED_VISITS.set(AWAITED_VISITS.get() + 1);
+        });
+        for step in work.steps.iter_mut().chain(waiting) {
             if let Make::Stored(stored) = &mut step.make
                 && matches!(stored.at, At::Unknown)
             {
@@ -1006,6 +1024,14 @@ pub(super) fn derived_key(
 thread_local! {
     /// The calls of [`cache_hit`] on this thread.
     static CACHE_HIT_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The steps other reads make that the reads of this thread looked at, to locate or count them.
+    static AWAITED_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The steps other reads make that the reads of this thread looked at, to locate or count them.
+#[cfg(test)]
+pub(super) fn awaited_visits() -> u64 {
+    AWAITED_VISITS.get()
 }
 
 /// The calls of [`cache_hit`] on this thread: a read in [`Mode::Caller`] makes them on it.

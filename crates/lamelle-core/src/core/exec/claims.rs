@@ -30,6 +30,7 @@ use super::{
     checks::{Fixed, Pattern, Queue, Window, grid_slide, pixel, state},
     meter::Budget,
     pool::DecodeJob,
+    produce::awaited_visits,
     read, whole,
 };
 use crate::core::{
@@ -1298,6 +1299,7 @@ fn a_read_past_its_limit_decodes_nothing_beside_another() {
 /// that a call misses in a table are one range, from the first of them to the last.
 struct Tree {
     tables: u64,
+    calls: AtomicUsize,
     rounds: AtomicUsize,
 }
 
@@ -1308,6 +1310,7 @@ impl ChunkIndex for Tree {
         t: &Tables<'_>,
         out: &mut Vec<Option<Loc>>,
     ) -> std::result::Result<(), PlanError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         for table in 1..=self.tables {
             let at = table * 100;
             let missed = |chunk: &&u64| t.bytes(BlobId(0), at + **chunk..at + **chunk + 1).is_err();
@@ -1348,6 +1351,7 @@ fn a_read_locates_the_chunks_it_waits_for_with_its_own() {
         let (mut desc, _) = grid_slide(20, 1, 4);
         let index = Arc::new(Tree {
             tables,
+            calls: AtomicUsize::new(0),
             rounds: AtomicUsize::new(0),
         });
         let Layout::Grid { grid, .. } = desc.images[0].levels[0].layout else {
@@ -1384,6 +1388,68 @@ fn a_read_locates_the_chunks_it_waits_for_with_its_own() {
         assert!(matches!(end, Poll::Ready(Ok(_))), "{case}: {end:?}");
         let rounds = index.rounds.load(Ordering::SeqCst);
         assert_eq!(rounds as u64, tables, "{case}");
+        // one call after each round, and none for a chunk the read takes over
+        assert_eq!(index.calls.load(Ordering::SeqCst), rounds + 1, "{case}");
+    }
+}
+
+/// A chunk the read waited for is held to its end. Another read makes the first of two pieces and
+/// gives up the second. This one then makes the second, and holds the 16 pixels of each and the
+/// 32 of the input.
+#[test]
+fn a_chunk_waited_for_is_held_while_the_read_goes_on() {
+    for (held, enough) in [(64, true), (63, false)] {
+        let slide = over_tiles(Arc::new(SharedBare));
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let claims = [0, 1].map(|cell| claim_of(&core, piece(cell)));
+        let mut got = pin!(read::read_within(
+            &core,
+            job(&slide, 1, Rect::new(0, 0, 8, 4)),
+            PixelFormat::Rgb8,
+            Mode::Lane,
+            holding(held),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(got.as_mut().poll(&mut cx).is_pending(), "the read waits");
+        let [first, second] = claims;
+        first.publish(Ok(tile(0))).expect("a piece of its size");
+        drop(second);
+        let Poll::Ready(got) = got.as_mut().poll(&mut cx) else {
+            panic!("{held}: the read still waits");
+        };
+        assert_eq!(served(&got, "two pieces"), enough, "{held}");
+    }
+}
+
+/// A read looks twice at each chunk it waits for, to locate it and to count it, however many waits
+/// follow, and whether the other read makes the chunk or gives it up.
+#[test]
+fn a_read_looks_at_the_chunks_it_waits_for_once() {
+    for made in [true, false] {
+        let (desc, _) = grid_slide(100, 1, 4);
+        let slide = state(desc);
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let claims: Vec<Claim> = (0..100)
+            .map(|chunk| claim_of(&core, pixels(chunk)))
+            .collect();
+        let before = awaited_visits();
+        let mut got = pin!(read::read_within(
+            &core,
+            job(&slide, 0, Rect::new(0, 0, 400, 4)),
+            PixelFormat::Rgb8,
+            Mode::Lane,
+            holding(u64::MAX),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(got.as_mut().poll(&mut cx).is_pending(), "the read waits");
+        for (chunk, claim) in (0..).zip(claims) {
+            if made {
+                claim.publish(Ok(tile(chunk))).expect("a chunk of its size");
+            }
+        }
+        let end = got.as_mut().poll(&mut cx);
+        assert!(matches!(end, Poll::Ready(Ok(_))), "{made}: {end:?}");
+        assert_eq!(awaited_visits() - before, 200, "{made}");
     }
 }
 

@@ -40,6 +40,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("codecs/jpegxr.rs", "FALLBACKS"),
     ("core/exec/part.rs", "PART_BOX_RUNS"),
     ("core/exec/produce.rs", "CACHE_HIT_RUNS"),
+    ("core/exec/produce.rs", "AWAITED_VISITS"),
 ];
 
 /// The names of the statics declared in `text`, outside line comments: the word after
