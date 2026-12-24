@@ -19,7 +19,7 @@ use super::{
 use crate::core::{
     cursor::wide,
     error::Result,
-    io::{Access, Advice, Blob, BoxFut, METADATA_BLOCK_BYTES, Version},
+    io::{Access, Advice, Blob, BoxFut, METADATA_BLOCK_BYTES, ToFetch, Version},
     sync::lock,
 };
 
@@ -258,6 +258,10 @@ impl Blob for RemoteBlob {
         Box::pin(self.fetch_spare(ranges, why))
     }
 
+    fn to_fetch(&self, ranges: &[Range<u64>]) -> ToFetch {
+        self.missing(ranges)
+    }
+
     fn advise(&self, advice: Advice) {
         match advice {
             Advice::Profile(id) => self.set_policy(self.store.policy.get(id)),
@@ -267,6 +271,7 @@ impl Blob for RemoteBlob {
                 self.prefetch(&ranges);
             }
             Advice::Sequential => self.ra.set_sequential(),
+            Advice::Led(on) => self.ra.set_led(on),
         }
     }
 }

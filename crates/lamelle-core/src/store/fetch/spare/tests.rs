@@ -436,19 +436,19 @@ fn a_fetch_of_many_gaps_holds_one_slot(
     rig.store.set_disk(Arc::new(MemDisk::default()));
     let f = rig.open("f");
     f.advise(Advice::Profile(profile));
-    let r = [4 * MIB..7 * MIB];
+    let r = [4 * MIB..6 * MIB];
     let there = |i: u64| {
         let start = 4 * MIB + (2 * i + 1) * 300_000;
         start..start + 200_000
     };
-    for on_disk in (0..4).map(there) {
+    for on_disk in (0..3).map(there) {
         let part = cut(&bytes, &on_disk).into();
         let copy = f.target.disk.as_ref().unwrap();
         copy.write(on_disk.start, &part);
     }
     let got = block_on(f.get_spare(&r, Access::Tiles)).unwrap();
     assert!(got[0][..] == cut(&bytes, &r[0])[..]);
-    assert_eq!((rig.mem.gets(), rig.mem.most_flying()), (5, 1));
+    assert_eq!((rig.mem.gets(), rig.mem.most_flying()), (4, 1));
 }
 
 /// Bytes in memory are given from there: what is on disk is not looked at.
@@ -522,4 +522,149 @@ fn fetches_of_many_threads_all_end() {
     let limiter = &rig.store.inner().limiter;
     let slots: Vec<_> = std::iter::from_fn(|| limiter.try_slot(None)).collect();
     assert_eq!(slots.len(), 3);
+}
+
+/// Bytes asked for ahead of the reads go out in requests of 2 MiB at most, in whole blocks or
+/// chunks, and are priced before they are asked for.
+#[rstest]
+#[case::blocks(ProfileId::APERIO)]
+#[case::chunks_of_a_file_read_by_exact_ranges(ProfileId::ISYNTAX)]
+fn long_ranges_take_short_requests(#[case] profile: ProfileId) {
+    let data = pattern(16 << 20);
+    let rig = Rig::new();
+    rig.mem.put("f", data.clone());
+    let f = rig.open("f");
+    f.advise(Advice::Profile(profile));
+    let before = rig.mem.gets();
+    for (asked, gets) in [(2 * MIB..4 * MIB, 1), (4 * MIB..9 * MIB, 4)] {
+        let ranges = std::slice::from_ref(&asked);
+        assert_eq!(f.to_fetch(ranges).bytes, asked.end - asked.start);
+        let got = block_on(f.get_spare(ranges, Access::Tiles)).unwrap();
+        let of = saturating_usize(asked.start)..saturating_usize(asked.end);
+        assert_eq!(&got[0][..], &data[of]);
+        assert_eq!(f.to_fetch(ranges).bytes, 0);
+        assert_eq!(rig.mem.gets() - before, gets);
+    }
+}
+
+/// Blocks near each other go out in one request with those between them, as many again at most. Only
+/// those that were asked for are priced.
+#[rstest]
+#[case::near(&[8, 11], 1)]
+#[case::far(&[8, 12], 2)]
+#[case::more_between_them(&[8, 11, 14], 2)]
+fn near_blocks_share_a_request(#[case] asked: &[u64], #[case] gets: u64) {
+    const BLOCK: u64 = 256 << 10;
+    let data = pattern(16 << 20);
+    let rig = Rig::new();
+    rig.mem.put("f", data.clone());
+    let f = rig.open("f");
+    f.advise(Advice::Profile(ProfileId::MRXS));
+    let before = rig.mem.gets();
+    let ranges: Vec<Range<u64>> = asked
+        .iter()
+        .map(|k| k * BLOCK + 7..k * BLOCK + 3000)
+        .collect();
+    assert_eq!(
+        f.to_fetch(&ranges).bytes,
+        BLOCK * asked.iter().fold(0, |n, _| n + 1)
+    );
+    let got = block_on(f.get_spare(&ranges, Access::Tiles)).unwrap();
+    for (r, got) in ranges.iter().zip(got) {
+        assert_eq!(got, cut(&data, r));
+    }
+    assert_eq!(rig.mem.gets() - before, gets);
+}
+
+/// Blocks on their way bring none of those between them: no more is sent uncounted than what is
+/// counted, and nothing when that is nothing.
+#[test]
+fn blocks_on_their_way_ask_for_nothing_more() {
+    const BLOCK: u64 = 256 << 10;
+    let rig = Rig::new();
+    rig.mem.put("f", pattern(16 << 20));
+    let f = rig.open("f");
+    f.advise(Advice::Profile(ProfileId::MRXS));
+    let of = |blocks: &[u64]| -> Vec<Range<u64>> {
+        let ranges = blocks.iter().map(|k| k * BLOCK + 7..k * BLOCK + 3000);
+        ranges.collect()
+    };
+    rig.mem.hold();
+    let apart = [8, 11, 14, 17].map(|k| of(&[k]));
+    let mut coming = apart.each_ref().map(|r| f.get_spare(r, Access::Tiles));
+    for fetch in &mut coming {
+        assert!(poll(fetch).is_pending());
+    }
+    // 24 is between two that are missing, 10 is not
+    for (asked, missing, gets) in [
+        (&[8, 11, 14, 17][..], 0, 0),
+        (&[8, 10, 11], 1, 1),
+        (&[23, 25], 2, 1),
+    ] {
+        let ranges = of(asked);
+        assert_eq!(f.to_fetch(&ranges).bytes, missing * BLOCK, "{asked:?}");
+        let before = rig.mem.gets();
+        let mut spare = f.get_spare(&ranges, Access::Tiles);
+        assert!(poll(&mut spare).is_pending());
+        assert_eq!(rig.mem.gets() - before, gets, "{asked:?}");
+    }
+}
+
+/// With a disk cache, the readahead chunks of a file read by exact ranges are large. The bytes asked
+/// for ahead of the reads come in blocks when those are smaller.
+#[rstest]
+#[case::blocks(ProfileId::MRXS, 256 << 10)]
+#[case::one_size(ProfileId::ISYNTAX, 1 << 20)]
+fn the_smaller_of_blocks_and_chunks_is_fetched(#[case] profile: ProfileId, #[case] bytes: u64) {
+    let rig = Rig::new();
+    rig.mem.put("f", data(4));
+    rig.store.set_disk(Arc::new(MemDisk::default()));
+    let f = rig.open("f");
+    f.advise(Advice::Profile(profile));
+    let r = range(1);
+    assert_eq!(f.to_fetch(&r).bytes, bytes);
+    block_on(f.get_spare(&r, Access::Tiles)).unwrap();
+    // a read finds them
+    let before = rig.mem.gets();
+    let got = block_on(f.get(&r, Access::Tiles)).unwrap();
+    assert_eq!(got[0], cut(&data(4), &r[0]));
+    assert_eq!(rig.mem.gets(), before);
+}
+
+/// A file whose scans are led reads nothing ahead of its reads.
+#[test]
+fn a_led_file_does_not_read_ahead() {
+    for led in [true, false] {
+        let rig = Rig::new();
+        rig.mem.put("f", pattern(16 << 20));
+        let f = rig.open("f");
+        f.advise(Advice::Profile(ProfileId::APERIO));
+        f.advise(Advice::Led(led));
+        for i in 0..8 {
+            let start = 2 * MIB + i * 70_000;
+            block_on(f.get(&[start..start + 70_000], Access::Tiles)).unwrap();
+        }
+        assert_eq!(f.ra.prefetches() == 0, led);
+    }
+}
+
+/// Whole chunks go on being fetched for a file read by exact ranges while the windows after one
+/// use the chunks it brought, and are given up when they do not.
+#[rstest]
+#[case::every_line_uses_them(8, 1)]
+#[case::one_line_uses_them(1, 8)]
+fn chunks_are_fetched_while_they_are_used(#[case] lines: u64, #[case] apart: u64) {
+    let rig = Rig::new();
+    let len = 64 * MIB * apart;
+    rig.mem.put("f", pattern(saturating_usize(len)));
+    let f = rig.open("f");
+    f.advise(Advice::Profile(ProfileId::ISYNTAX));
+    let part = MIB / 16;
+    for chunk in 1..64 {
+        for line in 0..lines {
+            let start = chunk * apart * MIB + line * part;
+            block_on(f.get_spare(&[start..start + part], Access::Tiles)).unwrap();
+        }
+    }
+    assert_eq!(f.ra.spare_pays(), lines > 1);
 }

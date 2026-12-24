@@ -19,7 +19,7 @@ pub(crate) use self::blob::{METADATA_BLOCK_BYTES, local_file, read, read_many, w
     reason = "native or browser exports the bounds; the other file is empty on this target"
 )]
 pub use self::{
-    blob::{Access, Advice, Blob, Dir, Entry, ProfileId, Version},
+    blob::{Access, Advice, Blob, Dir, Entry, ProfileId, ToFetch, Version},
     browser::*,
     mem::{MemBlob, MemDir},
     native::*,

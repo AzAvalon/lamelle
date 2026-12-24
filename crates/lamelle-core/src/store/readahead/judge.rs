@@ -15,6 +15,9 @@ use crate::{
     store::blocks::Blocks,
 };
 
+/// Fetched for work ahead of the reads before the use of whole chunks is judged.
+const SPARE_JUDGED_BYTES: u64 = 48 << 20;
+
 /// The readahead of one file.
 #[derive(Default)]
 pub(in crate::store) struct Readahead {
@@ -37,6 +40,13 @@ pub(in crate::store) struct Readahead {
     pub(super) down: AtomicU64,
     /// The file was advised `Sequential`: every read continues.
     pub(super) sequential: AtomicBool,
+    /// The file was advised `Led`: no read starts anything.
+    led: AtomicBool,
+    /// Bytes of chunks fetched for work ahead of the reads, and bytes it asked for (decaying). Once
+    /// too few are used, the file's exact ranges are fetched instead.
+    spare_fetched: AtomicU64,
+    spare_used: AtomicU64,
+    spare_off: AtomicBool,
     /// A prefetch was started on this file: from then on, the reads `try_get` answers are
     /// noted too. Before it, they are the open's metadata reads (headers, tables), never
     /// noted.
@@ -70,6 +80,36 @@ impl Readahead {
     /// Every read of the file continues the one before it (`Advice::Sequential`).
     pub(in crate::store) fn set_sequential(&self) {
         self.sequential.store(true, Ordering::Relaxed);
+    }
+
+    /// Something else asks for what the scans of the file read next (`Advice::Led`).
+    pub(in crate::store) fn set_led(&self, on: bool) {
+        self.led.store(on, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_led(&self) -> bool {
+        self.led.load(Ordering::Relaxed)
+    }
+
+    /// Work ahead of the reads asked for `asked` bytes, for which chunks of `fetched` bytes have to
+    /// be fetched.
+    pub(in crate::store) fn spare(&self, asked: u64, fetched: u64) {
+        let add = |sum: &AtomicU64, n: u64| sum.fetch_add(n, Ordering::Relaxed).saturating_add(n);
+        let all = add(&self.spare_fetched, fetched);
+        let used = add(&self.spare_used, asked);
+        if all > 2 * SPARE_JUDGED_BYTES {
+            self.spare_fetched.store(all / 2, Ordering::Relaxed);
+            self.spare_used.store(used / 2, Ordering::Relaxed);
+        }
+        if all >= SPARE_JUDGED_BYTES && used.saturating_mul(8) < all {
+            self.spare_off.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether whole chunks are worth fetching for work ahead of the reads of a file read by exact
+    /// ranges: an eighth of their bytes is used.
+    pub(in crate::store) fn spare_pays(&self) -> bool {
+        !self.spare_off.load(Ordering::Relaxed)
     }
 
     /// A prefetch was started on this file.
