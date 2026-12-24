@@ -166,6 +166,18 @@ impl Blob for RemoteBlob {
         self.target.backend.backend().place(&self.target.key)
     }
 
+    /// From the disk tier, beside the object's own bytes: none without one, or for an object
+    /// whose version has no strong entity tag.
+    fn kept_table(&self, name: &str) -> Option<Bytes> {
+        self.target.disk.as_ref()?.table(name)
+    }
+
+    fn keep_table(&self, name: &str, table: &dyn Fn() -> Bytes) {
+        if let Some(d) = &self.target.disk {
+            d.keep_table(name, table);
+        }
+    }
+
     /// The bytes of `range` when every block holding them is cached, or every readahead chunk:
     /// a slice of the block when they are in one, no copy. Readahead notes what it answers once
     /// it has started on the file, and may start fetching ahead of it; nothing here waits.

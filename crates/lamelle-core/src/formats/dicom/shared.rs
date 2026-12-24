@@ -1,6 +1,7 @@
-//! A walked frame index as the workers of a browser page share it (`Tables::parsed_shared`):
-//! the walk reads the whole pixel data, its result is a few bytes a frame. What another worker
-//! gave is untrusted: refused unless a walk of this file could have given it.
+//! A walked frame index as the workers of a browser page share it and as the disk cache keeps it
+//! for the next open (`Tables::parsed_shared`): the walk reads the whole pixel data, its result
+//! is a few bytes a frame. What another worker or a disk gave is untrusted: refused unless a walk
+//! of this file could have given it.
 
 use super::file::FrameIndex;
 use crate::core::cursor::wide;

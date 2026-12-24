@@ -318,6 +318,10 @@ impl<'a> Tables<'a> {
     /// limits before it allocates, and gives `None` when the bytes do not fit this file; the
     /// table is then built here.
     ///
+    /// Without such a connection the table is asked of `blob` and kept with it
+    /// ([`Blob::kept_table`](super::io::Blob::kept_table)), for its next opens: a disk's bytes, as
+    /// untrusted as another engine's.
+    ///
     /// # Errors
     ///
     /// As [`Tables::parsed`].
@@ -328,7 +332,7 @@ impl<'a> Tables<'a> {
         blob: BlobId,
         name: &str,
         decode: impl FnOnce(&Tables<'_>, &[u8]) -> Option<(T, usize)>,
-        encode: impl FnOnce(&T) -> Vec<u8>,
+        encode: impl Fn(&T) -> Vec<u8>,
         build: impl FnOnce(&Tables<'_>) -> std::result::Result<(T, usize), PlanError>,
     ) -> std::result::Result<Arc<T>, PlanError> {
         let shared = self.cache.shared.as_ref().and_then(|s| {
@@ -344,15 +348,22 @@ impl<'a> Tables<'a> {
             Some((s, key))
         });
         self.parsed(id, |t| {
-            if let Some((s, key)) = &shared
-                && let Some(bytes) = s.get(key)
+            let blob = t.blob(blob)?;
+            let kept = format!("{name} {}/{}/{}", id.image, id.level, id.tag);
+            let bytes = match &shared {
+                Some((s, key)) => s.get(key),
+                None => blob.kept_table(&kept),
+            };
+            if let Some(bytes) = bytes
                 && let Some(v) = decode(t, &bytes)
             {
                 return Ok(v);
             }
             let (value, weight) = build(t)?;
-            if let Some((s, key)) = &shared {
-                s.give(key, Bytes::from(encode(&value)));
+            let table = || Bytes::from(encode(&value));
+            match &shared {
+                Some((s, key)) => s.give(key, table()),
+                None => blob.keep_table(&kept, &table),
             }
             Ok((value, weight))
         })
@@ -2042,6 +2053,25 @@ mod tests {
             *k = Bytes::from_static(b"short");
         }
         assert_eq!(shared_u64(&page, v, 9, true), 9);
+    }
+
+    /// Without another engine to share with, nor a disk to keep it on, a table is not encoded.
+    #[test]
+    fn a_table_nothing_keeps_is_not_encoded() {
+        let meta = MetaCache::new(1 << 20);
+        let blobs: Vec<Arc<dyn Blob>> =
+            vec![Arc::new(crate::core::io::MemBlob::new(vec![0u8; 100]))];
+        let limits = Limits::default();
+        let t = Tables::new(&blobs, &meta, SlideId(1), &limits);
+        let got = t.parsed_shared::<u64>(
+            TABLE,
+            BlobId(0),
+            "test-u64",
+            |_, _| panic!("decoded, though nothing gave it"),
+            |_| panic!("encoded, though nothing keeps it"),
+            |_| Ok((7, 8)),
+        );
+        assert_eq!(*got.ok().unwrap(), 7);
     }
 
     /// Same entity tag and length at another URL (an nginx tag is mtime and size): another file,

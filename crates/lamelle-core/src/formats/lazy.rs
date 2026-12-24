@@ -158,6 +158,16 @@ impl Blob for LazyBlob {
         self.open.get().and_then(|b| b.place())
     }
 
+    fn kept_table(&self, name: &str) -> Option<Bytes> {
+        self.open.get()?.kept_table(name)
+    }
+
+    fn keep_table(&self, name: &str, table: &dyn Fn() -> Bytes) {
+        if let Some(b) = self.open.get() {
+            b.keep_table(name, table);
+        }
+    }
+
     fn try_get(&self, range: Range<u64>) -> Option<Bytes> {
         self.open.get()?.try_get(range)
     }

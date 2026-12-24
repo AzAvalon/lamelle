@@ -66,6 +66,18 @@ pub trait Blob: MaybeSend + MaybeSync + 'static {
     fn place(&self) -> Option<String> {
         None
     }
+    /// The bytes [`Blob::keep_table`] kept under `name` for this version of the blob, if they are
+    /// still there. They come from a disk: the caller checks them as it checks a file. Lamelle's
+    /// own sources only.
+    #[doc(hidden)]
+    fn kept_table(&self, _name: &str) -> Option<Bytes> {
+        None
+    }
+    /// Keeps the bytes of a parsed table, costly to build from the blob, for its next opens.
+    /// `table` makes the bytes, and is called only when there is a place to keep them. Nothing says
+    /// whether they are kept. Lamelle's own sources only.
+    #[doc(hidden)]
+    fn keep_table(&self, _name: &str, _table: &dyn Fn() -> Bytes) {}
 }
 
 /// What a read is for, so a source can choose how to fetch it.
