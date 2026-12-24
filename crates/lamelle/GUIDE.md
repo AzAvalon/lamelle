@@ -273,6 +273,64 @@ engine. To use your own engine, call `engine.open_store(store, path).await` or
 `engine.open_store_blocking(store, path)`. `open_store_with` and `open_store_with_blocking` also
 take `OpenOptions`, for example lower limits for a file a user uploaded.
 
+### Reading ahead
+
+`StoreOptions::readahead` is the most bytes one slide asks for ahead of its reads: 8 MiB by default,
+256 MiB at most. It holds for every slide in a store, opened by its URL or with a client of your own
+(`open_store`).
+
+- The engine recognises reads that go over a level in rows or in columns, of 12 windows or more. It
+  fetches the tiles of the windows they come to next, and decodes them on the cores that have nothing
+  else to do.
+- When other reads follow each other in the file, the next bytes of the file are fetched in the
+  background, 8 MiB at most.
+- `ByteSize::ZERO`: nothing is asked for that no read needs.
+
+```rust no_run
+use lamelle::{ByteSize, Engine, config::StoreOptions};
+
+fn main() -> lamelle::Result<()> {
+    // no request that no read needs
+    let store = StoreOptions::default().readahead(ByteSize::ZERO);
+    let _engine = Engine::builder().store(store).build()?;
+    Ok(())
+}
+```
+
+The look-ahead trades some requests for speed. On many formats a scan sends fewer requests than without
+it. On some it sends more: a fifth to a third more for SVS, CZI and MIRAX, and two to three times as
+many for Philips TIFF with a disk cache. It may also fetch some bytes that nobody reads, a few MiB at
+the end of a scan: that shows on short scans of SVS and AVS, up to a third more. A store that bills each
+request bills these too: `readahead` 0 turns it off.
+
+A larger amount helps a scan with few threads on a store that is far away. Expect less when many slides
+are scanned at once: their reads already keep the link and the cores busy. The amount is for each
+slide, but all the slides of an engine that are in stores hold at most a quarter of `block_cache_bytes`
+together ahead of their scans: 256 MiB needs a block cache of 1 GiB, the default. This counts the bytes
+fetched from the store, not those read from the disk cache.
+
+Of these bytes, about a quarter of the tile cache is decoded ahead, for all the slides being read: 64 MiB
+of pixels with the default cache, about 340 tiles of 256 pixels. The rest waits as it is stored, and is
+decoded when the scan comes closer. A larger `readahead` alone then brings the bytes earlier, and a
+larger `tile_cache` lets more of them be decoded. That quarter is a target: many slides scanned at
+once, or left in the middle of a scan, may pass it for a while. The tile cache itself is never exceeded.
+
+With many slides scanned at once, their reads may need most of the requests that `max_requests` lets
+out, 64 by default, or `max_requests_per_backend` when it is set. When more than three quarters as many
+reads are in progress in the engine, those of local files too, nothing more is prepared, and the scans
+go as fast as without the look-ahead. A larger `max_requests` moves that point. Below it, a scan can
+still be slower with few request slots and large blocks, or with several readers for each thread of the
+engine on a format that is fast to read: `readahead` 0 avoids it.
+
+A reader that goes round many slides in turn, one window of each at a time, gains nothing: it comes
+back to a slide too late for the look-ahead to pay. Random reads do not start it either, nor does a
+viewer in general. A window of 12 tiles or more in width, read tile by tile in rows, is a scan like any
+other: its look-ahead starts.
+
+Local files are scanned with the same look-ahead whatever the amount is, on engines of two threads or
+more, as long as no more than two thirds of its threads read. All the local files of an engine hold 32
+MiB together ahead of their scans, or `readahead` if that is more.
+
 ## Tiles
 
 ```rust no_run

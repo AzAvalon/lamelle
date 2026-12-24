@@ -207,6 +207,12 @@ downloaded: use it on a slow or a paid link. The size is for each file, not for 
 of many small files (DICOM, MIRAX) can be downloaded in full. A file larger than the cache
 (`max_size`) never is.
 
+`readahead` is the most bytes one slide asks for ahead of its reads: `"8MiB"` by default, 0 for
+none, `"256MiB"` at most. The tiles that a scan in rows or columns comes to next are fetched, and
+decoded on idle cores. Local slides prepare such tiles whatever it is, 32 MiB ahead or `readahead` if
+that is more. The [guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.md#reading-ahead)
+says more.
+
 ## Coming from openslide-python
 
 ```python
