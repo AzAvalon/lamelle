@@ -18,7 +18,10 @@ use crate::{
 
 #[allow(non_camel_case_types)]
 mod ffi {
-    use std::ffi::{c_char, c_double, c_int};
+    use std::{
+        ffi::{c_char, c_double, c_int},
+        sync::OnceLock,
+    };
 
     #[repr(C)]
     pub struct FastSlideSlideReader {
@@ -53,30 +56,101 @@ mod ffi {
     pub const DATA_TYPE_UINT8: c_int = 0;
     pub const PLANAR_CONFIG_CONTIG: c_int = 1;
 
-    #[link(name = "fastslide_c")]
-    unsafe extern "C" {
-        pub fn fastslide_initialize() -> c_int;
-        pub fn fastslide_get_version() -> *const c_char;
-        pub fn fastslide_get_last_error() -> *const c_char;
-        pub fn fastslide_global_cache_set_capacity_bytes(capacity_bytes: usize) -> c_int;
-        pub fn fastslide_global_cache_clear();
-        pub fn fastslide_create_reader(file_path: *const c_char) -> *mut FastSlideSlideReader;
-        pub fn fastslide_slide_reader_use_global_cache(reader: *mut FastSlideSlideReader) -> c_int;
-        pub fn fastslide_slide_reader_free(reader: *mut FastSlideSlideReader);
-        pub fn fastslide_slide_reader_get_level_count(reader: *const FastSlideSlideReader)
-        -> c_int;
-        pub fn fastslide_slide_reader_get_level_info(
+    /// The functions of the C API, looked up in the library when it is loaded, each with a function
+    /// of its name that calls it.
+    macro_rules! c_api {
+        ($($(#[$doc:meta])* fn $name:ident($($arg:ident: $of:ty),* $(,)?) $(-> $out:ty)?;)*) => {
+            struct Api {
+                $($name: unsafe extern "C" fn($($of),*) $(-> $out)?,)*
+            }
+
+            impl Api {
+                fn load() -> Result<Api, String> {
+                    // SAFETY: a NUL-terminated name
+                    let lib = unsafe {
+                        libc::dlopen(c"libfastslide_c.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL)
+                    };
+                    if lib.is_null() {
+                        return Err(format!(
+                            "cannot load fastslide: {} (add its directory to LD_LIBRARY_PATH)",
+                            error()
+                        ));
+                    }
+                    Ok(Api {
+                        $($name: {
+                            let name = concat!(stringify!($name), "\0");
+                            // SAFETY: a library that stays loaded and a NUL-terminated name
+                            let f = unsafe { libc::dlsym(lib, name.as_ptr().cast()) };
+                            if f.is_null() {
+                                return Err(format!("cannot load fastslide: {}", error()));
+                            }
+                            // SAFETY: the function of that name has this type in the C header
+                            unsafe {
+                                std::mem::transmute::<
+                                    *mut libc::c_void,
+                                    unsafe extern "C" fn($($of),*) $(-> $out)?,
+                                >(f)
+                            }
+                        },)*
+                    })
+                }
+            }
+
+            $($(#[$doc])*
+            pub unsafe fn $name($($arg: $of),*) $(-> $out)? {
+                // SAFETY: the caller's
+                unsafe { (api().unwrap_or_else(|e| panic!("{e}")).$name)($($arg),*) }
+            })*
+        };
+    }
+
+    /// Loaded by the first call, not linked, so that only the runs of fastslide load it. The
+    /// thread-local data of a library loaded at start sits at the top of each thread's stack and
+    /// moves the rest of the stack: with this one, lamelle read NDPI up to 15 % slower.
+    static API: OnceLock<Result<Api, String>> = OnceLock::new();
+
+    fn api() -> Result<&'static Api, &'static String> {
+        API.get_or_init(Api::load).as_ref()
+    }
+
+    /// Loads the library, or says why it cannot.
+    pub fn load() -> Result<(), String> {
+        api().map(|_| ()).map_err(String::clone)
+    }
+
+    /// Whether the library is loaded.
+    pub fn loaded() -> bool {
+        API.get().is_some_and(Result::is_ok)
+    }
+
+    /// What the last `dlopen` or `dlsym` failed on.
+    fn error() -> String {
+        // SAFETY: a NUL-terminated string or NULL, copied at once
+        super::owned(unsafe { libc::dlerror() }).unwrap_or_default()
+    }
+
+    c_api! {
+        fn fastslide_initialize() -> c_int;
+        fn fastslide_get_version() -> *const c_char;
+        fn fastslide_get_last_error() -> *const c_char;
+        fn fastslide_global_cache_set_capacity_bytes(capacity_bytes: usize) -> c_int;
+        fn fastslide_global_cache_clear();
+        fn fastslide_create_reader(file_path: *const c_char) -> *mut FastSlideSlideReader;
+        fn fastslide_slide_reader_use_global_cache(reader: *mut FastSlideSlideReader) -> c_int;
+        fn fastslide_slide_reader_free(reader: *mut FastSlideSlideReader);
+        fn fastslide_slide_reader_get_level_count(reader: *const FastSlideSlideReader) -> c_int;
+        fn fastslide_slide_reader_get_level_info(
             reader: *const FastSlideSlideReader,
             level: c_int,
             info: *mut FastSlideLevelInfo,
         ) -> c_int;
-        pub fn fastslide_slide_reader_get_properties(
+        fn fastslide_slide_reader_get_properties(
             reader: *const FastSlideSlideReader,
             props: *mut FastSlideSlideProperties,
         ) -> c_int;
-        pub fn fastslide_slide_reader_free_properties(props: *mut FastSlideSlideProperties);
+        fn fastslide_slide_reader_free_properties(props: *mut FastSlideSlideProperties);
         /// `x`, `y`: coordinates of `level` (not level 0)
-        pub fn fastslide_slide_reader_read_region_coords(
+        fn fastslide_slide_reader_read_region_coords(
             reader: *const FastSlideSlideReader,
             x: u32,
             y: u32,
@@ -86,14 +160,14 @@ mod ffi {
             z: u32,
             t: u32,
         ) -> *mut FastSlideImage;
-        pub fn fastslide_image_free(image: *mut FastSlideImage);
-        pub fn fastslide_image_get_width(image: *const FastSlideImage) -> u32;
-        pub fn fastslide_image_get_height(image: *const FastSlideImage) -> u32;
-        pub fn fastslide_image_get_channels(image: *const FastSlideImage) -> u32;
-        pub fn fastslide_image_get_data_type(image: *const FastSlideImage) -> c_int;
-        pub fn fastslide_image_get_planar_config(image: *const FastSlideImage) -> c_int;
-        pub fn fastslide_image_get_size_bytes(image: *const FastSlideImage) -> usize;
-        pub fn fastslide_image_get_data(image: *const FastSlideImage) -> *const u8;
+        fn fastslide_image_free(image: *mut FastSlideImage);
+        fn fastslide_image_get_width(image: *const FastSlideImage) -> u32;
+        fn fastslide_image_get_height(image: *const FastSlideImage) -> u32;
+        fn fastslide_image_get_channels(image: *const FastSlideImage) -> u32;
+        fn fastslide_image_get_data_type(image: *const FastSlideImage) -> c_int;
+        fn fastslide_image_get_planar_config(image: *const FastSlideImage) -> c_int;
+        fn fastslide_image_get_size_bytes(image: *const FastSlideImage) -> usize;
+        fn fastslide_image_get_data(image: *const FastSlideImage) -> *const u8;
     }
 }
 
@@ -108,6 +182,11 @@ fn owned(p: *const c_char) -> Option<String> {
 fn last_error() -> String {
     // SAFETY: no arguments
     owned(unsafe { ffi::fastslide_get_last_error() }).unwrap_or_else(|| "unknown error".into())
+}
+
+/// Loads the library, or says why it cannot.
+pub fn load() -> Result<(), String> {
+    ffi::load()
 }
 
 /// The library's version, `fastslide_get_version`.
@@ -127,10 +206,12 @@ fn init() {
     });
 }
 
-/// Empties fastslide's global tile cache.
+/// Empties fastslide's global tile cache, in a process that uses it.
 pub fn clear_cache() {
-    // SAFETY: no arguments; the cache locks itself
-    unsafe { ffi::fastslide_global_cache_clear() }
+    if ffi::loaded() {
+        // SAFETY: no arguments; the cache locks itself
+        unsafe { ffi::fastslide_global_cache_clear() }
+    }
 }
 
 /// A region read by fastslide, freed on drop.

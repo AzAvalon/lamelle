@@ -39,6 +39,15 @@ impl Library {
         .find(|l| l.name() == name)
     }
 
+    /// Loads the library if this program does not start with it (fastslide), or says why it cannot.
+    pub fn load(self) -> Result<(), String> {
+        #[cfg(feature = "fastslide")]
+        if self == Library::FastSlide {
+            return super::fastslide::load();
+        }
+        Ok(())
+    }
+
     /// Version of the library loaded in this process.
     pub fn version(self) -> String {
         match self {

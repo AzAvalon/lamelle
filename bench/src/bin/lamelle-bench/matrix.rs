@@ -296,6 +296,10 @@ pub fn cmd(a: &Args) {
     }
     // first: a wrong `--sides` fails before any work
     let side_exes = sides(a, &libs);
+    // and so does a missing library: else each of its runs records an error and the matrix succeeds
+    for lib in libs.iter().filter_map(|l| Library::from_name(l)) {
+        lib.load().unwrap_or_else(|e| fail(&e));
+    }
     let mut names = a.list("slides");
     if names.is_empty() {
         names = manifest
