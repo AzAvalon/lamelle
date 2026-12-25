@@ -23,6 +23,7 @@ use crate::{
     error::OrRaise,
     native::Native,
     pixels::{ArraySink, Pixels, is_16_bit, pixel_format as parse_format, shape},
+    stream::{ReadStream, order_of},
     wait::{Born, wait},
 };
 
@@ -138,7 +139,7 @@ fn pair_items<'py>(v: &Bound<'py, PyAny>) -> Option<(Bound<'py, PyAny>, Bound<'p
 /// A window's origin, named `name` in the error: two integers from any sequence of length 2 (a
 /// tuple, a list, a NumPy row; NumPy integer scalars included). Another type or shape (a `str`
 /// or `bytes` too) raises `TypeError`; a coordinate past `i64`, `ValueError`.
-fn point_of(v: &Bound<'_, PyAny>, name: &str) -> PyResult<(i64, i64)> {
+pub(crate) fn point_of(v: &Bound<'_, PyAny>, name: &str) -> PyResult<(i64, i64)> {
     // a tuple first: the usual form
     if v.is_instance_of::<PyTuple>()
         && let Ok(pair) = v.extract::<(i64, i64)>()
@@ -162,7 +163,7 @@ fn point_of(v: &Bound<'_, PyAny>, name: &str) -> PyResult<(i64, i64)> {
 /// A window's size: a pair `(width, height)` (any sequence of two ints) or one int for a
 /// square. Another type or shape raises `TypeError`; a side negative or past `u32`,
 /// `ValueError`.
-fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
+pub(crate) fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
     let shape = || PyTypeError::new_err("size must be an int or a pair of ints (width, height)");
     let side = |v: &Bound<'_, PyAny>| v.extract::<Int>().map_err(|_| shape())?.count("size");
     // one int (NumPy integer scalars included) before a sequence
@@ -174,8 +175,8 @@ fn size_of(v: &Bound<'_, PyAny>) -> PyResult<(u32, u32)> {
     Ok((side(&w)?, side(&h)?))
 }
 
-/// The window of `read` and `has_data`: exactly one of the two origins.
-fn request(
+/// The window of `read`, `has_data` and `ReadRequest`: exactly one of the two origins.
+pub(crate) fn request(
     level: Int,
     (w, h): (u32, u32),
     location: Option<&Bound<'_, PyAny>>,
@@ -664,6 +665,20 @@ impl Slide {
             with_out::<u8>(&out, &want, fill)?;
         }
         Ok(out)
+    }
+
+    /// Reads every window of `requests` and gives the images one by one (see `ReadStream`). Nothing
+    /// is read before the first image is asked for.
+    #[pyo3(signature = (requests, order = "unordered"))]
+    fn read_stream(
+        &self,
+        py: Python<'_>,
+        requests: &Bound<'_, PyAny>,
+        order: &str,
+    ) -> PyResult<ReadStream> {
+        let order = order_of(order)?;
+        self.born.check_threads(py)?;
+        ReadStream::new(self.get(py)?, requests, order, self.born)
     }
 
     /// An associated image (see `associated`), RGB.

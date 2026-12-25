@@ -55,7 +55,7 @@ fragment is refused: a presigned URL cannot be read. Both raise :class:`InvalidL
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Generic, Literal, Self, SupportsIndex, TypedDict, TypeVar, final, overload
 
@@ -105,6 +105,8 @@ __all__ = [
     "Pixels",
     "Pixels16",
     "Point",
+    "ReadRequest",
+    "ReadStream",
     "Rect",
     "Size",
     "Slide",
@@ -112,6 +114,7 @@ __all__ = [
     "SlideNotFoundError",
     "StorageError",
     "StoreOptions",
+    "StreamedRead",
     "TileGrid",
     "TileRegion",
     "UnknownFormatError",
@@ -551,6 +554,22 @@ class Slide:
         self, *, level: SupportsIndex, size: Size, pixel_format: Format16, location_level0: Point,
         location: None = None, image: SupportsIndex = 0, reduce: SupportsIndex = 0, out: Pixels16 | None = None,
     ) -> Pixels16: ...
+    def read_stream(
+        self, requests: Iterable[ReadRequest], order: Literal["unordered", "ordered"] = "unordered"
+    ) -> ReadStream:
+        """Reads every window of ``requests``, a list known in advance, and gives the images one by
+        one: each request gives exactly one :class:`StreamedRead`. A window that cannot be read
+        gives its error, and the others go on. The whole of ``requests`` is taken at the call.
+
+        Nothing is read before the first image is asked for, several windows are read at once, and
+        none starts while nobody asks for an image. The images and tiles read ahead use memory of
+        their own, beside the tile cache: at most a quarter of its budget and once its budget, more
+        for large windows. On object storage the block cache of the store comes on top.
+
+        ``"unordered"`` gives the images as they are ready. When windows of the list share stored
+        tiles, they are read together, so that a tile is decoded once: a random list may then come
+        out as neighbouring images. Training code that needs the random order must ask for
+        ``"ordered"``, which gives the images as in the list."""
     def read_associated(self, name: str) -> Pixels:
         """An associated image, RGB. ``KeyError`` if the slide has none of that name."""
     def thumbnail(self, max_width: SupportsIndex, max_height: SupportsIndex) -> Pixels:
@@ -568,6 +587,74 @@ class Slide:
         raises ``ValueError``."""
     def __enter__(self) -> Self: ...
     def __exit__(self, exc_type: object, exc: object, tb: object, /) -> None: ...
+
+@final
+class ReadRequest:
+    """One window of :meth:`Slide.read_stream`: the arguments of :meth:`Slide.read` but ``out``."""
+
+    @overload
+    def __init__(
+        self, *, level: SupportsIndex, size: Size, location: Point, location_level0: None = None,
+        pixel_format: Format = "rgb", image: SupportsIndex = 0, reduce: SupportsIndex = 0,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self, *, level: SupportsIndex, size: Size, location_level0: Point, location: None = None,
+        pixel_format: Format = "rgb", image: SupportsIndex = 0, reduce: SupportsIndex = 0,
+    ) -> None: ...
+    @property
+    def level(self) -> int:
+        """The level read."""
+    @property
+    def size(self) -> tuple[int, int]:
+        """``(width, height)``."""
+    @property
+    def location(self) -> tuple[int, int] | None:
+        """The origin in the level's pixels, when it was given so."""
+    @property
+    def location_level0(self) -> tuple[int, int] | None:
+        """The origin in level-0 pixels, when it was given so."""
+    @property
+    def pixel_format(self) -> str:
+        """The pixel format."""
+    @property
+    def image(self) -> int:
+        """The index of the image plane."""
+    @property
+    def reduce(self) -> int:
+        """The level is read at ``1/2**reduce`` of its resolution."""
+
+@final
+class StreamedRead:
+    """One image of :meth:`Slide.read_stream`, or why its window could not be read."""
+
+    @property
+    def index(self) -> int:
+        """The place of the request in the list, from 0."""
+    @property
+    def request(self) -> ReadRequest:
+        """The request."""
+    @property
+    def image(self) -> Pixels:
+        """The pixels, as :meth:`Slide.read` gives them. Raises :attr:`error` when there is one."""
+    @property
+    def error(self) -> Exception | None:
+        """What :meth:`Slide.read` raises for this request; ``None`` when it was read."""
+
+@final
+class ReadStream:
+    """The images of a list of windows, an iterator. Made by :meth:`Slide.read_stream`.
+
+    Waiting for an image releases the GIL. One thread at a time may wait: another one gets a
+    ``ValueError``. The stream keeps the slide's files open until its last image or
+    :meth:`close`."""
+
+    def __iter__(self) -> Self: ...
+    def __next__(self) -> StreamedRead: ...
+    def close(self) -> None:
+        """Cancels what is left and ends the iteration, also for a thread that waits for an image.
+        A store gets no new request, unless another read waits for one of its tiles; short ones
+        already sent end. Deleting the stream does it too."""
 
 @final
 class TileRegion:
