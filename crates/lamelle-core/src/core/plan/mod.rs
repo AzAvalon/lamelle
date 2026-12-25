@@ -12,7 +12,7 @@ mod tables;
 mod window;
 
 pub(crate) use locate::check_input_loc;
-pub use locate::{Resolved, locate, resolved};
+pub use locate::{Resolved, locate, resolved, sized};
 pub use meta::{MetaCache, SharedTables};
 pub use tables::{Need, PlanError, TableId, TableWait, Tables};
 #[allow(unused_imports, reason = "the facade, not every build asks it")]

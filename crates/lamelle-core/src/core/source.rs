@@ -820,6 +820,14 @@ pub trait ChunkIndex: Send + Sync {
         out: &mut Vec<Option<Loc>>,
     ) -> std::result::Result<(), PlanError>;
 
+    /// The codec and the size of `chunk`, those of its [`Loc`], for an index that knows them
+    /// without looking for its bytes, which takes long. A read then counts a chunk that another
+    /// read makes without looking for it. `None` (the default): the read locates the chunk.
+    fn sized(&self, chunk: u64) -> Option<(u16, Size)> {
+        let _ = chunk;
+        None
+    }
+
     /// Where item `item` of a placed level paints in a read decoded at 1/2^`shift`, in the
     /// pixels of that read, with the rounding of the format's reduced read. Pure, no
     /// tables. `None` (the default): the level takes no reduced read. The answer is the same

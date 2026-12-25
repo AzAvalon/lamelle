@@ -7,6 +7,7 @@ use super::{
 use crate::core::{
     cursor::saturating_usize,
     error::{CorruptKind, Limit, Result, corrupt},
+    geom::Size,
     limits::Limits,
     source::{ChunkIndex, Layout, LevelSource, Loc, SlideDesc},
 };
@@ -33,14 +34,11 @@ pub fn locate(
     chunks: &[u64],
     t: &Tables<'_>,
 ) -> std::result::Result<Vec<Option<Loc>>, PlanError> {
-    let index: &dyn ChunkIndex = match &src.layout {
-        Layout::Grid { index, .. } | Layout::Placed { index, .. } => index.as_ref(),
-        Layout::Derived(_) => {
-            return Err(PlanError::Fail(corrupt(
-                CorruptKind::Inconsistent,
-                "a derived level has no stored chunks to locate",
-            )));
-        }
+    let Some(index) = index_of(src) else {
+        return Err(PlanError::Fail(corrupt(
+            CorruptKind::Inconsistent,
+            "a derived level has no stored chunks to locate",
+        )));
     };
     let mut located = Vec::with_capacity(chunks.len());
     index.locate_many(chunks, t, &mut located)?;
@@ -54,7 +52,28 @@ pub fn locate(
             ),
         )));
     }
+    debug_assert!(
+        chunks.iter().zip(&located).all(|(&chunk, loc)| {
+            let sized = loc.as_ref().and(index.sized(chunk));
+            sized.is_none_or(|sized| loc.as_ref().is_some_and(|l| sized == (l.codec, l.size)))
+        }),
+        "a chunk located with another codec or size than its index gives without locating it"
+    );
     Ok(located)
+}
+
+/// The codec and the size of `chunk` of the stored level `src`, when its index knows them without
+/// looking for the chunk ([`ChunkIndex::sized`]).
+pub fn sized(src: &LevelSource, chunk: u64) -> Option<(u16, Size)> {
+    index_of(src)?.sized(chunk)
+}
+
+/// The index of a stored level.
+fn index_of(src: &LevelSource) -> Option<&dyn ChunkIndex> {
+    match &src.layout {
+        Layout::Grid { index, .. } | Layout::Placed { index, .. } => Some(index.as_ref()),
+        Layout::Derived(_) => None,
+    }
 }
 
 /// A location of a chunk of `src`, checked before anything is read there.

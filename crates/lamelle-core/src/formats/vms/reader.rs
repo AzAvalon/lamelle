@@ -199,6 +199,12 @@ impl VmsIndex {
 }
 
 impl ChunkIndex for VmsIndex {
+    /// Known without the scan for restart markers that finds a block's bytes.
+    fn sized(&self, chunk: u64) -> Option<(u16, Size)> {
+        let (jpeg, _, _, rows) = self.block(chunk)?;
+        Some((self.codec[jpeg], self.jpegs[jpeg].block_size(rows)))
+    }
+
     fn locate_many(
         &self,
         chunks: &[u64],
@@ -218,10 +224,7 @@ impl ChunkIndex for VmsIndex {
                     blob: j.blob,
                     ranges,
                     codec: self.codec[jpeg],
-                    size: Size {
-                        w: j.seg_w,
-                        h: rows.saturating_mul(j.seg_h),
-                    },
+                    size: j.block_size(rows),
                 })),
                 Err(PlanError::Need(n)) => wants.extend(n.wants),
                 Err(e) => return Err(e),
