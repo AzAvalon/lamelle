@@ -13,9 +13,9 @@ start method, ``fork`` included. PyTorch is not imported here; ``DataLoader`` ta
 A worker of a ``DataLoader`` has one engine for all its datasets, with the default settings,
 its caches and threads divided by the number of workers: they share the machine. Any other
 process uses the package's engine. ``engine`` gives another: a function without arguments,
-called once in each process that reads. An engine itself cannot go to another process. With the
-``spawn`` start method the function is pickled, so it must be one defined at the top level of a
-module::
+called once per dataset in each process that reads. An engine itself cannot go to another
+process. With the ``spawn`` start method the function is pickled, so it must be one defined at the
+top level of a module::
 
     def small_engine():
         return lamelle.Engine(tile_cache="256MiB", threads=2)
@@ -77,8 +77,9 @@ class PatchDataset:
     ``level`` at ``(x, y)`` (level pixels), passed through ``transform`` when given.
 
     ``max_open``: the slides each process keeps open, the least recently read closed first (an
-    open slide holds its files and its parsed tables). ``engine``: makes the engine of each
-    process that reads (default :func:`process_engine`)."""
+    open slide holds its files and its parsed tables). ``engine``: makes the engine
+    it reads on, called once per dataset in each process that reads (default
+    :func:`process_engine`, which gives one engine to all of them)."""
 
     def __init__(
         self,
