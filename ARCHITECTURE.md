@@ -282,13 +282,29 @@ what is still under way then ends if they did not wait enough. Reads that find e
 cache are not followed after 4,096 in a row. Slides in a store are prepared unless
 `StoreOptions::readahead` is 0. A browser prepares nothing.
 
+### Dropped reads of a store
+
+A read of a store that is dropped stops waiting for its requests: those for its tiles, for the tables
+that say where these are, and those sent ahead for its later bands or by readahead. The requests that
+have no slot yet leave the queue. The read goes on only when another read waits for one of its chunks.
+
+A request on its way of at most 4 MiB, whose bytes the store keeps (in the block cache or on disk), is
+left to end: to cut it closes its connection, and a new one costs more than the bytes that are left
+(`landing`, `store/flights.rs`). It has one second, and is not sent again when it fails or is slow: the
+requests of a stalled store give their slots back to the next reads. A read that waits for one that did
+not end sends its own. Any other request is cut: a longer one, one for an exact range without the disk
+tier (iSyntax, VSI), whose bytes nothing would keep, and all of them once the slide is dropped. In a
+browser they are all cut: `fetch` keeps the connection.
+
+A large read whose caller has not come back for its next band is not counted as a read in progress.
+
 ### Bands and the canvas
 
 A large read is cut into bands: runs of whole chunk rows whose decoded bytes fit
 `Tuning::band_bytes` (half the tile cache, between 16 and 128 MiB; at 128 MiB, two 37 MB strips
 of a 6,000 px wide image are one band, so they decode at once). The read produces one band,
 paints it, and drops its chunks, so it never holds much more than one band. Later bands are
-announced with `Advice::WillNeed` so a store fetches ahead.
+announced with `Blob::fetch_ahead`, so that a store fetches them while the read is there.
 
 The canvas (`core/exec/canvas.rs`) paints in plan order; a later paint is on top. Each output
 byte is written once, by the paint on top or by the background, and nothing is zeroed first. A

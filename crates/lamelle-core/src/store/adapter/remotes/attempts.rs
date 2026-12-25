@@ -18,7 +18,10 @@ use object_store::client::{
     HttpResponseBody, HttpService, ReqwestConnector,
 };
 
-use crate::store::stats::Meter;
+use crate::{
+    core::error::Error,
+    store::{flights::Lands, stats::Meter},
+};
 
 /// The most bytes read of the body of a failed reply: object_store keeps it whole, and
 /// the errors show its code and message only.
@@ -29,9 +32,22 @@ const ERROR_BODY: usize = 64 << 10;
 const OTHER_BODY: usize = 64 << 20;
 
 /// The attempts of one GET so far, in its request's extensions, which object_store
-/// copies into every attempt: the second and later are retries.
+/// copies into every attempt: the second and later are retries. None is sent once its readers are
+/// gone.
 #[derive(Clone, Default)]
-pub(crate) struct Attempts(Arc<AtomicU32>);
+pub(crate) struct Attempts {
+    sent: Arc<AtomicU32>,
+    lands: Option<Lands>,
+}
+
+impl Attempts {
+    pub(super) fn of(lands: Option<&Lands>) -> Attempts {
+        Attempts {
+            sent: Arc::default(),
+            lands: lands.cloned(),
+        }
+    }
+}
 
 /// A connector whose clients count their attempts on `meter`.
 pub(crate) struct Counted {
@@ -137,7 +153,13 @@ impl HttpService for Service {
         Box::pin(async move {
             let attempts = req.extensions().get::<Attempts>();
             let is_object = attempts.is_some();
-            if attempts.is_some_and(|a| a.0.fetch_add(1, Ordering::Relaxed) > 0) {
+            if let Some(a) = attempts
+                && a.sent.fetch_add(1, Ordering::Relaxed) > 0
+            {
+                if a.lands.as_ref().is_some_and(Lands::given_up) {
+                    // of a kind object_store does not try again
+                    return Err(HttpError::new(HttpErrorKind::Unknown, Error::Cancelled));
+                }
                 self.meter.retried();
             }
             let got = self.inner.execute(req).await;

@@ -1,6 +1,6 @@
 //! The bytes of a read's stored chunks: one request per blob, whoever the chunks are for.
 
-use std::ops::Range;
+use std::{collections::VecDeque, ops::Range};
 
 use bytes::Bytes;
 use futures_util::future::join_all;
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::core::{
     cursor::saturating_usize,
-    error::{CorruptKind, Result, corrupt},
+    error::{CorruptKind, Error, Result, corrupt},
     io::{Advice, Blob, read_many},
 };
 
@@ -112,7 +112,14 @@ impl Read<'_> {
     /// A chunk another read makes is left alone: reading it would decode it too. A chunk of no
     /// ranges (an iSyntax tile without codeblocks) goes on with no bytes, else its claim would
     /// never end.
-    pub(super) async fn fetch(&self, steps: &mut [Step], held: &mut Hold) -> Result<bool> {
+    ///
+    /// `waiting`: what the read waits for, given up when its caller is gone.
+    pub(super) async fn fetch(
+        &self,
+        steps: &mut [Step],
+        waiting: &mut VecDeque<Step>,
+        held: &mut Hold,
+    ) -> Result<bool> {
         let mut wants: Vec<Want> = Vec::new();
         // a read names one blob or a few
         let mut asks: Vec<Ask> = Vec::new();
@@ -187,8 +194,10 @@ impl Read<'_> {
             asks.iter()
                 .zip(&blobs)
                 .map(|(ask, blob)| self.bytes_of(blob.as_ref(), &ask.ranges)),
-        )
-        .await;
+        );
+        // given up, the requests not sent yet leave the queue, and those on their way are dropped
+        let replies = self.unless_gone(steps, waiting, replies).await;
+        let replies = replies.ok_or(Error::Cancelled)?;
         let mut got = Vec::with_capacity(replies.len());
         for reply in replies {
             got.push(reply?);

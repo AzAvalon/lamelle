@@ -4,7 +4,7 @@
 use std::{ops::Range, sync::Arc};
 
 use bytes::Bytes;
-use futures_util::future::FutureExt;
+use futures_util::future::{FutureExt, join_all};
 
 use super::{Blocks, block_span};
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     },
     store::{
         blob::RemoteBlob,
-        flights::{Flight, FlightKey, InAir, Missed, Part, flight},
+        flights::{Flight, FlightKey, InAir, Lands, Missed, Part, flight, landing},
         limiter::Target,
         request::{MAX_REQUEST_BYTES, piece},
     },
@@ -39,6 +39,18 @@ pub(in crate::store) enum Spec<'a> {
     Read,
     /// Speculation, `but` the blocks of the read that started it.
     Ahead { but: &'a Range<u64> },
+}
+
+/// The blocks that one request brings, `n` of them.
+type Run = BoxFut<'static, Result<Arc<[Bytes]>, Missed>>;
+
+/// The flight of each block of `run`.
+fn parts_of(run: Run, n: usize) -> impl Iterator<Item = Flight> {
+    let run = run.shared();
+    (0..n).map(move |i| {
+        let run = run.clone();
+        flight(async move { run.await?.get(i).cloned().ok_or(Missed::Absent) })
+    })
 }
 
 impl RemoteBlob {
@@ -171,11 +183,16 @@ impl RemoteBlob {
             bytes += r.end - r.start;
             let serial = air.serial();
             let keys: Vec<FlightKey> = (first..=last).map(|k| self.block_flight(at, k)).collect();
+            let lands = Lands::default();
+            let t = Target {
+                lands: Some(lands.clone()),
+                ..target.clone()
+            };
             // weak: a flight that waits to be run (a prefetch in its spawner's queue) does not
             // keep the store alive; it holds the store only while its request is in the air
-            let (inner, t, landed) = (Arc::downgrade(store), target.clone(), keys.clone());
+            let (inner, landed) = (Arc::downgrade(store), keys.clone());
             let own = own.clone();
-            let run: BoxFut<'static, Result<Arc<[Bytes]>, Missed>> = Box::pin(async move {
+            let run: Run = Box::pin(async move {
                 let inner = inner.upgrade().ok_or(Missed::Absent)?;
                 let got = inner.fetch_blocks(&t, r, saturating_usize(block)).await;
                 if let Ok(blocks) = &got {
@@ -186,11 +203,26 @@ impl RemoteBlob {
                 inner.flights.landed(serial, landed.into_iter());
                 got.map(Arc::from).map_err(|e| Missed::Failed(Arc::new(e)))
             });
-            let run = run.shared();
-            for (i, key) in keys.into_iter().enumerate() {
-                let run = run.clone();
-                let part = flight(async move { run.await?.get(i).cloned().ok_or(Missed::Absent) });
-                air.insert(key, serial, &part);
+            let (inner, keep) = (Arc::downgrade(store), self.alive.keeper(&store.spawner));
+            let again = keys.clone();
+            let run = landing(run, lands, move |run| {
+                keep(Box::pin(async move {
+                    let parts: Vec<Flight> = parts_of(run, again.len()).collect();
+                    if let Some(inner) = inner.upgrade() {
+                        let mut air = inner.flights.table();
+                        for (key, part) in again.iter().zip(&parts) {
+                            air.again(*key, serial, part);
+                        }
+                    }
+                    join_all(parts).await;
+                    // late, it did not say so itself
+                    if let Some(inner) = inner.upgrade() {
+                        inner.flights.landed(serial, again.into_iter());
+                    }
+                }));
+            });
+            for (key, part) in keys.iter().zip(parts_of(run, keys.len())) {
+                air.insert(*key, serial, &part);
                 started.push(part);
             }
         }

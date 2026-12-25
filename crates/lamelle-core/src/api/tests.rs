@@ -1013,8 +1013,8 @@ impl Blob for Gate {
 }
 
 /// The last reference to an engine's core, released by a producer that was still
-/// fetching when the caller dropped its read, its slide and its engine. The core lives until
-/// the producer ends, then goes, from the producer's own thread.
+/// fetching when the caller dropped its read, its slide and its engine. The producer ends with
+/// its read, though the bytes it waits for never come, and the core goes with it.
 #[test]
 fn the_last_reference_released_by_a_producer_task() {
     use crate::core::io::MemDir;
@@ -1047,9 +1047,6 @@ fn the_last_reference_released_by_a_producer_task() {
     drop(read);
     drop(slide);
     drop(engine);
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(watch.alive(), "the producer holds the core");
-    gate.release();
     for _ in 0..500 {
         if !watch.alive() {
             return;

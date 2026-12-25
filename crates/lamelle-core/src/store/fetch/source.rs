@@ -6,7 +6,7 @@
 use std::{ops::Range, sync::Arc};
 
 use bytes::Bytes;
-use futures_util::future::join_all;
+use futures_util::future::{FutureExt, join_all};
 
 use crate::{
     core::{
@@ -17,10 +17,12 @@ use crate::{
         blob::RemoteBlob,
         blocks::Blocks,
         disk::OnDisk,
-        flights::{Flight, FlightKey, Missed, Part, assemble, error_of_one, flight},
+        flights::{
+            Flight, FlightKey, Lands, Missed, Part, assemble, error_of_one, flight, landing,
+        },
         limiter::Target,
         policy::Policy,
-        readahead::Found,
+        readahead::{Found, Prefetches},
         request::Batch,
     },
 };
@@ -54,20 +56,21 @@ impl RemoteBlob {
     /// The requests that serve `ranges`, and where each finds its bytes: on disk, else in the
     /// readahead chunks or the blocks in memory or on their way, else in the store. Requests for
     /// blocks are recorded as flights here, and sent when they are awaited. Readahead is told of
-    /// every request.
-    pub(super) fn plan(&self, ranges: &[Range<u64>], why: Access) -> Vec<Request> {
+    /// every request: what it fetches ahead of them is for the caller to start.
+    pub(super) fn plan(&self, ranges: &[Range<u64>], why: Access) -> (Vec<Request>, Prefetches) {
         // the policy is read once: another thread may set it while this read goes on
         let policy = self.policy();
         let at = Blocks::of(self.id, &policy);
         let ahead = self.ahead_of(at);
         let (mut requests, absent) = self.on_disk(at, &policy, ranges, why);
+        let mut prefetches = Prefetches::new();
         if let Some(a) = ahead {
             for q in &requests {
-                self.note(a, &q.range, Found::OnDisk, why);
+                prefetches.extend(self.note(a, &q.range, Found::OnDisk, why));
             }
         }
         if absent.is_empty() {
-            return requests;
+            return (requests, prefetches);
         }
 
         // the others share requests over the policy's gap
@@ -95,7 +98,7 @@ impl RemoteBlob {
                 } else {
                     Found::Nowhere
                 };
-                self.note(a, &q.range, found, why);
+                prefetches.extend(self.note(a, &q.range, found, why));
                 parts.map(|p| Source::Parts(a.chunks, p))
             })
             .collect();
@@ -129,7 +132,7 @@ impl RemoteBlob {
                 from: from.unwrap_or(Source::Exact),
             });
         }
-        requests
+        (requests, prefetches)
     }
 
     /// The requests that the disk tier serves, and the ranges it does not (indices into `ranges`).
@@ -257,13 +260,36 @@ impl RemoteBlob {
             return f;
         }
         let serial = air.serial();
-        let (inner, t, r) = (Arc::downgrade(&self.store), target.clone(), m.clone());
-        let f = flight(async move {
+        let lands = Lands::default();
+        // without the disk tier nothing keeps the bytes of an exact range: it is cut with its readers
+        let t = Target {
+            lands: target.disk.is_some().then(|| lands.clone()),
+            ..target.clone()
+        };
+        let (inner, r) = (Arc::downgrade(&self.store), m.clone());
+        let work: BoxFut<'static, Result<Bytes, Missed>> = Box::pin(async move {
             let inner = inner.upgrade().ok_or(Missed::Absent)?;
             let got = inner.fetch(&t, r).await;
             inner.flights.landed(serial, [key].into_iter());
             got.map_err(|e| Missed::Failed(Arc::new(e)))
         });
+        let (store, keep) = (
+            Arc::downgrade(&self.store),
+            self.alive.keeper(&self.store.spawner),
+        );
+        let f = flight(landing(work, lands, move |work| {
+            keep(Box::pin(async move {
+                let f = work.shared();
+                if let Some(store) = store.upgrade() {
+                    store.flights.table().again(key, serial, &f);
+                }
+                let _ = f.await;
+                // late, it did not say so itself
+                if let Some(store) = store.upgrade() {
+                    store.flights.landed(serial, [key].into_iter());
+                }
+            }));
+        }));
         air.insert(key, serial, &f);
         drop(air);
         let changes = self.store.limiter.changes();

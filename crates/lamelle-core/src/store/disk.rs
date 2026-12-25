@@ -132,6 +132,12 @@ impl Inner {
             drop(guard);
             return Ok(got);
         }
+        // several requests, some of them not sent yet: they do not go on without their readers
+        let several = Target {
+            lands: None,
+            ..t.clone()
+        };
+        let t = if gaps.len() == 1 { t } else { &several };
         let fetched = try_join_all(gaps.iter().map(|g| self.limiter.get(t, g.clone())));
         let (got, _) = join(fetched, join_all(waits)).await;
         let got = got?;

@@ -57,6 +57,13 @@ pub trait Blob: MaybeSend + MaybeSync + 'static {
     }
     /// A hint. Sources may ignore it.
     fn advise(&self, _advice: Advice) {}
+    /// [`Advice::WillNeed`] for one read: what a store fetches for it ends when the value returned
+    /// is dropped. Lamelle's own sources only.
+    #[doc(hidden)]
+    fn fetch_ahead(&self, ranges: Vec<Range<u64>>) -> Option<Box<dyn MaybeSend>> {
+        self.advise(Advice::WillNeed(ranges));
+        None
+    }
     /// [`Blob::try_get`] of every range of one read's batch, in the order asked: one answer per
     /// range. A source that follows its readers (a mapped local file reading ahead of a scan)
     /// tells one read's chunks from the next read's by it, and a store reads ahead only of

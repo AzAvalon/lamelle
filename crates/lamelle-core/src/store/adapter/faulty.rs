@@ -22,6 +22,7 @@ use object_store::{
     path::Path,
 };
 
+use super::remotes::LATE;
 use crate::{api::Engine, core::size::ByteSize, store::StoreOptions};
 
 /// What a faulty ranged GET does instead of answering its range.
@@ -445,10 +446,20 @@ impl ObjectStore for Faulty {
 /// An engine with the store settings `opts` (hedges off unless asked: the tests count
 /// requests), whose URLs `mem://<bucket>/...` read `store`.
 pub(crate) fn engine_over(bucket: &str, store: Arc<Faulty>, opts: StoreOptions) -> Engine {
+    engine_over_late(bucket, store, opts, LATE)
+}
+
+/// [`engine_over`], whose requests have `late` to end once their readers are gone.
+pub(crate) fn engine_over_late(
+    bucket: &str,
+    store: Arc<Faulty>,
+    opts: StoreOptions,
+    late: Duration,
+) -> Engine {
     let engine = Engine::builder().threads(2).store(opts).build().unwrap();
     engine
         .remotes()
-        .with_client(&format!("mem://{bucket}"), store)
+        .with_late_client(&format!("mem://{bucket}"), store, late)
         .unwrap();
     engine
 }

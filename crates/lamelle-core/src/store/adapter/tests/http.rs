@@ -13,6 +13,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    task::{Context, Waker},
     time::Duration,
 };
 
@@ -26,7 +27,7 @@ use crate::{
     api::Engine,
     core::{
         error::{Error, StorageClass},
-        io::{Access, Dir},
+        io::{Access, Advice, Dir, ProfileId},
         task::block_on,
     },
     store::StoreOptions,
@@ -413,6 +414,53 @@ fn a_failing_request_is_sent_as_often_as_the_settings_say(#[case] why: Access) {
     let (class, retryable, text) = failed_open(&dir_on(addr, RETRIES, Duration::from_secs(5)).1);
     assert_eq!((class, retryable), (StorageClass::Server, true), "{text}");
     assert_eq!(seen.load(Ordering::SeqCst), RETRIES + 1, "an open");
+}
+
+/// A request that fails once its read is given up is not sent again.
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn the_failed_request_of_a_dropped_read_is_not_sent_again() {
+    let (failing, dropped) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let seen = Arc::<AtomicUsize>::default();
+    let wait = |done: &dyn Fn() -> bool| {
+        while !done() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let addr = {
+        let (failing, dropped) = (Arc::clone(&failing), Arc::clone(&dropped));
+        let seen = Arc::clone(&seen);
+        let bytes = vec![7u8; 4 << 20];
+        serve(move |r| {
+            if failing.load(Ordering::SeqCst) {
+                seen.fetch_add(1, Ordering::SeqCst);
+                wait(&|| dropped.load(Ordering::SeqCst));
+                return reply("503 Service Unavailable", "", b"");
+            }
+            r.part_of(&bytes, "ETag: \"1\"\r\nAccept-Ranges: bytes\r\n")
+        })
+    };
+    let (_engine, dir) = dir_on(addr, 3, Duration::from_secs(5));
+    let blob = block_on(dir.open("x.svs")).unwrap();
+    blob.advise(Advice::Profile(ProfileId::APERIO));
+    failing.store(true, Ordering::SeqCst);
+    let ranges = [3 << 20..(3 << 20) + 1000];
+    {
+        let mut read = blob.get(&ranges, Access::Tiles);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        wait(&|| seen.load(Ordering::SeqCst) == 1);
+    }
+    dropped.store(true, Ordering::SeqCst);
+    // the first retry comes within a tenth of a second or two
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
 }
 
 /// An open that fails with an answer asks once whether its path is a directory. The error is the

@@ -88,6 +88,19 @@ impl<T> Chan<T> {
         })
         .await
     }
+
+    /// Waits until the channel is closed, by the side that waits for nothing else on it.
+    pub(super) async fn closed(&self) {
+        poll_fn(|cx| {
+            let mut g = lock(&self.inner);
+            if g.closed {
+                return Poll::Ready(());
+            }
+            g.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+    }
 }
 
 /// Closes its channel when dropped: the other side then stops waiting.

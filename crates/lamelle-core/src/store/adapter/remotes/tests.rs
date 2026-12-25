@@ -10,7 +10,7 @@ use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as 
 use rstest::rstest;
 
 use super::{
-    IoRuntime, ObjectBackend,
+    IoRuntime, LATE, ObjectBackend,
     errors::store_err,
     reply::{check_first, check_len, check_range, collect},
 };
@@ -61,6 +61,7 @@ fn backend(rt: &IoRuntime) -> (ObjectBackend, Arc<InMemory>) {
             hedge: None,
             slots: Arc::new(FreeSlots::new(Weak::new())),
             on_the_way: Arc::default(),
+            late: LATE,
         },
         mem,
     )
@@ -416,6 +417,7 @@ fn over(rt: &IoRuntime, store: &Arc<Faulty>) -> ObjectBackend {
         hedge: None,
         slots: Arc::new(FreeSlots::new(Weak::new())),
         on_the_way: Arc::default(),
+        late: LATE,
     }
 }
 
@@ -481,7 +483,7 @@ fn a_dropped_request_ends_its_task() {
         let store = Faulty::new();
         let b = over(&rt, &store);
         store.sticky(Some(Fault::Hang));
-        let mut fut = b.get_blocks("a/x.bin", None, 0..10, 10);
+        let mut fut = b.get_blocks("a/x.bin", None, 0..10, 10, None);
         if polled {
             let mut cx = Context::from_waker(Waker::noop());
             assert!(fut.as_mut().poll(&mut cx).is_pending());
@@ -703,6 +705,7 @@ fn long(rt: &IoRuntime) -> (ObjectBackend, Arc<Faulty>, Store, Vec<u8>) {
         hedge: None,
         slots: Arc::new(FreeSlots::new(store.downgrade())),
         on_the_way: Arc::default(),
+        late: LATE,
     };
     (backend, faulty, store, data)
 }
@@ -711,7 +714,7 @@ fn long(rt: &IoRuntime) -> (ObjectBackend, Arc<Faulty>, Store, Vec<u8>) {
 fn assert_in_parts(b: &ObjectBackend, faulty: &Faulty, data: &[u8], block: usize) {
     let before = faulty.gets();
     let range = 1000..(8 << 20) + 1000;
-    let got = block_on(b.get_blocks("long", None, range, block)).unwrap();
+    let got = block_on(b.get_blocks("long", None, range, block, None)).unwrap();
     let want: Vec<&[u8]> = data[1000..(8 << 20) + 1000].chunks(block).collect();
     assert!(got.iter().map(|b| &b[..]).eq(want), "blocks of {block}");
     assert_eq!(faulty.gets() - before, 4);
@@ -725,7 +728,7 @@ fn a_long_get_is_sent_in_parts(#[values(WHOLE, 1 << 20, 3 << 20)] block: usize) 
     let (b, faulty, store, data) = long(&rt);
     faulty.sticky(Some(Fault::Slow(Duration::from_millis(50))));
     let range = 1000..(8 << 20) + 1000;
-    let got = block_on(b.get_blocks("long", None, range, block)).unwrap();
+    let got = block_on(b.get_blocks("long", None, range, block, None)).unwrap();
     let want: Vec<&[u8]> = data[1000..(8 << 20) + 1000].chunks(block).collect();
     assert!(got.iter().map(|b| &b[..]).eq(want));
     let parts = if block == 3 << 20 { 2 } else { 4 };
@@ -746,7 +749,7 @@ fn a_failed_part_fails_the_get(#[case] fault: Fault, #[values(WHOLE, 1 << 20)] b
     faulty.arm(Fault::Slow(Duration::ZERO), 2);
     faulty.arm(fault, 1);
     let range = 1000..(8 << 20) + 1000;
-    assert!(block_on(b.get_blocks("long", None, range, block)).is_err());
+    assert!(block_on(b.get_blocks("long", None, range, block, None)).is_err());
     faulty.disarm();
     assert_in_parts(&b, &faulty, &data, block);
 }
@@ -766,7 +769,7 @@ fn a_long_get_given_up_stops_its_parts() {
     let rt = IoRuntime::new(2).unwrap();
     let (b, faulty, store, data) = long(&rt);
     faulty.sticky(Some(Fault::Hang));
-    let get = b.get_blocks("long", None, 1000..(8 << 20) + 1000, WHOLE);
+    let get = b.get_blocks("long", None, 1000..(8 << 20) + 1000, WHOLE, None);
     let t = Instant::now();
     while faulty.hanging() < 4 {
         assert!(

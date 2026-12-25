@@ -8,14 +8,29 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lamelle_testkit::slides::{pixel, tiff_bytes};
+use lamelle_testkit::{
+    faults::wait_for,
+    slides::{pixel, tiff_bytes},
+};
 use rstest::rstest;
 
+use super::disk::Scratch;
 use crate::{
     api::{Engine, Image, Slide},
-    core::error::{Error, Result},
-    store::adapter::faulty::{Fault, Faulty, counted, engine_over},
+    core::{
+        error::{Error, Result},
+        io::{Access, Advice, ProfileId},
+        size::ByteSize,
+        task::block_on,
+    },
+    store::{
+        DiskCache,
+        adapter::faulty::{Fault, Faulty, counted, engine_over, engine_over_late},
+    },
 };
+
+/// A time to end after a drop that no test reaches.
+const NEVER: Duration = Duration::from_secs(3600);
 
 /// The slide of every test: 2000 x 1500, 64 px tiles, 9 MB (several blocks of 1 MiB).
 const W: u32 = 2000;
@@ -231,6 +246,137 @@ fn reads_dropped_mid_request_leave_nothing_behind() {
         "waited {:?}",
         t.elapsed()
     );
+}
+
+/// A read dropped while its request is on its way leaves it to end, and a read that comes meanwhile
+/// waits for it. A long request is cut.
+#[rstest]
+#[timeout(Duration::from_secs(60))]
+fn a_dropped_read_leaves_its_short_request_to_end(#[values(false, true)] long: bool) {
+    let store = Faulty::new();
+    let tile = if long { 1536 } else { 512 };
+    store.put("f.tif", tiff_bytes(4 * tile, tile, tile));
+    let options = counted().readahead(ByteSize::ZERO);
+    let engine = engine_over_late("b", store.clone(), options, NEVER);
+    let slide = engine.open("mem://b/f.tif").unwrap();
+    let last = crate::ReadRequest::at_level(0, 3 * i64::from(tile), 0, 16, 16);
+    slide.read(last).unwrap();
+    let request = crate::ReadRequest::at_level(0, i64::from(tile), 0, 16, 16);
+    store.sticky(Some(Fault::Hang));
+    let sent = store.gets() + 1;
+    {
+        let mut read = Box::pin(slide.read_async(request));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        wait_for(Duration::from_secs(20), "no request hangs", || {
+            store.hanging() > 0
+        });
+    }
+    let chunks = crate::core::source::CacheClass::Chunks;
+    wait_for(Duration::from_secs(20), "the read goes on", || {
+        engine.core().pool().open() == 0 && engine.core().cache(chunks).claimed() == 0
+    });
+    if long {
+        wait_for(Duration::from_secs(20), "the request is not cut", || {
+            store.flying() == 0
+        });
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!((store.flying(), store.gets()), (1, sent));
+    let again = {
+        let slide = slide.clone();
+        std::thread::spawn(move || slide.read(request))
+    };
+    wait_for(
+        Duration::from_secs(20),
+        "the next read does not start",
+        || engine.core().pool().open() == 1,
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    store.release();
+    assert!(again.join().unwrap().is_ok());
+    assert_eq!(store.gets(), sent);
+}
+
+/// Nothing but a disk cache keeps the bytes of an exact range: without one, its request is cut with its
+/// reader.
+#[rstest]
+#[timeout(Duration::from_secs(60))]
+fn a_dropped_exact_range_ends_for_the_disk_cache_alone(#[values(false, true)] disk: bool) {
+    let store = Faulty::new();
+    store.put("f.bin", vec![7; 16 << 20]);
+    let scratch = Scratch::new(&format!("exact-{disk}"));
+    let cache = DiskCache::new(scratch.0.join("cache")).whole_object_bytes(ByteSize::ZERO);
+    let options = counted()
+        .readahead(ByteSize::ZERO)
+        .disk_cache(disk.then_some(cache));
+    let engine = engine_over_late("b", store.clone(), options, NEVER);
+    let (dir, name, _) = engine.remotes().dir_of("mem://b/f.bin").unwrap();
+    let blob = block_on(dir.open(&name)).unwrap();
+    blob.advise(Advice::Profile(ProfileId::ISYNTAX));
+    store.sticky(Some(Fault::Hang));
+    let tile = (8 << 20) + 77..(8 << 20) + 1077;
+    let mut read = blob.get(std::slice::from_ref(&tile), Access::Tiles);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    wait_for(Duration::from_secs(20), "no request hangs", || {
+        store.hanging() == 1
+    });
+    let asked = store.ranges();
+    assert!(disk || asked.last() == Some(&tile), "{asked:?}");
+    drop(read);
+    if disk {
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(store.flying(), 1);
+        store.release();
+    }
+    wait_for(Duration::from_secs(20), "the request does not end", || {
+        store.flying() == 0
+    });
+    store.release();
+    assert_eq!(
+        block_on(blob.get(&[tile], Access::Tiles)).unwrap()[0].len(),
+        1000
+    );
+    assert_eq!(store.ranges().len() - asked.len(), usize::from(!disk));
+}
+
+/// The requests of dropped reads that do not answer give their slots back soon, and a read that
+/// comes for the same bytes sends its own.
+#[rstest]
+#[timeout(Duration::from_secs(60))]
+fn dropped_reads_do_not_keep_the_slots_of_a_stalled_store(#[values(false, true)] same: bool) {
+    let store = Faulty::new();
+    store.put("f.tif", tiff_bytes(4096, 4096, 512));
+    let options = counted().max_requests(2).readahead(ByteSize::ZERO);
+    let late = Duration::from_millis(100);
+    let engine = engine_over_late("b", store.clone(), options, late);
+    let slide = engine.open("mem://b/f.tif").unwrap();
+    let at = |row: i64| crate::ReadRequest::at_level(0, 0, 512 * row, 16, 16);
+    slide.read(at(7)).unwrap();
+    store.arm(Fault::Hang, 2);
+    {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut reads = [1, 3].map(|row| Box::pin(slide.read_async(at(row))));
+        for read in &mut reads {
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+        }
+        wait_for(Duration::from_secs(20), "two requests hang", || {
+            store.hanging() == 2
+        });
+    }
+    // a read that came before the drop is seen would wait for the same request, as it should
+    wait_for(Duration::from_secs(20), "the reads are not dropped", || {
+        engine.core().pool().open() == 0
+    });
+    let start = Instant::now();
+    assert!(slide.read(at(if same { 1 } else { 5 })).is_ok());
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    wait_for(Duration::from_secs(20), "the requests are not cut", || {
+        store.flying() == 0
+    });
 }
 
 /// Readers sharing blocks while one request fails: only the reads that wait for that request may

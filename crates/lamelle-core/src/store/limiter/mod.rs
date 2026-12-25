@@ -24,7 +24,7 @@ use futures_util::future::{Either, select};
 use super::{
     backend::{Backend, Remote, WHOLE, whole},
     disk::DiskObject,
-    flights::error_of_one,
+    flights::{Lands, error_of_one},
     request::joins,
     stats::{Meter, Seen},
     sync::{Changes, Permit, Semaphore, Sender, oneshot},
@@ -53,6 +53,8 @@ pub(super) struct Target {
     pub seen: Option<Arc<Seen>>,
     /// The slot a spare fetch was given, for every request of this target.
     pub reserved: Option<Arc<Reserved>>,
+    /// Told when the request of a flight is sent; `None` when the flight sends several.
+    pub lands: Option<Lands>,
 }
 
 /// A request slot taken before a fetch knows what it must ask for. The requests of the fetch (the
@@ -428,12 +430,22 @@ impl Limiter {
     /// caller holds a request slot. The reply must be the range asked, whole: another one is
     /// never cached nor sliced.
     async fn send(&self, t: &Target, r: Range<u64>, block: usize) -> Result<Vec<Bytes>> {
+        // a second request of a flight whose readers left during the first
+        if t.lands.as_ref().is_some_and(Lands::given_up) {
+            return Err(Error::Cancelled);
+        }
         let want = r.end - r.start;
         self.count(want);
         let get = self.meter.get(want);
         let got = t
             .backend
-            .get_blocks(&t.key, t.version.as_ref(), r.clone(), block)
+            .get_blocks(
+                &t.key,
+                t.version.as_ref(),
+                r.clone(),
+                block,
+                t.lands.as_ref(),
+            )
             .await;
         match &got {
             Ok(_) => {
@@ -524,6 +536,8 @@ impl Limiter {
                 }
                 Ok(split(&reply, size, &m, &r, block))
             }
+            // given up, it was not sent again: those taken along send their own
+            Err(e) if t.lands.as_ref().is_some_and(Lands::given_up) => Err(e),
             Err(e) => {
                 let e = Arc::new(e);
                 for w in along {
