@@ -16,7 +16,8 @@
   </header>
   <p class="muted">One chart per slide: the chosen metric over the last runs of a branch, one line
     per backend (lamelle on local files, and on S3 in the runs of releases only; OpenSlide and
-    fastslide on local files). Medians of
+    fastslide on local files). In S3, releases after 0.3.0 make 32 reads at once for random tiles
+    and scans, and earlier ones 16 and as many as threads: do not compare the two. Medians of
     the repetitions; each run on a GitHub runner. Click a point to open its commit.</p>
   <form id="filters">
     <label>Branch <select name="ref"></select></label>
