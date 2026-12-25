@@ -51,11 +51,11 @@ pub struct StoreOptions {
     /// allows. When a store does not answer, `retry_timeout` ends the tries first.
     pub max_retries: usize,
     /// How long a request is tried again for, from its first try, at most 240 s. No try begins
-    /// after it, and one that began before has its whole `request_timeout`: a read of a store that
-    /// does not answer fails after the two together at most. Default 0: twice `request_timeout`,
-    /// 30 s at least, so that a request that runs into its deadline is tried again
-    /// ([`StoreOptions::retry_window`]). With the default settings that is 60 s, and such a read
-    /// fails after 60 to 90 s.
+    /// after it, and one that began before has its whole `request_timeout`: an open or a read of a
+    /// store that does not answer fails after the two together at most. Default 0: twice
+    /// `request_timeout`, 30 s at least, so that a request that runs into its deadline is tried
+    /// again ([`StoreOptions::retry_window`]). With the default settings that is 60 s, and such an
+    /// open or read fails after 60 to 90 s.
     pub retry_timeout: Duration,
     /// Clients kept, one per bucket or host (default 256, 1 to 256): past it, the clients no open slide
     /// uses are dropped.

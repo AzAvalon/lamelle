@@ -10,7 +10,7 @@ use std::{
     fmt::Write as _,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -20,7 +20,7 @@ use futures_util::future::join;
 use object_store::{ClientOptions, RetryConfig, http::HttpBuilder};
 use rstest::rstest;
 
-use super::server::{decoded, encoded, reply, serve, several_files_read_exactly};
+use super::server::{Files, Request, decoded, encoded, reply, serve, several_files_read_exactly};
 use crate::{
     api::Engine,
     core::{
@@ -32,42 +32,119 @@ use crate::{
 };
 
 /// A WebDAV server of `files`, by their paths from its root: ranged GETs, HEADs and listings.
-fn webdav(files: Vec<(String, Vec<u8>)>) -> SocketAddr {
-    serve(move |r| {
-        let path = decoded(&r.target);
-        let path = path.trim_start_matches('/');
-        if r.method == "PROPFIND" {
-            let mut xml = String::from("<D:multistatus xmlns:D=\"DAV:\">");
-            for (p, b) in files
-                .iter()
-                .filter(|(p, _)| p.starts_with(&format!("{path}/")))
-            {
-                write!(
-                    xml,
-                    "<D:response><D:href>/{}</D:href><D:propstat><D:prop>\
+fn webdav(files: Files) -> SocketAddr {
+    serve(move |r| dav(&files, "404 Not Found", r))
+}
+
+/// The answer of a WebDAV server of `files` to `r`: `no_file` for a path that is not a file.
+fn dav(files: &Files, no_file: &str, r: &Request) -> Vec<u8> {
+    let path = decoded(&r.target);
+    let path = path.trim_start_matches('/');
+    if r.method == "PROPFIND" {
+        let mut xml = String::from("<D:multistatus xmlns:D=\"DAV:\">");
+        for (p, b) in files
+            .iter()
+            .filter(|(p, _)| p.starts_with(&format!("{path}/")))
+        {
+            write!(
+                xml,
+                "<D:response><D:href>/{}</D:href><D:propstat><D:prop>\
                      <D:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</D:getlastmodified>\
                      <D:getcontentlength>{}</D:getcontentlength><D:resourcetype/></D:prop>\
                      <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
-                    encoded(p),
-                    b.len()
-                )
-                .unwrap();
+                encoded(p),
+                b.len()
+            )
+            .unwrap();
+        }
+        xml.push_str("</D:multistatus>");
+        return reply("207 Multi-Status", "", xml.as_bytes());
+    }
+    let Some((_, bytes)) = files.iter().find(|(p, _)| p == path) else {
+        return reply(no_file, "", b"");
+    };
+    let tag = "ETag: \"1\"\r\nAccept-Ranges: bytes\r\n";
+    if r.method == "HEAD" {
+        // the length of the object, without its body
+        let mut head = reply("200 OK", tag, bytes);
+        head.truncate(head.len() - bytes.len());
+        return head;
+    }
+    if bytes.is_empty() {
+        // no range is within an empty file
+        return reply("416 Range Not Satisfiable", tag, b"");
+    }
+    r.part_of(bytes, tag)
+}
+
+/// The synthetic slide `name`, its files under `d/`, and the path of the slide there.
+fn slide_of_files(name: &str) -> (Files, String) {
+    let mut all = lamelle_testkit::corpus::synthetic();
+    let slide = all.swap_remove(all.iter().position(|s| s.name == name).unwrap());
+    let files = slide.files.into_iter().map(|(p, b)| (format!("d/{p}"), b));
+    (files.collect(), format!("d/{}", slide.open))
+}
+
+/// A directory opens though its server answers the GET of its path with an error of its own.
+#[rstest]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn a_directory_opens_whatever_the_error_of_its_get(
+    #[values(
+        "403 Forbidden",
+        "412 Precondition Failed",
+        "429 Too Many Requests",
+        "500 Internal Server Error",
+        "503 Service Unavailable"
+    )]
+    status: &'static str,
+) {
+    let (files, open) = slide_of_files("dicom-series");
+    let addr = serve(move |r| dav(&files, status, r));
+    let (engine, _) = dir_on(addr, 0, Duration::from_secs(5));
+    let slide = engine.open(format!("http://{addr}/{open}").as_str());
+    assert_eq!(slide.unwrap().levels().len(), 2);
+}
+
+/// A slide of several files opened again once its server no longer answers waits for its own file
+/// once: the replay of the last open asks for it, and its timeout is the open's.
+#[rstest]
+#[case::vmu("vmu-three-columns")]
+#[case::dicom_series("dicom-series")]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn an_open_replayed_on_a_silent_store_waits_once(#[case] name: &str) {
+    const RETRIES: usize = 1;
+    let (files, open) = slide_of_files(name);
+    let silent = Arc::<AtomicBool>::default();
+    let seen = Arc::<Mutex<Vec<String>>>::default();
+    let addr = {
+        let (silent, seen) = (Arc::clone(&silent), Arc::clone(&seen));
+        serve(move |r| {
+            if silent.load(Ordering::SeqCst) {
+                seen.lock()
+                    .unwrap()
+                    .push(format!("{} {}", r.method, r.target));
+                std::thread::sleep(Duration::from_secs(60));
             }
-            xml.push_str("</D:multistatus>");
-            return reply("207 Multi-Status", "", xml.as_bytes());
-        }
-        let Some((_, bytes)) = files.iter().find(|(p, _)| p == path) else {
-            return reply("404 Not Found", "", b"");
-        };
-        let tag = "ETag: \"1\"\r\nAccept-Ranges: bytes\r\n";
-        if r.method == "HEAD" {
-            // the length of the object, without its body
-            let mut head = reply("200 OK", tag, bytes);
-            head.truncate(head.len() - bytes.len());
-            return head;
-        }
-        r.part_of(bytes, tag)
-    })
+            dav(&files, "404 Not Found", r)
+        })
+    };
+    let (engine, _) = dir_on(addr, RETRIES, Duration::from_secs(1));
+    let url = format!("http://{addr}/{open}");
+    drop(engine.open(url.as_str()).unwrap());
+    silent.store(true, Ordering::SeqCst);
+    let e = engine.open(url.as_str()).err().unwrap();
+    assert!(e.timed_out(), "{e}");
+    let seen = seen.lock().unwrap();
+    let own = format!("GET /{open}");
+    let tries = seen.iter().filter(|r| **r == own).count();
+    assert_eq!(tries, RETRIES + 1, "{seen:?}");
+    assert!(seen.len() > tries, "nothing was replayed: {seen:?}");
 }
 
 /// Slides of several files in a directory whose name a URL encodes read as from memory: the
@@ -335,6 +412,38 @@ fn a_failing_request_is_sent_as_often_as_the_settings_say(#[case] why: Access) {
     let (class, retryable, text) = failed_open(&dir_on(addr, RETRIES, Duration::from_secs(5)).1);
     assert_eq!((class, retryable), (StorageClass::Server, true), "{text}");
     assert_eq!(seen.load(Ordering::SeqCst), RETRIES + 1, "an open");
+}
+
+/// An open that fails with an answer asks once whether its path is a directory. The error is the
+/// one of the open, not of the listing.
+#[rstest]
+#[case::unavailable("503 Service Unavailable", &["GET", "GET", "GET", "PROPFIND"])]
+#[case::missing("404 Not Found", &["GET", "PROPFIND"])]
+#[case::refused("403 Forbidden", &["GET", "PROPFIND"])]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn a_failed_open_lists_its_path_and_keeps_its_error(
+    #[case] status: &'static str,
+    #[case] requests: &[&str],
+) {
+    let seen = Arc::<Mutex<Vec<String>>>::default();
+    let methods = Arc::clone(&seen);
+    let addr = serve(move |r| {
+        methods.lock().unwrap().push(r.method.clone());
+        // a listing that fails for another reason than the open
+        let listing = r.method == "PROPFIND";
+        reply(if listing { "410 Gone" } else { status }, "", b"")
+    });
+    let (engine, _) = dir_on(addr, 2, Duration::from_secs(5));
+    let url = format!("http://{addr}/d/x.svs");
+    let e = engine.open(url.as_str()).err().unwrap();
+    assert_eq!(*seen.lock().unwrap(), requests, "{e}");
+    match &e {
+        Error::NotFound { .. } => assert!(status.starts_with("404"), "{e}"),
+        _ => assert!(e.to_string().contains(status), "{e}"),
+    }
 }
 
 /// A listing that never ends is given up at a bound: it is not held in memory whole.

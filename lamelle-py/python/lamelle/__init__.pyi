@@ -189,9 +189,9 @@ class StoreOptions:
         retries of a failed request (3, at most 10: more help when a busy store refuses
         requests); ``retry_timeout``: how long after its first try a
         request may be tried again (at most 240 s; default 0: twice ``request_timeout``, 30 s at
-        least; needs ``retries``): a read of a store that does not answer fails after 60 to 90 s
-        by default. ``block_cache``: the in-memory cache of fetched blocks (1 GiB). ``max_block``: the largest block a remote
-        read fetches, 0 for each format's own size (1 MiB for most), else 4 KiB to 64 MiB,
+        least; needs ``retries``): an open or a read of a store that does not answer fails after
+        60 to 90 s by default. ``block_cache``: the in-memory cache of fetched blocks (1 GiB).
+        ``max_block``: the largest block a remote read fetches, 0 for each format's own size (1 MiB for most), else 4 KiB to 64 MiB,
         rounded down to a power of two; ``"64KiB"`` fetches much less on a slow link when
         reads are random. ``hedge``: a slow request sends a second, identical one (on).
         ``readahead``: a read continuing the last ones fetches the next bytes in the

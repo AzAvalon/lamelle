@@ -28,6 +28,7 @@ use std::{
 
 use super::blob::RemoteBlob;
 use crate::core::{
+    error::Error,
     io::{Dir, Version},
     log,
     sync::lock,
@@ -187,6 +188,8 @@ pub(crate) struct Session {
     pub(super) replayed: Option<Vec<String>>,
     /// The objects the replay opened, until the parse asks for them.
     pub(super) preopened: Mutex<HashMap<String, Arc<RemoteBlob>>>,
+    /// The timeout of the slide's own file in the replay, until the parse asks for that file.
+    pub(super) unanswered: Mutex<Option<Error>>,
 }
 
 impl Session {
@@ -212,6 +215,7 @@ impl Session {
             recording: Mutex::new(Vec::new()),
             replayed,
             preopened: Mutex::new(HashMap::new()),
+            unanswered: Mutex::new(None),
         }
     }
 

@@ -740,8 +740,11 @@ pub(crate) async fn open_in(
     requests.charge()?;
     let main = match dir.open(path).await {
         Ok(b) => Some(b),
+        // a store that does not answer: the listing would wait out all its own tries too
+        Err(e) if e.timed_out() => return Err(e),
         // a directory is a slide too (a DICOM series): asked only when it is not a file, so a
-        // file costs no listing
+        // file costs no listing. After any other failure: some servers answer the GET of a
+        // directory with an error of theirs
         Err(e) => match dir.is_dir(path).await {
             Ok(true) => None,
             _ => return Err(e),

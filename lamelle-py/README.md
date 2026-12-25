@@ -196,8 +196,8 @@ Credentials and endpoints come from the usual environment variables (`AWS_ACCESS
 1 MiB for most formats, which suits a store close by. On a slow link with random reads,
 `max_block="64KiB"` fetches much less. `request_timeout` defaults to 30 seconds and goes up to 120
 for large reads on a slow link. A request is not tried again once `retry_timeout` is over, twice
-`request_timeout` by default and at most 240: by default, a read of a store that does not answer
-fails after 60 to 90 seconds. `retries` defaults to 3 and goes up to 10, for a store that refuses
+`request_timeout` by default and at most 240: by default, an open or a read of a store that does not
+answer fails after 60 to 90 seconds. `retries` defaults to 3 and goes up to 10, for a store that refuses
 requests when it is busy.
 
 With a disk cache, a file of 64 MiB or less is downloaded whole, in the background, when it is

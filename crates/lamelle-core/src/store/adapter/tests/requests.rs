@@ -5,7 +5,10 @@ use lamelle_testkit::slides::{pixel, tiff_bytes};
 
 use crate::{
     api::Engine,
-    core::{error::Error, task::block_on},
+    core::{
+        error::{Error, StorageClass},
+        task::block_on,
+    },
     store::adapter::faulty::{Faulty, counted, engine_over},
 };
 
@@ -91,8 +94,8 @@ fn a_slide_opened_again_costs_one_conditional_request() {
 /// A server that accepts connections and never answers fails the open within the request
 /// deadline and retries of the settings, instead of the client's minutes: each request reaches
 /// the server and is tried `1 + max_retries` times, each try on a connection of its own that
-/// waits out the whole deadline: the first block, then the listing. No retries (2 connections)
-/// and a quarter of the deadline (six tries in less than six deadlines) fail it.
+/// waits out the whole deadline. Only the first block is asked for: no listing follows it to tell
+/// whether the path is a directory.
 #[cfg(feature = "http")]
 #[test]
 #[cfg_attr(
@@ -145,28 +148,26 @@ fn a_store_that_never_answers_fails_within_the_timeouts() {
     let Err(e) = r else {
         panic!("a server that never answers opened a slide");
     };
-    assert!(
-        matches!(e, Error::Storage(_)),
-        "failed for another reason than the server: {e:?}"
-    );
+    match &e {
+        Error::Storage(s) => assert_eq!(s.class, StorageClass::Timeout, "{e}"),
+        _ => panic!("failed for another reason than the server: {e:?}"),
+    }
     let tries = accepted.load(Ordering::SeqCst);
-    // the first block's GET and the listing that asks whether the path is a directory, each
-    // tried three times: a try that timed out leaves its connection
+    // the first block's GET, tried three times: a try that timed out leaves its connection
     assert_eq!(
-        tries, 6,
-        "{tries} connections for two requests of three tries each: {e}"
+        tries, 3,
+        "{tries} connections for a request of three tries: {e}"
     );
     // one after the other, each waiting out its deadline
     assert!(
-        took >= 6 * deadline,
-        "failed after {took:?}, before six deadlines of {deadline:?}: {e}"
+        took >= 3 * deadline,
+        "failed after {took:?}, before three deadlines of {deadline:?}: {e}"
     );
-    // six attempts without an answer; the first block's GET counts its two retries (the listing
-    // carries no count of its attempts), and failed
+    // three attempts without an answer, two of them retries, of one GET that failed
     let s = engine.stats().store.unwrap();
     assert_eq!(
         (s.transport_errors, s.retries, s.throttled, s.server_errors),
-        (6, 2, 0, 0)
+        (3, 2, 0, 0)
     );
     assert_eq!((s.failed, s.in_flight), (1, 0));
 }

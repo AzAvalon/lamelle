@@ -6,7 +6,7 @@ mod tests;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
-use futures_util::future::{FutureExt, Shared, join_all};
+use futures_util::future::{FutureExt, Shared, try_join_all};
 
 use super::{
     backend::{ObjectMeta, Opened, Remote},
@@ -74,9 +74,11 @@ impl RemoteDir {
         self
     }
 
-    /// Opens every object of the session's slide trace at once, the first time it is called;
-    /// later calls wait for the same replay. Failures are left to the parse, which asks again.
-    async fn replayed(&self) {
+    /// Opens every object of the session's slide trace at once, the first time it is called, for
+    /// the slide's own file `path`; later calls wait for the same replay. Failures are left to the
+    /// parse, which asks again; but a timeout of `path` ends the replay and is the error of its
+    /// open: a store that does not answer is not waited for twice.
+    async fn replayed(&self, path: &str) {
         let Some(s) = &self.session else {
             return;
         };
@@ -92,13 +94,27 @@ impl RemoteDir {
                 ..self.clone()
             };
             let session = Arc::clone(s);
+            let own = path.to_string();
             let fut: BoxFut<'static, ()> = Box::pin(async move {
-                let opened = join_all(steps.iter().map(|p| dir.open_remote(p))).await;
-                let mut pre = lock(&session.preopened);
-                for (p, b) in steps.iter().zip(opened) {
-                    if let Ok(b) = b {
-                        pre.insert(p.clone(), b);
+                let opens = steps.iter().map(|p| {
+                    let (dir, own) = (&dir, &own);
+                    async move {
+                        match dir.open_remote(p).await {
+                            Err(e) if p == own && e.timed_out() => Err(e),
+                            opened => Ok(opened.ok()),
+                        }
                     }
+                });
+                match try_join_all(opens).await {
+                    Ok(opened) => {
+                        let mut pre = lock(&session.preopened);
+                        for (p, b) in steps.iter().zip(opened) {
+                            if let Some(b) = b {
+                                pre.insert(p.clone(), b);
+                            }
+                        }
+                    }
+                    Err(e) => *lock(&session.unanswered) = Some(e),
                 }
             });
             fut.shared()
@@ -345,8 +361,12 @@ impl Dir for RemoteDir {
     fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, Result<Arc<dyn Blob>>> {
         Box::pin(async move {
             if let Some(s) = &self.session {
-                self.replayed().await;
+                self.replayed(path).await;
                 s.step(path);
+                let unanswered = lock(&s.unanswered).take();
+                if let Some(e) = unanswered {
+                    return Err(e);
+                }
                 let pre = lock(&s.preopened).remove(path);
                 if let Some(b) = pre {
                     let blob: Arc<dyn Blob> = b;
