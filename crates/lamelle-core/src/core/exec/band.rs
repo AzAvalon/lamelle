@@ -11,7 +11,7 @@ use super::{
 };
 use crate::core::{
     cursor::{saturating_usize, wide},
-    io::Advice,
+    io::MaybeSend,
     owner::Core,
     pixel::SampleLayout,
     plan::{Plan, StepKind, Tables},
@@ -84,11 +84,17 @@ pub(super) fn split_bands(
         .collect()
 }
 
-/// Tells the blobs which bytes the bands after the first will ask for.
-pub(super) fn advise_rest(core: &Core, job: &ReadJob<'_>, src: &LevelSource, planned: &Planned) {
+/// Starts the fetch of the bytes the bands after the first will ask for. It ends when what is
+/// returned is dropped.
+pub(super) fn fetch_rest(
+    core: &Core,
+    job: &ReadJob<'_>,
+    src: &LevelSource,
+    planned: &Planned,
+) -> Vec<Box<dyn MaybeSend>> {
     let index: &dyn ChunkIndex = match &src.layout {
         Layout::Grid { index, .. } | Layout::Placed { index, .. } => index.as_ref(),
-        Layout::Derived(_) => return,
+        Layout::Derived(_) => return Vec::new(),
     };
     // Only chunks the cache does not hold: a warm read locates nothing.
     let cache = core.cache(CacheClass::Chunks);
@@ -104,7 +110,7 @@ pub(super) fn advise_rest(core: &Core, job: &ReadJob<'_>, src: &LevelSource, pla
         }
     }
     if chunks.is_empty() {
-        return;
+        return Vec::new();
     }
     let tables = Tables::new(
         &job.slide.desc.blobs,
@@ -114,7 +120,7 @@ pub(super) fn advise_rest(core: &Core, job: &ReadJob<'_>, src: &LevelSource, pla
     );
     let mut located = Vec::new();
     if index.locate_many(&chunks, &tables, &mut located).is_err() {
-        return;
+        return Vec::new();
     }
     let mut by_blob: HashMap<u32, Vec<Range<u64>>> = HashMap::new();
     for loc in located.into_iter().flatten() {
@@ -123,11 +129,13 @@ pub(super) fn advise_rest(core: &Core, job: &ReadJob<'_>, src: &LevelSource, pla
             .or_default()
             .extend(loc.ranges.iter().cloned());
     }
-    for (id, ranges) in by_blob {
-        if let Some(blob) = job.slide.desc.blobs.get(saturating_usize(u64::from(id))) {
-            blob.advise(Advice::WillNeed(ranges));
-        }
-    }
+    by_blob
+        .into_iter()
+        .filter_map(|(id, ranges)| {
+            let blob = job.slide.desc.blobs.get(saturating_usize(u64::from(id)))?;
+            blob.fetch_ahead(ranges)
+        })
+        .collect()
 }
 
 #[cfg(test)]

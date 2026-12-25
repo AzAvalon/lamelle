@@ -7,7 +7,7 @@ use std::{
 
 use bytes::Bytes;
 
-use super::request::exact;
+use super::{flights::Lands, request::exact};
 use crate::core::{
     error::Result,
     io::{BoxFut, Entry, MaybeSend, MaybeSync, Version},
@@ -89,14 +89,19 @@ pub trait Backend: MaybeSend + MaybeSync + 'static {
 pub(crate) trait FillBlocks: Backend {
     /// The bytes of `range` of `key` in blocks of `block` bytes (at least 1; the last one may be
     /// shorter), each a buffer of its own. One GET, checked and conditional as those of
-    /// [`Backend::get_ranges`].
+    /// [`Backend::get_ranges`]. Once `lands` says that its readers are gone, it is not sent
+    /// again: neither after a failure nor because it is slow.
     fn get_blocks<'a>(
         &'a self,
         key: &'a str,
         version: Option<&'a Version>,
         range: Range<u64>,
         block: usize,
+        lands: Option<&'a Lands>,
     ) -> BoxFut<'a, Result<Vec<Bytes>>>;
+
+    /// Ready when a request whose readers left now has had the time to end.
+    fn late(&self) -> BoxFut<'static, ()>;
 }
 
 /// A back-end as the store sends requests to it.
@@ -134,15 +139,23 @@ impl Remote {
 
     /// One GET of `range` of `key` in blocks of `block` bytes (at least 1; the last one may be
     /// shorter), each a buffer of its own. A reply that is not all of the range is an error.
+    /// `lands` is told that the request is sent.
     pub(super) async fn get_blocks(
         &self,
         key: &str,
         version: Option<&Version>,
         range: Range<u64>,
         block: usize,
+        lands: Option<&Lands>,
     ) -> Result<Vec<Bytes>> {
         match self {
-            Remote::Client(b) => b.get_blocks(key, version, range, block).await,
+            Remote::Client(b) => {
+                if let Some(lands) = lands {
+                    lands.sent(b, range.end - range.start);
+                }
+                b.get_blocks(key, version, range, block, lands).await
+            }
+            // one handed in (a browser's) keeps its connection when a request is dropped
             Remote::Handed(b) => {
                 let ranges = [range];
                 let reply = b.get_ranges(key, version, &ranges).await?;

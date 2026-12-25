@@ -144,6 +144,12 @@ impl Inner {
             drop(guard);
             return Ok(got);
         }
+        // several requests, some of them not sent yet: they do not go on without their readers
+        let several = Target {
+            lands: None,
+            ..t.clone()
+        };
+        let t = if gaps.len() == 1 { t } else { &several };
         // the claim ends once its own bytes are here: those who wait for them do not wait for what
         // this request waits for as well
         let own = async {

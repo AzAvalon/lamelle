@@ -284,7 +284,11 @@ async fn bring(window: &Read<'_>, run: &Going, work: &mut Work) -> Result<()> {
                 return Err(Error::Cancelled);
             }
             window
-                .fetch(std::slice::from_mut(step), &mut work.out.hold)
+                .fetch(
+                    std::slice::from_mut(step),
+                    &mut work.waiting,
+                    &mut work.out.hold,
+                )
                 .await?;
         }
         run.near.opened().await;
@@ -300,7 +304,7 @@ async fn bring(window: &Read<'_>, run: &Going, work: &mut Work) -> Result<()> {
         need
     };
     let from = {
-        let mut fetch = pin!(window.fetch(&mut work.steps, &mut work.out.hold));
+        let mut fetch = pin!(window.fetch(&mut work.steps, &mut work.waiting, &mut work.out.hold));
         loop {
             if run.stop.load(Ordering::Acquire) {
                 return Err(Error::Cancelled);

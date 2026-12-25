@@ -189,6 +189,8 @@ struct SlotState {
     wakers: Vec<Waker>,
     /// Waiters that exist, polled or not. The producer abandons a claim nobody is waiting on.
     interest: usize,
+    /// The producer, when it only goes on for its waiters: woken once the last one is gone.
+    producer: Option<Waker>,
 }
 
 /// What a look at the cache gives.
@@ -557,6 +559,14 @@ impl Claim {
         lock(&self.slot.state).interest
     }
 
+    /// Whether somebody waits for this claim. `producer` is then woken once nobody does any more.
+    pub(super) fn awaited(&self, producer: &Waker) -> bool {
+        let mut state = lock(&self.slot.state);
+        let awaited = state.interest > 0;
+        state.producer = awaited.then(|| producer.clone());
+        awaited
+    }
+
     /// Ends the claim with the chunk produced, or the error. A chunk is checked (its samples
     /// fill its size) and kept; an error is not kept: the next read tries again. Every waiter
     /// learns the outcome.
@@ -627,8 +637,18 @@ impl Drop for Waiter {
     fn drop(&mut self) {
         if self.live {
             self.live = false;
-            let mut state = lock(&self.slot.state);
-            state.interest = state.interest.saturating_sub(1);
+            let producer = {
+                let mut state = lock(&self.slot.state);
+                state.interest = state.interest.saturating_sub(1);
+                if state.interest == 0 {
+                    state.producer.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(producer) = producer {
+                producer.wake();
+            }
         }
     }
 }

@@ -15,15 +15,16 @@ use super::{
     blocks::Blocks,
     limiter::Target,
     policy::Policy,
-    readahead::{Ahead, Found, Readahead},
+    readahead::{Ahead, Found, Prefetches, Readahead},
     state::Inner,
     trace::Recorder,
 };
 use crate::core::{
     cursor::wide,
     error::Result,
-    io::{Access, Advice, Blob, BoxFut, METADATA_BLOCK_BYTES, ToFetch, Version},
+    io::{Access, Advice, Blob, BoxFut, METADATA_BLOCK_BYTES, MaybeSend, ToFetch, Version},
     sync::lock,
+    task::Spawn,
 };
 
 /// The least step of a file that reads far ahead of its scans.
@@ -56,9 +57,9 @@ pub(super) struct RemoteBlob {
 /// The life of a file, for the work it starts that nobody waits for (its prefetches): dropped
 /// with the file, it ends that work, whether it waits in the spawner's queue (never sent) or is
 /// in the air (its request cancelled). A flight a reader joined meanwhile is the reader's too,
-/// and goes on for it.
+/// and goes on for it. A read has one too, for the prefetches it starts, until its bytes are here.
 pub(super) struct Alive {
-    end: AbortHandle,
+    end: Option<AbortHandle>,
     /// Ready once the file is dropped.
     gone: Shared<BoxFut<'static, ()>>,
 }
@@ -68,7 +69,7 @@ impl Default for Alive {
         let (end, on) = AbortHandle::new_pair();
         let gone: BoxFut<'static, ()> = Box::pin(Abortable::new(pending::<()>(), on).map(|_| ()));
         Alive {
-            end,
+            end: Some(end),
             gone: gone.shared(),
         }
     }
@@ -76,11 +77,33 @@ impl Default for Alive {
 
 impl Drop for Alive {
     fn drop(&mut self) {
-        self.end.abort();
+        if let Some(end) = &self.end {
+            end.abort();
+        }
     }
 }
 
 impl Alive {
+    /// Leaves the work it started to go on.
+    pub(super) fn done(mut self) {
+        self.end = None;
+    }
+
+    /// Gives work that nobody waits for any more to `spawner`, while the file is there.
+    pub(super) fn keeper(
+        &self,
+        spawner: &Arc<dyn Spawn>,
+    ) -> impl FnOnce(BoxFut<'static, ()>) + MaybeSend + Unpin + 'static {
+        let (end, gone, spawner) = (self.end.clone(), self.gone.clone(), Arc::downgrade(spawner));
+        move |work| {
+            if !end.is_some_and(|end| end.is_aborted())
+                && let Some(spawner) = spawner.upgrade()
+            {
+                spawner.spawn(Box::pin(select(gone, work).map(drop)));
+            }
+        }
+    }
+
     /// `work`, ended once the file is dropped: never started when the file is gone before
     /// it runs.
     pub(super) fn bound(&self, work: BoxFut<'static, ()>) -> BoxFut<'static, ()> {
@@ -148,6 +171,29 @@ impl RemoteBlob {
         }
     }
 
+    /// Starts `prefetches` ([`Self::note`]), which end with the file.
+    pub(super) fn start(&self, prefetches: Prefetches) {
+        for work in prefetches {
+            self.store.spawner.spawn(self.alive.bound(work));
+        }
+    }
+
+    /// Starts `prefetches` for a read that waits: they end with the file, or when the read is dropped
+    /// before the life returned is done.
+    pub(super) fn start_for_read(&self, prefetches: Prefetches) -> Option<Alive> {
+        if prefetches.is_empty() {
+            return None;
+        }
+        let read = Alive::default();
+        self.start(
+            prefetches
+                .into_iter()
+                .map(|work| read.bound(work))
+                .collect(),
+        );
+        Some(read)
+    }
+
     /// Every block of `r`, cut as `at`, is in the block cache.
     pub(super) fn cached(&self, at: Blocks, r: &Range<u64>) -> bool {
         !r.is_empty()
@@ -204,7 +250,7 @@ impl Blob for RemoteBlob {
                     chunks: a.chunks == at,
                     started: true,
                 };
-                self.note(a, &range, found, Access::Tiles);
+                self.start(self.note(a, &range, found, Access::Tiles));
             }
             return Some(b);
         }
@@ -219,7 +265,7 @@ impl Blob for RemoteBlob {
             chunks: true,
             started: true,
         };
-        self.note(a, &range, found, Access::Tiles);
+        self.start(self.note(a, &range, found, Access::Tiles));
         Some(b)
     }
 
@@ -245,7 +291,7 @@ impl Blob for RemoteBlob {
             started: false,
         };
         for r in ranges {
-            self.note(a, r, found, why);
+            self.start(self.note(a, r, found, why));
         }
         got
     }
@@ -277,13 +323,18 @@ impl Blob for RemoteBlob {
         self.waits.load(Ordering::Relaxed)
     }
 
+    fn fetch_ahead(&self, ranges: Vec<Range<u64>>) -> Option<Box<dyn MaybeSend>> {
+        let read = self.start_for_read(self.prefetch(&ranges))?;
+        Some(Box::new(read))
+    }
+
     fn advise(&self, advice: Advice) {
         match advice {
             Advice::Profile(id) => self.set_policy(self.store.policy.get(id)),
             // what an open says it will need is part of its trace, as what it reads
             Advice::WillNeed(ranges) => {
                 self.trace.note(&ranges, u64::MAX);
-                self.prefetch(&ranges);
+                self.start(self.prefetch(&ranges));
             }
             Advice::Sequential => self.ra.set_sequential(),
             // Steps this large, with the disk tier, bring much that the windows prepared bring too.

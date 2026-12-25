@@ -1,7 +1,7 @@
 //! One bucket or host behind the store's [`Backend`] trait: ranged GETs with `If-Match`, the
 //! conditional first block, HEAD and LIST, each on the engine's runtime and hedged when slow.
 
-use std::{collections::HashSet, future::ready, ops::Range, sync::Arc};
+use std::{collections::HashSet, future::ready, ops::Range, sync::Arc, time::Duration};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{future::try_join_all, stream::TryStreamExt};
@@ -31,9 +31,14 @@ use crate::{
             parts::{FreeSlots, OnTheWay, parts},
         },
         backend::{FillBlocks, WHOLE, whole},
+        flights::Lands,
         object_version,
     },
 };
+
+/// The time a request has to end once its readers are gone: those of a stalled store would else keep
+/// the request slots from the reads that follow. 4 MiB take a tenth of it on a near store.
+pub(in crate::store::adapter) const LATE: Duration = Duration::from_secs(1);
 
 /// One bucket or host, its requests run on the engine's runtime: a caller of any executor
 /// awaits them.
@@ -52,6 +57,8 @@ pub(super) struct ObjectBackend {
     pub(super) slots: Arc<FreeSlots>,
     /// The bytes the requests of its store wait for.
     pub(super) on_the_way: Arc<OnTheWay>,
+    /// The time its requests have to end once their readers are gone: [`LATE`], or a test's.
+    pub(super) late: Duration,
 }
 
 impl ObjectBackend {
@@ -197,6 +204,8 @@ struct Asked {
     /// The place, for errors.
     location: String,
     if_match: Option<String>,
+    /// Says when its readers are gone.
+    lands: Option<Lands>,
 }
 
 impl Asked {
@@ -213,7 +222,7 @@ impl Asked {
             ..Default::default()
         };
         #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
-        opts.extensions.insert(Attempts::default());
+        opts.extensions.insert(Attempts::of(self.lands.as_ref()));
         let got = self
             .store
             .get_opts(&self.path, opts)
@@ -349,7 +358,7 @@ impl Backend for ObjectBackend {
                 )
             };
             match hedge {
-                Some(h) => h.run(first, once).await,
+                Some(h) => h.run(first, None, once).await,
                 None => once().await,
             }
         })
@@ -364,7 +373,7 @@ impl Backend for ObjectBackend {
         Box::pin(async move {
             // one request a range, all in flight together
             try_join_all(ranges.iter().map(|r| async move {
-                self.get_blocks(key, version, r.clone(), WHOLE)
+                self.get_blocks(key, version, r.clone(), WHOLE, None)
                     .await
                     .map(whole)
             }))
@@ -431,6 +440,7 @@ impl FillBlocks for ObjectBackend {
         version: Option<&'a Version>,
         range: Range<u64>,
         block: usize,
+        lands: Option<&'a Lands>,
     ) -> BoxFut<'a, Result<Vec<Bytes>>> {
         let location = format!("{}/{key}", self.name);
         let Some(path) = object_path(key) else {
@@ -441,6 +451,7 @@ impl FillBlocks for ObjectBackend {
             path,
             location,
             if_match: etag(version),
+            lands: lands.cloned(),
         };
         let hedge = self.hedge.clone();
         let (slots, on_the_way) = (Arc::clone(&self.slots), Arc::clone(&self.on_the_way));
@@ -455,7 +466,12 @@ impl FillBlocks for ObjectBackend {
                 let (asked, hedge) = (&asked, hedge.as_deref());
                 async move {
                     match hedge {
-                        Some(h) => h.run(r.end - r.start, || asked.get(r.clone(), block)).await,
+                        Some(h) => {
+                            h.run(r.end - r.start, asked.lands.as_ref(), || {
+                                asked.get(r.clone(), block)
+                            })
+                            .await
+                        }
                         None => asked.get(r, block).await,
                     }
                 }
@@ -472,6 +488,20 @@ impl FillBlocks for ObjectBackend {
                     Ok(try_join_all(parts.into_iter().map(get)).await?.concat())
                 }
             }
+        })
+    }
+
+    fn late(&self) -> BoxFut<'static, ()> {
+        // the timer is made there: this may be called outside of the runtime
+        let late = self.late;
+        let sleep = self
+            .runtime
+            .spawn(async move { tokio::time::sleep(late).await });
+        let abort = AbortOnDrop(sleep.abort_handle());
+        Box::pin(async move {
+            let _abort = abort;
+            // the runtime gone: nothing more to wait for
+            let _ = sleep.await;
         })
     }
 }

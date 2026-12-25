@@ -22,6 +22,7 @@ fn target(mem: &Arc<MemBackend>, key: &str) -> Target {
         disk: None,
         seen: None,
         reserved: None,
+        lands: None,
     }
 }
 
