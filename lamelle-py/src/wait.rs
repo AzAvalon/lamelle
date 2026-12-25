@@ -119,6 +119,11 @@ impl Born {
         Err(self.error(py))
     }
 
+    /// Whether this is the process the engine was made in, however it was forked.
+    pub(crate) fn is_here(self) -> bool {
+        self.forks == FORKS.load(Ordering::Relaxed) && self.pid == std::process::id()
+    }
+
     fn error(self, py: Python<'_>) -> PyErr {
         raise(
             py,

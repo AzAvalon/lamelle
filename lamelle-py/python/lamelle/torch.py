@@ -38,10 +38,6 @@ from . import Engine, Format, Format16, Slide, default_engine
 
 __all__ = ["PatchDataset"]
 
-# In a child made by `fork`, the engines of the datasets of its parent: kept, never dropped, since
-# dropping one there would touch threads that do not exist.
-_inherited: list[Engine] = []
-
 # The engine of this process as a worker of a ``DataLoader``, made on first use: every dataset the
 # worker reads is on it.
 _worker_lock = threading.Lock()
@@ -71,8 +67,6 @@ def process_engine() -> Engine:
         return default_engine()
     with _worker_lock:
         if _worker_engine is None or _worker_pid != os.getpid():
-            if _worker_engine is not None:
-                _inherited.append(_worker_engine)
             _worker_engine = Engine._one_of(worker.num_workers)
             _worker_pid = os.getpid()
         return _worker_engine
@@ -120,8 +114,6 @@ class PatchDataset:
     def _slide(self, location: str) -> Slide:
         if self._pid != os.getpid():
             # a fork of the process that opened them: its slides and its engine are not used here
-            if self._opened_on is not None:
-                _inherited.append(self._opened_on)
             self._forget()
         with self._lock:
             slide = self._slides.get(location)

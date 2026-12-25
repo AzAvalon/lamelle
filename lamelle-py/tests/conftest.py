@@ -1,6 +1,11 @@
-"""Slides written on the fly: tiled, uncompressed RGB TIFFs whose pixels are known."""
+"""Slides written on the fly: tiled, uncompressed RGB TIFFs whose pixels are known, and a server of
+them."""
 
+import email.utils
+import http.server
 import struct
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -70,3 +75,71 @@ def grid(tmp_path_factory: pytest.TempPathFactory) -> Path:
     path = tmp_path_factory.mktemp("slides") / "grid.tif"
     path.write_bytes(grid_tiff(LEVELS, 128))
     return path
+
+
+class _Ranges(http.server.BaseHTTPRequestHandler):
+    """A server of one directory's files with HEAD and ranged GETs, as an object store."""
+
+    root: Path
+    requests: list[str]
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+    def _file(self) -> bytes | None:
+        p = self.root / self.path.lstrip("/")
+        return p.read_bytes() if p.is_file() else None
+
+    def _head(self, data: bytes) -> None:
+        self.send_header("ETag", f'"{len(data)}"')
+        self.send_header("Last-Modified", email.utils.formatdate(0, usegmt=True))
+        self.send_header("Accept-Ranges", "bytes")
+
+    def do_HEAD(self) -> None:
+        data = self._file()
+        self.requests.append("HEAD " + self.path)
+        if data is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self._head(data)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        data = self._file()
+        self.requests.append("GET " + self.path)
+        if data is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.headers.get("If-Match") not in (None, f'"{len(data)}"'):
+            self.send_response(412)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        rng = self.headers.get("Range")
+        if rng is None:
+            start, end = 0, len(data) - 1
+            self.send_response(200)
+        else:
+            a, b = rng.removeprefix("bytes=").split("-")
+            start, end = int(a), min(int(b) if b else len(data) - 1, len(data) - 1)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        body = data[start : end + 1]
+        self._head(data)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def server(grid: Path) -> Iterator[tuple[str, list[str]]]:
+    handler = type("Handler", (_Ranges,), {"root": grid.parent, "requests": []})
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}/{grid.name}", handler.requests  # type: ignore[attr-defined]
+    srv.shutdown()

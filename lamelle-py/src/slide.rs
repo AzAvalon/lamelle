@@ -4,7 +4,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard, TryLockError},
 };
 
 use lamelle::{
@@ -371,7 +371,7 @@ impl Slide {
             next_pyramid: 0,
         };
         Slide {
-            inner: RwLock::new(Some(Native::new(open))),
+            inner: RwLock::new(Some(Native::new(open, born))),
             location,
             local,
             mmap,
@@ -393,9 +393,23 @@ impl Slide {
         }
     }
 
+    /// The lock, to read. In a child made by a fork it is not waited for: a thread of the parent
+    /// may have held it, and `None` is returned then.
+    fn read_lock(&self) -> Option<RwLockReadGuard<'_, Option<Native<Open>>>> {
+        match self.inner.try_read() {
+            Ok(open) => Some(open),
+            Err(TryLockError::Poisoned(open)) => Some(open.into_inner()),
+            // asked here only: it is a system call, and every read takes the lock
+            Err(TryLockError::WouldBlock) if self.born.is_here() => {
+                Some(self.inner.read().unwrap_or_else(PoisonError::into_inner))
+            }
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// `f` of what the open slide holds, under its lock: `f` calls no Python code.
     fn with<T>(&self, f: impl FnOnce(&Open) -> T) -> PyResult<T> {
-        let open = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        let open = self.read_lock().ok_or_else(closed)?;
         open.as_deref().map(f).ok_or_else(closed)
     }
 
@@ -442,10 +456,15 @@ impl Slide {
             .ok_or_else(closed)
     }
 
-    /// Takes the pyramid of `key` from the slide; `None` once the slide is closed.
+    /// Takes the pyramid of `key` from the slide; `None` once the slide is closed, and in a child
+    /// made by a fork, where the slide keeps it: a thread of the parent may have held the lock.
     pub(crate) fn remove_pyramid(&self, key: u64) -> Option<Native<Arc<deepzoom::DeepZoom>>> {
+        if !self.born.is_here() {
+            return None;
+        }
         let mut open = self.inner.write().unwrap_or_else(PoisonError::into_inner);
-        open.as_deref_mut()?.pyramids.remove(&key).map(Native::new)
+        let pyramid = open.as_deref_mut()?.pyramids.remove(&key)?;
+        Some(Native::new(pyramid, self.born))
     }
 }
 
@@ -460,10 +479,7 @@ impl Slide {
     /// Whether `close()` was called.
     #[getter]
     fn closed(&self) -> bool {
-        self.inner
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_none()
+        self.read_lock().is_some_and(|open| open.is_none())
     }
 
     #[getter]
@@ -732,11 +748,15 @@ impl Slide {
     /// Releases the slide and its Deep Zoom pyramids: its files close once no read holds them.
     /// Using it, or a pyramid over it, after this raises `ValueError`.
     fn close(&self) {
-        let old = self
-            .inner
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let old = if self.born.is_here() {
+            self.inner
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        } else {
+            // not waited for: a thread of the parent may have held the lock at the fork
+            self.inner.try_write().ok().and_then(|mut open| open.take())
+        };
         // the lock is free again: the drop may wait
         drop(old);
     }

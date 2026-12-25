@@ -77,12 +77,10 @@ __all__ = [
 ]
 
 # The module's engine, made on first use, one per process: a child made by `fork` gets its own
-# (the parent's threads are not in the child). The parent's engine is kept, never dropped, in a
-# child: dropping it there would touch threads that do not exist.
+# (the parent's threads are not in the child).
 _lock = threading.Lock()
 _engine: Engine | None = None
 _engine_pid = 0
-_inherited: list[Engine] = []
 
 
 def default_engine() -> Engine:
@@ -90,8 +88,6 @@ def default_engine() -> Engine:
     global _engine, _engine_pid
     with _lock:
         if _engine is None or _engine_pid != os.getpid():
-            if _engine is not None:
-                _inherited.append(_engine)
             _engine = Engine()
             _engine_pid = os.getpid()
         return _engine

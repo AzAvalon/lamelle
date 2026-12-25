@@ -326,9 +326,10 @@ impl Engine {
         };
         b = b.limits(limits);
         let inner = py.detach(|| b.build()).or_raise(py)?;
+        let born = Born::here();
         Ok(Engine {
-            inner: Native::new(inner),
-            born: Born::here(),
+            inner: Native::new(inner, born),
+            born,
             settings: Settings { local, store },
         })
     }
@@ -344,9 +345,10 @@ impl Engine {
             .one_of(engines)
             .store(store.clone());
         let inner = py.detach(|| b.build()).or_raise(py)?;
+        let born = Born::here();
         Ok(Engine {
-            inner: Native::new(inner),
-            born: Born::here(),
+            inner: Native::new(inner, born),
+            born,
             settings: Settings { local, store },
         })
     }
