@@ -266,6 +266,10 @@ BENCH_SLIDES ?=
 BENCH_THREADS ?= 1,$(shell nproc)
 # bench-compare's scenarios, the same in every pass, each at every thread count (--all-threads)
 BENCH_SCENARIOS ?= viewer,random,scan224@0.5,scan512@4
+# What suits each scenario in the bucket, where lamelle reads alone (TUNING.md): more reads at once than
+# threads. `viewer` keeps the 48 reads of its 8 users. On local files every library reads the same way
+BENCH_BUCKET_OPTS ?= --scenario-opts 'random=--conc;32' --scenario-opts 'scan224@0.5=--conc;32' \
+	--scenario-opts 'scan512@4=--conc;32'
 BENCH := $(CURDIR)/target/release/lamelle-bench
 BENCH_RUN = --threads $(BENCH_THREADS) --reps $(BENCH_REPS)
 BENCH_COMPARE = --scenarios $(BENCH_SCENARIOS) --all-threads $(BENCH_RUN)
@@ -287,7 +291,7 @@ bench-compare:
 ifeq ($(BENCH_BUCKET),1)
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH) matrix --storage bucket \
 		--libs lamelle --api async --variants plain,dc --no-verify $(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) \
-		$(BENCH_COMPARE) --out $(BENCH_OUT)/bucket
+		$(BENCH_COMPARE) $(BENCH_BUCKET_OPTS) --out $(BENCH_OUT)/bucket
 	$(BENCH) report $(BENCH_OUT)/bucket
 endif
 
@@ -319,7 +323,7 @@ ifeq ($(BENCH_BUCKET),1)
 		LAMELLE_BENCH_BUCKET=$(SLIDES_BUCKET) $(BENCH_OUT)/bin/lamelle-bench-pr matrix --libs lamelle,lamelle \
 		--sides base=lamelle-bench-base,pr=lamelle-bench-pr --storage bucket --api async --variants plain,dc --no-verify \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) --scenarios scan512@4,viewer,random \
-		$(BENCH_RUN) --out $(BENCH_OUT)/ab-bucket
+		$(BENCH_RUN) $(BENCH_BUCKET_OPTS) --out $(BENCH_OUT)/ab-bucket
 endif
 	python3 -I bench/ci/ab.py $(BENCH_OUT)/ab-fs $(if $(filter 1,$(BENCH_BUCKET)),$(BENCH_OUT)/ab-bucket) \
 		--json $(BENCH_OUT)/ab.json > $(BENCH_OUT)/ab.md

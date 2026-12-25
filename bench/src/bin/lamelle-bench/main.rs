@@ -49,6 +49,7 @@ const USAGE: &str = "usage: lamelle-bench <run|matrix|verify|tissue|report|check
           [--api blocking|async [--conc N] [--async-workers 4]]   (lamelle: its async API, N reads in flight)
   matrix  [--libs ...] [--slides ...] [--scenarios ...] [--threads 1,8] [--storage fs|bucket] [--variants plain,dc]
           [--reps 3] [--profile quick|full] [--pin auto|none|LIST] [--out DIR] [--no-verify] [--resume]
+          [--scenario-opts SCENARIO=ARGS]   (more `run` options for one scenario, separated by `;`: random=--conc;32; repeatable)
           [--all-threads]   (viewer and random reads at every --threads count, not only the largest)
           [--sides NAME=EXE,...] [--rotate-stride S] [--pool-threads N] [--dump DIR] [--perf DIR [--perf-events LIST] [--perf-call-graph]]
           scenarios: scan512@4, scan224@0.5, viewer, random, multi; random224, viewer224: other tile sizes

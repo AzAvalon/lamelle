@@ -421,13 +421,22 @@ pub fn cmd(a: &Args) {
             if !side_exes.iter().any(|(name, _)| name == side) && !libs.iter().any(|l| l == side) {
                 fail(&format!("--side-opts {s}: no side {side}"));
             }
-            (
-                side.to_string(),
-                args.split(|c: char| c == ';' || c.is_whitespace())
-                    .filter(|a| !a.is_empty())
-                    .map(String::from)
-                    .collect(),
-            )
+            (side.to_string(), split_args(args))
+        })
+        .collect();
+    // `--scenario-opts SCENARIO=ARGS` (repeatable): more `run` options for one scenario, ARGS as in
+    // `--side-opts`: `--scenario-opts 'random=--conc;32'`, 32 random reads in flight
+    let scenario_opts: Vec<(String, Vec<String>)> = a
+        .raw("scenario-opts")
+        .iter()
+        .map(|s| {
+            let (scenario, args) = s
+                .split_once('=')
+                .unwrap_or_else(|| fail(&format!("--scenario-opts {s}: SCENARIO=ARGS")));
+            if !scenarios.iter().any(|run| run == scenario) {
+                eprintln!("--scenario-opts {s}: this run does not read {scenario}");
+            }
+            (scenario.to_string(), split_args(args))
         })
         .collect();
     let mut meta = json!({
@@ -436,6 +445,7 @@ pub fn cmd(a: &Args) {
         "busy_threads": busy_threads, "variants": variants, "pin": pin, "multi": multi,
         "rotate_stride": stride, "pool_threads": a.get("pool-threads"), "perf": a.get("perf"),
         "side_opts": a.raw("side-opts"),
+        "scenario_opts": a.raw("scenario-opts"),
         "perf_events": a.get("perf-events"), "perf_call_graph": perf_graph,
         "cpu": std::fs::read_to_string("/proc/cpuinfo").ok().and_then(|c| c.lines().find_map(|l| l.strip_prefix("model name").map(|m| m.trim_start_matches([' ', '\t', ':']).to_string()))),
         "kernel": std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).ok(),
@@ -636,6 +646,9 @@ pub fn cmd(a: &Args) {
                     }
                     args.extend(profile_args(&profile, sc));
                     args.extend(common.iter().cloned());
+                    for (_, extra) in scenario_opts.iter().filter(|(name, _)| name == sc) {
+                        args.extend(extra.iter().cloned());
+                    }
                     for (_, extra) in side_opts
                         .iter()
                         .filter(|(name, _)| name == side || name == *lib)
@@ -722,4 +735,13 @@ pub fn cmd(a: &Args) {
 fn malloc_conf() -> String {
     std::env::var("LAMELLE_BENCH_MALLOC_CONF")
         .unwrap_or_else(|_| "background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000".into())
+}
+
+/// The options of a `--side-opts` or `--scenario-opts`: separated by `;`, or by spaces where no shell
+/// splits them.
+fn split_args(args: &str) -> Vec<String> {
+    args.split(|c: char| c == ';' || c.is_whitespace())
+        .filter(|a| !a.is_empty())
+        .map(String::from)
+        .collect()
 }

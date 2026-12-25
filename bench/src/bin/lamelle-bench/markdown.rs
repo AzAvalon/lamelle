@@ -148,6 +148,23 @@ pub fn markdown(summary: &Value) -> String {
         text(&m, "malloc_conf"),
     );
 
+    let bucket = meta.get("bucket").unwrap_or(&Value::Null);
+    let opts: Vec<String> = bucket["scenario_opts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.as_str().and_then(|o| o.split_once('=')))
+        .filter(|(scenario, _)| rows_v.iter().any(|r| text(r, "scenario") == *scenario))
+        .map(|(scenario, args)| format!("{scenario} `{}`", args.replace(';', " ")))
+        .collect();
+    if !opts.is_empty() {
+        let _ = writeln!(
+            out,
+            "- slide bucket: the setup of each scenario (bench/README.md): {}; the defaults otherwise\n",
+            opts.join(", ")
+        );
+    }
+
     // scans: one wide table per scenario, thread count and pass
     let scans = uniq("scenario", &|r| {
         fs(r) && text(r, "scenario").starts_with("scan")

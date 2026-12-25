@@ -65,6 +65,7 @@ When it runs, its report gives the S3 requests it sent.
 |---|---|---|
 | `BENCH_SLIDES` | empty: every slide | formats of `slides.toml`, comma-separated |
 | `BENCH_BUCKET` | `0` | `1`: also the bucket pass (paid R2 requests) |
+| `BENCH_BUCKET_OPTS` | 32 reads at once for `random` and the scans | the setup of each scenario in the bucket pass ([below](#the-setup-of-each-scenario)) |
 | `BENCH_SCENARIOS` | `viewer,random,scan224@0.5,scan512@4` | `bench-compare`'s scenarios, in both passes (`bench-self` reads `scan512@4,viewer,random`) |
 | `BENCH_THREADS` | `1,$(nproc)` | thread counts |
 | `BENCH_REPS` | `3` | repetitions (CI: 3 for both modes) |
@@ -78,6 +79,39 @@ When it runs, its report gives the S3 requests it sent.
 Results: `BENCH_OUT/fs` and, with the bucket pass, `BENCH_OUT/bucket` for `bench-compare`, each
 with `README.md`, `summary.json` and `results.jsonl`; `BENCH_OUT/ab.md` and `ab.json` for `bench-self`. In CI, the
 job summary and an artifact.
+
+## The setup of each scenario
+
+| Scenario | Local files, every library | Slide bucket, lamelle alone |
+|---|---|---|
+| `viewer` | 8 users, 6 reads at once each | the same |
+| `random` | 16 reads at once | 32 reads at once |
+| `scan224@0.5`, `scan512@4` | as many reads at once as threads | 32 reads at once |
+
+- **Local files** compare libraries, so each reads the same way, with the same cache and threads.
+- **The slide bucket** shows what lamelle can do, so each scenario has the setup that
+  [TUNING.md](../TUNING.md) advises for 4 cores, at every thread count. More reads at once give more tiles
+  per second, and each read takes longer: read the two together.
+- The other settings are lamelle's defaults, but for the tile cache: 1 GiB, as for every library. The trials
+  below were made in the same region as the bucket, with a readahead of 16 MiB instead of the default 8. We
+  tried 8, 16 and 64 reads at once, and with 32 reads at once: 128 requests at once, blocks of 256 KiB, and
+  blocks of 64 KiB without readahead, each with 1 and 4 threads. On average over 9 formats, none was more
+  than 5 % faster than this setup for `random` and the scans, with one exception: at 1 thread, blocks of 64
+  KiB without readahead made `random` 10 % faster, for 1.8 times the requests, but slower on DICOM and NDPI.
+  For `viewer`, 8 reads at once for each user were 7 % faster at 4 threads, which is less than the
+  difference between runs, and the same at 1 thread.
+- The `README.md` of a bucket run states its setup at the top, and each record has it (`conc`, `os`). The A/B
+  report `ab.md` does not.
+
+To measure another setup:
+
+```sh
+make bench-compare BENCH_BUCKET=1 BENCH_BUCKET_OPTS="--scenario-opts 'random=--conc;16'"
+```
+
+This replaces the whole setup: a scenario you do not name goes back to its setup on local files.
+An empty `BENCH_BUCKET_OPTS=` gives 16 random reads at once, and as many reads of a scan as threads, as before
+this setup.
 
 ## The same image
 
@@ -148,8 +182,8 @@ of the stored levels:
 | Scenario | What |
 |---|---|
 | `viewer` | 8 users, 6 reads in flight each: each fits the slide to a 1920 x 1080 view, then zooms onto tissue points and pans; 512 px tiles |
-| `random` | 512 px tiles at random levels (the 8 finest) on the tissue, 16 in flight |
-| `scanT@M` | a block of window x window tiles of T px around the slide's centre (or the point in `slides.toml`), at the level for about M µm per pixel; as many reads in flight as threads |
+| `random` | 512 px tiles at random levels (the 8 finest) on the tissue, 16 in flight (32 in the bucket pass) |
+| `scanT@M` | a block of window x window tiles of T px around the slide's centre (or the point in `slides.toml`), at the level for about M µm per pixel; as many reads in flight as threads (32 in the bucket pass) |
 | `multi` | random tiles over several slides open at once |
 
 The default workloads are the full ones. `matrix` uses the profile `quick` unless `--profile

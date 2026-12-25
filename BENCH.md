@@ -1385,7 +1385,10 @@ files with the blocking API, reading the scenarios `viewer`, `random`, `scan224@
 for it, then lamelle from the slide bucket (R2, read in place: real network latency) with the
 async API, without and with its disk cache: each storage with the API it is used with (a read from
 a local file blocks for microseconds; one from object storage waits on the network, where async
-frees the caller's threads). That pass reads `viewer`, `random` and `scan224@0.5` at 4 threads,
+frees the caller's threads). In the bucket, `random` and the scans keep 32 reads at once
+([TUNING.md](TUNING.md) says why, [bench/README.md](bench/README.md#the-setup-of-each-scenario) gives the
+setup of each scenario). The reference numbers above were made with 16 and with as many as threads: do not
+compare the two. That pass reads the same scenarios at the same thread counts,
 3 repetitions; lamelle's request runtime keeps its default 4 I/O threads. Each of its tile reads
 is a paid R2 request (about half a million a run before this pass was cut down), so a push to
 `develop` does not run it. The numbers are in each job's summary and in an artifact per
@@ -1398,9 +1401,9 @@ order at each repetition (A/B), so that both meet the same machine at the same t
 crosses two runners. A last job merges the cells of every family into one report. lamelle only, on nine
 slides (one each of svs, philips, dicom, isyntax, czi-jxr, huron, trestle, vmu and tiff-strips),
 scenarios `scan512@4`, `viewer` and `random` on local files (blocking API), the scan at 1 and 4
-threads and `viewer` and `random` at 4; by hand with `bucket`, also `viewer` and `random` from the
-bucket (async API, without and with the disk cache) at 4 threads; 3 repetitions. The report (`bench/ci/ab.py`) gives tiles/s, p95, p99 and peak memory of the
-pull request ÷ the base, in the job summary and in a comment. A change is flagged only past its
+threads and `viewer` and `random` at 4; by hand with `bucket`, also the same scenarios at the same
+thread counts from the bucket (async API, without and with the disk cache); 3 repetitions. The report
+(`bench/ci/ab.py`) gives tiles/s, p95, p99 and peak memory of the pull request ÷ the base, in the job summary and in a comment. A change is flagged only past its
 noise bound: twice the larger spread of the two sides' repetitions, at least 5 % for tiles/s,
 15 % for p95, 25 % for p99 and 10 % for memory, and every repetition of one side past every
 repetition of the other. Tails under 1 ms are never flagged.
