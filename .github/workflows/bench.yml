@@ -31,7 +31,8 @@ name: Benchmark
 # commit's charts per slide and scenario: lamelle on local files, S3 and S3 with its disk cache,
 # OpenSlide, fastslide). bench/ci/pages.py merges the compare artifacts of a develop push or of a
 # release (ref: its tag) into one run and adds it to the runs it fetches from the live site: every
-# release kept, the last 100 runs of develop.
+# release kept, the last 100 runs of develop. The runs made by hand on AWS are in the repository
+# (bench/results/aws/).
 #
 # Runs compare with each other only within one job: GitHub's runners are shared machines, so a
 # number of one run is never checked against another run's.
@@ -239,6 +240,7 @@ jobs:
           sparse-checkout: |
             bench/ci
             bench/pages
+            bench/results/aws
       # every attempt's artifacts: a re-run of the failed families leaves the others' of attempt 1
       # (pages.py keeps the latest attempt of each family)
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

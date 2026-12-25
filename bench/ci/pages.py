@@ -8,10 +8,12 @@ and writes the whole site again:
     index.html, commit.html, bench.js, bench.css    bench/pages/
     data/index.json                                 the runs, oldest first
     data/runs/<commit>.json                         one run: commit, run, meta, rows, verify
+    data/runs/<commit>-aws.json                     the same benchmark of that commit on AWS
 
 A release is a run whose `ref` is its tag: every release is kept; of develop, the last
 DEVELOP_KEPT runs. The live site is the only store: a 404 on data/index.json is the first deploy,
-any other failure stops the job, so a deploy never drops the runs.
+any other failure stops the job, so a deploy never drops the runs. The runs on AWS are made by hand
+and kept in the repository (bench/results/aws/, written by store_aws.py): each deploy adds them.
 
 Python standard library only; no network but the GETs of the live site.
 """
@@ -25,9 +27,11 @@ import shutil
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 PAGES = Path(__file__).resolve().parent.parent / "pages"
+AWS = Path(__file__).resolve().parent.parent / "results" / "aws"
 # about 1.6 MB a run
 DEVELOP_KEPT = 100
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -85,6 +89,20 @@ def merge_index(index: list[dict], entry: dict) -> list[dict]:
     return [e for e in runs if id(e) not in dropped]
 
 
+def add_aws(index: list[dict], stored: Path, out: Path) -> list[dict]:
+    """The runs of `stored`, their files copied under `out`, each before the first run of a later
+    commit."""
+    runs = [e for e in index if e.get("machine") != "aws"]
+    for f in sorted(stored.glob("*.json")):
+        run = json.loads(f.read_text(encoding="utf-8"))
+        entry = dict(entry_of(run, "x86_64"), file=f"runs/{run['commit']['sha']}-aws.json", machine="aws")
+        shutil.copy(f, out / "data" / entry["file"])
+        when = datetime.fromisoformat(entry["date"])
+        at = next((i for i, e in enumerate(runs) if datetime.fromisoformat(e["date"]) > when), len(runs))
+        runs.insert(at, entry)
+    return runs
+
+
 def fetch(url: str) -> bytes | None:
     """The body at `url`, None on a 404. Any other failure stops the job: a site deployed
     without its runs would lose them."""
@@ -107,6 +125,8 @@ def fetch_previous(site: str, out: Path) -> list[dict]:
         return []
     kept = []
     for e in json.loads(body):
+        if e.get("machine") == "aws":
+            continue  # from the repository
         if not SHA.match(str(e.get("sha", ""))) or e.get("file") != f"runs/{e['sha']}.json":
             print(f"pages: entry left out: {e!r:.120}", file=sys.stderr)
             continue
@@ -152,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         if f.is_file():
             shutil.copy(f, a.out / f.name)
     index = merge_index(fetch_previous(a.site, a.out), entry_of(run, a.arch))
+    index = add_aws(index, AWS, a.out)
     (a.out / "data" / "runs" / f"{a.sha}.json").write_text(json.dumps(run), encoding="utf-8")
     kept = {e["file"] for e in index}
     for f in (a.out / "data" / "runs").iterdir():

@@ -18,28 +18,35 @@
   </header>
   <p id="about" class="muted">Loading…</p>
   <form id="filters">
+    <label>Machine <select name="machine"></select></label>
     <label>Commit <select name="sha"></select></label>
     <label>Metric <select name="metric"></select></label>
-    <label>Pass <select name="pass"><option value="warm">warm</option><option value="cold">cold</option></select></label>
+    <label>Scale <select name="scale"></select></label>
+    <label>Pass <select name="pass"><option value="cold">cold</option><option value="warm">warm</option></select></label>
     <label>Slide <select name="slide"></select></label>
     <label>Threads <select name="threads"></select></label>
   </form>
 
+  <section id="setup" class="setup"></section>
+
   <div id="summary" class="summary"></div>
 
   <p class="muted">One card per scenario and thread count, each on its own scale: the chosen
-    metric, the median of the repetitions. lamelle reads local files, and S3 in the runs of a
-    release (a develop run reads local files only); OpenSlide and fastslide read local files only.
-    In S3, releases after 0.3.0 make 32 reads at once for random tiles and scans, more than on
-    local files: S3 ÷ local file then compares two setups. A library that reads another image than
+    metric, the median of the repetitions. lamelle reads local files and S3 (on GitHub
+    runners, S3 for releases only); OpenSlide and fastslide read local files only.
+    In S3, the runs on AWS and the releases after 0.3.0 make 32 reads at once for random tiles and
+    scans, more than on local files: S3 ÷ local file, and S3 on the scale "× OpenSlide", then compare two setups. A library that reads another image than
     lamelle (another level, or other pixels) is <em>not comparable</em> (n/c): it is not timed and is left out of
-    every ratio. The numbers are under each slide.</p>
+    every ratio. The numbers are under each slide. The scale
+    "× OpenSlide" divides by OpenSlide on the local file, which is 1: at 5, lamelle is five times faster (or has a
+    fifth of the latency, or of the memory). Do not
+    compare the numbers of GitHub runners with those of AWS: the machines differ.</p>
   <div id="legend" class="legend"></div>
   <div id="slides"></div>
   <div id="apart"></div>
 
   <script type="module">
-    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, advantage, short, el } from "./bench.js";
+    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, advantage, short, idOf, tagOf, timeline, MACHINES, SCALES, axisOf, shown, showSetup, el } from "./bench.js";
     const form = document.getElementById("filters");
     const about = document.getElementById("about");
     const params = new URLSearchParams(location.search);
@@ -57,7 +64,9 @@
 
     setOptions(form.elements.metric, Object.keys(METRICS), Object.fromEntries(Object.entries(METRICS).map(([k, [l]]) => [k, l])));
     form.elements.metric.value = params.get("metric") in METRICS ? params.get("metric") : "tiles_per_s";
-    form.elements.pass.value = params.get("pass") ?? "warm";
+    setOptions(form.elements.scale, Object.keys(SCALES), SCALES);
+    if (params.get("scale") in SCALES) form.elements.scale.value = params.get("scale");
+    form.elements.pass.value = params.get("pass") ?? "cold";
 
     // axes and grid recede: muted ink, thin grid, no frame
     function axes(yTitle) {
@@ -69,19 +78,25 @@
       };
     }
 
+    // a render that waits for its run stops when a newer one has started
+    let turn = 0;
     async function render() {
-      for (const c of charts.splice(0)) c.destroy();
-      const entry = index.find((e) => e.sha === form.elements.sha.value);
+      const mine = ++turn;
+      const entry = index.find((e) => idOf(e) === form.elements.sha.value);
       const run = await loadRun(entry);
+      if (mine !== turn) return;
+      const machine = entry.machine ?? "github";
+      for (const c of charts.splice(0)) c.destroy();
       const meta = run.meta?.fs ?? run.meta?.bucket ?? {};
       about.replaceChildren(
         el("a", { href: run.commit.url }, short(run.commit.sha)), ` ${run.commit.message ?? ""} · `,
-        `${run.commit.ref} · ${run.commit.date?.slice(0, 10) ?? ""} · `,
+        `${MACHINES[machine]} · ${tagOf(entry) ? `release ${tagOf(entry)}` : "develop"} · ${run.commit.date?.slice(0, 10) ?? ""} · `,
         el("a", { href: run.run.url }, run.run.label ?? "workflow run"),
         ` · ${meta.cpu ?? ""}, ${meta.reps ?? "?"} repetitions`,
       );
+      showSetup(document.getElementById("setup"), machine);
       const metric = form.elements.metric.value, pass = form.elements.pass.value;
-      const [mlabel] = METRICS[metric];
+      const scale = form.elements.scale.value;
       let rows = run.rows.filter((r) => (r.status === "ok" || r.status === "not_comparable") && seriesOf(r));
       for (const f of ["slide", "threads"]) {
         const want = form.elements[f].dataset.want;
@@ -125,7 +140,7 @@
       const wins = (xs) => `ahead in ${xs.filter((x) => x >= 1).length} of ${xs.length} cells`;
       const tiles = [];
       for (const [other, label] of [["openslide", "OpenSlide"], ["fastslide", "fastslide"]])
-        for (const p of ["warm", "cold"])
+        for (const p of ["cold", "warm"])
           if (vs[other][p].length) tiles.push(tile(`faster than ${label}, ${p}`, geomean(vs[other][p]), `tiles/s, geometric mean · ${wins(vs[other][p])}`));
       for (const id of ["lamelle-s3", "lamelle-s3dc"])
         if (s3[id].length) tiles.push(tile(`${series(id).label} ÷ local file, ${pass}`, geomean(s3[id]), "tiles/s, geometric mean", false));
@@ -146,20 +161,25 @@
         const here = present.filter((s) => rows.some((r) => r.slide === slide && seriesOf(r) === s));
         const cards = lines.map(([sc, th]) => {
           const card = el("div", { class: "mini" }, el("h3", {}, `${sc} · ${th} thread${th > 1 ? "s" : ""}`));
+          const base = at.get(key(series("openslide"), slide, sc, th, pass));
+          if (scale !== "values" && !ok(base)) {
+            card.append(el("p", { class: "muted" }, "No numbers of OpenSlide"));
+            return card;
+          }
           const canvas = el("canvas");
           card.append(el("div", { class: "plot" }, canvas));
           card.draw = () => {
             const got = here.map((s) => [s, at.get(key(s, slide, sc, th, pass))]);
             charts.push(new Chart(canvas, {
               type: "bar",
-              data: { labels: got.map(([s]) => s.label), datasets: [{ data: got.map(([, r]) => ok(r)?.[metric] ?? null),
+              data: { labels: got.map(([s]) => s.label), datasets: [{ data: got.map(([, r]) => shown(metric, scale, r, base)),
                 backgroundColor: got.map(([s]) => colour(s)), borderRadius: 4, borderSkipped: "start",
                 barPercentage: 0.75, categoryPercentage: 0.9 }] },
-              options: { maintainAspectRatio: false, scales: axes(mlabel),
+              options: { maintainAspectRatio: false, scales: axes(axisOf(metric, scale)),
                 plugins: { legend: { display: false },
                   tooltip: { callbacks: { label: (c) => {
                     const r = got[c.dataIndex][1];
-                    return r?.status === "not_comparable" ? "not comparable" : `${mlabel}: ${fmt(c.raw)}`;
+                    return r?.status === "not_comparable" ? "not comparable" : `${METRICS[metric][0]}: ${fmt(c.raw)}${scale === "values" ? "" : "×"}`;
                   } } } } },
             }));
           };
@@ -215,11 +235,29 @@
 
     let index = [];
     try {
-      index = (await loadIndex()).reverse();
-      setOptions(form.elements.sha, index.map((e) => e.sha),
-        Object.fromEntries(index.map((e) => [e.sha, `${short(e.sha)} ${e.ref} ${e.date?.slice(0, 10) ?? ""} ${e.message ?? ""}`])));
+      const stored = await loadIndex();
+      setOptions(form.elements.machine, Object.keys(MACHINES), MACHINES);
+      if (params.get("machine") in MACHINES) form.elements.machine.value = params.get("machine");
+      // a link to a run of the other machine
+      const sha = params.get("sha");
+      const linked = stored.find((e) => idOf(e) === sha) ?? stored.find((e) => e.sha === sha);
+      if (linked) form.elements.machine.value = linked.machine ?? "github";
+      // the commits of the machine, the last one first, the releases in their own group
+      const commits = () => {
+        index = timeline(stored, form.elements.machine.value).reverse();
+        const kept = form.elements.sha.value;
+        const option = (e) => el("option", { value: idOf(e) }, `${tagOf(e) || short(e.sha)} · ${e.date?.slice(0, 10) ?? ""} · ${e.message ?? ""}`);
+        form.elements.sha.replaceChildren(
+          el("optgroup", { label: "Commits" }, ...index.filter((e) => !tagOf(e)).map(option)),
+          el("optgroup", { label: "Releases" }, ...index.filter(tagOf).map(option)));
+        // the same commit on the other machine, or the last one
+        const same = index.find((e) => e.sha === kept.slice(0, 40));
+        form.elements.sha.value = idOf(same ?? index[0]);
+      };
+      commits();
       for (const f of ["slide", "threads"]) if (params.has(f)) form.elements[f].dataset.want = params.get(f);
-      if (params.has("sha")) form.elements.sha.value = params.get("sha");
+      if (linked) form.elements.sha.value = idOf(linked);
+      form.elements.machine.addEventListener("change", commits);
       form.addEventListener("change", () => render().catch(fail));
       matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => render().catch(fail));
       await render();

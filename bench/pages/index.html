@@ -14,25 +14,29 @@
     <h1>lamelle benchmarks: the last runs</h1>
     <a href="commit.html">One commit: lamelle against OpenSlide</a>
   </header>
-  <p class="muted">One chart per slide: the chosen metric over the last runs of a branch, one line
-    per backend (lamelle on local files, and on S3 in the runs of releases only; OpenSlide and
-    fastslide on local files). In S3, releases after 0.3.0 make 32 reads at once for random tiles
-    and scans, and earlier ones 16 and as many as threads: do not compare the two. Medians of
-    the repetitions; each run on a GitHub runner. Click a point to open its commit.</p>
+  <p class="muted">One chart per slide: the chosen metric over the last commits of develop, one line
+    per backend. The releases stand out: a dashed line, their name and larger points. lamelle reads
+    local files and S3 (on GitHub, S3 for releases only); OpenSlide and fastslide read local files. Medians of
+    the repetitions. Click a point to open its commit. The scale "× OpenSlide" divides by OpenSlide, which
+    is 1: at 5, lamelle is five times faster (or has a fifth of the latency, or of the memory). OpenSlide always reads the
+    local file, in the same run. For random tiles and scans, the runs on AWS and the releases
+    after 0.3.0 make more reads at once in S3 than on local files, which raises both the tiles per second and the latency.</p>
   <form id="filters">
-    <label>Branch <select name="ref"></select></label>
-    <label>Last runs <input name="n" type="number" min="2" max="500" value="30"></label>
+    <label>Machine <select name="machine"></select></label>
+    <label>Last commits <input name="n" type="number" min="1" max="500" value="30"></label>
     <label>Metric <select name="metric"></select></label>
+    <label>Scale <select name="scale"></select></label>
     <label>Scenario <select name="scenario"></select></label>
     <label>Threads <select name="threads"></select></label>
     <label>Pass <select name="pass"></select></label>
   </form>
+  <section id="setup" class="setup"></section>
   <p id="status" class="muted">Loading…</p>
   <div id="legend" class="legend"></div>
   <div id="charts"></div>
 
   <script type="module">
-    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, short, el } from "./bench.js";
+    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, short, idOf, tagOf, timeline, MACHINES, SCALES, axisOf, shown, showSetup, el } from "./bench.js";
 
     const form = document.getElementById("filters");
     const status = document.getElementById("status");
@@ -56,12 +60,19 @@
       delete select.dataset.want;
     }
 
+    // a render that waits for its runs stops when a newer one has started
+    let turn = 0;
     async function render() {
-      const ref = form.elements.ref.value;
+      const mine = ++turn;
+      const machine = form.elements.machine.value;
       const n = Number(form.elements.n.value) || 30;
-      const entries = index.filter((e) => e.ref === ref).slice(-n);
+      // every release stays, whatever the number of commits asked for
+      const all = timeline(index, machine);
+      const entries = all.filter((e, i) => tagOf(e) || i >= all.length - n);
+      showSetup(document.getElementById("setup"), machine);
       status.textContent = `Loading ${entries.length} runs…`;
       const loaded = await Promise.all(entries.map(loadRun));
+      if (mine !== turn) return;
       const allRows = loaded.flatMap((r) => r.rows).filter((r) => r.status === "ok" && seriesOf(r));
 
       // choices narrow from left to right: each filter offers what the previous ones leave
@@ -75,7 +86,7 @@
         want(form.elements[f], values);
         rows = rows.filter((r) => text(r, f) === form.elements[f].value);
       }
-      const metric = form.elements.metric.value;
+      const metric = form.elements.metric.value, scale = form.elements.scale.value;
       const query = new URLSearchParams(new FormData(form));
       if (params.has("data")) query.set("data", params.get("data"));
       history.replaceState(null, "", "?" + query);
@@ -83,20 +94,26 @@
       charts.forEach((c) => c.destroy());
       charts = [];
       chartsDiv.replaceChildren();
-      const labels = entries.map((e) => short(e.sha));
+      const labels = entries.map((e) => tagOf(e) || short(e.sha));
       const present = SERIES.filter((s) => rows.some((r) => seriesOf(r) === s));
       legendDiv.replaceChildren(...legend(present));
-      for (const slide of distinct(rows, "slide")) {
+      const base = SERIES.find((s) => s.id === "openslide");
+      const slides = distinct(rows, "slide");
+      const drawn = scale === "values" ? slides : slides.filter((slide) => rows.some((r) => r.slide === slide && seriesOf(r) === base));
+      for (const slide of drawn) {
         const datasets = present.filter((s) => rows.some((r) => r.slide === slide && seriesOf(r) === s)).map((s) => ({
           label: s.label,
           borderColor: colour(s),
           backgroundColor: colour(s),
           spanGaps: true,
+          pointRadius: entries.map((e) => (tagOf(e) ? 6 : 2.5)),
+          pointHoverRadius: entries.map((e) => (tagOf(e) ? 8 : 5)),
+          pointStyle: entries.map((e) => (tagOf(e) ? "rectRot" : "circle")),
           data: loaded.map((run) => {
-            const row = run.rows.find((r) =>
-              r.slide === slide && r.status === "ok" && seriesOf(r) === s &&
+            const of = (series) => run.rows.find((r) =>
+              r.slide === slide && r.status === "ok" && seriesOf(r) === series &&
               FILTERS.every((f) => text(r, f) === form.elements[f].value));
-            return row?.[metric] ?? null;
+            return shown(metric, scale, of(s), of(base));
           }),
         }));
         const canvas = el("canvas");
@@ -104,35 +121,64 @@
         charts.push(new Chart(canvas, {
           type: "line",
           data: { labels, datasets },
+          plugins: [releases(entries)],
           options: {
             animation: false,
-            scales: { y: { beginAtZero: true, title: { display: true, text: METRICS[metric][0] } } },
+            layout: { padding: { top: 16 } },
+            scales: { x: { offset: true }, y: { beginAtZero: true, title: { display: true, text: axisOf(metric, scale) } } },
             plugins: {
               legend: { display: false },
               tooltip: {
                 callbacks: {
+                  label: (c) => `${c.dataset.label}: ${fmt(c.raw)}${scale === "values" ? "" : "×"}`,
                   title: (items) => {
                     const e = entries[items[0].dataIndex];
-                    return [`${short(e.sha)} ${e.date?.slice(0, 10) ?? ""}`, e.message ?? ""];
+                    return [`${tagOf(e) ? `Release ${tagOf(e)}, ` : ""}${short(e.sha)} ${e.date?.slice(0, 10) ?? ""}`, e.message ?? ""];
                   },
                 },
               },
             },
             onClick: (_, items) => {
-              if (items.length) location.href = `commit.html?sha=${entries[items[0].index].sha}`;
+              if (items.length) location.href = `commit.html?sha=${idOf(entries[items[0].index])}`;
             },
           },
         }));
       }
-      status.textContent = `${entries.length} runs of ${ref}, ${charts.length} slides`;
+      status.textContent = `${entries.length} commits, ${entries.filter(tagOf).length} of them releases, ${charts.length} slides`;
+      const without = slides.filter((s) => !drawn.includes(s));
+      if (without.length) status.textContent += `. No numbers of OpenSlide for ${without.join(", ")}`;
     }
+
+    // a dashed line and the name of each release, behind its points
+    const releases = (entries) => ({
+      id: "releases",
+      beforeDatasetsDraw({ ctx, chartArea, scales }) {
+        const css = getComputedStyle(document.body);
+        ctx.save();
+        ctx.strokeStyle = ctx.fillStyle = css.getPropertyValue("--text-secondary").trim();
+        ctx.font = "600 11px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.setLineDash([4, 3]);
+        entries.forEach((e, i) => {
+          if (!tagOf(e)) return;
+          const x = scales.x.getPixelForValue(i);
+          ctx.beginPath();
+          ctx.moveTo(x, chartArea.top);
+          ctx.lineTo(x, chartArea.bottom);
+          ctx.stroke();
+          ctx.fillText(tagOf(e), x, chartArea.top - 5);
+        });
+        ctx.restore();
+      },
+    });
 
     try {
       index = await loadIndex();
-      const refs = distinct(index, "ref");
-      setOptions(form.elements.ref, refs);
-      form.elements.ref.value = refs.includes("develop") ? "develop" : refs[0];
-      want(form.elements.ref, refs);
+      const machines = Object.keys(MACHINES);
+      setOptions(form.elements.machine, machines, MACHINES);
+      want(form.elements.machine, machines);
+      setOptions(form.elements.scale, Object.keys(SCALES), SCALES);
+      want(form.elements.scale, Object.keys(SCALES));
       form.addEventListener("change", () => render().catch(fail));
       await render();
     } catch (e) {

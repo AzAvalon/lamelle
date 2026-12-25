@@ -27,8 +27,9 @@ bench/
 ├── tests/                 parity.rs (pixel parity with OpenSlide 4.0.1), verify_reference.rs (the stored
 │                          reads of reference/), cli.rs (`lamelle-bench run` on a small slide)
 ├── reference/             stored reads of every slide (`lamelle-bench verify --against`)
-├── results/               the reference run of BENCH.md (results/0.1.0/cells.tsv)
-└── ci/                    ab.py (the A/B report of `make bench-self`) and its tests
+├── results/               the reference run of BENCH.md (results/0.1.0/cells.tsv), and the runs on AWS (results/aws/)
+└── ci/                    ab.py (the A/B report of `make bench-self`), pages.py (the benchmark site), store_aws.py
+                           (keeps a run on AWS for the site), and their tests
 ```
 
 Slides come from `LAMELLE_TEST_DATA` (default the repository's `tests/data`, filled by
@@ -56,7 +57,8 @@ an R2 Class B request, paid past the free tier of 10 million a month. A compare 
 slide sent about 515,000 of them and an A/B run about 260,000 (iSyntax alone about 330,000 and
 200,000), most of the account's requests. So CI reads the bucket only on a published release
 and on a run started by hand with `bucket` checked (`bench.yml`); a push to `develop` and the
-`bench` label read local files only, and the benchmark site has S3 numbers for releases only.
+`bench` label read local files only, and the benchmark site has S3 numbers for releases and for the runs
+on AWS only.
 When it runs, its report gives the S3 requests it sent.
 
 `make` variables:
@@ -112,6 +114,37 @@ make bench-compare BENCH_BUCKET=1 BENCH_BUCKET_OPTS="--scenario-opts 'random=--c
 This replaces the whole setup: a scenario you do not name goes back to its setup on local files.
 An empty `BENCH_BUCKET_OPTS=` gives 16 random reads at once, and as many reads of a scan as threads, as before
 this setup.
+
+## A run on AWS for the site
+
+The [benchmark site](https://azavalon.github.io/lamelle/) shows the runs of one kind of machine at a time:
+GitHub's runners, or AWS. The runs on AWS are made by hand, for the releases and for any commit worth it, on
+machines in the region of the slide bucket. To add one:
+
+1. Take machines and disks like those of [the other runs](../BENCH.md#the-runs-on-aws), all of one type: the site
+   gives one set of conditions for all of them. Read each slide on one machine only, the same for every version.
+2. On each machine, build the benchmark twice: `FULL` with `--features fastslide`, for OpenSlide and fastslide, and
+   `PLAIN` without it, for lamelle. Loading fastslide, even unused, can change the speed of lamelle, so do not use
+   `make bench-compare` here: it has one program for all. For another version of lamelle, build `PLAIN` from the
+   sources of that version, and keep the same `FULL`. The command is `cargo build --release --locked -p lamelle-bench
+   --bin lamelle-bench`; copy the first program elsewhere before the second build, which has the same name.
+3. Run both passes, with the slides of that machine in `SLIDES`, then `FULL report OUT/fs` and
+   `FULL report OUT/bucket`:
+
+   ```sh
+   # LAMELLE_TEST_DATA: the local slides; LAMELLE_BENCH_BUCKET: s3://BUCKET, with its AWS_* variables;
+   # LAMELLE_BENCH_SCRATCH: a directory of the EBS volume, for the disk cache;
+   # LAMELLE_BENCH_SLIDES: one slides.toml for every version
+   ALL="--slides SLIDES --scenarios viewer,random,scan224@0.5,scan512@4 --all-threads --threads 1,4 --reps 3"
+   FULL matrix --storage fs --libs lamelle,openslide,fastslide \
+     --sides lamelle=PLAIN,openslide=FULL,fastslide=FULL $ALL --out OUT/fs
+   FULL matrix --storage bucket --libs lamelle --sides lamelle=PLAIN --api async --variants plain,dc --no-verify \
+     --scenario-opts 'random=--conc;32' --scenario-opts 'scan224@0.5=--conc;32' \
+     --scenario-opts 'scan512@4=--conc;32' $ALL --out OUT/bucket
+   ```
+4. Copy each `OUT` to `RESULTS/extra-1-1-bench-NAME/`, a different `NAME` for each machine.
+5. `python3 bench/ci/store_aws.py --results RESULTS --sha COMMIT --ref TAG --label "MACHINE"` (no `--ref` for a
+   commit that is not a release), and commit `bench/results/aws/COMMIT.json`. The next deploy of the site shows it.
 
 ## The same image
 

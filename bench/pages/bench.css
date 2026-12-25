@@ -80,3 +80,9 @@ fieldset label { flex-direction: row; gap: 0.25rem; color: inherit; }
 details { margin: 0.5rem 0; }
 summary { cursor: pointer; color: var(--text-secondary); }
 td.nc { color: var(--text-secondary); font-style: italic; }
+
+/* the conditions of the runs */
+.setup { margin: 1rem 0; padding: 0.25rem 1rem; border: 1px solid var(--border, currentColor); border-radius: 8px; }
+.setup h2 { font-size: 1rem; margin: 0.5rem 0; }
+.setup th, .setup td { text-align: left; vertical-align: top; padding: 0.25rem 0.6rem; white-space: normal; }
+.setup th { white-space: nowrap; }

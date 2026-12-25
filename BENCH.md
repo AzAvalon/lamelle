@@ -1429,6 +1429,42 @@ overlaps: its level 0 is 46592 px wide where lamelle's and OpenSlide's is 40000)
 the CZI and another image of the OME-TIFF; on the zstd CZI it returns samples that are not 8-bit.
 The cells left out on this page are those of the reference run.
 
+### The runs on AWS
+
+The [benchmark site](https://azavalon.github.io/lamelle/) also shows runs made by hand on AWS, for the
+releases and for some commits: choose "AWS" as the machine. All were made under these conditions:
+
+| | |
+|---|---|
+| Machine | EC2 `m6a.2xlarge`: AMD EPYC 7R13, 4 cores (8 vCPU), 32 GiB of memory (26 GiB for the benchmark), used by one benchmark at a time. Each slide is read by every library on the same machine |
+| Disk | EBS `gp3` volume, 90 GiB, provisioned with **6,000 IOPS and 500 MB/s**. It holds the slides and lamelle's disk cache |
+| Limit of the machine | 312.5 MB/s and 12,000 IOPS with EBS over time, more only in bursts: a long run that reads from the disk can get less than the 500 MB/s of the volume |
+| S3 | a bucket in the same region (`eu-west-3`); the network of the machine gives 3.125 Gbit/s, up to 12.5 in bursts |
+| Libraries | OpenSlide 4.0.1, fastslide 0.8.6 and lamelle, each with a tile cache of 1 GiB and as many threads as the run: 1 or 4, on as many cores |
+| Reads at once | local files: `viewer` 48, `random` 16, the scans as many as threads; S3: `viewer` 48, `random` and the scans 32 |
+| Cold | local files: the slide is dropped from the page cache before each repetition of the workload; S3: the first pass, with an empty disk cache |
+| Warm | local files: the slide is in the page cache; S3: the second pass, where the disk cache holds what the first one fetched. Its files are still in the page cache, so the disk is not read |
+| Numbers | the median of 3 repetitions |
+
+Each version ran in the benchmark program of its own release, started with the same options; the code
+that chooses and times the reads is the same in all of them. To know when comparing versions:
+
+- 0.1.0 was measured with the C decoders (libjpeg-turbo, OpenJPEG), as its benchmark chose them. Later
+  versions use lamelle's default decoders.
+- The program that reads with lamelle is built without fastslide for every version. Loading that library, even
+  unused, moves the stacks of the threads, which alone changed the speed of a slide by up to 15 %.
+- Every version read a slide on the same machine, but for ten slides of 195372f, read on another machine of the
+  same type: `philips`, `avs-stack`, `vmu-odd`, `isyntax`, `isyntax-v2`, `czi-zstd1`, `czi-jxr`, `tiff-strips`,
+  `ome` and `huron-raw`. OpenSlide has the same speed in all runs on average (within 0.5 %); fastslide
+  was 2 % slower in the run of 195372f. Single cells differ more, most of all cold ones.
+- lamelle reads the `bif` slide at slightly different places in 195372f and in the releases.
+- Cold reads of the VMU slides in S3 change by several times from one repetition to the next.
+
+The AWS limits come from Amazon's pages on [EBS-optimized
+instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html) and [general purpose
+instances](https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html).
+[bench/README.md](bench/README.md#a-run-on-aws-for-the-site) says how to add a run.
+
 ## Run it again
 
 In the CI image (`docker run --rm -it -v "$PWD:/w" -w /w ghcr.io/azavalon/base:0.5.1-lamelle-debian-dev`,

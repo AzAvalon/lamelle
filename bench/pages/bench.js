@@ -49,14 +49,65 @@ async function getJSON(path) {
   return r.json();
 }
 
-/** The stored runs, oldest first: {sha, ref, date, message, run, file}. */
+// where a run was made: the machines of the selector, the default one first
+export const MACHINES = { github: "GitHub runners", aws: "AWS" };
+
+// the conditions of the runs of each machine, as the pages show them (BENCH.md, "How we benchmark")
+const SETUP = {
+  github: [
+    ["Machine", "GitHub's Arm runner, ubuntu-26.04-arm: 4 cores. A shared machine: compare the libraries inside one run, not two runs."],
+    ["Local files", "On the runner's own disk. We do not choose its speed."],
+    ["S3", "The bucket is on Cloudflare R2, reached over the internet: the link counts as much as lamelle. Releases only."],
+    ["Reads at once, local files", "viewer 48 (8 users, 6 each), random 16, scans as many as threads."],
+    ["Reads at once, S3", "viewer 48, random and scans 32. Releases up to 0.3.0: random 16, scans as many as threads. Do not compare the two."],
+  ],
+  aws: [
+    ["Machine", "EC2 m6a.2xlarge: AMD EPYC 7R13, 4 cores (8 vCPU), 32 GiB of memory (26 GiB for the benchmark), used by one benchmark at a time. Each slide is read by every library on the same machine."],
+    ["Disk", "EBS gp3 volume with 6,000 IOPS and 500 MB/s. It holds the slides and lamelle's disk cache. The machine itself sustains 312.5 MB/s with EBS, and more only in bursts."],
+    ["S3", "The bucket is in the same AWS region as the machine. The network of the machine: 3.125 Gbit/s, up to 12.5 in bursts."],
+    ["Reads at once, local files", "viewer 48 (8 users, 6 each), random 16, scans as many as threads."],
+    ["Reads at once, S3", "viewer 48, random and scans 32, for every version."],
+  ],
+};
+const SAME = [
+  ["Libraries", "The same tile cache (1 GiB) and the same number of threads for each. 1 thread runs on 1 core, 4 threads on 4 cores. OpenSlide and fastslide read local files only."],
+  ["Cold", "Local files: the slide is dropped from the system's page cache, so every byte comes from the disk. S3: the first pass, with an empty disk cache."],
+  ["Warm", "Local files: the slide is in the page cache, so the disk is not read. S3: the second pass; with the disk cache, it finds there what the first pass fetched, and those files are still in the page cache, so the disk is not read. The tile caches are emptied before each pass."],
+  ["Numbers", "The median of 3 repetitions, each in its own process."],
+];
+
+/** Shows the conditions of the runs of `machine` in `box`. */
+export function showSetup(box, machine) {
+  const line = ([name, what]) => el("tr", {}, el("th", { scope: "row" }, name), el("td", {}, what));
+  box.replaceChildren(
+    el("h2", {}, `Test conditions: ${MACHINES[machine]}`),
+    el("table", {}, el("tbody", {}, ...[...SETUP[machine], ...SAME].map(line))),
+    el("p", { class: "muted" }, "More in ", el("a", { href: "https://github.com/AzAvalon/lamelle/blob/develop/BENCH.md#how-we-benchmark" }, "BENCH.md"), "."),
+  );
+}
+
+/** The runs of a machine in one line, oldest first: develop and the releases, each commit once. */
+export function timeline(index, machine) {
+  const runs = new Map();
+  for (const e of index.filter((e) => (e.machine ?? "github") === machine))
+    if (!runs.has(e.file) || tagOf(e)) runs.set(e.file, e);
+  return [...runs.values()].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+}
+
+/** The tag of a run of a release, "" for another commit. */
+export const tagOf = (entry) => (entry.ref === "develop" ? "" : entry.ref);
+
+/** The stored runs, oldest first: {sha, ref, date, message, run, file, machine}. */
 export const loadIndex = () => getJSON(`${DATA}index.json`);
+
+/** What names a run in the address: its commit, or its commit and `-aws`. */
+export const idOf = (entry) => entry.file.replace(/^runs\/|\.json$/g, "");
 
 const runs = new Map();
 /** One run: {commit, run, meta, rows, verify}; fetched once. */
 export function loadRun(entry) {
-  if (!runs.has(entry.sha)) runs.set(entry.sha, getJSON(`${DATA}${entry.file}`).then(expand));
-  return runs.get(entry.sha);
+  if (!runs.has(entry.file)) runs.set(entry.file, getJSON(`${DATA}${entry.file}`).then(expand));
+  return runs.get(entry.file);
 }
 
 /** A run stored as columns + values as rows of objects; null values left out. */
@@ -107,6 +158,20 @@ export function advantage(metric, ours, theirs) {
   const dir = METRICS[metric]?.[1] ?? 0;
   if (!dir || !ours || !theirs) return null;
   return dir > 0 ? ours / theirs : theirs / ours;
+}
+
+// how the charts show a metric: as measured, or against OpenSlide on the local file
+export const SCALES = { values: "values", openslide: "× OpenSlide" };
+
+/** The title of the vertical axis. */
+export const axisOf = (metric, scale) => (scale === "openslide" ? "times better than OpenSlide" : METRICS[metric][0]);
+
+/** What a chart shows of `row`; `base`: the row of OpenSlide it is compared with. Null when either was
+ *  not measured. */
+export function shown(metric, scale, row, base) {
+  const value = row?.status === "ok" ? row[metric] : undefined;
+  if (scale !== "openslide") return value ?? null;
+  return advantage(metric, value, base?.status === "ok" ? base[metric] : undefined);
 }
 
 export const short = (sha) => sha.slice(0, 7);
