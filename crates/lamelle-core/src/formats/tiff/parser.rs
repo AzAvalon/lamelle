@@ -288,7 +288,7 @@ enum Dialect {
 
 /// Tail of the file fetched with the first directory on object stores.
 const TAIL: u64 = 1 << 20;
-/// Out-of-line values up to this size are fetched together after the directories.
+/// Out-of-line values up to this size are fetched ahead, those of a directory together.
 const SMALL_VALUE: u64 = 64 << 10;
 /// SubIFDs followed per directory: a pyramid has a dozen levels at most.
 const MAX_SUB_IFDS: u64 = 64;
@@ -402,9 +402,10 @@ impl Tiff {
             }
             let (ifd, n) = tiff.read_ifd(blob, next).await?;
             tiff.push(ifd)?;
+            // together with the next directory, not a round trip after the last one
+            tiff.prefetch_small_values(blob, tiff.ifds.len() - 1);
             next = n;
         }
-        tiff.prefetch_small_values(blob, 0);
         Ok(Some(tiff))
     }
 
@@ -441,10 +442,10 @@ impl Tiff {
         Ok((first..self.ifds.len()).collect())
     }
 
-    /// Loads every small out-of-line value of every directory (JPEG tables, bits per sample,
-    /// resolutions, short descriptions, small tile tables) in one batch: readers ask for them
-    /// one directory at a time, a round trip each on an object store. Large values (ICC
-    /// profiles, big tile tables, long XML) stay lazy. Directories from `first` on.
+    /// Asks for every small out-of-line value of the directories from `first` on (JPEG tables,
+    /// bits per sample, resolutions, short descriptions, small tile tables): readers ask for
+    /// them one directory at a time, a round trip each on an object store. Large values (ICC
+    /// profiles, big tile tables, long XML) stay lazy.
     fn prefetch_small_values(&self, blob: &dyn Blob, first: usize) {
         let mut r = Vec::new();
         for ifd in &self.ifds[first..] {
@@ -903,7 +904,13 @@ impl Tiff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{error::Error, io::MemBlob, limits::Limits, size::ByteSize, task::block_on};
+    use crate::core::{
+        error::Error,
+        io::{BoxFut, MemBlob, Version},
+        limits::Limits,
+        size::ByteSize,
+        task::block_on,
+    };
 
     /// The error a damaged structure gives, for comparing messages.
     fn corrupt_msg(detail: impl Into<String>) -> Error {
@@ -1026,6 +1033,64 @@ mod tests {
             Some("Aperio Image Library|x")
         );
         assert!(!t.is_ndpi());
+    }
+
+    /// The ranges a parse reads (`false`) and asks to fetch ahead (`true`), in order.
+    struct Asked(MemBlob, std::sync::Mutex<Vec<(bool, Range<u64>)>>);
+
+    impl Blob for Asked {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn version(&self) -> Option<Version> {
+            None
+        }
+        fn try_get(&self, _: Range<u64>) -> Option<Bytes> {
+            None
+        }
+        fn get<'a>(
+            &'a self,
+            ranges: &'a [Range<u64>],
+            why: Access,
+        ) -> BoxFut<'a, Result<Vec<Bytes>>> {
+            let read = ranges.iter().map(|r| (false, r.clone()));
+            self.1.lock().unwrap().extend(read);
+            self.0.get(ranges, why)
+        }
+        fn advise(&self, advice: Advice) {
+            if let Advice::WillNeed(ranges) = advice {
+                let ahead = ranges.into_iter().map(|r| (true, r));
+                self.1.lock().unwrap().extend(ahead);
+            }
+        }
+    }
+
+    /// The small values of a directory travel with the directory after it, not a round trip
+    /// after the last one.
+    #[test]
+    fn small_values_are_asked_for_before_the_next_directory() {
+        let mut f = sample(false);
+        let second = f.len() as u64;
+        let next_at = 8 + 2 + 12 * 5;
+        f[next_at..next_at + 4].copy_from_slice(&(second as u32).to_le_bytes());
+        // no entry, no next directory
+        f.extend_from_slice(&[0; 6]);
+        let blob = Asked(MemBlob::new(f), std::sync::Mutex::default());
+        let t = block_on(Tiff::open(&blob, &Limits::DEFAULT))
+            .unwrap()
+            .expect("a TIFF");
+        assert_eq!(t.ifds.len(), 2);
+        let asked = blob.1.into_inner().unwrap();
+        // the three tile offsets, the last bytes before the second directory
+        let value = asked
+            .iter()
+            .position(|a| *a == (true, second - 12..second))
+            .expect("the tile offsets asked for");
+        let directory = asked
+            .iter()
+            .position(|(ahead, r)| !ahead && r.start == second)
+            .expect("the second directory read");
+        assert!(value < directory, "{asked:?}");
     }
 
     #[test]
