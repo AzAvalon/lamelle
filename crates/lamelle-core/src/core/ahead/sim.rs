@@ -143,6 +143,7 @@ impl Sim {
                 reads: self.reads,
                 every_ns: 1_000_000,
                 arrival_ns: self.m.fetch * 1_000,
+                crowded: false,
             },
             windows: self.m.cache as u64 / 4,
             stored: 256 << 10,

@@ -43,6 +43,12 @@ const CACHE_SHARE: u64 = 4;
 
 /// Reads the mean time lost is taken over.
 const LATELY: u64 = 64;
+/// Reads in a row that find all their chunks in the cache before the next ones like them are not
+/// followed: far more than a scan makes over one row of large tiles.
+const ALL_CACHED: u64 = 4096;
+/// Reads after the readers take most of the cores before what was under way is ended: enough for
+/// their average loss to settle ([`LATELY`]).
+const JUDGED: u64 = 4 * LATELY;
 
 /// Runs in a row whose bytes are on disk before a scan is taken to read from there.
 const ON_DISK: u32 = 4;
@@ -236,8 +242,11 @@ pub struct Ahead {
     of_engine: AtomicUsize,
     /// [`Ahead::leads`].
     leads: AtomicBool,
-    /// Reads until a slide on this machine is followed again ([`Ahead::leaves_cores`]).
+    /// Reads until those of a slide on this machine have an idle core again ([`Ahead::note_cores`]).
     crowded: AtomicU64,
+    /// The last [`ALL_CACHED`] reads found their chunks in the cache, and nothing is ahead of them: one
+    /// more says nothing, and costs less when it is not followed.
+    quiet: AtomicBool,
     /// Held while a run is priced and its requests are recorded.
     asking: Mutex<()>,
     /// The chunks the runs under way are bringing: no other run asks for their bytes.
@@ -316,6 +325,10 @@ struct State {
     every: u64,
     last: Option<Stamp>,
     reads: u64,
+    /// Those in a row that found all their chunks in the cache.
+    cached: u64,
+    /// The read at which the scans are judged again ([`State::judge`]).
+    judged_at: Option<u64>,
     /// The reads in progress in the engine, and those of this slide.
     of_engine: Most,
     of_slide: Most,
@@ -331,6 +344,31 @@ struct State {
 }
 
 impl State {
+    /// The readers have taken the cores that prepared their scans: these are judged again, from what
+    /// their reads lose now. What is under way goes on meanwhile. Readers that left and came back
+    /// start it over: what was lost while a core was idle says nothing of them.
+    fn judge_again(&mut self) {
+        self.predictor.forget_distance();
+        (self.lost, self.waits) = (0, 0);
+        self.judged_at = Some(self.reads.wrapping_add(JUDGED));
+    }
+
+    /// The reads made since say it: with nothing kept ahead of any scan, what is still under way only
+    /// slows them down. It ends, but for the chunks that reads wait for.
+    fn judge(&mut self) {
+        if self.judged_at != Some(self.reads) {
+            return;
+        }
+        self.judged_at = None;
+        if self.predictor.keeps_ahead() {
+            return;
+        }
+        for run in self.going.values() {
+            run.end();
+        }
+        self.predictor.take_back(self.going.keys().copied());
+    }
+
     /// Bytes of tiles this slide may hold decoded ahead of its reads: an equal part, once the others
     /// have come down to theirs.
     fn decoded_room(&self, core: &Core) -> u64 {
@@ -432,22 +470,30 @@ impl Ahead {
         self.leads.load(Ordering::Relaxed)
     }
 
-    /// Whether the readers of a slide on this machine leave the cores to prepare anything, now and for the
-    /// last [`LATELY`] reads. Its bytes are at hand: a read that waits does not free its core for long.
-    /// A tile decoded on another core costs a third more: with fewer than a third of the cores left,
-    /// that is more than they win.
-    fn leaves_cores(&self, core: &Core) -> bool {
+    /// Notes whether the readers of a slide on this machine leave a third of the cores, now and for the
+    /// last [`LATELY`] reads. A tile decoded on another core costs a third more: with fewer cores left
+    /// than that, there is only something to win when the readers wait, most often for a tile that one
+    /// of them decodes ([`Losses`]). Returns whether they have just stopped leaving them.
+    fn note_cores(&self, core: &Core) -> bool {
         let crowded = self.crowded.load(Ordering::Relaxed);
-        if core.pool().open() * 3 > core.pool().threads() * 2 {
-            if crowded != LATELY {
-                self.crowded.store(LATELY, Ordering::Relaxed);
-            }
-            return false;
+        let now = if core.pool().open() * 3 > core.pool().threads() * 2 {
+            LATELY
+        } else {
+            crowded.saturating_sub(1)
+        };
+        if now != crowded {
+            self.crowded.store(now, Ordering::Relaxed);
         }
-        if crowded > 0 {
-            self.crowded.store(crowded - 1, Ordering::Relaxed);
-        }
-        crowded == 0
+        crowded == 0 && now > 0
+    }
+
+    /// A read that does not wait could still go faster: a core has nothing to do.
+    fn has_idle_core(&self, core: &Core) -> bool {
+        self.of_engine.load(Ordering::Relaxed) < core.pool().threads() && !self.is_crowded()
+    }
+
+    fn is_crowded(&self) -> bool {
+        self.crowded.load(Ordering::Relaxed) > 0
     }
 
     /// Whether `reads` in progress in the engine leave request slots for a slide in a store to prepare
@@ -585,8 +631,8 @@ fn averaged(average: u64, one: u64) -> u64 {
 /// No request to a store takes less.
 pub(super) const STORE_NS: u64 = 1_000_000;
 
-/// The time a read loses, measured only when its slide is followed. With an idle core, it is all
-/// the time its chunks take; else its waits.
+/// The time a read loses, measured only when its slide is followed. With an idle core
+/// ([`Ahead::has_idle_core`]), it is all the time its chunks take; else its waits.
 #[derive(Default)]
 pub(super) struct Losses {
     from: Option<Stamp>,
@@ -598,7 +644,7 @@ impl Losses {
     pub(super) fn begin(core: &Core, slide: &Ahead) -> Losses {
         Losses {
             from: Some(Stamp::now()),
-            idle: slide.of_engine.load(Ordering::Relaxed) < core.pool().threads(),
+            idle: slide.has_idle_core(core),
             waited: 0,
         }
     }
@@ -634,7 +680,10 @@ impl Losses {
 /// reads next. Whether the slide is followed: the time its reads lose is then worth knowing.
 pub(super) fn follow(core: &Core, job: &ReadJob<'_>, found: Found) -> bool {
     let slide = &job.slide.ahead;
-    if !slide.prepares() || !job.cache || job.slide.blocking_io && !slide.leaves_cores(core) {
+    if !slide.prepares() || !job.cache {
+        return false;
+    }
+    if found == Found::Ready && slide.quiet.load(Ordering::Relaxed) {
         return false;
     }
     let Some(extent) = level_extent(job.slide, job.image, job.level, job.reduce) else {
@@ -643,9 +692,24 @@ pub(super) fn follow(core: &Core, job: &ReadJob<'_>, found: Found) -> bool {
     let Some(pixel) = bytes_per_pixel(job) else {
         return false;
     };
+    let filled = job.slide.blocking_io && slide.note_cores(core);
     let mut state = lock(&slide.state);
     if state.closed {
         return false;
+    }
+    if filled {
+        state.judge_again();
+        slide.lost.store(0, Ordering::Relaxed);
+        slide.waits.store(0, Ordering::Relaxed);
+    }
+    if found == Found::Ready {
+        state.cached = state.cached.saturating_add(1);
+    } else {
+        state.cached = 0;
+        if slide.quiet.swap(false, Ordering::Relaxed) {
+            // the reads between were not seen
+            state.last = None;
+        }
     }
     let now = Stamp::now();
     let since = state.last.replace(now).map_or(0, |last| last.until(now));
@@ -673,6 +737,7 @@ pub(super) fn follow(core: &Core, job: &ReadJob<'_>, found: Found) -> bool {
             reads: state.reads,
             every_ns: state.every,
             arrival_ns: state.arrival,
+            crowded: slide.is_crowded(),
         },
         windows: state.decoded_room(core) / job.rect.size().pixels().saturating_mul(pixel).max(1),
         stored: job.rect.size().pixels().saturating_mul(state.stored.max(1)) / 1024,
@@ -695,6 +760,7 @@ pub(super) fn follow(core: &Core, job: &ReadJob<'_>, found: Found) -> bool {
     for (run, going) in &runs {
         state.going.insert(run.id, Arc::clone(going));
     }
+    state.judge();
     // this also tells the engine that the slide is read
     if held {
         slide.within_budget(&mut state, |state, room| {
@@ -704,6 +770,9 @@ pub(super) fn follow(core: &Core, job: &ReadJob<'_>, found: Found) -> bool {
         });
     }
     state.tell();
+    if state.cached >= ALL_CACHED && state.predictor.ledger.is_empty() {
+        slide.quiet.store(true, Ordering::Relaxed);
+    }
     let leads = state.predictor.leads();
     slide.leads.store(leads, Ordering::Relaxed);
     drop(state);
@@ -909,25 +978,147 @@ mod tests {
         no_claims(&core);
     }
 
-    /// A local file is followed while its readers leave a third of the cores, and again a while after.
+    /// While the readers of a local file leave a third of the cores, a read loses all its time; when they
+    /// do not, and for a while after, what it waits.
     #[test]
     fn readers_need_to_leave_cores() {
         for (threads, most) in [(2, 1), (3, 2), (4, 2), (16, 10)] {
             let core = core(Dec::new(), Arc::new(Threads), threads);
             let slide = local(&core, COLS);
+            let idle = || {
+                slide.ahead.note_cores(&core);
+                slide.ahead.has_idle_core(&core)
+            };
             let mut reads = Vec::new();
             for readers in 1..=threads {
                 reads.push(core.pool().begin_read());
-                assert_eq!(
-                    slide.ahead.leaves_cores(&core),
-                    readers <= most,
-                    "{readers} of {threads}"
-                );
+                assert_eq!(idle(), readers <= most, "{readers} of {threads}");
             }
             reads.clear();
-            let after = (0..2 * LATELY).take_while(|_| !slide.ahead.leaves_cores(&core));
-            assert_eq!(after.count(), 64);
+            assert_eq!((0..2 * LATELY).take_while(|_| !idle()).count(), 63);
         }
+    }
+
+    /// With three readers on four cores, a scan is prepared when its reads wait for one another, and
+    /// only then: that a core is idle does not count.
+    #[rstest]
+    #[case::they_wait(1 << 40)]
+    #[case::they_work(0)]
+    fn readers_on_most_cores_are_prepared_for_when_they_wait(#[case] waited: u64) {
+        let core = core(Dec::new(), Arc::new(Threads), 4);
+        let slide = local(&core, 64);
+        let _reads = [(); 3].map(|()| core.pool().begin_read());
+        for x in 0..32 {
+            let job = ReadJob {
+                rect: Rect::new(x * 4, 0, 4, 4),
+                ..whole_of(&slide)
+            };
+            assert!(follow(&core, &job, Found::Waited));
+            let mut losses = Losses::begin(&core, &slide.ahead);
+            assert!(!losses.idle);
+            losses.waited = waited;
+            losses.end(&slide.ahead);
+        }
+        assert_eq!(slide.ahead.names_nothing(), waited == 0);
+    }
+
+    /// A scan prepared while a core was idle is not any more once the readers take most of them,
+    /// unless its reads wait.
+    #[rstest]
+    #[case::they_wait(1 << 40)]
+    #[case::they_work(0)]
+    fn a_scan_is_judged_again_when_readers_take_the_cores(#[case] waited: u64) {
+        let core = core(Dec::new(), Arc::new(Threads), 4);
+        let slide = local(&core, 4096);
+        let read = |x: i64, waited: u64| {
+            let job = ReadJob {
+                rect: Rect::new(x * 4, 0, 4, 4),
+                ..whole_of(&slide)
+            };
+            assert!(follow(&core, &job, Found::Waited));
+            if waited > 0 {
+                slide.ahead.lost.fetch_add(waited, Ordering::Relaxed);
+                slide.ahead.waits.fetch_add(1, Ordering::Relaxed);
+            }
+            lock(&slide.ahead.state).predictor.distance()
+        };
+        let mut reads = vec![core.pool().begin_read()];
+        let alone = (0..16).fold(0, |_, x| read(x, 1 << 40));
+        assert!(alone > 0);
+        reads.extend([(); 2].map(|()| core.pool().begin_read()));
+        assert_eq!(read(16, waited), 0);
+        // one more run, that nothing else ends
+        let run = Going::new(u64::MAX);
+        lock(&slide.ahead.state)
+            .going
+            .insert(run.id, Arc::clone(&run));
+        let is_ended = || run.stop.load(Ordering::Acquire);
+        // the read that found the cores taken counts
+        let last = 15 + JUDGED as i64;
+        let crowded = (17..last).fold(0, |_, x| read(x, waited));
+        assert_eq!(crowded > 0, waited > 0);
+        assert!(!is_ended(), "not judged yet");
+        read(last, waited);
+        assert_eq!(is_ended(), waited == 0);
+        assert_eq!(lock(&slide.ahead.state).judged_at, None);
+    }
+
+    /// Readers that leave and come back while the scan is judged are judged from then on: what the
+    /// reads lost in between says nothing of them, and they have as long to show that they wait.
+    #[rstest]
+    #[case::they_wait(1 << 40)]
+    #[case::they_work(0)]
+    fn readers_that_come_back_are_judged_anew(#[case] waited: u64) {
+        let core = core(Dec::new(), Arc::new(Threads), 4);
+        let slide = local(&core, 4096);
+        let read = |x: i64, waited: u64| {
+            let job = ReadJob {
+                rect: Rect::new(x * 4, 0, 4, 4),
+                ..whole_of(&slide)
+            };
+            assert!(follow(&core, &job, Found::Waited));
+            if waited > 0 {
+                slide.ahead.lost.fetch_add(waited, Ordering::Relaxed);
+                slide.ahead.waits.fetch_add(1, Ordering::Relaxed);
+            }
+            let state = lock(&slide.ahead.state);
+            (state.predictor.distance(), state.judged_at)
+        };
+        let crowd = || [(); 3].map(|()| core.pool().begin_read());
+        let first = crowd();
+        assert!(read(0, 0).1.is_some());
+        drop(first);
+        // long enough to have an idle core again, and to learn a distance
+        let ahead = (1..200).fold(0, |_, x| read(x, 1 << 40).0);
+        assert!(ahead > 0 && !slide.ahead.is_crowded());
+        let _again = crowd();
+        let (distance, judged_at) = read(200, waited);
+        assert_eq!(distance, 0);
+        let last = 199 + JUDGED as i64;
+        for x in 201..last {
+            assert_eq!(read(x, waited).1, judged_at);
+        }
+        let (distance, judged_at) = read(last, waited);
+        assert_eq!(distance > 0, waited > 0);
+        assert_eq!(judged_at, None);
+    }
+
+    /// Reads that find everything in the cache are not followed for ever, and those that do not are at
+    /// once.
+    #[test]
+    fn reads_of_the_cache_alone_are_not_followed() {
+        let core = core(Dec::new(), Arc::new(Threads), 4);
+        let slide = local(&core, COLS);
+        let read = |found| follow(&core, &whole_of(&slide), found);
+        assert_eq!(
+            (0..2 * ALL_CACHED)
+                .take_while(|_| read(Found::Ready))
+                .count(),
+            4096
+        );
+        assert!(read(Found::Waited));
+        assert!(read(Found::Ready));
+        assert_eq!(lock(&slide.ahead.state).cached, 1);
     }
 
     /// Nobody reads the slide any more: a run that waits ends, and nothing keeps the slide.
