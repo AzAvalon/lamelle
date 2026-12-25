@@ -1,9 +1,11 @@
 """Processes: the fork guard, the module engine of a forked child, the patch dataset."""
 
+import gc
 import multiprocessing as mp
 import os
 from collections.abc import Callable
 import pickle
+import signal
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -44,7 +46,9 @@ def _use_parent_slide() -> str:
     try:
         _PARENT[0].read(level=0, location=(0, 0), size=8)
     except lamelle.ForkError as e:
-        return f"ForkError: {e}"
+        open_before = not _PARENT[0].closed
+        _PARENT[0].close()
+        return f"ForkError: {e}" if open_before and _PARENT[0].closed else "not closed"
     return "no error"
 
 
@@ -75,6 +79,62 @@ def test_a_parent_slide_in_a_forked_child_raises(grid: Path) -> None:
     assert _in_child(_use_parent_engine) == "ForkError"
     # the parent goes on
     np.testing.assert_array_equal(_PARENT[0].read(level=0, location=(1, 2), size=4), expected(1, 2, 4, 4))
+
+
+def _drop_in_child(held: list[object]) -> int:
+    """Forks a child that raises `ForkError` on the slide of `held`, then frees all of it, and
+    returns the child's exit status: 0, or minus the signal that ended it. A child that hangs is
+    ended after 30 s."""
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            signal.alarm(30)
+            slide = held[1]
+            assert isinstance(slide, lamelle.Slide)
+            try:
+                slide.read(level=0, location=(0, 0), size=8)
+            except lamelle.ForkError:
+                del slide
+                held.clear()
+                gc.collect()
+                status = 0
+        finally:
+            os._exit(status)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+@fork_only
+@pytest.mark.parametrize("remote", [False, True])
+def test_a_forked_child_frees_what_the_parent_made(
+    remote: bool, grid: Path, server: tuple[str, list[str]], tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """An engine, a slide and a pyramid of the parent, freed in children made while other threads of
+    the parent read. With a disk cache, an engine that ends waits for a thread of its own."""
+    store = lamelle.StoreOptions(disk_cache=lamelle.DiskCache(directory=tmp_path))
+    engine = lamelle.Engine(store=store)
+    held: list[object] = [engine, engine.open(server[0] if remote else grid)]
+    del engine
+    assert isinstance(held[1], lamelle.Slide)
+    held.append(lamelle.DeepZoom(held[1], tile_size=254))
+    held[1].read(level=0, location=(0, 0), size=512)
+    other, stop = lamelle.Engine().open(grid), threading.Event()
+
+    def reads() -> None:
+        while not stop.is_set():
+            other.read(level=0, location=(0, 0), size=512)
+
+    with ThreadPoolExecutor(4) as threads:
+        reading = [threads.submit(reads) for _ in range(4)]
+        try:
+            assert [_drop_in_child(held) for _ in range(8)] == [0] * 8
+        finally:
+            stop.set()
+        for r in reading:
+            r.result()
+    assert "panicked" not in capfd.readouterr().err
+    # the parent's go on
+    np.testing.assert_array_equal(held[1].read(level=0, location=(1, 2), size=4), expected(1, 2, 4, 4))
 
 
 @fork_new_engine
