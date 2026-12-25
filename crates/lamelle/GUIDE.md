@@ -446,8 +446,8 @@ fn main() -> lamelle::Result<()> {
   change in `bytes_asked` (logical ranges including cache hits). A zero denominator
   means unavailable. `bytes_refetched` estimates overlap per open object using at most
   32 KiB of bits and granules of at least 4 KiB. Prefetched blocks count once as used
-  or evicted unread; resident unread blocks have neither outcome. A hedge shares a
-  request slot with its original. HTTP attempt counters cover native clients built
+  or evicted unread; resident unread blocks have neither outcome. A hedge takes a
+  request slot of its own, and is sent only when one is free. HTTP attempt counters cover native clients built
   from URLs, not caller-provided clients or browser retries.
 
 Rust durations are nanoseconds and sizes are bytes. Subtract cumulative counters from
