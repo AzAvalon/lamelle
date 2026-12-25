@@ -28,10 +28,10 @@ features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "tracing"]
 # The object-store back-end of the store: object_store, tokio, the disk tier, hedging.
 object-store = ["dep:object_store", "dep:tokio"]
 # Slides in S3 (and S3-compatible services), Google Cloud Storage, Azure, plain HTTP(S).
-s3 = ["object-store", "object_store/aws"]
-gcs = ["object-store", "object_store/gcp"]
-azure = ["object-store", "object_store/azure"]
-http = ["object-store", "object_store/http"]
+s3 = ["object-store", "object_store/aws", "dep:aws-lc-rs"]
+gcs = ["object-store", "object_store/gcp", "dep:aws-lc-rs"]
+azure = ["object-store", "object_store/azure", "dep:aws-lc-rs"]
+http = ["object-store", "object_store/http", "dep:aws-lc-rs"]
 # Deep Zoom pyramids: geometry, resize, composed levels.
 deepzoom = ["dep:fast_image_resize"]
 # Events through the `tracing` crate: opens, engine settings, threads and caches started,
@@ -94,6 +94,8 @@ rayon = { version = "1", default-features = false }
 # The store adapter (feature `object-store`): the clients of the object stores, and the private
 # I/O runtime their requests run on.
 object_store = { version = "0.14", optional = true, default-features = false }
+# the TLS library of those clients: its random generator is started ahead of the first connection
+aws-lc-rs = { version = "1", optional = true, default-features = false, features = ["aws-lc-sys"] }
 tokio = { version = "1", optional = true, default-features = false, features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]

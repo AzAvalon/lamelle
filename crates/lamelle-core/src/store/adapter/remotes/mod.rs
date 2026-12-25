@@ -8,11 +8,15 @@ mod attempts;
 mod backend;
 mod clients;
 mod errors;
+#[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+mod random;
 mod reply;
 mod runtime;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -72,6 +76,9 @@ struct Live {
     /// versions known and the request slots of one back-end.
     /// The client is held here, so its address is not reused while it is a key.
     callers: Mutex<HashMap<usize, Caller>>,
+    /// Whether a client already started the random generator of the TLS library.
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+    generator_started: AtomicBool,
     /// Dropped last: the store and the clients first stop handing out requests.
     runtime: IoRuntime,
 }
@@ -215,6 +222,8 @@ impl Remotes {
             on_the_way: Arc::default(),
             clients: Mutex::new(HashMap::new()),
             callers: Mutex::new(HashMap::new()),
+            #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+            generator_started: AtomicBool::new(false),
             runtime,
         });
         *live = Some(Arc::clone(&l));
@@ -274,6 +283,14 @@ impl Live {
         let key = format!("{}://{}", u.scheme, u.bucket);
         if let Some(c) = lock(&self.clients).get(&key) {
             return Ok(Arc::clone(c));
+        }
+        // on a thread of the runtime, while this one builds the client and the first request asks
+        // for its credentials and its address
+        #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
+        if random::uses_tls(&u.scheme) && !self.generator_started.swap(true, Ordering::Relaxed) {
+            self.runtime
+                .handle()
+                .spawn(async { random::gather_entropy() });
         }
         // built without the lock: a client reads the environment and credentials files
         let store = build(&u.scheme, &key, url, &self.opts, self.store.meter())?;
