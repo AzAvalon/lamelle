@@ -109,7 +109,7 @@ def _drop_in_child(held: list[object]) -> int:
 def test_a_forked_child_frees_what_the_parent_made(
     remote: bool, grid: Path, server: tuple[str, list[str]], tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    """An engine, a slide and a pyramid of the parent, freed in children made while other threads of
+    """An engine, a slide, a pyramid and a stream of the parent, freed in children made while other threads of
     the parent read. With a disk cache, an engine that ends waits for a thread of its own."""
     store = lamelle.StoreOptions(disk_cache=lamelle.DiskCache(directory=tmp_path))
     engine = lamelle.Engine(store=store)
@@ -118,6 +118,11 @@ def test_a_forked_child_frees_what_the_parent_made(
     assert isinstance(held[1], lamelle.Slide)
     held.append(lamelle.DeepZoom(held[1], tile_size=254))
     held[1].read(level=0, location=(0, 0), size=512)
+    # a stream with images left to read
+    patches = held[1].read_stream([lamelle.ReadRequest(level=0, location=(n, n), size=64) for n in range(200)])
+    next(patches)
+    held.append(patches)
+    del patches
     other, stop = lamelle.Engine().open(grid), threading.Event()
 
     def reads() -> None:
