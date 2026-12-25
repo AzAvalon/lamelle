@@ -37,7 +37,7 @@ use crate::core::{
     chunk::{Chunk, ChunkKey, ChunkKind, pack_region},
     cursor::{saturating_usize, wide},
     error::{ChunkAt, CorruptKind, Error, InvalidRequest, Result, corrupt, refuses_reduce},
-    geom::{Point, Rect},
+    geom::{Point, Rect, Size},
     io::{Access, Blob, BoxFut},
     limits::Limits,
     owner::Core,
@@ -529,6 +529,17 @@ impl<'a> Read<'a> {
                     (loc.size, stored.part, stored.reduce),
                 ))
             }
+            At::Unknown => {
+                let Some((codec, size)) = self.sized(stored) else {
+                    return Ok(0);
+                };
+                let codec = self.codec(stored.level, codec)?;
+                // a chunk of a codec that decodes no region is decoded whole
+                let part = stored
+                    .part
+                    .filter(|_| self.core.decoders().decodes_regions(codec));
+                Ok(held(self.limits(), codec, (size, part, stored.reduce)))
+            }
             // rebuilt as a piece of the size of its cell, unless the read is refused for it
             At::Missing if !self.refuses_missing() && self.rebuilds().is_some() => {
                 Ok(self.cell(stored.index).size().pixels())
@@ -690,19 +701,21 @@ impl<'a> Read<'a> {
     }
 
     /// Finds the stored chunks not found yet, all in one call: those the read makes, and those it
-    /// waits for, whose size it counts and which it may have to make in the end.
+    /// waits for, whose size it counts and which it may have to make in the end. A chunk whose
+    /// size is known without that ([`plan::sized`]) is found only when another read gave one up:
+    /// all those still waited for then, not one call for each.
     pub(super) async fn locate(&self, work: &mut Work) -> Result<bool> {
-        let mut unknown: Vec<&mut Stored> = Vec::new();
-        let waiting = (!work.counted).then_some(&mut work.waiting);
-        let waiting = waiting.into_iter().flatten().inspect(|_| {
-            #[cfg(test)]
-            AWAITED_VISITS.set(AWAITED_VISITS.get() + 1);
-        });
-        for step in work.steps.iter_mut().chain(waiting) {
-            if let Make::Stored(stored) = &mut step.make
-                && matches!(stored.at, At::Unknown)
-            {
-                unknown.push(stored);
+        let mut unknown: Vec<&mut Stored> = work.steps.iter_mut().filter_map(not_found).collect();
+        let given_up = work.counted && !unknown.is_empty();
+        if given_up || !work.counted {
+            for step in &mut work.waiting {
+                #[cfg(test)]
+                AWAITED_VISITS.set(AWAITED_VISITS.get() + 1);
+                if let Some(stored) = not_found(step)
+                    && (given_up || self.sized(stored).is_none())
+                {
+                    unknown.push(stored);
+                }
             }
         }
         let mut progress = !unknown.is_empty();
@@ -737,6 +750,12 @@ impl<'a> Read<'a> {
             }
         }
         Ok(progress)
+    }
+
+    /// The codec and the size of a chunk of the read's level, when they are known without its
+    /// location.
+    fn sized(&self, stored: &Stored) -> Option<(u16, Size)> {
+        plan::sized(self.src?, stored.index)
     }
 
     /// Gives `stored` its location, or says that the level does not store it.
@@ -1063,6 +1082,14 @@ impl<'a> Read<'a> {
             )?;
         }
         chunk_from_buf(job.rect.size(), window.finish(&planned.background)?, layout)
+    }
+}
+
+/// The stored chunk of `step`, when its place in the file is not known.
+fn not_found(step: &mut Step) -> Option<&mut Stored> {
+    match &mut step.make {
+        Make::Stored(stored) if matches!(stored.at, At::Unknown) => Some(stored),
+        _ => None,
     }
 }
 

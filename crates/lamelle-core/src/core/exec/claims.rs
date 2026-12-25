@@ -1307,6 +1307,8 @@ fn a_read_past_its_limit_decodes_nothing_beside_another() {
 /// that a call misses in a table are one range, from the first of them to the last.
 struct Tree {
     tables: u64,
+    /// The size of a chunk is known without looking for it.
+    sized: bool,
     calls: AtomicUsize,
     rounds: AtomicUsize,
 }
@@ -1340,25 +1342,35 @@ impl ChunkIndex for Tree {
         }));
         Ok(())
     }
+
+    fn sized(&self, _: u64) -> Option<(u16, Size)> {
+        self.sized.then_some((0, Size { w: 4, h: 4 }))
+    }
 }
 
 /// The chunks that other reads make are located with those of the read, in the same rounds: a
 /// read that waits for many chunks reads the tables as often as a read alone. A round for each
-/// of them would pass [`Limits::plan_rounds`], and refuse a valid read.
+/// of them would pass [`Limits::plan_rounds`], and refuse a valid read. When their size is known,
+/// they are located only if the other reads give them up: all together, so as often once more.
 #[test]
 fn a_read_locates_the_chunks_it_waits_for_with_its_own() {
-    for (tables, others, made) in [
-        (1, 0, true),
-        (1, 9, true),
-        (1, 20, true),
-        (1, 20, false),
-        (3, 9, true),
-        (3, 20, false),
+    for (tables, others, made, sized, times) in [
+        (1, 0, true, false, 1),
+        (1, 9, true, false, 1),
+        (1, 20, true, false, 1),
+        (1, 20, false, false, 1),
+        (3, 9, true, false, 1),
+        (3, 20, false, false, 1),
+        (3, 9, true, true, 1),
+        (3, 20, true, true, 0),
+        (3, 20, false, true, 1),
+        (3, 9, false, true, 2),
     ] {
-        let case = format!("{tables} tables, {others} others, {made}");
+        let case = format!("{tables} tables, {others} others, {made}, {sized}");
         let (mut desc, _) = grid_slide(20, 1, 4);
         let index = Arc::new(Tree {
             tables,
+            sized,
             calls: AtomicUsize::new(0),
             rounds: AtomicUsize::new(0),
         });
@@ -1395,9 +1407,93 @@ fn a_read_locates_the_chunks_it_waits_for_with_its_own() {
         }
         assert!(matches!(end, Poll::Ready(Ok(_))), "{case}: {end:?}");
         let rounds = index.rounds.load(Ordering::SeqCst);
-        assert_eq!(rounds as u64, tables, "{case}");
-        // one call after each round, and none for a chunk the read takes over
-        assert_eq!(index.calls.load(Ordering::SeqCst), rounds + 1, "{case}");
+        assert_eq!(rounds as u64, times * tables, "{case}");
+        // one call after each round, and none for each chunk the read takes over
+        let calls = index.calls.load(Ordering::SeqCst) as u64;
+        assert_eq!(calls, times * (tables + 1), "{case}");
+    }
+}
+
+/// Chunks of 4 x 4 pixels whose size is known without looking for them, and the chunks each call
+/// looked for, in order.
+struct Known(Mutex<Vec<Vec<u64>>>);
+
+impl ChunkIndex for Known {
+    fn locate_many(
+        &self,
+        chunks: &[u64],
+        _: &Tables<'_>,
+        out: &mut Vec<Option<Loc>>,
+    ) -> std::result::Result<(), PlanError> {
+        let mut asked = chunks.to_vec();
+        asked.sort_unstable();
+        self.0.lock().unwrap().push(asked);
+        out.extend(chunks.iter().map(|&chunk| {
+            Some(Loc {
+                blob: BlobId(0),
+                ranges: smallvec::smallvec![chunk..chunk + 1],
+                codec: 0,
+                size: Size { w: 4, h: 4 },
+            })
+        }));
+        Ok(())
+    }
+
+    fn sized(&self, _: u64) -> Option<(u16, Size)> {
+        Some((0, Size { w: 4, h: 4 }))
+    }
+}
+
+/// A chunk that another read makes is counted by its size, without looking for it, when the index
+/// knows that size. When the other read gives its chunks up, one call finds them all. The read is
+/// refused, as when it is alone, if it may hold one pixel less than all its chunks.
+#[test]
+fn a_chunk_of_known_size_is_looked_for_only_to_make_it() {
+    for (made, held) in [(true, 320), (false, 320), (true, 319)] {
+        let case = format!("{made}, {held}");
+        let (mut desc, _) = grid_slide(20, 1, 4);
+        let index = Arc::new(Known(Mutex::new(Vec::new())));
+        let Layout::Grid { grid, .. } = desc.images[0].levels[0].layout else {
+            panic!("a level that is not a grid");
+        };
+        desc.images[0].levels[0].layout = Layout::Grid {
+            grid,
+            index: Arc::clone(&index) as Arc<dyn ChunkIndex>,
+        };
+        desc.blobs = vec![Ctl::new(1000)];
+        let slide = state(desc);
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let claims = [0, 1, 2].map(|chunk| claim_of(&core, pixels(chunk)));
+        let mut got = pin!(read::read_within(
+            &core,
+            job(&slide, 0, Rect::new(0, 0, 80, 4)),
+            PixelFormat::Rgb8,
+            Mode::Lane,
+            holding(held),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut end = got.as_mut().poll(&mut cx);
+        let mut looked_for = vec![(3..20).collect::<Vec<u64>>()];
+        if held < 320 {
+            let Poll::Ready(end) = end else {
+                panic!("{case}: the read waits");
+            };
+            assert!(!served(&end, &case));
+            assert_eq!(*index.0.lock().unwrap(), looked_for, "{case}");
+            continue;
+        }
+        assert!(end.is_pending(), "{case}: {end:?}");
+        for (chunk, claim) in (0..).zip(claims) {
+            if made {
+                claim.publish(Ok(tile(chunk))).expect("a chunk of its size");
+            }
+        }
+        end = got.as_mut().poll(&mut cx);
+        assert!(matches!(end, Poll::Ready(Ok(_))), "{case}: {end:?}");
+        if !made {
+            looked_for.push(vec![0, 1, 2]);
+        }
+        assert_eq!(*index.0.lock().unwrap(), looked_for, "{case}");
     }
 }
 

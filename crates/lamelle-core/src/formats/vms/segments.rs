@@ -11,6 +11,7 @@ use crate::{
     core::{
         cursor::wide,
         error::{CorruptKind, Result, bail, corrupt},
+        geom::Size,
         plan::{PlanError, TableId, Tables},
         source::{BlobId, Ranges},
     },
@@ -349,6 +350,14 @@ impl Jpeg {
     fn keep(&self, t: &Tables<'_>, r: u32, row: Row) -> std::result::Result<Arc<Row>, PlanError> {
         let weight = row.len().saturating_mul(8);
         t.parsed::<Row>(self.row_table(r), move |_| Ok((row, weight)))
+    }
+
+    /// The pixels of a block of `rows` segments.
+    pub(super) fn block_size(&self, rows: u32) -> Size {
+        Size {
+            w: self.seg_w,
+            h: rows.saturating_mul(self.seg_h),
+        }
     }
 
     /// File ranges of the segments of column `c`, rows `r0..r0 + k`.
