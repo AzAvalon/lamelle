@@ -104,16 +104,16 @@ level 7 184x168 ds 128.0000 tile 8x8 centre blake3:b9c1e19b928d47ca61ed12848ec83
 assoc macro 1251x3685 blake3:d4f1f514e879744077796e6ffe4ac713
 == fmt/bif0.bif
 format ventana
-level 0 115055x76369 ds 1.0000 tile 1024x1360 centre blake3:63a3616d2a465b35c46568535e9c0627 origin blake3:742d1ed0bbce78c05ca999fef82d068c
-level 1 57528x38185 ds 2.0000 tile 512x680 centre blake3:2131eb00798cea6b090f9aa2971475ab origin blake3:742d1ed0bbce78c05ca999fef82d068c
-level 2 28764x19093 ds 4.0000 tile 256x340 centre blake3:96a5be2382be3d17ab09b2fb0ac8e394 origin blake3:742d1ed0bbce78c05ca999fef82d068c
-level 3 14382x9547 ds 8.0000 tile 128x170 centre blake3:bbb325705edd27ce6e8abf28700d4a5f origin blake3:742d1ed0bbce78c05ca999fef82d068c
-level 4 7191x4774 ds 16.0000 tile 64x85 centre blake3:a0710c6d695d18d1080229396544690f origin blake3:742d1ed0bbce78c05ca999fef82d068c
-level 5 3596x2387 ds 32.0000 tile 32x43 centre blake3:3ef144f6aaea27a52c259bf9ceca5ab0 origin blake3:742d1ed0bbce78c05ca999fef82d068c
-level 6 1798x1194 ds 64.0000 tile 16x21 centre blake3:7680adfb69a23d11e751499020a407af origin blake3:65424a02500c0e881ec5b5fbef8bf4be
-level 7 899x597 ds 128.0000 tile 8x11 centre blake3:fd44ccdcfd51990e5e4150464b15736b origin blake3:5dbc16ff160d8f0a81432c524cb29f5b
-level 8 450x299 ds 256.0000 tile 4x5 centre blake3:b404bbf0c06a997a611b5f8715077375 origin blake3:b404bbf0c06a997a611b5f8715077375
-level 9 225x150 ds 512.0000 tile 2x3 centre blake3:eeba2243b40a64a206f3d2504cb8652c origin blake3:eeba2243b40a64a206f3d2504cb8652c
+level 0 115047x76556 ds 1.0000 tile 1024x1360 centre blake3:bb991ff58ceced7676b439947cbabcac origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 1 57524x38278 ds 2.0000 tile 512x680 centre blake3:121f3c495de8c5806653ef3066c99fa6 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 2 28762x19139 ds 4.0000 tile 256x340 centre blake3:f40e241d3c922216b5562a9c35a5572d origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 3 14381x9570 ds 8.0000 tile 128x170 centre blake3:c1a2a04523f4b888a87804771bddc091 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 4 7191x4785 ds 16.0000 tile 64x85 centre blake3:f8def8652e4ddf37e8bc3936b5bd5177 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 5 3596x2393 ds 32.0000 tile 32x43 centre blake3:ce67d24025ac9e9a35f4ac32a1cfb933 origin blake3:742d1ed0bbce78c05ca999fef82d068c
+level 6 1798x1197 ds 64.0000 tile 16x21 centre blake3:bb7a904d221c1776bf4321ae6ad1fd87 origin blake3:19f103b6b6e2a01e91b88793595b37e2
+level 7 899x599 ds 128.0000 tile 8x11 centre blake3:37733f7c5662ca22d54efc17e0ad4dc8 origin blake3:367ea7522cac7e0db771416d0e34b573
+level 8 450x300 ds 256.0000 tile 4x5 centre blake3:f35421561e65e38d5e8217eba3a3cf06 origin blake3:f35421561e65e38d5e8217eba3a3cf06
+level 9 225x150 ds 512.0000 tile 2x3 centre blake3:c3336b94718698e37d30a040e1df37b6 origin blake3:c3336b94718698e37d30a040e1df37b6
 assoc macro 1008x3008 blake3:87906f792af03e000b7378d6dc4bdb6e
 assoc thumbnail 1024x688 blake3:e65ea22734e0eff4dbc02bc5f65a9947
 == fmt/dcm0/3DHISTECH-1_000001.dcm

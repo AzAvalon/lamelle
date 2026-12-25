@@ -16,11 +16,11 @@ metadata) in tag 700 (XMP). Pyramid levels are tiled directories whose `ImageDes
 neighbouring fields overlap by ~100 px. The overlaps are not removed in the stored pixels; the
 level-0 directory carries a second XML packet, `<EncodeInfo>`, that lists the scanned areas
 (AOIs), where each sits on the stage, and the measured overlap of every pair of adjacent tiles.
-A reader must place the tiles on a lattice tighter than the TIFF tile grid.
+A reader must place the tiles closer than on the TIFF tile grid.
 
 Reduced levels are dyadic downsamples of the **raw** level-0 TIFF grid (overlaps included): one
-tile of level `k` packs `2^k x 2^k` downsampled level-0 tiles. They are placed with the same
-lattice, scaled.
+tile of level `k` packs `2^k x 2^k` downsampled level-0 tiles. They are placed as at level 0,
+scaled.
 
 A **Ventana TIFF** is the same container without `<EncodeInfo>` on the level-0 directory: no
 areas, no overlaps; every level is a plain tile grid.
@@ -154,11 +154,12 @@ Tile 1 is the bottom-left tile of the area; `(col, row)` are relative to the are
 | `Direction` | Adjacency | Axis |
 |---|---|---|
 | `RIGHT` | `col2 == col1 + 1 && row2 == row1` | X |
-| `LEFT` | seen on DP 200 files (`Ventana-1.bif`); same adjacency as `RIGHT` (measured: 167 of 178 seams with texture show the joint's overlap, the 11 others within 2 px); the slide is placed per tile (below) | X |
+| `LEFT` | seen on DP 200 files (`Ventana-1.bif`); same adjacency as `RIGHT` (measured: 167 of 178 seams with texture show the joint's overlap, the 11 others within 2 px) | X |
 | `UP` | `col2 == col1 && row2 == row1 - 1` (Tile2 above Tile1) | Y |
 | `DOWN`, other | no slide shows their geometry: open fails (`Error::Unsupported`) | - |
 
-Only the slide-wide confidence-weighted mean overlap per axis is used for geometry:
+OpenSlide uses the slide-wide confidence-weighted mean overlap per axis, and nothing else, for
+geometry:
 
 ```
 for every joint of every scanned area:
@@ -167,14 +168,16 @@ for every joint of every scanned area:
     UP:          total_y += c * (-OverlapY) ; weight_y += c
 ```
 
-The cross-axis value (`OverlapY` of a horizontal joint, `OverlapX` of an `UP` joint) and
-`FlagJoined` are not used. Placeholder joints weigh 0. `OS-2.bif`: 5904 `RIGHT` and 5876 `UP`
+It does not use the cross-axis value (`OverlapY` of a horizontal joint, `OverlapX` of an `UP`
+joint); lamelle does (Tile placement). Neither uses `FlagJoined`. Placeholder joints weigh 0. `OS-2.bif`: 5904 `RIGHT` and 5876 `UP`
 joints, no `LEFT`/`DOWN`; first joints are placeholders (`FlagJoined='0' Confidence='0'
 OverlapX='0'`), real ones look like `Confidence='98' Direction='RIGHT' OverlapX='115'
 OverlapY='2'`.
 
-The vendor documentation states that in an overlap Tile2 replaces Tile1, for `RIGHT` and `UP`
-joints; the paint order below gives that result.
+The vendor documentation, for the DP 200, states that in an overlap Tile2 replaces Tile1. The paint
+order below gives that result left to right. Up and down it would put the upper tile on top, where
+lamelle draws the lower one: DP 200 files have no such overlap, and the documentation does not
+cover the older scanners, whose files have it.
 
 ## Levels and geometry
 
@@ -186,7 +189,8 @@ adv_y = tile_h + total_y / weight_y
 ```
 
 `OS-2.bif` (1024 x 1360 tiles): `adv_x = 911.109720`, `adv_y = 1249.808565`. An axis with no
-weighted joint has no defined advance (lamelle uses the tile size).
+weighted joint has no defined advance (lamelle uses the tile size). lamelle uses the mean only
+where a boundary has no joint, with the mean of the cross-axis value beside it.
 
 ### Area origins in the level-0 plane
 
@@ -219,23 +223,42 @@ for each scanned area, in XML order:
 
 - `(col, row)` are **level-0 TIFF tile indices** at every level.
 - The lattice above is **OpenSlide's** geometry: every tile of every area on the global mean
-  advance. **lamelle places each tile from its own joints instead**, because the pixels follow
-  them. Measured on the raw tiles of `OS-2.bif` (OpenSlide test data, iScan, 50 textured seams each way): the overlap
-  that matches the two tiles is the joint's own `OverlapX` (50/50 within 1 px) or `OverlapY`
-  (44/50 within 1 px, 50/50 within 2), not the mean (13/50 and 0/50 within 2 px: horizontal
-  overlaps run from 100 to 124 px, vertical ones are 92 or 132); and the tiles are also offset
-  across the joint, by its other value: tile 2 of a horizontal joint sits `OverlapY` px higher
-  than tile 1, the tile above a vertical joint `OverlapX` px right of the one below (50/50
-  within 1 px). On `Ventana-1.bif` (DP 200): overlaps of 0 or 24 px from seam to seam (167 of 178
-  textured seams match their joint). With the mean advance, 4 tissue windows of `OS-2.bif` showed
-  14 column and 9 row jumps at the seams, a DP 200 band 8; per joint, none.
-- Placement per area: each row chained from its first tile, a tile at `tile_w - OverlapX`
-  right of the tile on its left and `OverlapY` above it; each row hung from the row above by
-  its most confident vertical joint (`tile_h - OverlapY` below, `OverlapX` left). A joint
-  missing or with `Confidence 0`: the mean step of the same column (row) boundary over the
-  other rows (columns), else the mean advance, no offset across. The tiles are then moved so
-  none sits left of or above the area's corner, the area so that its first tile keeps its stage
-  position, and all areas right if one starts left of 0.
+  advance. **lamelle gives each boundary between two columns, and between two rows, a step of its
+  own**, because that is how the scanner moves. On `OS-2.bif` the joints between two given columns
+  agree on every row, and those between two given rows on every column (standard deviation 0.7 px
+  along the joint, 0.6 px across it), while the steps of two boundaries differ by up to 35 px
+  between columns and 71 px between rows. On `Ventana-1.bif` every joint of a boundary is the same:
+  24 px of overlap at every fourth column boundary, 0 at the others.
+- One joint gives the step from a tile to its neighbour: a tile at `tile_w - OverlapX` right of the
+  tile on its left and `OverlapY` above it; the tile below at `tile_h - OverlapY` below and
+  `OverlapX` left. The offset across matters: rows of `OS-2.bif` rise by about 2 px a tile, 160 px
+  over the slide.
+- Placement per area: the step of a boundary is the median of its joints, each weighed by its
+  `Confidence`, along and across taken apart; the median is a value one of the joints has. A
+  boundary without a joint of positive confidence takes the slide's mean step, offset across
+  included. A tile sits at the sum of the steps of the columns and of the rows before it. The
+  columns and rows are then moved so none sits left of or above the area's corner, the area so that
+  its first tile keeps its stage position, and all areas right if one starts left of 0.
+- A joint alone is not to be trusted, whatever its `Confidence`. On `OS-2.bif` the `UP` joint
+  of the TIFF tiles (53, 45) and (53, 44) says 59 px left and 1183 px up, with a confidence of 96;
+  the 58 others between those rows say 2 and 1252. The one of (48, 54) and (48, 53) is 17 px off
+  the pixels. Tissue is thin around both, and few joints link the tiles there: a least-squares
+  fit over all joints follows the wrong one, and moves the tiles beside it by 16 px. In the median
+  of its boundary it has no effect. Alone on its boundary, it would move every tile after it.
+- Measured from the pixels, as the offset at which the raw tiles match where they overlap (every
+  seam with enough texture; `crates/lamelle-core/src/formats/bif/seams.rs`, which prints this for
+  any BIF), distance in pixels between that offset and the placed one:
+
+  | Slide, seams | Number | Median | 95 % within | Largest |
+  |---|---|---|---|---|
+  | `OS-2.bif`, left-right | 2245 | 0.53 | 1.17 | 2.4 |
+  | `OS-2.bif`, up-down | 2089 | 0.62 | 1.29 | 3.5 |
+  | `Ventana-1.bif`, left-right | 44 | 1.04 | 2.08 | 16.8 |
+
+  Tiles are placed at whole pixels, so half a pixel each way is the best there is. The joints of
+  `Ventana-1.bif` hold no offset across (always 0) where the pixels show 1 or 2; its largest
+  error is one seam whose joint says no overlap, where there is nothing to match. Its up-down
+  joints all say no overlap.
 - `Pos-X` of `LEFT` slides (DP 200) counts from the edge of the glass, not of the scan (it put
   a 25,165 px blank margin on `Ventana-1.bif`): the leftmost area starts at x 0 and the others
   keep their distance to it. Measured on a DP 200 slide of two areas (40x, 36864 x 133120 px):
@@ -358,8 +381,8 @@ Tag 34675 (`InterColorProfile`) of the level-0 directory, if present.
 
 - `crates/lamelle-core/src/formats/bif/open.rs`: IFD classification, levels (level 0 is the lowest
   `level=`; levels in order of decreasing width), level sizes from the areas, properties.
-  `crates/lamelle-core/src/formats/bif/stitching.rs`: `<EncodeInfo>` (pairing, joints, advances,
-  Y flip). `crates/lamelle-core/src/formats/bif/reader.rs`: the placed tiles of each level.
+  `crates/lamelle-core/src/formats/bif/stitching.rs`: `<EncodeInfo>` (pairing, joints, the step of
+  each boundary, Y flip). `crates/lamelle-core/src/formats/bif/reader.rs`: the placed tiles of each level.
 - Both XMP documents (the `iScan` properties of IFD 0, the level-0 `<EncodeInfo>`) are checked
   for nesting (64 levels at most, the samples nest 5 deep) before roxmltree, which parses
   recursively: a deeper `<EncodeInfo>` fails the open, a deeper `iScan` gives no `ventana.*`
@@ -375,7 +398,7 @@ Tag 34675 (`InterColorProfile`) of the level-0 directory, if present.
   size, an unparsable `<EncodeInfo>`. Refused as unsupported: a missing, unknown or `DOWN`
   `Direction`.
 - Placement: at open, every tile of every area becomes a placed item of each level (its place
-  from the joints or the mean lattice, rounded to the nearest whole pixel with `f64::round`),
+  from the steps of its column and row, rounded to the nearest whole pixel with `f64::round`),
   charged against `Limits::tile_table_bytes` and held in a spatial index that reads query. At
   reduced levels the sub-rectangle of the level-k TIFF tile is an integer partition:
   `sx = round(i * tile_w / spt)`, width `round((i + 1) * tile_w / spt) - sx` with
@@ -394,10 +417,10 @@ Target: OpenSlide 4.0.1 behaviour.
 
 - **Same**: level count, order and downsamples; which tile is visible in an overlap (bottom
   row, then right column).
-- **Geometry differs** (level sizes, tile positions): lamelle places tiles by their joints,
-  OpenSlide on their mean advance (above; OpenSlide issue #132). `OS-2.bif`: 115,055 x 76,369 at
-  level 0 against OpenSlide's 114,943 x 76,349. No pixel parity test for BIF; the sample tests
-  in `crates/lamelle-core/src/formats/bif/tests.rs` check the seams.
+- **Geometry differs** (level sizes, tile positions): lamelle places each column and row of tiles
+  by its joints, OpenSlide all of them on one mean advance (above; OpenSlide issue #132).
+  `OS-2.bif`: 115,047 x 76,556 at level 0 against OpenSlide's 114,943 x 76,349. No pixel parity test for BIF; the sample tests
+  in `crates/lamelle-core/src/formats/bif/seams.rs` check the seams.
 - Where OpenSlide draws a tile at a fractional position it resamples bilinearly, lamelle copies
   at the rounded position. Seam pixels can be partially transparent in OpenSlide's output.
 - **Accepted by lamelle, refused by OpenSlide**: `LEFT` joints (OpenSlide fails to open them);
@@ -460,6 +483,9 @@ for each 4096 x 4096 chunk of the region:
 ## Open items
 
 - Focal planes beyond the first: not read; `ImageDepth` handling not verified on a sample.
+- Seams were measured on `OS-2.bif` and `Ventana-1.bif` only. There no joint is more than 3 px from
+  the median of its boundary, but for the 2 wrong ones of `OS-2.bif`. On a slide whose steps really
+  vary along a boundary, a seam would be off by as much as its step differs from the median.
 - DP 200 / DP 600 files other than `Ventana-1.bif`: tile sizes, `LEFT` joints and the mask
   directory are from vendor documentation, not validated on scans.
 - `DOWN` joints: unknown semantics, refused.

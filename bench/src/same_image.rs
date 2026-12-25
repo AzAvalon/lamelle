@@ -8,7 +8,7 @@
 //!    (the same index in both level lists), whatever size each gives it, or levels of the same
 //!    size within
 //!    [`SIDE_TOLERANCE`] (libraries round partial tiles and overlaps differently: OpenSlide's BIF
-//!    level 1 is 57472 px wide, lamelle's 57528; fastslide's BIF level 7 is 677 px wide,
+//!    level 1 is 57472 px wide, lamelle's 57524; fastslide's BIF level 7 is 677 px wide,
 //!    lamelle's 899).
 //! 2. Pixels, on [`SAMPLE`] reads of at least 32 x 32 px spread over the plan (more, up to 64,
 //!    until one has detail; when none of the plan's reads has detail, a grid of 512 px reads over

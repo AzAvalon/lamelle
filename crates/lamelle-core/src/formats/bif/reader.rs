@@ -1,4 +1,4 @@
-//! The BIF levels: plain tile grids, or level-0 tiles placed on the stitching lattice, each
+//! The BIF levels: plain tile grids, or the level-0 tiles where the stitching places them, each
 //! the part of a TIFF tile of the level that holds it.
 
 use super::stitching::Area;
@@ -28,20 +28,13 @@ fn round_i64(v: f64) -> i64 {
     v.round() as i64
 }
 
-/// The items of level `l`: every level-0 tile of every area at its place at this level (its
-/// joints' place, or the mean lattice), rounded to the nearest pixel, its part of the level's
-/// TIFF tile (`spt` level-0 tiles to a TIFF tile per axis). In OpenSlide's paint order:
-/// sorted by row, then column, so the tile below or to the right is painted last and shows
-/// where tiles overlap. `adv` is the mean advance and `tile` the level-0 tile size.
-pub(super) fn items(
-    l: &BifLevel,
-    areas: &[Area],
-    adv: (f64, f64),
-    tile: (u32, u32),
-) -> Vec<Placed> {
+/// The items of level `l`: every level-0 tile of every area at its place at this level, rounded to
+/// the nearest pixel, its part of the level's TIFF tile (`spt` level-0 tiles to a TIFF tile per
+/// axis). In OpenSlide's paint order: sorted by row, then column, so the tile below or to the
+/// right is painted last and shows where tiles overlap. `tile` is the level-0 tile size.
+pub(super) fn items(l: &BifLevel, areas: &[Area], tile: (u32, u32)) -> Vec<Placed> {
     let g = l.img.grid();
     let (tw, th) = (f64::from(tile.0), f64::from(tile.1));
-    let (ax, ay) = (adv.0 / l.ds, adv.1 / l.ds);
     let spt = l.spt.max(1);
     // source sub-rectangle of a level-0 tile inside this level's TIFF tile: within the tile
     // side, a u32
@@ -58,34 +51,14 @@ pub(super) fn items(
     };
     let mut todo: Vec<(i64, i64, i64, i64)> = Vec::new();
     for a in areas {
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "the placement arithmetic, in f64"
-        )]
-        let off_x = (a.x - a.start_col as f64 * adv.0) / l.ds;
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "the placement arithmetic, in f64"
-        )]
-        let off_y = (a.y - a.start_row as f64 * adv.1) / l.ds;
-        for r in 0..a.down {
-            let row = a.start_row.saturating_add(r);
-            for c in 0..a.across {
-                let col = a.start_col.saturating_add(c);
-                let (px, py) = if a.placed.is_some() {
-                    let (dx, dy) = a.offset(c, r, adv);
-                    ((a.x + dx) / l.ds, (a.y + dy) / l.ds)
-                } else {
-                    #[allow(
-                        clippy::cast_precision_loss,
-                        reason = "the placement arithmetic, in f64"
-                    )]
-                    let at = (col as f64 * ax + off_x, row as f64 * ay + off_y);
-                    at
-                };
-                todo.push((row, col, round_i64(px), round_i64(py)));
-            }
-        }
+        todo.extend(a.tiles().map(|(c, r, (dx, dy))| {
+            (
+                a.start_row.saturating_add(r),
+                a.start_col.saturating_add(c),
+                round_i64((a.x + dx) / l.ds),
+                round_i64((a.y + dy) / l.ds),
+            )
+        }));
     }
     // OpenSlide shows the bottom-right tile where tiles overlap: paint it last
     todo.sort_unstable();
