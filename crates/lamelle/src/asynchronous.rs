@@ -1,5 +1,7 @@
 include!("handles.rs");
 
+use crate::{Order, ReadStream};
+
 impl Slide {
     /// Opens a slide on the default engine, [`Engine::global`].
     ///
@@ -74,6 +76,35 @@ impl Slide {
     /// request's. After a read that fails, `out` may hold some of the pixels.
     pub async fn read_into(&self, request: ReadRequest, out: &mut (dyn Sink + Send)) -> Result<()> {
         self.0.read_into_async(request.0, out).await
+    }
+
+    /// Reads every window of `requests`, a list known in advance, and gives the images one by one:
+    /// each request gives exactly one [`StreamedRead`](crate::StreamedRead), its error when it
+    /// fails, and the others go on. The whole list is taken at the call.
+    ///
+    /// Nothing is read before the first [`ReadStream::next`], several windows are read at once, and
+    /// none starts while nobody asks for an image: those already started end, and wait. The guide says
+    /// what memory they use. Dropping the stream cancels what is left: a store gets no new request,
+    /// unless another read waits for one of its tiles.
+    ///
+    /// ```no_run
+    /// # async fn f(slide: lamelle::Slide) -> lamelle::Result<()> {
+    /// use lamelle::{Order, ReadRequest};
+    /// let patch = ReadRequest::builder().level(0).size(224, 224);
+    /// let list = (0..100).map(|col| patch.clone().location(col * 224, 0).build());
+    /// let mut reads = slide.read_stream(list, Order::Unordered);
+    /// while let Some(read) = reads.next().await {
+    ///     let _ = (read.index, read.image?);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    #[must_use = "a stream reads nothing until it is asked for its first image"]
+    pub fn read_stream(
+        &self,
+        requests: impl IntoIterator<Item = ReadRequest>,
+        order: Order,
+    ) -> ReadStream {
+        ReadStream::new(&self.0, requests, order)
     }
 
     /// Whether [`Slide::read`] of `request` would paint any data. `false` means that the window is

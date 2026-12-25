@@ -36,6 +36,7 @@ use super::{
     location::Location,
     oneshot::oneshot,
     request::{Image, ReadRequest},
+    stream::Under,
     tiles::TileGrid,
 };
 
@@ -375,6 +376,40 @@ impl Slide {
         rx.await.ok_or(Error::Cancelled)?
     }
 
+    /// The tiles under the window of `r`, those of its level that exist: where the format places its
+    /// tiles freely, about. `None` when `r` does not fit the slide.
+    pub(super) fn tiles_under(&self, r: &ReadRequest) -> Option<Under> {
+        let level = self.level_of(r.image, r.level).ok()?;
+        let rect = self.rect_of(r).ok()?;
+        let reduce = u32::from(r.reduce.min(31));
+        let along = |from: i64, size: u32, tile: u32, of: u64| {
+            let of = i64::try_from(of).unwrap_or(i64::MAX);
+            let first = from.saturating_mul(1 << reduce);
+            let end = first.saturating_add(i64::from(size) << reduce);
+            let tile = i64::from(tile.max(1));
+            let (first, end) = (first.clamp(0, of), end.clamp(0, of));
+            first / tile..first.max(end + tile - 1) / tile
+        };
+        let pixels = u64::from(level.tile_width) * u64::from(level.tile_height);
+        Some(Under {
+            cols: along(rect.x, rect.w, level.tile_width, level.width),
+            rows: along(rect.y, rect.h, level.tile_height, level.height),
+            tile_bytes: (pixels >> (2 * reduce)).saturating_mul(3),
+        })
+    }
+
+    /// Bytes of one image at most: a larger read is refused.
+    pub(super) fn read_limit(&self) -> u64 {
+        let own = self.shared.state.limits.as_deref();
+        let limits = own.unwrap_or_else(|| self.engine.core().limits());
+        limits.read_bytes.into()
+    }
+
+    /// The slide's bytes come from a store: its reads wait for requests, not for this machine.
+    pub(super) fn in_store(&self) -> bool {
+        !self.shared.state.blocking_io
+    }
+
     /// The engine the slide reads with.
     #[must_use]
     pub fn engine(&self) -> &Engine {
@@ -415,9 +450,30 @@ impl Slide {
         // otherwise the whole read is one task on a lane, as a blocking read on a thread of
         // the caller's (four handoffs a read, and paints on the caller's executor,
         // otherwise)
+        self.read_on_lane(r).await
+    }
+
+    async fn read_on_lane(&self, r: ReadRequest) -> Result<Image> {
         let s = self.clone();
         self.lane_read(move |cancel| async move { s.read_in_until(r, Mode::Lane, &cancel).await })
             .await
+    }
+
+    /// [`Slide::read_async`] for one of many reads that a single task waits for: a local slide's is
+    /// always one task on a lane. The task that waits would paint the cached windows alone, one after
+    /// the other. A panic is the error of its read, on a lane or here.
+    pub(super) async fn read_of_many(&self, r: ReadRequest) -> Result<Image> {
+        let timer = self.timer();
+        let got = if self.in_store() {
+            AssertUnwindSafe(self.read_untimed(r))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|payload| Err(panicked(payload)))
+        } else {
+            self.read_on_lane(r).await
+        };
+        timer.end(&got, Image::pixels);
+        got
     }
 
     /// Reads into `out` without blocking the caller's executor, as [`Slide::read_async`].
