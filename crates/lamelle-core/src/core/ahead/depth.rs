@@ -15,7 +15,7 @@ pub(crate) enum Found {
 /// What reads lose for chunks that are not ready, on average over the last ones of a slide.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Loss {
-    /// The time a read loses while a core is idle.
+    /// The time a read loses: all it takes while a core is idle, else what it waits.
     pub(crate) lost_ns: u64,
     /// The reads that lost some lately, each counting for less as others follow it.
     pub(crate) waits: u64,
@@ -27,6 +27,8 @@ pub(crate) struct Loss {
     pub(crate) reads: u64,
     /// The time what is prepared takes to arrive.
     pub(crate) arrival_ns: u64,
+    /// The readers take most of the cores: only the time they wait is lost.
+    pub(crate) crowded: bool,
 }
 
 impl Loss {
@@ -35,6 +37,10 @@ impl Loss {
     /// readers' time, that is more than there is to win.
     const LEAST_NS: u64 = 50_000;
     const LEAST_SHARE: u64 = 3;
+    /// The same when the readers take most of the cores: what is prepared slows them down, on the other
+    /// half of their core or between two of their own tiles.
+    const LEAST_NS_CROWDED: u64 = 200_000;
+    const LEAST_SHARE_CROWDED: u64 = 2;
     /// The first reads of a scan meet on the same chunks: they do not tell what the next ones lose,
     /// unless it is as much as a request to a store takes.
     const LEAST_READS: u64 = 64;
@@ -50,10 +56,15 @@ impl Loss {
     }
 
     fn is_worth_it(self) -> bool {
+        let (least_ns, share) = if self.crowded {
+            (Loss::LEAST_NS_CROWDED, Loss::LEAST_SHARE_CROWDED)
+        } else {
+            (Loss::LEAST_NS, Loss::LEAST_SHARE)
+        };
         (self.reads >= Loss::LEAST_READS || self.lost_ns >= Loss::MUCH_NS)
             && self.waits >= Loss::LEAST_WAITS
-            && self.lost_ns >= Loss::LEAST_NS
-            && self.lost_ns.saturating_mul(Loss::LEAST_SHARE) >= self.read_ns
+            && self.lost_ns >= least_ns
+            && self.lost_ns.saturating_mul(share) >= self.read_ns
     }
 }
 
@@ -65,7 +76,7 @@ pub(super) const MOST: usize = 1024;
 const KEPT: usize = 512;
 
 /// The distance to keep ahead of one scan, in windows. It follows what the reads meet: it grows
-/// while they wait although a core is idle, and shrinks when it buys nothing. A scan whose reads
+/// while they lose enough ([`Loss`]), and shrinks when it buys nothing. A scan whose reads
 /// never wait stays at 0.
 #[derive(Debug)]
 pub(super) struct Depth {
@@ -155,6 +166,7 @@ mod tests {
         reads: 1,
         every_ns: 1_000,
         arrival_ns: 1_000_000_000,
+        crowded: false,
     };
 
     /// Reads until the depth stops changing, all alike.
@@ -197,6 +209,32 @@ mod tests {
         assert_eq!(after(&mut d, START, Found::Waited, 0), START);
         assert_eq!(after(&mut d, 1, Found::Waited, 0), 2 * START);
         assert_eq!(after(&mut d, 5000, Found::Waited, 0), MOST);
+    }
+
+    /// With most of the cores taken, reads have to wait longer, and for more of their time.
+    #[rstest::rstest]
+    #[case::enough(200_000, 400_000, [true, true])]
+    #[case::too_short(199_000, 199_000, [true, false])]
+    #[case::too_small_a_share(1_000_000, 2_010_000, [true, false])]
+    #[case::neither(49_000, 200_000, [false, false])]
+    fn crowded_readers_have_to_lose_more(
+        #[case] lost_ns: u64,
+        #[case] read_ns: u64,
+        #[case] worth: [bool; 2],
+    ) {
+        let grows = [false, true].map(|crowded| {
+            let loss = Loss {
+                lost_ns,
+                read_ns,
+                reads: 100,
+                crowded,
+                ..MUCH
+            };
+            let mut d = Depth::default();
+            d.read(Found::Waited, loss, 0);
+            d.windows() > 0
+        });
+        assert_eq!(grows, worth);
     }
 
     #[test]

@@ -144,6 +144,17 @@ impl Predictor {
         }
     }
 
+    /// The windows kept ahead of the scan read last.
+    #[cfg(test)]
+    pub(crate) fn distance(&self) -> usize {
+        self.scans.first().map_or(0, |s| s.depth.windows())
+    }
+
+    /// Windows are kept ahead of a scan.
+    pub(crate) fn keeps_ahead(&self) -> bool {
+        self.scans.iter().any(|s| s.depth.windows() > 0)
+    }
+
     /// Run `id` could not be prepared.
     pub(crate) fn failed(&mut self, id: u64) {
         for s in &mut self.scans {
@@ -154,6 +165,14 @@ impl Predictor {
             }
         }
         self.ledger.failed(id);
+    }
+
+    /// Runs that were ended although the scans go on to their windows: these may be announced again.
+    pub(crate) fn take_back(&mut self, runs: impl Iterator<Item = u64>) {
+        runs.for_each(|id| self.failed(id));
+        for s in &mut self.scans {
+            s.told = s.ahead.back().map(Announced::last);
+        }
     }
 
     pub(crate) fn take_changes(&mut self) -> Changes {
@@ -358,6 +377,7 @@ mod tests {
                 reads: 1,
                 every_ns: 1_000_000,
                 arrival_ns: 25_000_000,
+                crowded: false,
             },
             windows: room,
             stored: 1 << 20,
@@ -425,6 +445,30 @@ mod tests {
         }
         p.read(&read(30_000, 30_000, Found::Waited, 64));
         assert!(!p.leads());
+    }
+
+    /// The windows of runs that failed are left to the reads, those of runs taken back are announced
+    /// again when the scan goes on.
+    #[test]
+    fn runs_taken_back_are_announced_again() {
+        for taken_back in [false, true] {
+            let mut p = Predictor::default();
+            let mut runs = Vec::new();
+            for x in 0..60 {
+                runs.extend(p.read(&read(x * 256, 0, Found::Waited, 64)));
+            }
+            let far = runs.iter().map(|r| r.rect.x_end()).max().unwrap();
+            assert!(far > 80 * 256);
+            let ids = runs.iter().map(|r| r.id);
+            if taken_back {
+                p.take_back(ids);
+            } else {
+                ids.for_each(|id| p.failed(id));
+            }
+            let next = p.read(&read(60 * 256, 0, Found::Waited, 64));
+            let from = next.first().map(|r| r.rect.x);
+            assert_eq!(from, Some(if taken_back { 61 * 256 } else { far }));
+        }
     }
 
     /// Two runs at least fit in the room, so that one arrives while another is asked for.

@@ -327,9 +327,10 @@ back to a slide too late for the look-ahead to pay. Random reads do not start it
 viewer in general. A window of 12 tiles or more in width, read tile by tile in rows, is a scan like any
 other: its look-ahead starts.
 
-Local files are scanned with the same look-ahead whatever the amount is, on engines of two threads or
-more, as long as no more than two thirds of its threads read. All the local files of an engine hold 32
-MiB together ahead of their scans, or `readahead` if that is more.
+Local files are scanned with the same look-ahead whatever the amount is, on engines of two threads
+or more. When more than two thirds of its threads read, it runs only where the reads wait for one
+another or for the disk, as they do on formats with large tiles. All the local files of an engine
+hold 32 MiB together ahead of their scans, or `readahead` if that is more.
 
 ## Tiles
 

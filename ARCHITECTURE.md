@@ -274,8 +274,13 @@ the first two waits: a window left out would cost its read a request, and the sc
 path. The bytes come through `Blob::get_spare`, in requests of 2 MiB at most, and a run is decoded
 only on a core no read needs. Nothing more is prepared for slides in stores while the reads in
 progress are more than three quarters of the request slots. Slides on local files prepare windows
-when the engine has two threads or more; slides in a store unless `StoreOptions::readahead` is 0. A
-browser prepares nothing.
+when the engine has two threads or more. Once their readers take more than two thirds of the cores,
+only the time reads wait, for one another or for the disk, counts as lost, and it has to be half of
+their time: scans go on being prepared where the readers meet on the same large tiles, not where
+each decodes its own. A scan that was prepared before is judged again over the next 256 reads, and
+what is still under way then ends if they did not wait enough. Reads that find everything in the
+cache are not followed after 4,096 in a row. Slides in a store are prepared unless
+`StoreOptions::readahead` is 0. A browser prepares nothing.
 
 ### Bands and the canvas
 
