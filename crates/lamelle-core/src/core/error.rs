@@ -759,11 +759,11 @@ pub enum Limit {
     /// The most pixels of a Deep Zoom or slide thumbnail, 2^24 (4096 x 4096). It is not a field
     /// of `Limits`: ask for a smaller thumbnail.
     ThumbnailPixels,
+    /// `usize` of this platform: a size past 4 GiB on a 32-bit target.
+    AddressSpace,
     /// The most bytes of metadata an open reads in one piece, 2^28 (256 MiB). It is fixed: it is
     /// not a field of `Limits`, and no setting raises it. A slide past it does not open.
     MetadataBytes,
-    /// `usize` of this platform: a size past 4 GiB on a 32-bit target.
-    AddressSpace,
 }
 
 impl Limit {
@@ -1129,5 +1129,16 @@ mod tests {
         assert_eq!(Limit::DecodePixels.to_string(), "limits.decode_pixels");
         assert_eq!(Limit::AddressSpace.to_string(), "address space");
         assert_eq!(Limit::OpenRequests.name(), "open_requests");
+    }
+
+    /// A limit keeps its number (`limit as u32`) from one release to the next: new ones go last.
+    #[test]
+    fn limits_keep_their_numbers() {
+        let last = [
+            Limit::ThumbnailPixels,
+            Limit::AddressSpace,
+            Limit::MetadataBytes,
+        ];
+        assert_eq!(last.map(|l| l as u32), [13, 14, 15]);
     }
 }
