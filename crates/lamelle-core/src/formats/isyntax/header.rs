@@ -37,11 +37,21 @@ pub(super) fn b64_bytes(text: &[u8]) -> Result<Vec<u8>> {
 
 /// The base64 characters of `text`, as [`b64`] decodes them.
 fn b64_chars(text: &[u8]) -> Vec<u8> {
-    let mut s: Vec<u8> = text
-        .iter()
-        .copied()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
-        .collect();
+    let kept = |c: u8| c.is_ascii_alphanumeric() | matches!(c, b'+' | b'/' | b'=');
+    let mut s = Vec::with_capacity(text.len());
+    // line by line: tables of 5 to 15 MB, whose lines hold base64 only and are copied whole. The
+    // check has no early exit, for the compiler to vectorise it
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
+        let (line, after) = rest.split_at(end);
+        if line.iter().fold(true, |all, &c| all & kept(c)) {
+            s.extend_from_slice(line);
+        } else {
+            s.extend(line.iter().copied().filter(|&c| kept(c)));
+        }
+        rest = after.get(1..).unwrap_or_default();
+    }
     if s.last() == Some(&b'/') && !s.len().is_multiple_of(4) {
         s.pop();
     }
@@ -208,6 +218,15 @@ fn clipped(blob: &dyn Blob, offset: u64, len: usize) -> Range<u64> {
     start..offset.saturating_add(len as u64).min(blob.len())
 }
 
+/// The tiles to make room for ahead of a table of at most `codeblocks` codeblocks: a tile has one
+/// for each colour, and is on the grid of a level (all the levels hold less than twice the
+/// `level0` tiles of the first). At most 2^18, those of a large slide: the table may hold
+/// nothing, and its length is the file's word.
+fn expected_tiles(codeblocks: usize, level0: i64) -> usize {
+    let on_grid = saturating_usize(level0).saturating_mul(2);
+    (codeblocks / 3).min(on_grid).min(1 << 18)
+}
+
 /// Reads and parses the header: geometry, the codeblock index, properties.
 pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
     // XML header up to the first 0x04 byte, read in 4 MiB windows. A local file (mapped: the
@@ -342,7 +361,16 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
         bail!(Other, "iSyntax: {gw0}x{gh0} level-0 blocks");
     }
 
+    // the map is made at its size, not grown to it
+    let (table, block_bytes) = if major < 100 {
+        ("UFS_IMAGE_BLOCK_HEADER_TABLE", 48)
+    } else {
+        ("UFS_IMAGE_CLUSTER_HEADER_TABLE", 8)
+    };
+    let table_bytes = attr(wsi, table).map_or(0, |a| text(a).len() / 4 * 3);
     let mut tiles: HashMap<u64, TileCbs> = HashMap::new();
+    // the size is a guess from an unchecked file: without the memory, the map grows as it fills
+    let _ = tiles.try_reserve(expected_tiles(table_bytes / block_bytes, gw0 * gh0));
     let mut add = |x: i64, y: i64, color: i64, scale: i64, coef: i64, cb: Cb| {
         let Some((s, color)) = scale_color(scale, color, max_scale) else {
             return;
@@ -772,6 +800,33 @@ mod tests {
     };
 
     const MIB: u64 = 1 << 20;
+
+    /// Room is made for the tiles a table can hold, never more than a fixed number.
+    #[rstest]
+    #[case::table(3000, 5000, 1000)]
+    #[case::grid(3000, 50, 100)]
+    #[case::empty(0, 5000, 0)]
+    #[case::hostile(usize::MAX, i64::MAX, 1 << 18)]
+    fn tiles_expected_of_a_table(
+        #[case] codeblocks: usize,
+        #[case] level0: i64,
+        #[case] want: usize,
+    ) {
+        assert_eq!(expected_tiles(codeblocks, level0), want);
+    }
+
+    /// The characters kept are those a filter of the whole text keeps, whatever ends its lines
+    /// and wherever a stray byte is; the padding rules of [`b64`] come after.
+    #[rstest]
+    #[case::empty(b"", b"")]
+    #[case::one_line(b"QUJD", b"QUJD")]
+    #[case::lines(b"\nQUJD\nREVG\n\nR0hJ", b"QUJDREVGR0hJ")]
+    #[case::carriage_returns(b"QUJD\r\nREVG\r\n", b"QUJDREVG")]
+    #[case::stray_bytes(b"QU JD\nRE\xffVG\n\t+/A=", b"QUJDREVG+/A=")]
+    #[case::lone_last(b"QUJD\nR", b"QUJD")]
+    fn base64_text_loses_only_other_characters(#[case] text: &[u8], #[case] want: &[u8]) {
+        assert_eq!(b64_chars(text), want);
+    }
 
     /// The header of `pad` bytes and more, then 20 MiB of data.
     fn long_header(pad: usize) -> Vec<u8> {
