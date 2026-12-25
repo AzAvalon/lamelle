@@ -84,12 +84,12 @@ impl Format for Bif {
         let img0 = TiffImage::new(tiff, blob, ifd0).await?;
         let (tw, th) = (img0.tile.w, img0.tile.h);
         let encode = tiff.bytes(blob, &tiff.ifds[ifd0], tag::XMP).await?;
-        let (areas, adv) = match encode {
+        let areas = match encode {
             Some(x) => stitching(&xml_text(&x), tw, th)?,
-            None => (Vec::new(), (f64::from(tw), f64::from(th))),
+            None => Vec::new(),
         };
         // of every area, each walked once for all the levels: its extent, and its tiles counted
-        let extents: Vec<(f64, f64)> = areas.iter().map(|a| a.extent(adv, (tw, th))).collect();
+        let extents: Vec<(f64, f64)> = areas.iter().map(|a| a.extent((tw, th))).collect();
         let tiles = areas.iter().fold(0u64, |n, a| {
             n.saturating_add(
                 a.across
@@ -109,21 +109,12 @@ impl Format for Bif {
             let (width, height) = if areas.is_empty() {
                 (img.width, img.height)
             } else {
-                // right and bottom edge of the last tiles, as OpenSlide computes them
-                let (ax, ay) = (adv.0 / ds, adv.1 / ds);
-                let (sw, sh) = (f64::from(tw) / ds, f64::from(th) / ds);
+                // right and bottom edge of the last tiles
                 let mut right = 0f64;
                 let mut bottom = 0f64;
                 for (a, &(w, h)) in areas.iter().zip(&extents) {
-                    if a.placed.is_some() {
-                        right = right.max((a.x + w) / ds);
-                        bottom = bottom.max((a.y + h) / ds);
-                        continue;
-                    }
-                    let off_x = (a.x - a.start_col as f64 * adv.0) / ds;
-                    let off_y = (a.y - a.start_row as f64 * adv.1) / ds;
-                    right = right.max((a.start_col + a.across - 1) as f64 * ax + off_x + sw);
-                    bottom = bottom.max((a.start_row + a.down - 1) as f64 * ay + off_y + sh);
+                    right = right.max((a.x + w) / ds);
+                    bottom = bottom.max((a.y + h) / ds);
                 }
                 (level_side(right)?, level_side(bottom)?)
             };
@@ -200,7 +191,7 @@ impl Format for Bif {
             let Layout::Grid { index, .. } = src.layout else {
                 return Err(damaged("BIF: a TIFF level without a grid"));
             };
-            src.layout = cx.placed(items(l, &areas, adv, (tw, th)), index)?;
+            src.layout = cx.placed(items(l, &areas, (tw, th)), index)?;
             src.extent = Extent {
                 w: l.width,
                 h: l.height,

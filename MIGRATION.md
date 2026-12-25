@@ -575,3 +575,20 @@ Scans are also read ahead by default, except in a browser: the tiles of the wind
 or columns come to next are fetched and decoded before they are asked for. A scan of a slide in a store
 is faster, and can send more requests than with 0.3. An amount of 0 turns that off too
 for slides in stores; local files are still read ahead.
+
+**BIF: level-0 pixels move, and annotations with them (every API).** Ventana BIF slides store tiles
+that overlap, with the measured offset of each pair of neighbours. In 0.3.0 and before, the error of
+one offset was carried on to every tile after it, and rows of tiles could sit up to 52 px off the row
+above. Tiles are now placed so that they meet. On such a slide:
+
+- Level-0 coordinates change. On the OpenSlide test slide `OS-2.bif` every tile moves, half of them
+  by more than 87 px and at most 203 px, mostly down. Annotations, tile coordinates and crops made
+  with an earlier version no longer point at exactly the same tissue: make them again, or check them.
+- Level sizes can change: `OS-2.bif` goes from 115055 x 76369 to 115047 x 76556 pixels. Read them
+  from the slide; do not keep the values of an earlier version.
+- Deep Zoom tiles, thumbnails and caches made from these slides are out of date.
+
+Slides whose offsets all agree are the same as before: `Ventana-1.bif` (DP 200) does not change by a
+pixel. No other format changes. Only these two slides were checked: each column and each row of tiles
+is now placed as a whole, so on a slide whose true offsets vary along one row or one column, tiles
+would be off by that variation.

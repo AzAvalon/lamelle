@@ -187,7 +187,7 @@ fn bif_tile_px(spt: u32) -> impl Fn(u32, u32) -> [u8; 3] {
 }
 
 /// `<EncodeInfo>` of `areas` (`ImageInfo` attributes and joints) and their origins.
-fn encode_info(areas: &[(&str, &str)], origins: &[&str]) -> String {
+pub(super) fn encode_info(areas: &[(&str, &str)], origins: &[&str]) -> String {
     let infos: String = areas
         .iter()
         .map(|(a, joints)| format!("<ImageInfo {a}>{joints}</ImageInfo>"))
@@ -203,7 +203,7 @@ fn encode_info(areas: &[(&str, &str)], origins: &[&str]) -> String {
     )
 }
 
-fn joint(dir: &str, t1: u32, t2: u32, ox: i32, oy: i32, confidence: i32) -> String {
+pub(super) fn joint(dir: &str, t1: u32, t2: u32, ox: i32, oy: i32, confidence: i32) -> String {
     format!(
         "<TileJointInfo Tile1=\"{t1}\" Tile2=\"{t2}\" Direction=\"{dir}\" \
          OverlapX=\"{ox}\" OverlapY=\"{oy}\" Confidence=\"{confidence}\"/>"
@@ -221,19 +221,46 @@ fn stitched(cols: u32, rows: u32, encode: &str) -> Vec<u8> {
 /// (magnification, pixels a level-0 tile takes on the level per axis, TIFF tile side).
 fn stitched_levels(cols: u32, rows: u32, encode: &str, below: &[(u32, u32, u32)]) -> Vec<u8> {
     let mut w = W::classic();
-    let e0 = [
-        w.ascii(270, "level=0 mag=40 quality=95"),
-        w.ascii(700, encode),
-    ]
-    .into_iter()
-    .fold(w.rgb_tiled(16 * cols, 16 * rows, 16, bif_tile_px(1)), with);
-    let mut levels = vec![e0];
+    let mut levels = vec![level_0(&mut w, (cols, rows), 16, encode, bif_tile_px(1))];
     for (n, &(mag, side, tile)) in below.iter().enumerate() {
         levels.push(with(
             w.rgb_tiled(side * cols, side * rows, tile, bif_tile_px(16 / side)),
             w.ascii(270, &format!("level={} mag={mag} quality=95", n + 1)),
         ));
     }
+    with_thumbnail(w, &levels)
+}
+
+/// A stitched BIF of level 0 alone: a `grid` (columns, rows) of tiles of `side` pixels, pixel (x, y)
+/// of the grid = `px(x, y)`.
+pub(super) fn stitched_of(
+    grid: (u32, u32),
+    side: u32,
+    encode: &str,
+    px: impl Fn(u32, u32) -> [u8; 3],
+) -> Vec<u8> {
+    let mut w = W::classic();
+    let level = level_0(&mut w, grid, side, encode, px);
+    with_thumbnail(w, &[level])
+}
+
+fn level_0(
+    w: &mut W,
+    (cols, rows): (u32, u32),
+    side: u32,
+    encode: &str,
+    px: impl Fn(u32, u32) -> [u8; 3],
+) -> Vec<Ent> {
+    [
+        w.ascii(270, "level=0 mag=40 quality=95"),
+        w.ascii(700, encode),
+    ]
+    .into_iter()
+    .fold(w.rgb_tiled(side * cols, side * rows, side, px), with)
+}
+
+/// The file of `levels`, a thumbnail before them.
+fn with_thumbnail(mut w: W, levels: &[Vec<Ent>]) -> Vec<u8> {
     let thumb = [
         w.ascii(270, "Thumbnail"),
         w.ascii(700, &format!("<root>{BIF_XMP}</root>")),
@@ -241,7 +268,7 @@ fn stitched_levels(cols: u32, rows: u32, encode: &str, below: &[(u32, u32, u32)]
     .into_iter()
     .fold(strip(&mut w, 8, 6), with);
     let mut d = vec![w.ifd(&thumb)];
-    for e in &levels {
+    for e in levels {
         d.push(w.ifd(e));
     }
     w.chain(&d);
@@ -276,8 +303,9 @@ fn every_level_as_recorded(name: &str, bytes: &[u8]) {
     }
 }
 
-/// One area of 4 x 3 tiles: joints of their own (overlaps of 2 to 5 pixels, offsets across of
-/// up to 2), one of no confidence, a missing one; every level against the golden tables, cells
+/// One area of 4 x 3 tiles whose joints disagree (overlaps of -1 to 5 pixels, offsets across of
+/// up to 5), one of no confidence, some missing: each column and row of tiles sits at the median
+/// step of its joints; every level against the golden tables, cells
 /// across the seams; regions and properties.
 #[test]
 fn tiles_overlap_where_their_joints_put_them() {
@@ -446,6 +474,39 @@ fn hostile_stitching_is_refused(
     assert!(e.to_string().contains(want), "{e}");
 }
 
+/// The most tiles an area may have, and thousands of joints that contradict each other on one
+/// boundary: refused by the limit on tables, before any table of tiles is made. With fewer tiles
+/// the joints only move that boundary, to the value in their middle.
+#[test]
+fn contradictory_joints_are_bounded() {
+    let joints: String = (0..30_000)
+        .map(|n| joint("RIGHT", 1, 2, (n * 7919) % 20_001 - 10_000, 0, 1 + n % 100))
+        .collect();
+    let encode = |across: u32, down: u32| {
+        encode_info(
+            &[(
+                &format!("NumCols=\"{across}\" NumRows=\"{down}\" Pos-X=\"0\" Pos-Y=\"0\""),
+                &joints,
+            )],
+            &["OriginX=\"0\" OriginY=\"0\""],
+        )
+    };
+    let e = open_err("many.bif", &stitched(4, 4, &encode(1 << 20, 4)));
+    assert!(
+        matches!(
+            e,
+            Error::LimitExceeded {
+                limit: Limit::TileTableBytes,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    let (s, _dir) = open_ok("few.bif", &stitched(4, 4, &encode(4, 4)));
+    let width = sizes(&s)[0].0;
+    assert!((48..96).contains(&width), "{width}");
+}
+
 /// An area whose origin is far past the level's grid places tiles that are in no TIFF tile:
 /// they paint nothing.
 #[test]
@@ -582,7 +643,7 @@ fn deep_xml() {
 /// Ventana-1.bif (`fmt/bif-dp200.bif`, DP 200, LEFT joints): levels, properties, regions and
 /// the associated images as recorded; windows across seams of each level.
 #[rstest]
-#[case::iscan("fmt/bif0.bif", &[(115055, 76369), (57528, 38185), (28764, 19093)], (70000, 40000))]
+#[case::iscan("fmt/bif0.bif", &[(115047, 76556), (57524, 38278), (28762, 19139)], (70000, 40000))]
 #[case::dp200(
     "fmt/bif-dp200.bif",
     &[(23432, 21504), (11716, 10752), (5858, 5376), (2929, 2688)],

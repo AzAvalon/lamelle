@@ -7,7 +7,13 @@
 
 use std::{collections::HashMap, ops::RangeInclusive, path::Path, thread};
 
-use super::stitching::{Area, Joint, scan, tile_at, xml_text};
+use lamelle_testkit::{slides::slide, tiff::write};
+use rstest::rstest;
+
+use super::{
+    stitching::{Area, Joint, scan, tile_at, xml_text},
+    tests::{encode_info, joint, stitched_of},
+};
 use crate::{
     api::{Engine, Location, Slide},
     core::{io::Blob, limits::Limits, source::Layout, task::block_on},
@@ -16,6 +22,7 @@ use crate::{
         tiff::{Tiff, tag},
     },
     local::{LocalBlob, LocalOptions},
+    test_support::engine,
 };
 
 /// Offsets tried around the mean advance, along the joint's axis and across it. The steps of
@@ -63,11 +70,19 @@ struct Strip {
 }
 
 impl Strip {
-    /// The rectangle of the raw tile grid; `turned`: its columns are the lines.
-    fn read(raw: &Slide, (x, y): (i64, i64), (w, h): (i64, i64), turned: bool) -> Strip {
+    /// A rectangle of a level; `turned`: its columns are the lines.
+    fn read(
+        slide: &Slide,
+        level: usize,
+        (x, y): (i64, i64),
+        (w, h): (i64, i64),
+        turned: bool,
+    ) -> Strip {
         let (wu, hu) = (w as usize, h as usize);
-        let image = raw
-            .read(crate::ReadRequest::at_level(0, x, y, w as u32, h as u32))
+        let image = slide
+            .read(crate::ReadRequest::at_level(
+                level, x, y, w as u32, h as u32,
+            ))
             .unwrap();
         let grey: Vec<u8> = image
             .as_bytes()
@@ -163,13 +178,25 @@ fn match_pixels(
     let ((bx, by), (ax, ay)) = (corner(before), corner(after));
     let (a, b) = if horizontal {
         (
-            Strip::read(raw, (bx + tile.0 - most, by + first), (most, lines), false),
-            Strip::read(raw, (ax, ay + first), (most, lines), false),
+            Strip::read(
+                raw,
+                0,
+                (bx + tile.0 - most, by + first),
+                (most, lines),
+                false,
+            ),
+            Strip::read(raw, 0, (ax, ay + first), (most, lines), false),
         )
     } else {
         (
-            Strip::read(raw, (bx + first, by + tile.1 - most), (lines, most), true),
-            Strip::read(raw, (ax + first, ay), (lines, most), true),
+            Strip::read(
+                raw,
+                0,
+                (bx + first, by + tile.1 - most),
+                (lines, most),
+                true,
+            ),
+            Strip::read(raw, 0, (ax + first, ay), (lines, most), true),
         )
     };
     if a.texture() < TEXTURE || b.texture() < TEXTURE {
@@ -214,8 +241,9 @@ fn match_pixels(
     })
 }
 
-/// Every seam of the scanned areas of `path` whose pixels say how its tiles meet.
-fn seams(path: &Path) -> Vec<Seam> {
+/// The seams of the scanned areas of `path` that are `wanted` (left-right or not, its tiles) and whose
+/// pixels say how the tiles meet.
+fn seams(path: &Path, wanted: impl Fn(bool, Pair) -> bool) -> Vec<Seam> {
     // neighbours are read one after the other: few tiles are worth keeping
     let engine = Engine::builder()
         .threads(2)
@@ -250,14 +278,18 @@ fn seams(path: &Path) -> Vec<Seam> {
 
     let mut pairs = Vec::new();
     for (area, joints) in found.areas.iter().zip(&found.joints) {
-        pairs.extend(neighbours(area, joints));
+        pairs.extend(
+            neighbours(area, joints)
+                .into_iter()
+                .filter(|(horizontal, tiles, _)| wanted(*horizontal, *tiles)),
+        );
     }
     let cores = thread::available_parallelism().map_or(1, |n| n.get());
     let measure = |(horizontal, tiles, joint): &(bool, [(i64, i64); 2], Option<Joint>)| {
         let advance = if *horizontal {
-            found.advance.0
+            found.right.0
         } else {
-            found.advance.1
+            found.below.1
         };
         let pixels = match_pixels(&raw, *tiles, tile, *horizontal, advance)?;
         let [(x1, y1), (x2, y2)] = [place[&tiles[0]], place[&tiles[1]]];
@@ -397,6 +429,209 @@ fn table(seams: &[Seam]) {
 #[ignore = "a tool: LAMELLE_BIF"]
 fn seams_of_a_slide() {
     if let Some(path) = std::env::var_os("LAMELLE_BIF") {
-        table(&seams(Path::new(&path)));
+        table(&seams(Path::new(&path), |_, _| true));
+    }
+}
+
+/// A grey level for each square of 3 x 3 pixels of an endless picture, no two places of it alike.
+fn picture(x: i64, y: i64) -> u8 {
+    let n = ((x.div_euclid(3) as u64) << 32) ^ (y.div_euclid(3) as u64 & 0xffff_ffff);
+    let n = (n ^ (n >> 31)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let n = (n ^ (n >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (n >> 56) as u8
+}
+
+/// A made-up slide whose true places are known: 4 x 4 tiles cut out of `picture`, each boundary with a
+/// step of its own, along and across. Three joints are missing here and there, the boundary
+/// between columns 1 and 2 has none (its step is the mean of the two others), and the joint of
+/// one tile with the one above it is wrong, with the highest confidence. The pixels tell the true
+/// places, and the slide puts every tile there. Then the picture in one tile is `moved`, the joints
+/// unchanged: the seams around it, and no others, are off by as much.
+#[rstest]
+#[case::every_tile_in_place((0, 0))]
+#[case::a_tile_moved((5, -4))]
+fn pixels_and_placement_agree_on_a_made_up_slide(#[case] moved: (i64, i64)) {
+    const SIDE: i64 = 560;
+    const MOVED: (i64, i64) = (2, 1);
+    // the steps from a column (row) to the next: overlaps of 22, 35 and 48 (30, 52 and 19) pixels
+    let columns = [(538, -5), (525, -3), (512, -1)];
+    let rows = [(-6, 530), (3, 508), (-2, 541)];
+    let painted = |(c, r): (i64, i64)| {
+        let steps = columns[..c as usize].iter().chain(&rows[..r as usize]);
+        let start = if (c, r) == MOVED { moved } else { (0, 0) };
+        steps.fold(start, |at, step| (at.0 + step.0, at.1 + step.1))
+    };
+
+    // tile 1 at the bottom left, every other row right to left
+    let number = |c: i64, r: i64| {
+        let up = 3 - r;
+        (up * 4 + if up % 2 == 0 { c } else { 3 - c } + 1) as u32
+    };
+    let mut joints = String::new();
+    for (c, r) in (0..4).flat_map(|r| (0..4).map(move |c| (c, r))) {
+        if (c == 1 && r != 1) || (c == 3 && r != 2) {
+            let (dx, dy) = columns[c as usize - 1];
+            let (x, y) = ((SIDE - dx) as i32, -dy as i32);
+            joints += &joint("RIGHT", number(c - 1, r), number(c, r), x, y, 90);
+        }
+        if r > 0 && (c, r) != (2, 1) {
+            let (dx, dy) = rows[r as usize - 1];
+            let (x, y) = (-dx as i32, (SIDE - dy) as i32);
+            let (x, y, confidence) = if (c, r) == (1, 2) {
+                (x - 57, y - 69, 99)
+            } else {
+                (x, y, 90)
+            };
+            joints += &joint("UP", number(c, r), number(c, r - 1), x, y, confidence);
+        }
+    }
+    let encode = encode_info(
+        &[(
+            "NumCols=\"4\" NumRows=\"4\" Pos-X=\"0\" Pos-Y=\"0\"",
+            &joints,
+        )],
+        &["OriginX=\"0\" OriginY=\"0\""],
+    );
+    let bytes = stitched_of((4, 4), SIDE as u32, &encode, |x, y| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let at = painted((x / SIDE, y / SIDE));
+        [picture(at.0 + x % SIDE, at.1 + y % SIDE); 3]
+    });
+    let (path, _dir) = write("seams.bif", &bytes);
+
+    let seams = seams(&path, |_, _| true);
+    table(&seams);
+    assert_eq!(seams.len(), 24, "12 left-right and 12 up-down seams");
+    for s in &seams {
+        let [(x1, y1), (x2, y2)] = s.tiles.map(painted);
+        let off = (s.pixels.0 - (x2 - x1) as f64).hypot(s.pixels.1 - (y2 - y1) as f64);
+        assert!(off < 0.5, "{:?}: {:?} found, {off} off", s.tiles, s.pixels);
+        let want = if s.tiles.contains(&MOVED) {
+            (moved.0 as f64).hypot(moved.1 as f64)
+        } else {
+            0.0
+        };
+        assert!(
+            (s.error() - want).abs() < 1.0,
+            "{:?}: placed at {:?} for {:?}, {want} off expected",
+            s.tiles,
+            s.placed,
+            s.pixels
+        );
+    }
+}
+
+/// The seams of the OpenSlide samples OS-2.bif and Ventana-1.bif meet. The joints of a DP 200 slide
+/// hold no offset across the joint, and an overlap of 0 or 24 pixels: its seams are as good as
+/// those are, and tiles that do not overlap show nothing to compare. Of OS-2.bif, all seams of one
+/// boundary in eight, among them the one of its largest left-right error (columns 123 and 124).
+#[rstest]
+#[case::iscan("fmt/bif0.bif", 8, (200, 1.0, 1.5), Some((200, 1.0, 2.0)))]
+#[case::dp200("fmt/bif-dp200.bif", 1, (40, 1.1, 2.2), None)]
+#[ignore = "real slides: LAMELLE_TEST_DATA"]
+fn tiles_meet(
+    #[case] rel: &str,
+    #[case] one_in: i64,
+    #[case] left_right: (usize, f64, f64),
+    #[case] up_down: Option<(usize, f64, f64)>,
+) {
+    let seams = seams(&slide(rel), |horizontal, [(column, row), _]| {
+        if horizontal {
+            (column + 5) % one_in == 0
+        } else {
+            row % one_in == 0
+        }
+    });
+    table(&seams);
+    for (horizontal, want) in [(true, Some(left_right)), (false, up_down)] {
+        let Some((least, median, p95)) = want else {
+            continue;
+        };
+        let e = errors(seams.iter().filter(|s| s.horizontal == horizontal));
+        assert!(
+            e.seams >= least && e.median < median && e.p95 < p95,
+            "{e:?}"
+        );
+    }
+}
+
+/// On OS-2.bif the up-down joint of tiles (53, 45) and (53, 44) is wrong by 57 and 69 pixels, with
+/// a confidence of 96. There is too little tissue there to measure it, but the tiles beside it
+/// meet their neighbours, those above too.
+#[test]
+#[ignore = "real slides: LAMELLE_TEST_DATA"]
+fn tiles_beside_a_wrong_joint_meet() {
+    let beside = seams(&slide("fmt/bif0.bif"), |_, [(column, row), _]| {
+        row == 45 && (51..=57).contains(&column)
+    });
+    let up_down = beside.iter().filter(|s| !s.horizontal).count();
+    assert_eq!((beside.len() - up_down, up_down), (7, 2));
+    for s in beside {
+        assert!(
+            s.error() < 2.0,
+            "{:?}: {:?} for {:?}",
+            s.tiles,
+            s.placed,
+            s.pixels
+        );
+    }
+}
+
+/// The reduced levels show the tissue where level 0 does: a window of tissue read at the level, and
+/// at level 0 then averaged down, match best at most a pixel of the level apart (each tile is placed at
+/// a whole pixel of its level).
+#[rstest]
+#[case::iscan("fmt/bif0.bif")]
+#[case::dp200("fmt/bif-dp200.bif")]
+#[ignore = "real slides: LAMELLE_TEST_DATA"]
+fn reduced_levels_agree_with_level_0(#[case] rel: &str) {
+    const SIDE: i64 = 192;
+    let slide = engine().open(slide(rel)).unwrap();
+    let grey = |level: usize, x: i64, y: i64, side: i64| {
+        Strip::read(&slide, level, (x, y), (side, side), false)
+    };
+    for (level, reduced) in [(1, 2), (2, 4), (3, 8)] {
+        let l = &slide.levels()[level];
+        let (w, h) = (l.width as i64, l.height as i64);
+        let mut compared = 0;
+        for n in 0..400 {
+            // spread over the level
+            let (x, y) = (n * 7919 % (w - SIDE), n * 6101 % (h - SIDE));
+            let here = grey(level, x, y, SIDE);
+            if here.texture() < 2.0 * TEXTURE {
+                continue;
+            }
+            let full = grey(0, x * reduced, y * reduced, SIDE * reduced);
+            let mean = |x: i64, y: i64| {
+                let sum: u32 = (0..reduced)
+                    .flat_map(|j| {
+                        full.line(y * reduced + j, (x * reduced) as usize, reduced as usize)
+                    })
+                    .map(|&g| u32::from(g))
+                    .sum();
+                i64::from(sum) / (reduced * reduced)
+            };
+            let above: Vec<i64> = (0..SIDE * SIDE).map(|i| mean(i % SIDE, i / SIDE)).collect();
+            let apart = |dx: i64, dy: i64| -> i64 {
+                (3..SIDE - 3)
+                    .flat_map(|y| (3..SIDE - 3).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let g = here.grey[((y + dy) * SIDE + x + dx) as usize];
+                        (i64::from(g) - above[(y * SIDE + x) as usize]).abs()
+                    })
+                    .sum()
+            };
+            let best = (-3..=3)
+                .flat_map(|dy| (-3..=3).map(move |dx| (dx, dy)))
+                .min_by_key(|&(dx, dy)| apart(dx, dy))
+                .unwrap();
+            println!("level {level} at {x},{y}: {best:?} off");
+            assert!(best.0.abs() <= 1 && best.1.abs() <= 1, "{best:?}");
+            compared += 1;
+            if compared == 12 {
+                break;
+            }
+        }
+        assert!(compared >= 5, "level {level}: {compared} windows of tissue");
     }
 }

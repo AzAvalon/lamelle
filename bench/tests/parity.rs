@@ -1,9 +1,10 @@
 //! Pixel parity with OpenSlide: on every level of every slide OpenSlide reads, regions read by lamelle
 //! must equal OpenSlide's, byte for byte where both place tiles at whole pixels, or within a
 //! small tolerance where OpenSlide resamples tiles at fractional positions (MIRAX below level 0,
-//! Aperio levels whose downsample is not an integer). Not Ventana BIF: lamelle places each tile
-//! where its joints put it, OpenSlide on their mean advance (its issue #132), so level sizes and
-//! tile positions differ by design (`crates/lamelle-core/src/formats/bif/tests.rs` checks the seams instead).
+//! Aperio levels whose downsample is not an integer). Not Ventana BIF: lamelle places each
+//! column and row of tiles by the median of its joints, OpenSlide all of them on one mean advance
+//! (its issue #132), so level sizes and tile positions differ by design
+//! (`crates/lamelle-core/src/formats/bif/seams.rs` checks the seams instead).
 //!
 //! lamelle-jpeg gives the bytes of libjpeg-turbo, OpenSlide's JPEG decoder. j2k can be one level
 //! apart from OpenJPEG, but OpenSlide reads none of the JPEG 2000 slides of `slides.toml`.

@@ -1,12 +1,17 @@
 //! The level-0 `<EncodeInfo>` XML of a BIF: where each scanned area sits, and where each of its
-//! tiles goes, from the joints the scanner measured between neighbours. The pixels follow each
-//! joint (overlap and offset across it, within a pixel on every textured seam measured), not
-//! their mean, which OpenSlide uses: its seams are a few pixels off on iScan slides (overlaps
-//! of 100 to 124 pixels across, 92 or 132 down), up to 18 on DP 200 ones (0 or 24).
+//! tiles goes, from the joints the scanner measured between neighbours.
+//!
+//! The stage moves on a grid: the joints between two columns give the same step on every row, and
+//! those between two rows the same step on every column, within a pixel or so (standard deviation
+//! 0.6 pixels on OS-2.bif), while one boundary differs from the next by tens of pixels. So each
+//! boundary has one step, the median of its joints, and a tile sits at the sum of the steps
+//! before it. A few missing or wrong joints among the others of a boundary change nothing, and
+//! there is nothing to solve. Two cases are left: the only joint of a boundary is taken at its
+//! word, and where the true steps vary along a boundary, tiles are off by that variation. `seams`
+//! measures the result from the pixels.
 
 use crate::{
     core::{
-        cursor::saturating_usize,
         error::{CorruptKind, Error, Feature, Result, corrupt, unsupported},
         geom::Region,
         source::Container,
@@ -34,44 +39,43 @@ pub(super) struct Area {
     pub(super) start_row: i64,
     pub(super) across: i64,
     pub(super) down: i64,
-    /// Top-left of the area's first tile, level-0 pixels.
+    /// The area's corner, left of and above every tile of it, level-0 pixels.
     pub(super) x: f64,
     pub(super) y: f64,
-    /// Offset of each tile (row major) from the first one, level-0 pixels, when placed from
-    /// its own joints; `None`: the mean advance.
-    pub(super) placed: Option<Vec<(f64, f64)>>,
+    /// Offsets of the columns and of the rows of tiles from the area's corner, level-0 pixels, one
+    /// a column and one a row: a tile sits at the sum of the two. Rows are not level nor columns
+    /// upright, so each offset has both coordinates.
+    pub(super) columns: Vec<(f64, f64)>,
+    pub(super) rows: Vec<(f64, f64)>,
 }
 
 impl Area {
-    /// Offset of tile (`col`, `row`) of the area from its first tile, level-0 pixels.
-    pub(super) fn offset(&self, col: i64, row: i64, adv: (f64, f64)) -> (f64, f64) {
-        match &self.placed {
-            // a tile of the area (at most `MAX_TILES`); one outside it, if ever asked, is
-            // placed on the grid as an area without joints places it
-            Some(p) => p
-                .get(saturating_usize(row * self.across + col))
-                .copied()
-                .unwrap_or((col as f64 * adv.0, row as f64 * adv.1)),
-            None => (col as f64 * adv.0, row as f64 * adv.1),
-        }
+    /// The tiles, row by row: column and row in the area, offset from its corner in level-0 pixels.
+    pub(super) fn tiles(&self) -> impl Iterator<Item = (i64, i64, (f64, f64))> {
+        (0..).zip(&self.rows).flat_map(move |(r, row)| {
+            (0..)
+                .zip(&self.columns)
+                .map(move |(c, column)| (c, r, (column.0 + row.0, column.1 + row.1)))
+        })
     }
 
-    /// Right and bottom edge of the area from its first tile's corner, level-0 pixels.
-    pub(super) fn extent(&self, adv: (f64, f64), tile: (u32, u32)) -> (f64, f64) {
-        let (tw, th) = (f64::from(tile.0), f64::from(tile.1));
-        match &self.placed {
-            None => (
-                (self.across - 1) as f64 * adv.0 + tw,
-                (self.down - 1) as f64 * adv.1 + th,
-            ),
-            Some(p) => p.iter().fold((0f64, 0f64), |(r, b), &(x, y)| {
-                (r.max(x + tw), b.max(y + th))
-            }),
-        }
+    /// Right and bottom edge of the area from its corner, level-0 pixels.
+    pub(super) fn extent(&self, tile: (u32, u32)) -> (f64, f64) {
+        let last = |v: &[(f64, f64)]| {
+            v.iter()
+                .fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |m, p| {
+                    (m.0.max(p.0), m.1.max(p.1))
+                })
+        };
+        let (column, row) = (last(&self.columns), last(&self.rows));
+        (
+            column.0 + row.0 + f64::from(tile.0),
+            column.1 + row.1 + f64::from(tile.1),
+        )
     }
 
     /// Where a level of downsample `ds` paints the area, of extent `(w, h)` ([`Area::extent`]):
-    /// its first tile at the stage position, its last tile's far edges, rounded outward.
+    /// from its corner to its last tiles' far edges, rounded outward.
     pub(super) fn rect(&self, (w, h): (f64, f64), ds: f64) -> Region {
         let (x0, y0) = (self.x / ds, self.y / ds);
         let (x1, y1) = (x0 + w / ds, y0 + h / ds);
@@ -116,7 +120,7 @@ pub(super) fn xml_text(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
-/// Most tiles in all areas of a slide: real ones hold up to about 6 000 (a 115 055 x 76 369
+/// Most tiles in all areas of a slide: real ones hold up to about 6 000 (a 115 047 x 76 556
 /// level 0 of 1024 x 1360 tiles).
 const MAX_TILES: i64 = 1 << 22;
 
@@ -126,8 +130,10 @@ pub(super) struct Scan {
     pub(super) areas: Vec<Area>,
     /// The joints of each area.
     pub(super) joints: Vec<Vec<Joint>>,
-    /// The mean advance from a tile to the next, over the joints of every area.
-    pub(super) advance: (f64, f64),
+    /// The mean step from a tile to the one on its right, and to the one below it, over the joints
+    /// of every area; without any, the tile size.
+    pub(super) right: (f64, f64),
+    pub(super) below: (f64, f64),
     /// Whether a joint is `LEFT`, as DP 200 scanners write them.
     left: bool,
 }
@@ -153,7 +159,8 @@ pub(super) fn scan(xml: &str, tw: u32, th: u32) -> Result<Scan> {
             origins.len()
         )));
     }
-    let (mut tx, mut wx, mut ty, mut wy) = (0f64, 0f64, 0f64, 0f64);
+    // the joints' values times their confidence, and the confidences: horizontal, then vertical
+    let mut sums = [(0f64, 0f64, 0f64); 2];
     let mut areas = Vec::new();
     let mut joints: Vec<Vec<Joint>> = Vec::new();
     let mut left = false;
@@ -199,13 +206,10 @@ pub(super) fn scan(xml: &str, tw: u32, th: u32) -> Result<Scan> {
                 if !(overlap.is_finite() && cross.is_finite()) {
                     return Err(damaged(format!("BIF: joint overlaps {ox} and {oy}")));
                 }
-                if horizontal {
-                    tx += conf * -overlap;
-                    wx += conf;
-                } else {
-                    ty += conf * -overlap;
-                    wy += conf;
-                }
+                let sum = &mut sums[usize::from(!horizontal)];
+                sum.0 += conf * overlap;
+                sum.1 += conf * cross;
+                sum.2 += conf;
             }
             area_joints.push(Joint {
                 horizontal,
@@ -224,14 +228,22 @@ pub(super) fn scan(xml: &str, tw: u32, th: u32) -> Result<Scan> {
             down,
             x: attr_f(*info, "Pos-X")? as i64 as f64,
             y: attr_f(*info, "Pos-Y")? as i64 as f64,
-            placed: None,
+            columns: Vec::new(),
+            rows: Vec::new(),
         });
     }
-    let adv_x = f64::from(tw) + if wx > 0.0 { tx / wx } else { 0.0 };
-    let adv_y = f64::from(th) + if wy > 0.0 { ty / wy } else { 0.0 };
+    let (tw_f, th_f) = (f64::from(tw), f64::from(th));
+    let [(overlap_x, up), (overlap_y, left_by)] = sums.map(|(overlap, cross, weight)| {
+        if weight > 0.0 {
+            (overlap / weight, cross / weight)
+        } else {
+            (0.0, 0.0)
+        }
+    });
+    // as the joints of a boundary (`place`)
+    let (adv_x, adv_y) = (tw_f - overlap_x, th_f - overlap_y);
     // overlaps are a few pixels: reads plan one tile per advance, so a tiny (or NaN) one would
     // plan millions
-    let (tw_f, th_f) = (f64::from(tw), f64::from(th));
     if !((tw_f / 2.0..=tw_f * 2.0).contains(&adv_x) && (th_f / 2.0..=th_f * 2.0).contains(&adv_y)) {
         return Err(damaged(format!(
             "BIF: tile advance {adv_x}x{adv_y} for {tw}x{th} tiles"
@@ -240,17 +252,19 @@ pub(super) fn scan(xml: &str, tw: u32, th: u32) -> Result<Scan> {
     Ok(Scan {
         areas,
         joints,
-        advance: (adv_x, adv_y),
+        right: (adv_x, -up),
+        below: (-left_by, adv_y),
         left,
     })
 }
 
-/// Areas and mean advances from the level-0 `<EncodeInfo>`.
-pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64, f64))> {
+/// The scanned areas of the level-0 `<EncodeInfo>`, where the slide shows them.
+pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<Vec<Area>> {
     let Scan {
         mut areas,
         joints,
-        advance: (adv_x, adv_y),
+        right,
+        below,
         left,
     } = scan(xml, tw, th)?;
     // the Pos-X of LEFT slides (DP 200) counts from the glass's edge, not the scan's: the
@@ -262,7 +276,7 @@ pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64,
         }
     }
     for (a, j) in areas.iter_mut().zip(&joints) {
-        place(a, j, (adv_x, adv_y), (tw, th))?;
+        place(a, j, right, below, (tw, th))?;
     }
     // tiles placed left of their area's stage position: move every area right
     let min_x = areas.iter().map(|a| a.x).fold(0f64, f64::min);
@@ -272,7 +286,7 @@ pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64,
     // stage Y points up: flip so the topmost area starts at 0
     let heights: Vec<f64> = areas
         .iter()
-        .map(|a| a.extent((adv_x, adv_y), (tw, th)).1 as i64 as f64)
+        .map(|a| a.extent((tw, th)).1 as i64 as f64)
         .collect();
     let top = areas
         .iter()
@@ -282,7 +296,7 @@ pub(super) fn stitching(xml: &str, tw: u32, th: u32) -> Result<(Vec<Area>, (f64,
     for (a, h) in areas.iter_mut().zip(&heights) {
         a.y = top - a.y - h;
     }
-    Ok((areas, (adv_x, adv_y)))
+    Ok(areas)
 }
 
 /// Column and row (from the top) of tile `n` of an area, as OpenSlide numbers them: from 1, rows
@@ -299,24 +313,22 @@ pub(super) fn tile_at(n: i64, across: i64, down: i64) -> Result<(i64, i64)> {
     Ok((col, down - row - 1))
 }
 
-/// Places each tile of the area from its joints. A row is chained from its first tile, each tile
-/// after the one on its left by their joint; then each row hangs from the row above by its most
-/// confident vertical joint. Where a joint is missing or has no confidence: the mean step of
-/// the same column (row) boundary over the other rows (columns), else the mean advance; no
-/// offset across.
-fn place(a: &mut Area, joints: &[Joint], adv: (f64, f64), tile: (u32, u32)) -> Result<()> {
-    let (across, down) = (a.across, a.down);
-    // at most `MAX_TILES` tiles (checked when parsed): every index fits `usize`, and one that
-    // did not would saturate into a bounds panic, never wrap onto another tile
-    let n = saturating_usize(across * down);
-    let at = |c: i64, r: i64| saturating_usize(r * across + c);
-    // per tile: its offset from the tile on its left / above, and the joint's confidence
-    let mut from_left: Vec<Option<(f64, f64)>> = vec![None; n];
-    let mut from_above: Vec<Option<(f64, f64, f64)>> = vec![None; n];
+/// Places the columns and the rows of the area, each a step after the one before: the median of
+/// the joints between the two (`step`), or where no joint has a confidence the slide's mean
+/// step, `right` or `below`.
+fn place(
+    a: &mut Area,
+    joints: &[Joint],
+    right: (f64, f64),
+    below: (f64, f64),
+    tile: (u32, u32),
+) -> Result<()> {
+    // the joints with a confidence: the column (row) after the boundary, the step across it
+    let (mut to_column, mut to_row) = (Vec::new(), Vec::new());
     for j in joints {
         let ((c1, r1), (c2, r2)) = (
-            tile_at(j.tile1, across, down)?,
-            tile_at(j.tile2, across, down)?,
+            tile_at(j.tile1, a.across, a.down)?,
+            tile_at(j.tile2, a.across, a.down)?,
         );
         let ok = if j.horizontal {
             c2 == c1 + 1 && r2 == r1
@@ -334,92 +346,85 @@ fn place(a: &mut Area, joints: &[Joint], adv: (f64, f64), tile: (u32, u32)) -> R
         }
         if j.horizontal {
             // tile 2 sits `cross` pixels higher than tile 1
-            from_left[at(c2, r2)] = Some((f64::from(tile.0) - j.overlap, -j.cross));
+            to_column.push(Step {
+                to: c2,
+                x: f64::from(tile.0) - j.overlap,
+                y: -j.cross,
+                weight: j.confidence,
+            });
         } else {
             // the tile above (2) sits `cross` pixels right of the one below (1)
-            from_above[at(c1, r1)] = Some((-j.cross, f64::from(tile.1) - j.overlap, j.confidence));
+            to_row.push(Step {
+                to: r1,
+                x: -j.cross,
+                y: f64::from(tile.1) - j.overlap,
+                weight: j.confidence,
+            });
         }
     }
-    let mean = |v: &mut dyn Iterator<Item = f64>, default: f64| {
-        let (sum, count) = v.fold((0.0, 0u32), |(s, k), x| (s + x, k + 1));
-        if count > 0 {
-            sum / f64::from(count)
-        } else {
-            default
-        }
-    };
-    let col_step: Vec<f64> = (0..across)
-        .map(|c| {
-            mean(
-                &mut (0..down).filter_map(|r| from_left[at(c, r)].map(|s| s.0)),
-                adv.0,
-            )
-        })
-        .collect();
-    let row_step: Vec<f64> = (0..down)
-        .map(|r| {
-            mean(
-                &mut (0..across).filter_map(|c| from_above[at(c, r)].map(|s| s.1)),
-                adv.1,
-            )
-        })
-        .collect();
-    let mut placed = vec![(0f64, 0f64); n];
-    for r in 0..down {
-        // the row from its first tile
-        let mut row = vec![(0f64, 0f64); saturating_usize(across)];
-        for c in 1..across {
-            let ci = saturating_usize(c);
-            let (dx, dy) = from_left[at(c, r)].unwrap_or((col_step[ci], 0.0));
-            let p = row[ci - 1];
-            row[ci] = (p.0 + dx, p.1 + dy);
-        }
-        // its origin: from the row above through the most confident vertical joint
-        let origin = if r == 0 {
-            (0.0, 0.0)
-        } else {
-            let best = (0..across)
-                .filter_map(|c| from_above[at(c, r)].map(|j| (c, j)))
-                .max_by(|a, b| a.1.2.total_cmp(&b.1.2));
-            match best {
-                Some((c, (dx, dy, _))) => {
-                    let above = placed[at(c, r - 1)];
-                    let rel = row[saturating_usize(c)];
-                    (above.0 + dx - rel.0, above.1 + dy - rel.1)
-                }
-                None => {
-                    let above = placed[at(0, r - 1)];
-                    (above.0, above.1 + row_step[saturating_usize(r)])
-                }
-            }
-        };
-        for c in 0..across {
-            let p = row[saturating_usize(c)];
-            placed[at(c, r)] = (origin.0 + p.0, origin.1 + p.1);
-        }
-    }
+    a.columns = offsets(a.across, to_column, right);
+    a.rows = offsets(a.down, to_row, below);
     // no tile left of or above the area's corner; the first tile keeps its stage position
-    let min_x = placed.iter().map(|p| p.0).fold(0f64, f64::min);
-    let min_y = placed.iter().map(|p| p.1).fold(0f64, f64::min);
-    for p in &mut placed {
-        *p = (p.0 - min_x, p.1 - min_y);
-    }
-    a.x += min_x;
-    // how far a tile sits from the mean advance's lattice: an infinite distance (a joint's
-    // offset past `f64`) is refused
-    let mut far = (0f64, 0f64);
-    for r in 0..down {
-        for c in 0..across {
-            let (x, y) = placed[at(c, r)];
-            far.0 = far.0.max((x - c as f64 * adv.0).abs());
-            far.1 = far.1.max((y - r as f64 * adv.1).abs());
+    for line in [&mut a.columns, &mut a.rows] {
+        let (x, y) = line
+            .iter()
+            .fold((0f64, 0f64), |m, p| (m.0.min(p.0), m.1.min(p.1)));
+        for p in line {
+            *p = (p.0 - x, p.1 - y);
         }
+        a.x += x;
     }
-    if !(far.0.is_finite() && far.1.is_finite()) {
+    // steps past `f64` in all are refused
+    let (w, h) = a.extent(tile);
+    let finite = |p: &(f64, f64)| p.0.is_finite() && p.1.is_finite();
+    if !(a.columns.iter().chain(&a.rows).all(finite) && finite(&(w, h)) && a.x.is_finite()) {
         return Err(damaged("BIF: tile placement out of range"));
     }
-    a.placed = Some(placed);
     Ok(())
+}
+
+/// What one joint says of the step to column (row) `to` from the one before.
+struct Step {
+    to: i64,
+    x: f64,
+    y: f64,
+    weight: f64,
+}
+
+/// Offsets of `count` columns (rows) from the first: each the median step of its joints after the
+/// one before, or `mean` without joints.
+fn offsets(count: i64, mut steps: Vec<Step>, mean: (f64, f64)) -> Vec<(f64, f64)> {
+    steps.sort_by_key(|s| s.to);
+    let mut rest = &mut steps[..];
+    let mut at = (0f64, 0f64);
+    let mut out = vec![at];
+    for to in 1..count {
+        let (joints, after) = rest.split_at_mut(rest.partition_point(|s| s.to == to));
+        rest = after;
+        let step = if joints.is_empty() {
+            mean
+        } else {
+            (median(joints, |s| s.x), median(joints, |s| s.y))
+        };
+        at = (at.0 + step.0, at.1 + step.1);
+        out.push(at);
+    }
+    out
+}
+
+/// The least of the joints' values that at least half of their confidence does not exceed: a
+/// value one of them has, never one between two. Whole pixels stay whole.
+fn median(joints: &mut [Step], value: impl Fn(&Step) -> f64) -> f64 {
+    joints.sort_by(|a, b| value(a).total_cmp(&value(b)));
+    let half = joints.iter().map(|s| s.weight).sum::<f64>() / 2.0;
+    let mut weight = 0.0;
+    joints
+        .iter()
+        .find(|s| {
+            weight += s.weight;
+            weight >= half
+        })
+        .map_or(0.0, value)
 }
 
 #[cfg(test)]
@@ -490,42 +495,90 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tiles_follow_their_own_joints() {
-        let area = || Area {
+    /// `place` on an area of `across` x `down` tiles of 1000 x 1000 pixels, its corner at
+    /// (10.5, -3.2) and the mean steps (990, -1) and (2, 980).
+    fn placed(across: i64, down: i64, joints: &[Joint]) -> Result<Area> {
+        let mut a = Area {
             start_col: 0,
             start_row: 0,
-            across: 3,
-            down: 2,
-            x: 0.0,
-            y: 0.0,
-            placed: None,
+            across,
+            down,
+            x: 10.5,
+            y: -3.2,
+            columns: Vec::new(),
+            rows: Vec::new(),
         };
-        let (adv, tile) = ((1000.0, 990.0), (1000, 1000));
-        // bottom row: tiles 1 2 3; top row: tiles 6 5 4. Bottom: 24 px between 1 and 2, tile 2
-        // 2 px higher; none between 2 and 3. Top: 4 px between 5 and 4; nothing between 6 and
-        // 5. Up: tile 6 above tile 1 by 10 px of overlap, 3 px to the right.
+        place(&mut a, joints, (990.0, -1.0), (2.0, 980.0), (1000, 1000))?;
+        Ok(a)
+    }
+
+    fn offsets_of(a: &Area) -> Vec<(f64, f64)> {
+        a.tiles().map(|(_, _, at)| at).collect()
+    }
+
+    /// Bottom row: tiles 1 2 3; top row: tiles 6 5 4.
+    #[test]
+    fn a_boundary_has_one_step() {
         let joints = [
+            // 24 px between columns 0 and 1, the right one 2 px higher, seen on one row
             joint(true, 1, 2, 24.0, 2.0),
-            joint(true, 2, 3, 0.0, 0.0),
+            // columns 1 and 2: 4 px, and 0 with less confidence
             joint(true, 5, 4, 4.0, 0.0),
+            Joint {
+                confidence: 99.0,
+                ..joint(true, 2, 3, 0.0, 0.0)
+            },
+            // the upper row 990 px above, 3 px to the right
             joint(false, 1, 6, 10.0, 3.0),
         ];
-        let mut a = area();
-        place(&mut a, &joints, adv, tile).unwrap();
-        let p = a.placed.as_ref().unwrap();
-        // top row (row 0): 6, then 5 by the mean step of that column boundary over the rows
-        // (976, from the bottom row), then 4 by its joint (996); 3 px right of the corner, as
-        // the bottom row hangs 3 px left of it
-        assert_eq!(&p[..3], [(3.0, 0.0), (979.0, 0.0), (1975.0, 0.0)]);
-        // bottom row hangs from tile 6 by the vertical joint: 990 below, 3 to the left; then
-        // 976 right and 2 up
-        assert_eq!(&p[3..], [(0.0, 990.0), (976.0, 988.0), (1976.0, 988.0)]);
-        // the area's corner moves 3 px left, so that tile 6 keeps its stage position
-        assert_eq!(a.x, -3.0);
-        assert_eq!(a.extent(adv, tile), (2976.0, 1990.0));
-        // a joint between tiles that do not touch
-        assert!(place(&mut area(), &[joint(true, 1, 3, 0.0, 0.0)], adv, tile).is_err());
+        let a = placed(3, 2, &joints).unwrap();
+        // the columns at 0, 976 and 1972, the second 2 px higher; the lower row 3 px left
+        assert_eq!(
+            offsets_of(&a),
+            [
+                (3.0, 2.0),
+                (979.0, 0.0),
+                (1975.0, 0.0),
+                (0.0, 992.0),
+                (976.0, 990.0),
+                (1972.0, 990.0)
+            ]
+        );
+        // the corner moves 3 px left, so that the first tile keeps its stage position
+        assert_eq!(a.x, 7.5);
+        assert_eq!(a.extent((1000, 1000)), (2975.0, 1992.0));
+        // joints between tiles that do not touch, or not one above the other
+        for (j, tiles) in [
+            (joint(true, 1, 3, 0.0, 0.0), "1 and 3"),
+            (joint(false, 1, 5, 0.0, 0.0), "1 and 5"),
+        ] {
+            let e = placed(3, 2, &[j]).unwrap_err().to_string();
+            let want = format!("BIF: joint of tiles {tiles} not between neighbours");
+            assert_eq!(e, damaged(want).to_string());
+        }
+    }
+
+    /// The median weighs each joint by its confidence, and is the value of one of them.
+    #[rstest]
+    #[case::one(&[(5.0, 1.0)], 5.0)]
+    #[case::odd(&[(9.0, 1.0), (1.0, 1.0), (2.0, 1.0)], 2.0)]
+    #[case::even(&[(24.0, 1.0), (0.0, 1.0)], 0.0)]
+    #[case::weighted(&[(24.0, 100.0), (0.0, 99.0)], 24.0)]
+    #[case::far(&[(1e300, 90.0), (3.0, 90.0), (-1e300, 90.0), (4.0, 90.0)], 3.0)]
+    #[case::huge_weights(&[(1.0, 9e18), (2.0, 9e18), (3.0, 9e18)], 2.0)]
+    fn medians(#[case] joints: &[(f64, f64)], #[case] want: f64) {
+        let mut steps: Vec<Step> = joints
+            .iter()
+            .map(|&(x, weight)| Step {
+                to: 1,
+                x,
+                y: 0.0,
+                weight,
+            })
+            .collect();
+        assert_eq!(median(&mut steps, |s| s.x), want);
+        steps.reverse();
+        assert_eq!(median(&mut steps, |s| s.x), want);
     }
 
     #[rstest]
@@ -619,23 +672,19 @@ mod tests {
             )],
             &[ORIGIN],
         );
-        let (areas, adv) = stitching(&xml, 1000, 1000).unwrap();
-        assert_eq!((areas.len(), adv), (1, (1000.0, 1000.0)));
+        let areas = stitching(&xml, 1000, 1000).unwrap();
+        assert_eq!(offsets_of(&areas[0]), [(0.0, 0.0), (1000.0, 0.0)]);
     }
 
-    /// No area: the tile size is the advance; areas not scanned are left out.
+    /// Areas not scanned are left out.
     #[test]
     fn stitching_without_areas() {
-        let (areas, adv) = stitching("<EncodeInfo/>", 1024, 1360).unwrap();
-        assert!(areas.is_empty());
-        assert_eq!(adv, (1024.0, 1360.0));
+        assert!(stitching("<EncodeInfo/>", 1024, 1360).unwrap().is_empty());
         let xml = encode_info(
             &[("AOIScanned=\" 0 \" NumCols=\"0\" NumRows=\"0\"", "")],
             &["OriginX=\"1\""],
         );
-        let (areas, adv) = stitching(&xml, 1024, 1360).unwrap();
-        assert!(areas.is_empty());
-        assert_eq!(adv, (1024.0, 1360.0));
+        assert!(stitching(&xml, 1024, 1360).unwrap().is_empty());
     }
 
     /// Two areas of one tile: stage Y points up, so the higher Pos-Y is the top one; positions
@@ -655,8 +704,7 @@ mod tests {
                 "OriginX=\"2000\" OriginY=\"3000\"",
             ],
         );
-        let (areas, adv) = stitching(&xml, 1000, 1000).unwrap();
-        assert_eq!(adv, (1000.0, 1000.0));
+        let areas = stitching(&xml, 1000, 1000).unwrap();
         let got: Vec<_> = areas
             .iter()
             .map(|a| (a.start_col, a.start_row, a.x, a.y))
@@ -692,138 +740,173 @@ mod tests {
                 "OriginX=\"0\" OriginY=\"0\"",
             ],
         );
-        let (areas, _) = stitching(&xml, 1000, 1000).unwrap();
+        let areas = stitching(&xml, 1000, 1000).unwrap();
         let got: Vec<_> = areas.iter().map(|a| (a.x, a.y)).collect();
         assert_eq!(got, [(3000.0, 5000.0), (0.0, 0.0)]);
+        assert_eq!(offsets_of(&areas[0]), [(0.0, 0.0), (976.0, 0.0)]);
+    }
+
+    /// A boundary without joints takes the mean step of the slide, offset across included, each
+    /// joint weighed by its confidence; an area without joints is a regular grid of those steps.
+    /// Joints of no or negative confidence count for neither.
+    #[test]
+    fn boundaries_without_joints_take_the_mean_step() {
+        let joints = [
+            right(1, 2, 10.0, 100.0).replace("OverlapY=\"0\"", "OverlapY=\"4\""),
+            right(2, 3, 30.0, 300.0),
+            right(3, 4, 900.0, -50.0),
+        ]
+        .concat();
+        let xml = encode_info(
+            &[
+                (
+                    "NumCols=\"4\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"5000\"",
+                    &joints,
+                ),
+                ("NumCols=\"2\" NumRows=\"2\" Pos-X=\"0\" Pos-Y=\"0\"", ""),
+            ],
+            &[ORIGIN, ORIGIN],
+        );
+        let areas = stitching(&xml, 1000, 1000).unwrap();
+        // 990 and 970 px by the joints, then their mean: 975 px right and 1 px up
         assert_eq!(
-            areas[0].placed.as_deref(),
-            Some(&[(0.0, 0.0), (976.0, 0.0)][..])
+            offsets_of(&areas[0]),
+            [(0.0, 5.0), (990.0, 1.0), (1960.0, 1.0), (2935.0, 0.0)]
+        );
+        assert_eq!(
+            offsets_of(&areas[1]),
+            [(0.0, 1.0), (975.0, 0.0), (0.0, 1001.0), (975.0, 1000.0)]
         );
     }
 
-    /// The mean advance weighs each joint by its confidence: joints of no or negative
-    /// confidence, left out of the placement, are left out of the mean too.
+    /// A slide as an iScan writes it: 40 x 30 tiles; each column and each row boundary has a step of
+    /// its own, rows drift up by 2 pixels a tile and columns left by 1 a tile, and each joint
+    /// is off by up to a pixel. A third of the joints are missing, one in ten rows has none left of
+    /// its last column, and one joint is wrong by tens of pixels with the confidence of the others.
+    /// Every tile meets its neighbours where the scanner put them, joint or not.
     #[test]
-    fn mean_advance_ignores_joints_without_confidence() {
-        let joints = right(1, 2, 10.0, 100.0) + &right(2, 3, 900.0, -50.0);
+    fn drifting_rows_with_missing_and_wrong_joints() {
+        let (across, down) = (40i64, 30i64);
+        let column = |c: i64| (900 + c * 7 % 25, -2);
+        let row = |r: i64| (-1, 1230 + r * 11 % 40);
+        let number = |c: i64, r: i64| {
+            let up = down - 1 - r;
+            up * across + if up % 2 == 0 { c } else { across - 1 - c } + 1
+        };
+        let mut joints = String::new();
+        let mut add = |n: i64, dir: &str, tiles: (i64, i64), overlap: (i64, i64)| {
+            joints += &format!(
+                "<TileJointInfo Tile1=\"{}\" Tile2=\"{}\" Direction=\"{dir}\" OverlapX=\"{}\" \
+                 OverlapY=\"{}\" Confidence=\"{}\"/>",
+                tiles.0,
+                tiles.1,
+                overlap.0,
+                overlap.1,
+                90 + n % 10
+            );
+        };
+        for r in 0..down {
+            for c in 0..across {
+                let n = r * across + c;
+                let off = |k: i64| (n * k + r) % 3 - 1;
+                let bare = r % 10 == 5 && c < across - 1;
+                if c > 0 && n % 3 != 0 && !bare {
+                    let (dx, dy) = column(c);
+                    let overlap = (1000 - dx + off(5), -dy + off(7));
+                    add(n, "RIGHT", (number(c - 1, r), number(c, r)), overlap);
+                }
+                if r > 0 && !bare && (n % 3 != 1 || c == across - 1) {
+                    let (dx, dy) = row(r);
+                    let wrong = if (c, r) == (20, 16) {
+                        (-57, -69)
+                    } else {
+                        (0, 0)
+                    };
+                    let overlap = (-dx + off(11) + wrong.0, 1360 - dy + off(13) + wrong.1);
+                    add(n, "UP", (number(c, r), number(c, r - 1)), overlap);
+                }
+            }
+        }
         let xml = encode_info(
             &[(
-                "NumCols=\"3\" NumRows=\"1\" Pos-X=\"0\" Pos-Y=\"0\"",
+                "NumCols=\"40\" NumRows=\"30\" Pos-X=\"0\" Pos-Y=\"0\"",
                 &joints,
             )],
             &[ORIGIN],
         );
-        let (areas, adv) = stitching(&xml, 1000, 1000).unwrap();
-        // the joint of negative confidence has no weight: the mean is the first joint's 990
-        assert_eq!(adv, (990.0, 1000.0));
-        // the placement does ignore it: tile 3 at the mean step of its column boundary
-        assert_eq!(
-            areas[0].placed.as_deref(),
-            Some(&[(0.0, 0.0), (990.0, 0.0), (990.0 + adv.0, 0.0)][..])
-        );
-    }
-
-    fn area(across: i64, down: i64, placed: Option<Vec<(f64, f64)>>) -> Area {
-        Area {
-            start_col: 0,
-            start_row: 0,
-            across,
-            down,
-            x: 10.5,
-            y: -3.2,
-            placed,
+        let areas = stitching(&xml, 1000, 1360).unwrap();
+        let at: Vec<(f64, f64)> = offsets_of(&areas[0]);
+        let place = |c: i64, r: i64| at[(r * across + c) as usize];
+        for r in 0..down {
+            for c in 0..across {
+                let (x, y) = place(c, r);
+                for (known, before, step) in
+                    [(c > 0, (c - 1, r), column(c)), (r > 0, (c, r - 1), row(r))]
+                {
+                    if known {
+                        let (px, py) = place(before.0, before.1);
+                        let (dx, dy) = (x - px - step.0 as f64, y - py - step.1 as f64);
+                        assert!(
+                            dx.abs() <= 1.0 && dy.abs() <= 1.0,
+                            "({c}, {r}) after {before:?}: {dx}, {dy} off"
+                        );
+                    }
+                }
+            }
         }
     }
 
-    /// Offsets, extents and painted rectangles of an area, on the mean lattice and placed.
+    /// Extent and painted rectangles of an area.
     #[test]
     fn area_geometry() {
-        let (adv, tile) = ((900.0, 1000.0), (1000, 1000));
-        let a = area(2, 1, None);
-        assert_eq!(a.offset(1, 0, adv), (900.0, 0.0));
-        assert_eq!(a.extent(adv, tile), (1900.0, 1000.0));
-        assert_eq!(
-            a.rect(a.extent(adv, tile), 2.0),
-            Region {
-                x: 5,
-                y: -2,
-                width: 951,
-                height: 501
-            }
-        );
-        assert_eq!(
-            a.rect(a.extent(adv, tile), 1.0),
-            Region {
-                x: 10,
-                y: -4,
-                width: 1901,
-                height: 1001
-            }
-        );
-        let p = area(2, 1, Some(vec![(0.0, 0.0), (950.0, 3.0)]));
-        assert_eq!(p.offset(1, 0, adv), (950.0, 3.0));
-        assert_eq!(p.extent(adv, tile), (1950.0, 1003.0));
-        // the placed extent starts from the area's corner even if no tile sits there
-        let q = area(1, 1, Some(vec![(-5.0, -5.0)]));
-        assert_eq!(q.extent(adv, tile), (995.0, 995.0));
+        let a = placed(2, 1, &[joint(true, 1, 2, 50.0, -3.0)]).unwrap();
+        assert_eq!(offsets_of(&a), [(0.0, 0.0), (950.0, 3.0)]);
+        let extent = a.extent((1000, 1000));
+        assert_eq!(extent, (1950.0, 1003.0));
+        let rect = |x, y, width, height| Region {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(a.rect(extent, 1.0), rect(10, -4, 1951, 1004));
+        assert_eq!(a.rect(extent, 2.0), rect(5, -2, 976, 502));
     }
 
-    /// A joint's huge (finite) cross offset places its tile far away, without an overflow; an
-    /// infinite overlap is refused.
+    /// A joint's huge (finite) offset places its tiles far away, without an overflow; steps past
+    /// `f64` in all are refused, whichever sign they have.
     #[test]
     fn far_placements_are_bounded() {
-        let far = Joint {
-            horizontal: true,
-            tile1: 1,
-            tile2: 2,
-            overlap: 0.0,
-            cross: 1e300,
-            confidence: 1.0,
-        };
-        let mut a = area(2, 3, None);
-        place(&mut a, &[far], (990.0, 980.0), (1000, 1000)).unwrap();
-        let placed = a.placed.as_deref().unwrap();
-        assert!(placed.iter().all(|p| p.0.is_finite() && p.1.is_finite()));
-        let inf = Joint {
-            overlap: f64::NEG_INFINITY,
-            ..far
-        };
-        let e = place(&mut area(2, 3, None), &[inf], (990.0, 980.0), (1000, 1000)).unwrap_err();
-        assert!(e.to_string().contains("tile placement out of range"), "{e}");
+        let a = placed(2, 3, &[joint(true, 1, 2, 0.0, 1e300)]).unwrap();
+        assert!(
+            offsets_of(&a)
+                .iter()
+                .all(|p| p.0.is_finite() && p.1.is_finite())
+        );
+        let far = |n, overlap| joint(true, n, n + 1, overlap, 0.0);
+        for overlaps in [
+            [-f64::MAX, -f64::MAX, 0.0],
+            [-f64::MAX, -f64::MAX, f64::MAX],
+        ] {
+            let joints: Vec<Joint> = (1..).zip(overlaps).map(|(n, o)| far(n, o)).collect();
+            let e = placed(4, 1, &joints).unwrap_err();
+            assert!(e.to_string().contains("tile placement out of range"), "{e}");
+        }
     }
 
-    /// An area without joints sits on the mean lattice.
+    /// The most tiles and as many boundaries as an area may have, with a joint that contradicts
+    /// each other one on every boundary: two short lists of offsets, no table of tiles.
     #[test]
-    fn placement_without_joints() {
-        let mut a = area(3, 2, None);
-        place(&mut a, &[], (990.0, 980.0), (1000, 1000)).unwrap();
-        assert_eq!(
-            a.placed.as_deref(),
-            Some(
-                &[
-                    (0.0, 0.0),
-                    (990.0, 0.0),
-                    (1980.0, 0.0),
-                    (0.0, 980.0),
-                    (990.0, 980.0),
-                    (1980.0, 980.0)
-                ][..]
-            )
-        );
-        assert_eq!(a.x, 10.5);
-        // a vertical joint between tiles not one above the other
-        let up = Joint {
-            horizontal: false,
-            tile1: 1,
-            tile2: 5,
-            overlap: 0.0,
-            cross: 0.0,
-            confidence: 1.0,
-        };
-        let e = place(&mut area(3, 2, None), &[up], (990.0, 980.0), (1000, 1000)).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            damaged("BIF: joint of tiles 1 and 5 not between neighbours").to_string()
-        );
+    fn contradictory_joints_of_a_large_area_cost_a_sort() {
+        let across = 1 << 20;
+        let joints: Vec<Joint> = (1..across)
+            .step_by(16)
+            .flat_map(|n| [(n, 1e9), (n, -1e9), (n, 7.0)])
+            .map(|(n, overlap)| joint(true, n, n + 1, overlap, 0.0))
+            .collect();
+        let a = placed(across, 4, &joints).unwrap();
+        assert_eq!((a.columns.len(), a.rows.len()), (1 << 20, 4));
+        // the median of the three, 993 px, on one boundary in 16; the mean on the others
+        assert_eq!(a.columns[16].0 - a.columns[0].0, 993.0 + 15.0 * 990.0);
     }
 }
