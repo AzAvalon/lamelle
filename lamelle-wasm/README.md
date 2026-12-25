@@ -27,6 +27,7 @@ const label = await slide.readAssociated("label");    // or { as: "rgb" }, any f
 const thumb = await slide.thumbnail(512, 512);       // within 512 x 512, aspect kept
 const regions = await slide.dataRegions(0);          // [[x, y, width, height], ...]
 const icc = await slide.iccProfile();                // Uint8Array or null
+for await (const { index, image, error } of slide.readStream(windows, { order: "unordered" })) { /* ... */ }
 const has = await slide.hasData({ level: 0, location: [0, 0], size: 512 });
 slide.tiles(0);                                      // { cols, rows, tileWidth, tileHeight } or null
 slide.bestLevel(8);                                  // OpenSlide's best level for a downsample
@@ -57,6 +58,14 @@ The calls are those of the Rust and Python APIs, in camelCase:
   `Uint8ClampedArray`). Areas outside the slide are transparent in RGBA and BGRA and the
   background colour in RGB. Every format is read as 8-bit RGB today, so `"gray"`, `"gray16"` and
   `"rgb16"` are an `InvalidArgument` error. `read`, `readAssociated` and `thumbnail` take the same formats.
+- `slide.readStream(requests, { order, as, signal })` reads a list of windows known in advance,
+  several at once, and gives `{ index, request, image }` for each, or `{ index, request, error }` when
+  it cannot be read. A request has `read`'s arguments but `as` and `signal`, which are the stream's.
+  `order` is `"unordered"` (as they are ready, the default) or `"ordered"` (as in the list). The images
+  come in about the order of the list even when `"unordered"`: the stream never sorts the list by
+  tile, as Rust and Python do. Leaving the loop cancels what is left. Code that calls `next()` itself
+  and stops before the end must call `return()`, which does the same. Images read and not taken yet
+  use up to a quarter of `memoryMiB`, beside it (up to the whole of it for a few large ones).
 - `slide.deepZoom` and `slide.tileSource` require `tileSize` (a positive integer). `overlap`
   (a non-negative integer) defaults to zero.
   Use `{ tileSize: 254, overlap: 1 }` for OpenSlide's `deepzoom.py` geometry.

@@ -36,6 +36,9 @@ const DISK_CACHE_MIB = 1024;
 /** Memory per worker at least, MiB: its caches, and the open slide's headers it reads itself. */
 const MIN_WORKER_MIB = 128;
 
+/** Images of a stream read and not taken yet: this share of `memoryMiB`. */
+const STREAM_SHARE = 1 / 4;
+
 /** The default `memoryMiB`: a quarter of the device's memory (browsers say up to 8 GB). */
 function defaultMemoryMiB() {
   const gib = globalThis.navigator?.deviceMemory;
@@ -92,6 +95,7 @@ export class Pool {
     this.bytesSize = 0;
     this.bytesTick = 0;
     this.bytesBudget = Math.floor(memoryMiB * BYTES_SHARE) * (1 << 20);
+    this.streamBytes = Math.floor(memoryMiB * STREAM_SHARE) * (1 << 20);
     this.workerUrl = workerUrl;
     this.nextId = 0;
     this.nextSlide = 0;
@@ -547,6 +551,17 @@ export class Pool {
       signal?.addEventListener("abort", queued, { once: true });
       this.#pump();
     });
+  }
+
+  /**
+   * How many windows a stream of reads has started and not given: one whatever its image takes, `few`
+   * while their images fit in `room` bytes, `most` while they fit in `share` bytes. `few` keeps every
+   * worker busy; `most` is twice what the workers take at once: the next reads wait in the queue while
+   * the page takes the images.
+   */
+  streamLimits() {
+    const share = this.streamBytes;
+    return { few: this.size + 1, room: share / STREAM_SHARE, most: 2 * this.size * this.inFlight, share };
   }
 
   /** Resolves once every worker is ready. */

@@ -297,6 +297,33 @@ export type ReadOptions = {
   | { locationLevel0: Point; location?: never }
 );
 
+/** The order in which `readStream` gives its images: as they are ready, or as in the list. */
+export type Order = "unordered" | "ordered";
+
+/** One window of `readStream`: `read`'s arguments. `as` and `signal` are the stream's. */
+export type StreamRequest = ReadOptions & { as?: never; signal?: never };
+
+/** One image of `readStream`, or why its window could not be read: exactly one of `image` and
+ *  `error` is there. `index` is the place of `request` in the list. */
+export type StreamedRead<T> =
+  | { index: number; request: StreamRequest; image: T; error?: undefined }
+  | { index: number; request: StreamRequest; image?: undefined; error: LamelleError };
+
+/** The images of a list of windows, from {@link Slide.readStream}. */
+export interface ReadStream<T> extends AsyncIterableIterator<StreamedRead<T>> {
+  /** Cancels what is left and closes the ImageBitmaps not given yet. Leaving a `for await` loop
+   *  calls it; code that calls `next()` itself and stops before the end must call it. */
+  return(value?: unknown): Promise<IteratorResult<StreamedRead<T>>>;
+}
+
+/** Options of {@link Slide.readStream}. */
+export interface StreamOptions {
+  /** Default "unordered", also for `null`. */
+  order?: Order | null;
+  /** Cancels what is left: `next()` rejects with its reason. */
+  signal?: AbortSignal;
+}
+
 /** Options of `readAssociated` and `thumbnail`. */
 export interface ImageOptions {
   signal?: AbortSignal;
@@ -447,6 +474,15 @@ export declare class Slide {
   read(r: ReadOptions & { as?: "bitmap" | null }): Promise<ImageBitmap>;
   read(r: ReadOptions & { as: Format8 }): Promise<Pixels>;
   read(r: ReadOptions & { as: Format16 }): Promise<Pixels16>;
+  /** Reads every window of a list known in advance, and gives the images one by one. A window that
+   *  cannot be read gives its `error`, and the others go on. Nothing is read before the first
+   *  `next()`, several windows are read at once, and none starts while nobody asks for an image. The
+   *  images read and not taken yet use up to a quarter of `memoryMiB`, beside it: up to the whole of it
+   *  for a few large ones, and one image is read whatever its size. The whole list is taken at the
+   *  call. */
+  readStream(requests: Iterable<StreamRequest>, options?: StreamOptions & { as?: "bitmap" | null }): ReadStream<ImageBitmap>;
+  readStream(requests: Iterable<StreamRequest>, options: StreamOptions & { as: Format8 }): ReadStream<Pixels>;
+  readStream(requests: Iterable<StreamRequest>, options: StreamOptions & { as: Format16 }): ReadStream<Pixels16>;
   /** An associated image (`info.associated`), in `read`'s formats (opaque). */
   readAssociated(name: string, options?: ImageOptions & { as?: "bitmap" | null }): Promise<ImageBitmap>;
   readAssociated(name: string, options: ImageOptions & { as: Format8 }): Promise<Pixels>;
