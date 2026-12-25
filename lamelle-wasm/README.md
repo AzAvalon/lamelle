@@ -144,6 +144,8 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | `logLevel` | `"warn"` | lamelle's records on the console: `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"` |
 | `tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
 
+[TUNING.md](https://github.com/AzAvalon/lamelle/blob/main/TUNING.md) says which settings suit a slow link.
+
 An unknown setting, a setting of a wrong type (`hedge: "no"`, `diskCacheMiB: "2048"`) or one out
 of range makes `createEngine` reject with an `InvalidArgument` `LamelleError`; no worker is left
 running. Sizes in MiB and KiB, counts and times are whole numbers, except `memoryMiB`.
