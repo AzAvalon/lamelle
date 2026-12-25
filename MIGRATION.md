@@ -301,7 +301,8 @@ a negative origin that is not a multiple of the downsample now starts one pixel 
 ### `lamelle.torch.PatchDataset`
 
 Each process keeps at most `max_open` slides open, 32 by default; 0.2 kept every slide it read. Pass
-a larger `max_open` to keep more. `engine=` takes a function that makes the engine of each process.
+a larger `max_open` to keep more. `engine=` takes a function that makes an engine: it is called once
+per dataset in each process that reads.
 
 ### Errors for bad arguments
 
@@ -525,3 +526,10 @@ await createEngine({ workers: 4, store: { maxRequests: 16 } });
 // now
 await createEngine({ workers: 4, store: { maxRequests: 64 } });
 ```
+
+**Python: the engine of `lamelle.torch.PatchDataset` in a `DataLoader` worker.** In 0.3.0 each
+worker read on `lamelle.default_engine()`, with the whole default caches and threads. A worker now
+has an engine of its own, shared by all its datasets, with the default caches and threads divided by
+the number of workers (the caches by 8 at most). Outside a worker, a dataset still reads on
+`lamelle.default_engine()`. To read on the default engine in the workers too, pass
+`engine=lamelle.default_engine`.
