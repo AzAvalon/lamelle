@@ -527,6 +527,29 @@ await createEngine({ workers: 4, store: { maxRequests: 16 } });
 await createEngine({ workers: 4, store: { maxRequests: 64 } });
 ```
 
+**A request without an answer is tried again for longer.** These defaults and bounds of the storage
+settings changed, in Rust (`StoreOptions`) and Python (`lamelle.StoreOptions`):
+
+| | 0.3.0 | now |
+|---|---|---|
+| `retry_timeout`, default | 30 seconds | twice `request_timeout`, at least 30 seconds: 60 seconds by default |
+| `retry_timeout`, at most | 120 seconds | 240 seconds |
+| `max_retries` (`retries` in Python), at most | 3 | 10 |
+
+The number of retries is still 3 by default. With the default settings, a request that ran into its
+30-second deadline was not sent again; now it is, so a read of a store that does not answer fails
+after 60 to 90 seconds instead of 30. To keep the times of 0.3.0, set `retry_timeout` to 30 seconds:
+
+```rust
+let store = StoreOptions::default().retries(3, Duration::from_secs(30));
+```
+
+```python
+store = lamelle.StoreOptions(retries=3, retry_timeout=30)
+```
+
+In JavaScript, `store.maxRetries` also goes up to 10.
+
 **Python: the engine of `lamelle.torch.PatchDataset` in a `DataLoader` worker.** In 0.3.0 each
 worker read on `lamelle.default_engine()`, with the whole default caches and threads. A worker now
 has an engine of its own, shared by all its datasets, with the default caches and threads divided by
