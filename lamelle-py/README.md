@@ -201,6 +201,9 @@ for large reads on a slow link. A request is not tried again once `retry_timeout
 answer fails after 60 to 90 seconds. `retries` defaults to 3 and goes up to 10, for a store that refuses
 requests when it is busy.
 
+[TUNING.md](https://github.com/AzAvalon/lamelle/blob/main/TUNING.md) says which settings to change for
+your link and your way of reading, with measured figures.
+
 With a disk cache, a file of 64 MiB or less is downloaded whole, in the background, when it is
 opened. `DiskCache(whole_object_size=...)` changes that size. With 0, only what is read is
 downloaded: use it on a slow or a paid link. The size is for each file, not for the slide: a slide

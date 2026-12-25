@@ -275,6 +275,9 @@ take `OpenOptions`, for example lower limits for a file a user uploaded.
 
 ### Reading ahead
 
+[TUNING.md](https://github.com/AzAvalon/lamelle/blob/main/TUNING.md) says which settings to change for
+your link and your way of reading, with measured figures.
+
 `StoreOptions::readahead` is the most bytes one slide asks for ahead of its reads: 8 MiB by default,
 256 MiB at most. It holds for every slide in a store, opened by its URL or with a client of your own
 (`open_store`).
@@ -303,8 +306,8 @@ many for Philips TIFF with a disk cache. It may also fetch some bytes that nobod
 the end of a scan: that shows on short scans of SVS and AVS, up to a third more. A store that bills each
 request bills these too: `readahead` 0 turns it off.
 
-A larger amount helps a scan with few threads on a store that is far away. Expect less when many slides
-are scanned at once: their reads already keep the link and the cores busy. The amount is for each
+With 16 MiB, scans of MIRAX, iSyntax and OME-TIFF slides were faster, and those of other formats were not
+([TUNING.md](https://github.com/AzAvalon/lamelle/blob/main/TUNING.md#readahead)). The amount is for each
 slide, but all the slides of an engine that are in stores hold at most a quarter of `block_cache_bytes`
 together ahead of their scans: 256 MiB needs a block cache of 1 GiB, the default. This counts the bytes
 fetched from the store, not those read from the disk cache.

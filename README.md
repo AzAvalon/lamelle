@@ -58,6 +58,18 @@ The [guide](crates/lamelle/GUIDE.md) shows the rest: engines and settings, your 
 async reads, object storage, custom store clients, tiles, Deep Zoom, errors, untrusted
 files and logs. The [examples](examples/README.md) are small programs you can run.
 
+## Get the best speed
+
+**Read [TUNING.md](TUNING.md) before you use lamelle in production.** It is short, and it can change your
+speed several times over, above all for slides in object storage:
+
+- **Ask for several reads at once.** On S3, 32 reads at once instead of 4 made random reads 2.8 times
+  faster and scans 1.5 times faster. lamelle cannot do this for you.
+- **On a slow link, change two settings for random reads or a viewer.** Random reads were 2.4 to 3.7 times
+  faster. Do not keep these settings for scans: they can make them slower.
+
+On local files, keep the default settings.
+
 ## Python and the browser
 
 - [Python](lamelle-py/README.md): `pip install lamelle`, NumPy arrays, reads from many threads.
@@ -88,6 +100,8 @@ The default build reads local files. Each Cargo feature adds one thing:
 
 - [GUIDE.md](crates/lamelle/GUIDE.md): the Rust API, with examples. Every item is described on
   [docs.rs](https://docs.rs/lamelle).
+- [TUNING.md](TUNING.md): the settings and the number of reads that suit your slides, your link and your way
+  of reading, with measured gains and costs.
 - [MIGRATION.md](MIGRATION.md): upgrading from 0.2 to 0.3, for Rust, Python and JavaScript.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how lamelle works inside.
   [specs/design-notes.md](specs/design-notes.md): why it is built this way.
