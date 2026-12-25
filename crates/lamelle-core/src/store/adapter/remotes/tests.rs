@@ -784,3 +784,26 @@ fn a_long_get_given_up_stops_its_parts() {
     faulty.disarm();
     assert_in_parts(&b, &faulty, &data, WHOLE);
 }
+
+/// The first client that needs TLS starts the random generator of its library, a plain HTTP one
+/// does not.
+#[cfg(feature = "http")]
+#[test]
+fn a_tls_client_starts_the_random_generator() {
+    use std::sync::atomic::Ordering;
+
+    let engine = engine();
+    let remotes = engine.remotes();
+    for (url, started) in [
+        ("http://host.invalid/slide.tif", false),
+        ("https://host.invalid/slide.tif", true),
+    ] {
+        remotes.dir_of(url).unwrap();
+        let live = remotes.live().unwrap();
+        assert_eq!(
+            live.generator_started.load(Ordering::Relaxed),
+            started,
+            "{url}"
+        );
+    }
+}
