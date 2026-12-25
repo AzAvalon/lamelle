@@ -595,6 +595,11 @@ impl Engine {
         }
     }
 
+    /// The requests in flight to one back-end at most.
+    pub(super) fn request_slots(&self) -> usize {
+        self.inner.ahead.slots()
+    }
+
     /// What is prepared for the scans of a slide in a store.
     fn ahead_in_store(&self) -> Ahead {
         match self.inner.room {
@@ -608,7 +613,7 @@ impl Engine {
     /// that names no place (a caller's blob or directory) or has a file of no version (a store
     /// object without a strong tag) cannot be told from another content: it gets an id of its
     /// own, shared with no other open.
-    fn adopt(
+    pub(super) fn adopt(
         &self,
         desc: SlideDesc,
         blocking_io: bool,

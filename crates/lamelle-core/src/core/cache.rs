@@ -318,6 +318,16 @@ impl ChunkCache {
             .get(key)
             .map_or(0, |slot| lock(&slot.state).interest)
     }
+
+    /// Waiters of all the open claims.
+    #[cfg(test)]
+    pub(crate) fn waiters(&self) -> usize {
+        let of = |table: &ClaimTable| -> usize {
+            let slots = lock(table);
+            slots.values().map(|slot| lock(&slot.state).interest).sum()
+        };
+        self.inner.claims.iter().map(of).sum()
+    }
 }
 
 impl Inner {

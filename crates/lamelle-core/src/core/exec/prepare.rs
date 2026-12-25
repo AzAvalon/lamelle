@@ -122,6 +122,11 @@ impl AheadBudget {
             slots,
         })
     }
+
+    /// The requests in flight to one back-end at most.
+    pub(crate) fn slots(&self) -> usize {
+        self.slots
+    }
 }
 
 impl Shares {

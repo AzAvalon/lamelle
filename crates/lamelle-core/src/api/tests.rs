@@ -10,6 +10,7 @@ use crate::{
     api::{Engine, Location, Slide},
     core::{
         error::{Error, InvalidRequest, Limit},
+        exec::Ahead,
         geom::Region,
         io::{Blob, Dir, MemBlob, MemDir, Version},
         limits::Limits,
@@ -1498,6 +1499,72 @@ fn a_panic_on_a_lane_is_an_internal_error() {
     assert!(e.to_string().contains("boom"), "{e}");
     // the lane goes on
     block_on(slide.read_async(crate::ReadRequest::at_level(0, 0, 0, 40, 24))).unwrap();
+}
+
+/// A panic on the task that takes the images of a stream is the error of its request: the others
+/// are read, and the stream goes to its end.
+#[test]
+fn a_panic_in_a_stream_is_the_error_of_its_request() {
+    use crate::{
+        Order, ReadRequest,
+        core::{
+            chunk::Chunk,
+            geom::Rect,
+            plan::{PlanError, Tables},
+            source::{DecodeCx, DerivedKey, Input, Layout, Synthesize},
+        },
+        formats::{self, LazyFiles},
+    };
+
+    /// A level of nothing but background, whose window at x = 16 cannot be planned.
+    struct Boom;
+    impl Synthesize for Boom {
+        fn pieces(&self, rect: Rect, _: &mut Vec<Rect>) {
+            assert!(rect.x != 16, "boom");
+        }
+        fn key(&self, _: Rect) -> DerivedKey {
+            DerivedKey::Uncached
+        }
+        fn inputs(&self, _: Rect, _: &Tables<'_>) -> Result<Vec<Input>, PlanError> {
+            Ok(Vec::new())
+        }
+        fn compose(
+            &self,
+            _: Rect,
+            _: &[Arc<Chunk>],
+            _: &DecodeCx<'_>,
+        ) -> crate::core::error::Result<Chunk> {
+            Ok(Chunk::Absent)
+        }
+    }
+    let engine = engine();
+    let mut dir = MemDir::new();
+    dir.insert("slide.tif", Arc::new(MemBlob::new(slide_bytes(false))))
+        .unwrap();
+    let dir: Arc<dyn Dir> = Arc::new(dir);
+    let mut desc = block_on(formats::open_in(
+        formats::drivers(),
+        dir.as_ref(),
+        LazyFiles::NowOrOnRead(Arc::clone(&dir)),
+        "slide.tif",
+        engine.core().limits(),
+    ))
+    .unwrap();
+    desc.images[0].levels[0].layout = Layout::Derived(Arc::new(Boom));
+    let slide = engine
+        .adopt(desc, false, Ahead::default(), false, None)
+        .unwrap();
+    for order in [Order::Unordered, Order::Ordered] {
+        let list = (0..4).map(|n| ReadRequest::at_level(0, n * 8, 0, 8, 8));
+        let mut reads = slide.read_stream(list, order);
+        let mut all: Vec<_> = std::iter::from_fn(|| reads.next_blocking()).collect();
+        all.sort_by_key(|read| read.index);
+        let read: Vec<bool> = all.iter().map(|read| read.image.is_ok()).collect();
+        assert_eq!(read, [true, true, false, true], "{order:?}");
+        let e = all[2].image.as_ref().unwrap_err();
+        assert_eq!(e.kind(), crate::ErrorKind::Internal, "{e}");
+        assert!(e.to_string().contains("boom"), "{e}");
+    }
 }
 
 /// two different blobs of the caller's (no version) are two slides: the

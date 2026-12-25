@@ -1,5 +1,29 @@
 include!("handles.rs");
 
+use futures_core::Stream;
+
+use crate::{Order, StreamedRead, stream::streamed};
+
+/// The images of a list of windows, from [`Slide::read_stream`].
+#[derive(Debug)]
+pub struct ReadStream(crate::ReadStream);
+
+impl Iterator for ReadStream {
+    type Item = StreamedRead;
+
+    fn next(&mut self) -> Option<StreamedRead> {
+        self.0.0.next_blocking().map(streamed)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        Stream::size_hint(&self.0)
+    }
+}
+
+impl ExactSizeIterator for ReadStream {}
+
+impl std::iter::FusedIterator for ReadStream {}
+
 impl Slide {
     /// Opens a slide on the default engine, [`Engine::global`].
     ///
@@ -74,6 +98,22 @@ impl Slide {
     /// request's. After a read that fails, `out` may hold some of the pixels.
     pub fn read_into(&self, request: ReadRequest, out: &mut dyn Sink) -> Result<()> {
         self.0.read_into(request.0, out)
+    }
+
+    /// Reads every window of `requests`, a list known in advance, and gives the images one by one:
+    /// each request gives exactly one [`StreamedRead`], its error when it fails, and the others go
+    /// on. The whole list is taken at the call.
+    ///
+    /// Nothing is read before the first image is asked for, several windows are read at once on the
+    /// threads of the engine, and none starts while nobody asks for an image: those already started
+    /// end, and wait. The guide says what memory they use. Dropping the iterator cancels what is left.
+    #[must_use = "an iterator reads nothing until it is asked for its first image"]
+    pub fn read_stream(
+        &self,
+        requests: impl IntoIterator<Item = ReadRequest>,
+        order: Order,
+    ) -> ReadStream {
+        ReadStream(crate::ReadStream::new(&self.0, requests, order))
     }
 
     /// Whether [`Slide::read`] of `request` would paint any data. `false` means that the window is

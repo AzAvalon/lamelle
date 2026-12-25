@@ -298,6 +298,26 @@ browser they are all cut: `fetch` keeps the connection.
 
 A large read whose caller has not come back for its next band is not counted as a read in progress.
 
+### Streams of reads
+
+`Slide::read_stream` (`api/stream.rs`) reads a list of windows known in advance. Each window is read as
+`Slide::read_async` reads it: the predictor, the ledger and the executor know nothing of streams, and a
+slide without one does no work for them. The only difference is for a local slide: its windows are
+always read whole on a local-I/O lane, those in the cache too, since the one task that takes the images
+would otherwise paint them all, one after the other.
+
+The stream only chooses how many windows are read at once and in which order. The images not given yet
+take a quarter of the tile cache's budget at most, and the distinct tiles under the windows being read
+the whole of it, beside the cache. A window over more than 256 tiles counts for those of one band. The
+images of the first windows, one more than the engine has threads, may take the whole budget too, so
+that large windows keep every thread busy. One window is read whatever it takes. Within these, 8 windows
+are read at once for each request slot of a store, or 16 for each thread for a local slide: their
+requests go out together, and the store merges those that wait.
+
+When no order is asked for and a window in eight shares a tile with the next one, the list is read along
+the rows of tiles, so that a tile is decoded once. Reads start only while the caller polls the stream.
+In order, the first image not given is always started before the others, so it never waits for them.
+
 ### Bands and the canvas
 
 A large read is cut into bands: runs of whole chunk rows whose decoded bytes fit

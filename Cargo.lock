@@ -1181,6 +1181,7 @@ dependencies = [
  "bon",
  "fast_image_resize",
  "flate2",
+ "futures-core",
  "lamelle-core",
  "lamelle-testkit",
  "object_store",
