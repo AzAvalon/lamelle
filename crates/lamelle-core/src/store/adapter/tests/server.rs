@@ -105,16 +105,21 @@ impl Request {
     }
 }
 
-/// Answers each connection of a server of this machine with `answer`. The server's address.
-pub(super) fn serve(answer: impl Fn(&Request) -> Vec<u8> + Send + 'static) -> SocketAddr {
+/// Answers each connection of a server of this machine with `answer`, on a thread of its own: an
+/// answer that waits holds up no other. The server's address.
+pub(super) fn serve(answer: impl Fn(&Request) -> Vec<u8> + Send + Sync + 'static) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let answer = Arc::new(answer);
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut conn) = conn else { continue };
-            if let Some(r) = Request::read(&conn) {
-                let _ = conn.write_all(&answer(&r));
-            }
+            let answer = Arc::clone(&answer);
+            std::thread::spawn(move || {
+                if let Some(r) = Request::read(&conn) {
+                    let _ = conn.write_all(&answer(&r));
+                }
+            });
         }
     });
     addr

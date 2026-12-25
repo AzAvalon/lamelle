@@ -159,6 +159,11 @@ impl Error {
         matches!(self.kind(), ErrorKind::Retryable | ErrorKind::Changed)
     }
 
+    /// The storage gave no answer in time, after all the tries of the request.
+    pub(crate) fn timed_out(&self) -> bool {
+        matches!(self.root(), Error::Storage(s) if s.class == StorageClass::Timeout)
+    }
+
     /// [`Error::NotFound`] for `path`, redacted.
     pub fn not_found(path: &str) -> Error {
         Error::NotFound {
