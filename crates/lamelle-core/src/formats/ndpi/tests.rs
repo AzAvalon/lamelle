@@ -114,22 +114,25 @@ fn ndpi_directory_loops_are_refused(#[case] from: usize) {
     assert!(e.to_string().contains("TIFF directory loop"), "{e}");
 }
 
-/// An NDPI macro out of the file: listed, its read fails, the levels read.
-#[test]
-fn ndpi_broken_macro_fails_alone() {
+/// An NDPI macro out of the file, or whose table of strips is: listed, its read fails, the levels
+/// read.
+#[rstest]
+#[case::strip(1)]
+#[case::strip_table(2)]
+fn ndpi_broken_macro_fails_alone(#[case] strips: u32) {
     let jpeg = MACRO_JPEG;
     let (b, _) = ndpi(&[jpeg], |at| {
-        let level = |lens: f32, off: u32| -> Vec<NdpiEnt> {
+        let level = |lens: f32, strips: u32, off: u32| -> Vec<NdpiEnt> {
             vec![
                 (256, LONG, 1, 24, 0),
                 (257, LONG, 1, 16, 0),
-                (273, LONG, 1, off, 0),
+                (273, LONG, strips, off, 0),
                 (279, LONG, 1, jpeg.len() as u32, 0),
                 (65420, LONG, 1, 1, 0),
                 (SOURCE_LENS, FLOAT, 1, lens.to_bits(), 0),
             ]
         };
-        vec![level(20.0, at[0]), level(-1.0, 1 << 30)]
+        vec![level(20.0, 1, at[0]), level(-1.0, strips, 1 << 30)]
     });
     let (s, _dir) = open_ok("m.ndpi", &b);
     let names: Vec<_> = s.associated().iter().map(|a| a.name.clone()).collect();
