@@ -93,20 +93,32 @@ impl Spans {
         bridged(out, bridge)
     }
 
-    /// These spans without the bytes of `holes`.
+    /// These spans without the bytes of `holes`, which come in the order of their starts.
     pub(super) fn without(&self, holes: &[Range<u64>]) -> Spans {
-        let mut out = Spans::default();
+        let mut left = Vec::new();
+        // both lists are in order: one pass over them
+        let mut next = 0;
         for (&a, &b) in &self.0 {
-            let mut parts: Vec<Range<u64>> = std::iter::once(a..b).collect();
-            // an empty hole would split a span into two touching ones
-            for h in holes.iter().filter(|h| !h.is_empty()) {
-                parts = outside(parts, h);
+            while holes.get(next).is_some_and(|h| h.end <= a) {
+                next += 1;
             }
-            for p in parts {
-                out.0.insert(p.start, p.end);
+            let mut from = a;
+            // an empty hole would split a span into two touching ones
+            for h in holes[next..]
+                .iter()
+                .take_while(|h| h.start < b)
+                .filter(|h| !h.is_empty())
+            {
+                if from < h.start {
+                    left.push((from, h.start));
+                }
+                from = from.max(h.end);
+            }
+            if from < b {
+                left.push((from, b));
             }
         }
-        out
+        Spans(left.into_iter().collect())
     }
 
     /// Adds `r`; returns how many of its bytes were new.
@@ -173,7 +185,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::three_holes(&[(0, 100), (200, 300)], &[(50, 60), (250, 400), (0, 10)], &[(10, 50), (60, 100), (200, 250)])]
+    #[case::three_holes(&[(0, 100), (200, 300)], &[(0, 10), (50, 60), (250, 400)], &[(10, 50), (60, 100), (200, 250)])]
     #[case::no_holes(&[(0, 100)], &[], &[(0, 100)])]
     #[case::hole_over_everything(&[(0, 100), (200, 300)], &[(0, u64::MAX)], &[])]
     #[case::holes_touching_the_span(&[(10, 20)], &[(0, 10), (20, 30)], &[(10, 20)])]
@@ -191,6 +203,55 @@ mod tests {
         let w = spans(have).without(&holes);
         assert_eq!(listed(&w), left);
         assert_eq!(w.bytes(), left.iter().map(|(a, b)| b - a).sum::<u64>());
+    }
+
+    /// Every choice of spans and holes over eight bytes leaves the bytes of the ones that are in
+    /// none of the others.
+    #[test]
+    fn spans_without_any_holes() {
+        let ranges = |bytes: u8| {
+            let mut s = Spans::default();
+            for at in (0..8).filter(|at| bytes >> at & 1 == 1) {
+                s.add(at..at + 1);
+            }
+            s
+        };
+        for have in 0..=u8::MAX {
+            for hole in 0..=u8::MAX {
+                let holes: Vec<Range<u64>> =
+                    listed(&ranges(hole)).iter().map(|&(a, b)| a..b).collect();
+                assert_eq!(
+                    listed(&ranges(have).without(&holes)),
+                    listed(&ranges(have & !hole)),
+                    "{have:08b} without {hole:08b}"
+                );
+            }
+        }
+    }
+
+    /// Two holes that overlap, lie one in the other, touch or are empty leave the bytes in neither.
+    #[test]
+    fn spans_without_holes_that_overlap() {
+        let mask = |r: &Range<u64>| r.clone().fold(0u8, |m, at| m | 1 << at);
+        let of = |bytes: u8| {
+            let mut s = Spans::default();
+            for at in (0..6).filter(|at| bytes >> at & 1 == 1) {
+                s.add(at..at + 1);
+            }
+            s
+        };
+        let holes: Vec<Range<u64>> = (0..=6).flat_map(|a| (a..=6).map(move |b| a..b)).collect();
+        for have in 0..64 {
+            for a in &holes {
+                for b in holes.iter().filter(|b| a.start <= b.start) {
+                    assert_eq!(
+                        listed(&of(have).without(&[a.clone(), b.clone()])),
+                        listed(&of(have & !mask(a) & !mask(b))),
+                        "{have:06b} without {a:?} and {b:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// `add` returns the bytes new to the spans, and leaves them disjoint and not touching.
