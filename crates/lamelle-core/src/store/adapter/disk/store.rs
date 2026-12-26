@@ -73,9 +73,15 @@ impl DiskObject for Object {
         self.mirror.read_nowait(ranges)
     }
 
-    fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
+    fn read_parts_nowait(&self, parts: &[Range<u64>]) -> Result<Option<Vec<Bytes>>, OnDisk> {
+        self.mirror.read_parts(parts, true)
+    }
+
+    fn read_parts(&self, parts: Vec<Range<u64>>) -> BoxFut<'static, Option<Vec<Bytes>>> {
         let m = Arc::clone(&self.mirror);
-        let task = self.rt.spawn_blocking(move || m.read(&r));
+        let task = self
+            .rt
+            .spawn_blocking(move || m.read_parts(&parts, false).ok().flatten());
         Box::pin(async move { task.await.ok().flatten() })
     }
 

@@ -524,6 +524,8 @@ struct Ways {
     cold: AtomicBool,
     /// The next look at the spans says so to the first, and goes on when the second says so.
     stop: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// The ranges read once found to be on disk, not in memory.
+    read: Mutex<Vec<Range<u64>>>,
 }
 
 /// The copy of one object: its pieces, by offset, none overlapping.
@@ -554,6 +556,11 @@ impl MemDisk {
     /// Answers that its bytes are on disk, not in memory, from now on, or gives them at once.
     pub(crate) fn be_cold(&self, on: bool) {
         self.ways.cold.store(on, Ordering::SeqCst);
+    }
+
+    /// What was read once found to be on disk, not in memory.
+    pub(crate) fn read(&self) -> Vec<Range<u64>> {
+        lock(&self.ways.read).clone()
     }
 
     /// The next look at the spans waits, as one waits while an eviction removes the file: told by
@@ -646,8 +653,16 @@ impl DiskObject for MemCopy {
             .collect()
     }
 
-    fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
-        let read = self.bytes(&r);
+    fn read_parts_nowait(
+        &self,
+        parts: &[Range<u64>],
+    ) -> std::result::Result<Option<Vec<Bytes>>, OnDisk> {
+        self.read_nowait(parts).into_iter().collect()
+    }
+
+    fn read_parts(&self, parts: Vec<Range<u64>>) -> BoxFut<'static, Option<Vec<Bytes>>> {
+        let read = parts.iter().map(|r| self.bytes(r)).collect();
+        lock(&self.ways.read).extend(parts);
         Box::pin(async move { read })
     }
 

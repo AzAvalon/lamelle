@@ -11,6 +11,18 @@ pub(super) fn outside(parts: Vec<Range<u64>>, hole: &Range<u64>) -> Vec<Range<u6
         .collect()
 }
 
+/// `parts`, in order and apart, those closer than `bridge` merged.
+pub(super) fn bridged(parts: Vec<Range<u64>>, bridge: u64) -> Vec<Range<u64>> {
+    let mut merged: Vec<Range<u64>> = Vec::new();
+    for p in parts {
+        match merged.last_mut() {
+            Some(m) if p.start - m.end < bridge => m.end = p.end,
+            _ => merged.push(p),
+        }
+    }
+    merged
+}
+
 /// The byte spans of an object already on disk: start -> end, disjoint, not touching.
 #[derive(Clone, Default)]
 pub(super) struct Spans(pub(super) BTreeMap<u64, u64>);
@@ -78,15 +90,7 @@ impl Spans {
         if pos < r.end {
             out.push(pos..r.end);
         }
-        let mut merged: Vec<Range<u64>> = Vec::new();
-        for g in out {
-            match merged.last_mut() {
-                // the gaps are in order and apart: `g.start > m.end`
-                Some(m) if g.start - m.end < bridge => m.end = g.end,
-                _ => merged.push(g),
-            }
-        }
-        merged
+        bridged(out, bridge)
     }
 
     /// These spans without the bytes of `holes`.

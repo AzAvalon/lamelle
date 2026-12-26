@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use rstest::rstest;
+
 use super::{
     super::{tier::DiskOptions, writer::WRITE_COST},
     *,
@@ -357,4 +359,57 @@ fn waits_are_ready_once_the_fetch_ends() {
     assert_eq!(count.0.load(Ordering::Relaxed), 1, "woken once");
     assert!(Pin::new(&mut polled).poll(&mut cx).is_ready());
     assert!(Pin::new(&mut late).poll(&mut cx).is_ready());
+}
+
+/// A few bytes on their way in the middle of a request are fetched with the rest of it: one
+/// request, which waits for no other. Many are waited for.
+#[rstest]
+#[case::few("few", 400..450, vec![0..1_000], false)]
+#[case::many("many", 400..600, vec![0..400, 600..1_000], true)]
+#[case::few_at_the_end("end", 950..1_000, vec![0..950], true)]
+fn bytes_on_their_way_are_bridged(
+    #[case] name: &str,
+    #[case] on_the_way: Range<u64>,
+    #[case] own: Vec<Range<u64>>,
+    #[case] waits: bool,
+) {
+    let base = scratch(&format!("bridged-{name}"));
+    let disk = Disk::new(DiskOptions::new(&base));
+    let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+    let (_, first, _) = m.claim(&on_the_way, 0);
+    let (gaps, _claim, others) = m.claim(&(0..1_000), 100);
+    assert_eq!((gaps, !others.is_empty()), (own, waits));
+    drop((first, m, disk));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// A request that fetches the bytes of another one with its own does not depend on it: whichever of
+/// the two fails or is given up, what the other wrote is on disk, and the rest can be claimed.
+#[rstest]
+#[case::the_other_fails("other-fails", false, vec![])]
+#[case::the_bridging_one_fails("bridging-fails", true, vec![0..400, 450..1_000])]
+fn bridged_requests_fail_alone(
+    #[case] name: &str,
+    #[case] bridging_fails: bool,
+    #[case] left: Vec<Range<u64>>,
+) {
+    let base = scratch(name);
+    let disk = Disk::new(DiskOptions::new(&base));
+    let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+    let (_, other, _) = m.claim(&(400..450), 0);
+    let (gaps, bridging, waits) = m.claim(&(0..1_000), 100);
+    assert_eq!((gaps, waits.len()), (vec![0..1_000], 0));
+    if bridging_fails {
+        drop(bridging);
+        m.write(400, &Bytes::from(vec![7u8; 50]));
+        drop(other);
+    } else {
+        drop(other);
+        m.write(0, &Bytes::from(vec![7u8; 1_000]));
+        drop(bridging);
+    }
+    let (gaps, again, waits) = m.claim(&(0..1_000), 0);
+    assert_eq!((gaps, waits.len()), (left, 0));
+    drop((again, m, disk));
+    std::fs::remove_dir_all(&base).unwrap();
 }
