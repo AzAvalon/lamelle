@@ -30,8 +30,9 @@ fn round_i64(v: f64) -> i64 {
 
 /// The items of level `l`: every level-0 tile of every area at its place at this level, rounded to
 /// the nearest pixel, its part of the level's TIFF tile (`spt` level-0 tiles to a TIFF tile per
-/// axis). In OpenSlide's paint order: sorted by row, then column, so the tile below or to the
-/// right is painted last and shows where tiles overlap. `tile` is the level-0 tile size.
+/// axis), without the padding past the level's TIFF image. In OpenSlide's paint order: sorted by
+/// row, then column, so the tile below or to the right is painted last and shows where tiles
+/// overlap. `tile` is the level-0 tile size.
 pub(super) fn items(l: &BifLevel, areas: &[Area], tile: (u32, u32)) -> Vec<Placed> {
     let g = l.img.grid();
     let (tw, th) = (f64::from(tile.0), f64::from(tile.1));
@@ -48,6 +49,11 @@ pub(super) fn items(l: &BifLevel, areas: &[Area], tile: (u32, u32)) -> Vec<Place
         let a = ((i % spt) as f64 * size / spt as f64).round() as u32;
         let b = (((i % spt) + 1) as f64 * size / spt as f64).round() as u32;
         (a, b.saturating_sub(a))
+    };
+    // the pixels of the TIFF tile `i` of an axis that are in the image: the rest is padding
+    let inside = |i: u64, side: u32, extent: u64| -> u32 {
+        let left = extent.saturating_sub(i.saturating_mul(u64::from(side)));
+        u32::try_from(left).unwrap_or(u32::MAX).min(side)
     };
     let mut todo: Vec<(i64, i64, i64, i64)> = Vec::new();
     for a in areas {
@@ -75,8 +81,8 @@ pub(super) fn items(l: &BifLevel, areas: &[Area], tile: (u32, u32)) -> Vec<Place
         let (sx, sw) = sub(col, tw);
         let (sy, sh) = sub(row, th);
         let (sw, sh) = (
-            sw.min(g.tile.w.saturating_sub(sx)),
-            sh.min(g.tile.h.saturating_sub(sy)),
+            sw.min(inside(pc, g.tile.w, g.extent.w).saturating_sub(sx)),
+            sh.min(inside(pr, g.tile.h, g.extent.h).saturating_sub(sy)),
         );
         if sw == 0 || sh == 0 {
             continue;

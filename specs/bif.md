@@ -400,9 +400,10 @@ Tag 34675 (`InterColorProfile`) of the level-0 directory, if present.
   charged against `Limits::tile_table_bytes` and held in a spatial index that reads query. At
   reduced levels the sub-rectangle of the level-k TIFF tile is an integer partition:
   `sx = round(i * tile_w / spt)`, width `round((i + 1) * tile_w / spt) - sx` with
-  `i = col % spt` (same for y), clipped to the tile. Items are sorted by `(row, col)` ascending
-  and later items are drawn on top, so the bottom-right tile wins overlaps. Tiles are copied,
-  never resampled ([ARCHITECTURE, Bands and the canvas](../ARCHITECTURE.md#bands-and-the-canvas)).
+  `i = col % spt` (same for y), clipped to the tile and, at every level, to the level's TIFF image
+  (`ImageWidth/Length`). Items are sorted by `(row, col)` ascending and later items are drawn on
+  top, so the bottom-right tile wins overlaps. Tiles are copied, never resampled
+  ([ARCHITECTURE, Bands and the canvas](../ARCHITECTURE.md#bands-and-the-canvas)).
 - One level-k TIFF tile serves all its sub-tiles: the cache key is the TIFF tile. 1024 x 1360
   JPEG tiles are "heavy", so they are handed to the decode pool
   ([ARCHITECTURE, The decode pool](../ARCHITECTURE.md#the-decode-pool)).

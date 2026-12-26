@@ -589,6 +589,33 @@ fn sub_tiles_are_cut_at_a_smaller_level_tile() {
     }
 }
 
+/// A level 0 of 60 x 28 pixels in 16-pixel tiles, under an area of 4 x 2 whole tiles: the 4 pixels
+/// of the last column and row past the image are padding, and show the background.
+#[test]
+fn the_padding_of_edge_tiles_is_not_painted() {
+    let encode = encode_info(
+        &[("NumCols=\"4\" NumRows=\"2\" Pos-X=\"0\" Pos-Y=\"0\"", "")],
+        &["OriginX=\"0\" OriginY=\"0\""],
+    );
+    let mut w = W::classic();
+    let level = [
+        w.ascii(270, "level=0 mag=40 quality=95"),
+        w.ascii(700, &encode),
+    ]
+    .into_iter()
+    .fold(w.rgb_tiled(60, 28, 16, px), with);
+    let (s, _dir) = open_ok("padding.bif", &with_thumbnail(w, &[level]));
+    assert_eq!(sizes(&s), [(64, 32)]);
+    let img = s
+        .read(crate::ReadRequest::at_level(0, 0, 0, 64, 32))
+        .unwrap();
+    for (i, got) in img.as_bytes().chunks(3).enumerate() {
+        let (x, y) = (i as u32 % 64, i as u32 / 64);
+        let want = if x < 60 && y < 28 { px(x, y) } else { [255; 3] };
+        assert_eq!(got, want, "pixel {x},{y}");
+    }
+}
+
 /// Levels at downsamples that are not whole (40 / 15 and 40 / 6): each TIFF tile packs the
 /// whole part of the downsample (2 and 6) level-0 tiles per axis; also with an area
 /// past the grid's right edge.
