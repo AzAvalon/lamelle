@@ -15,7 +15,7 @@ use crate::{
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
-        associated::{broken, jpeg_image},
+        associated::{broken, jpeg_image, listed},
         check_level_count, mean_downsample,
         properties::{
             Nested, Properties, fmt_f64, tiff_description, tiff_resolution_mpp, tiff_scanner,
@@ -223,17 +223,21 @@ impl Format for Ndpi {
         let mut associated = Vec::new();
         if let Some(ifd) = macro_ifd {
             let d = &tiff.ifds[ifd];
-            let first = |v: Option<Vec<u64>>| v.and_then(|v| v.first().copied());
-            let off = first(tiff.u64s(file, d, tag::STRIP_OFFSETS).await?);
-            let len = first(tiff.u64s(file, d, tag::STRIP_BYTE_COUNTS).await?);
-            associated.push(match off.zip(len) {
-                Some((off, len)) => {
+            let strip = async {
+                let first = |v: Option<Vec<u64>>| v.and_then(|v| v.first().copied());
+                let off = first(tiff.u64s(file, d, tag::STRIP_OFFSETS).await?);
+                let len = first(tiff.u64s(file, d, tag::STRIP_BYTE_COUNTS).await?);
+                Ok(off.zip(len))
+            };
+            associated.push(match strip.await {
+                Ok(Some((off, len))) => {
                     jpeg_image(cx, "macro", main, off..off.saturating_add(len)).await?
                 }
-                None => broken(
+                Ok(None) => broken(
                     "macro",
                     &corrupt(CorruptKind::Other, "NDPI macro: no strip"),
                 ),
+                Err(e) => listed("macro", Err(e))?,
             });
         }
         Ok(SlideParts {

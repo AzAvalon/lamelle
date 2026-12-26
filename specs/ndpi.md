@@ -368,8 +368,8 @@ None.
   ([`crates/lamelle-core/src/codecs/jpeg/restart.rs`](../crates/lamelle-core/src/codecs/jpeg/restart.rs)).
 - **Decoder**: lamelle-jpeg scales in the IDCT for 1/2..1/8, to libjpeg-turbo's bytes.
 - **Macro**: read of its strip (at most 256 MiB), decoded as a whole JPEG. A damaged macro
-  (no strip, too large, a bad JPEG header) does not fail the open: it is listed and each read of
-  it fails.
+  (no strip, an unreadable table of strips, too large, a bad JPEG header) does not fail the open:
+  it is listed and each read of it fails.
 - See also: [ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data).
 
 ## Compatibility
