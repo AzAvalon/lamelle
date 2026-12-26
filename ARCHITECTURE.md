@@ -278,9 +278,17 @@ when the engine has two threads or more. Once their readers take more than two t
 only the time reads wait, for one another or for the disk, counts as lost, and it has to be half of
 their time: scans go on being prepared where the readers meet on the same large tiles, not where
 each decodes its own. A scan that was prepared before is judged again over the next 256 reads, and
-what is still under way then ends if they did not wait enough. Reads that find everything in the
-cache are not followed after 4,096 in a row. Slides in a store are prepared unless
-`StoreOptions::readahead` is 0 or fewer than 2 requests may be in flight. A browser prepares nothing.
+what is still under way then ends if they did not wait enough. For a slide in a store, a read that
+the disk cache serves waited for nothing: only a wait during which something had to come from the
+store is lost, and so is the wait for a tile another read makes while the slide needs its store, or
+when a third of the cores are idle. A slide does not need its store any more after 2,048 reads
+during which nothing was asked for there: its scans are then judged again too. A slow disk cache is
+not told from a fast one: with as many readers as cores, the time it takes is not counted. Reads
+that find everything in the cache are not followed after 4,096 in a row. Slides in a store are
+prepared unless `StoreOptions::readahead` is 0 or fewer than 2 requests may be in flight. With one
+thread, or with a disk cache and steps of 2 MiB or more, a file does not read ahead by itself while
+windows of it are prepared. Else it does until 1,024 windows are announced, the most there ever are:
+it would then only bring more than the scan reads. A browser prepares nothing.
 
 ### Bands and the canvas
 

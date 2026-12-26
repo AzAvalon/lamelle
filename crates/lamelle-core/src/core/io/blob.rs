@@ -55,6 +55,12 @@ pub trait Blob: MaybeSend + MaybeSync + 'static {
     fn to_fetch(&self, _ranges: &[Range<u64>]) -> ToFetch {
         ToFetch::default()
     }
+    /// How many times a read of this blob had to wait for a store so far, readahead under way
+    /// included. Lamelle's own sources only.
+    #[doc(hidden)]
+    fn store_waits(&self) -> u64 {
+        0
+    }
     /// A hint. Sources may ignore it.
     fn advise(&self, _advice: Advice) {}
     /// [`Blob::try_get`] of every range of one read's batch, in the order asked: one answer per
@@ -93,8 +99,6 @@ pub struct ToFetch {
     /// Those that are neither in memory, nor on disk, nor on their way, with what is read around
     /// them.
     pub(crate) bytes: u64,
-    /// Some are on disk and not in memory.
-    pub(crate) on_disk: bool,
 }
 
 /// What a read is for, so a source can choose how to fetch it.
@@ -116,10 +120,11 @@ pub enum Advice {
     WillNeed(Vec<Range<u64>>),
     /// A scan follows.
     Sequential,
-    /// What the scans of this file read next is asked for with [`Blob::get_spare`] (true), and not
-    /// any more (false): the source does not read ahead by itself meanwhile.
+    /// What the scans of this file read next is asked for with [`Blob::get_spare`] (`on`), and not any
+    /// more (not `on`). A source does not read ahead by itself meanwhile when it has a disk cache and
+    /// steps of 2 MiB or more, or when that is to be `alone`.
     #[doc(hidden)]
-    Led(bool),
+    Led { on: bool, alone: bool },
     /// The library's own stores: which fetch profile applies. Opaque to users.
     #[doc(hidden)]
     Profile(ProfileId),

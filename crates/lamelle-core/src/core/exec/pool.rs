@@ -182,6 +182,8 @@ struct Exec {
     active: AtomicUsize,
     /// Reads in progress, the parked ones too.
     open: AtomicUsize,
+    /// Reads that the cache serves, being painted ([`DecodePool::begin_paint`]).
+    painting: AtomicUsize,
     /// What was given to a thread for local files and has not begun there: a thread that prepares
     /// something has to stop for it.
     arriving: AtomicUsize,
@@ -290,6 +292,15 @@ impl Drop for Arriving {
     fn drop(&mut self) {
         self.exec.arriving.fetch_sub(1, Ordering::SeqCst);
         self.exec.core_freed();
+    }
+}
+
+/// A read that the cache serves, until this drops ([`DecodePool::begin_paint`]).
+pub(crate) struct Painting<'a>(&'a AtomicUsize);
+
+impl Drop for Painting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -424,6 +435,7 @@ impl DecodePool {
                     slots: Slots::new(threads),
                     active: AtomicUsize::new(0),
                     open: AtomicUsize::new(0),
+                    painting: AtomicUsize::new(0),
                     arriving: AtomicUsize::new(0),
                     queue: Mutex::new(BinaryHeap::new()),
                     next: AtomicU64::new(AHEAD + 1),
@@ -482,9 +494,31 @@ impl DecodePool {
         }
     }
 
-    /// Reads in progress, the parked ones too.
+    /// Reads in progress, the parked ones too, and those that the cache serves.
     pub(crate) fn open(&self) -> usize {
-        self.inner.exec.open.load(Ordering::Relaxed)
+        let exec = &self.inner.exec;
+        let painting = exec.painting.load(Ordering::Relaxed);
+        exec.open.load(Ordering::Relaxed).saturating_add(painting)
+    }
+
+    /// Counts a read that the cache serves, which makes nothing and still keeps a core busy, until
+    /// the guard is dropped.
+    #[must_use = "dropping the guard ends the read"]
+    pub(crate) fn begin_paint(&self) -> Painting<'_> {
+        let painting = &self.inner.exec.painting;
+        painting.fetch_add(1, Ordering::Relaxed);
+        Painting(painting)
+    }
+
+    /// Whether a third of the cores have nothing to do once the read that asks waits: no other
+    /// read, no window prepared ahead and no queued job for them.
+    pub(crate) fn leaves_cores(&self) -> bool {
+        let exec = &self.inner.exec;
+        let running = lock(&exec.ahead.state).running;
+        let painting = exec.painting.load(Ordering::Relaxed);
+        let others = self.active().saturating_sub(1);
+        let busy = others.saturating_add(running).saturating_add(painting);
+        busy.saturating_mul(3) <= exec.threads.saturating_mul(2) && self.queued() == 0
     }
 
     /// Counts what a thread for local files is given, until it begins: nothing is prepared meanwhile.

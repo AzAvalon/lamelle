@@ -15,7 +15,7 @@ use std::{
     pin::pin,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     task::{Context, Poll, Waker},
@@ -81,6 +81,8 @@ pub(super) struct Ctl {
     pub(super) panics: AtomicUsize,
     chaos: AtomicUsize,
     pub(super) gets: AtomicUsize,
+    /// What [`Blob::store_waits`] answers.
+    pub(super) store_waits: AtomicU64,
 }
 
 impl Ctl {
@@ -93,6 +95,7 @@ impl Ctl {
             panics: AtomicUsize::new(0),
             chaos: AtomicUsize::new(0),
             gets: AtomicUsize::new(0),
+            store_waits: AtomicU64::new(0),
         })
     }
 
@@ -116,6 +119,10 @@ impl Ctl {
 }
 
 impl Blob for Ctl {
+    fn store_waits(&self) -> u64 {
+        self.store_waits.load(Ordering::Relaxed)
+    }
+
     fn len(&self) -> u64 {
         self.len
     }
@@ -270,7 +277,7 @@ pub(super) struct Nest {
 }
 
 impl Nest {
-    fn new() -> Arc<Nest> {
+    pub(super) fn new() -> Arc<Nest> {
         Arc::new(Nest {
             panic_once: Mutex::new(BTreeSet::new()),
             inputs_panics: AtomicUsize::new(0),

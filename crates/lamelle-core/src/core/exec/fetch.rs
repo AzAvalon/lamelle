@@ -92,8 +92,7 @@ struct Want {
 }
 
 impl Read<'_> {
-    /// The bytes of `ranges`. While the windows of a slide's scans are prepared, its files do not
-    /// read ahead of its reads.
+    /// The bytes of `ranges`. Its files are told whether the windows of a slide's scans are prepared.
     async fn bytes_of(&self, blob: &dyn Blob, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
         let slide = self.job.slide;
         if !slide.blocking_io && slide.ahead.prepares() {
@@ -101,7 +100,11 @@ impl Read<'_> {
             if self.claims_late {
                 return blob.get_spare(ranges, self.access).await;
             }
-            blob.advise(Advice::Led(slide.ahead.leads()));
+            blob.advise(Advice::Led {
+                on: slide.ahead.leads(),
+                // one core also receives what is read ahead for nothing
+                alone: self.core.pool().threads() == 1 || slide.ahead.is_far(),
+            });
         }
         read_many(blob, ranges, self.access).await
     }

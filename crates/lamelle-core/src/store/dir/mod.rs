@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicU64};
 
 use bytes::Bytes;
 use futures_util::future::{FutureExt, Shared, try_join_all};
@@ -271,6 +271,7 @@ impl RemoteDir {
             profile: OnceLock::new(),
             early: Mutex::new(vec![0]),
             ra: Readahead::default(),
+            waits: AtomicU64::new(0),
             alive: Alive::default(),
         };
         if wide(first.len()) == meta.len.min(block) && !first.is_empty() {

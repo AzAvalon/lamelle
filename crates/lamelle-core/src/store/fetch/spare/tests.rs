@@ -631,20 +631,29 @@ fn the_smaller_of_blocks_and_chunks_is_fetched(#[case] profile: ProfileId, #[cas
     assert_eq!(rig.mem.gets(), before);
 }
 
-/// A file whose scans are led reads nothing ahead of its reads.
+/// A file whose scans are led reads nothing ahead of its reads when it has a disk cache and steps of
+/// 2 MiB or more, or when that is to be alone.
 #[test]
 fn a_led_file_does_not_read_ahead() {
-    for led in [true, false] {
+    for (on, on_disk, alone, reads_ahead) in [
+        (true, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
+        (false, true, true, true),
+    ] {
         let rig = Rig::new();
         rig.mem.put("f", pattern(16 << 20));
+        if on_disk {
+            rig.store.set_disk(Arc::new(MemDisk::default()));
+        }
         let f = rig.open("f");
         f.advise(Advice::Profile(ProfileId::APERIO));
-        f.advise(Advice::Led(led));
+        f.advise(Advice::Led { on, alone });
         for i in 0..8 {
-            let start = 2 * MIB + i * 70_000;
-            block_on(f.get(&[start..start + 70_000], Access::Tiles)).unwrap();
+            let start = 2 * MIB + i * MIB;
+            block_on(f.get(&[start..start + MIB], Access::Tiles)).unwrap();
         }
-        assert_eq!(f.ra.prefetches() == 0, led);
+        assert_eq!(f.ra.prefetches() > 0, reads_ahead);
     }
 }
 

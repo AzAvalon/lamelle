@@ -217,6 +217,10 @@ impl Blob for Counted {
         self.inner.to_fetch(ranges)
     }
 
+    fn store_waits(&self) -> u64 {
+        self.inner.store_waits()
+    }
+
     fn advise(&self, advice: Advice) {
         self.inner.advise(advice);
     }

@@ -137,6 +137,11 @@ impl Predictor {
         last.is_some_and(|s| s.ahead.iter().any(|a| self.ledger.is_admitted(a.run)))
     }
 
+    /// The windows of the scan read last are asked for as far ahead as they ever are.
+    pub(crate) fn is_far(&self) -> bool {
+        self.scans.first().is_some_and(|s| s.windows > MOST - RUN)
+    }
+
     /// What was learnt of the distance to keep ahead does not hold any more.
     pub(crate) fn forget_distance(&mut self) {
         for s in &mut self.scans {
@@ -285,9 +290,8 @@ impl Scan {
         let lines = if holding { 0 } else { usize::MAX };
         let next: Vec<Place> = self
             .walk
-            .next(read.extent, depth, lines)
+            .next(read.extent, depth, lines, self.told)
             .into_iter()
-            .filter(|p| self.told.is_none_or(|told| *p > told && !p.is(told)))
             .take(want)
             .take_while(|p| !holding || !self.walk.is_guess(*p))
             .collect();
@@ -445,6 +449,24 @@ mod tests {
         }
         p.read(&read(30_000, 30_000, Found::Waited, 64));
         assert!(!p.leads());
+    }
+
+    /// A scan is far ahead once as many windows are announced as ever are: not one that has just
+    /// begun, nor one with too little room.
+    #[test]
+    fn a_long_scan_is_far_ahead() {
+        for (room, far) in [(4096, true), (512, false)] {
+            let mut p = Predictor::default();
+            let mut is_far = Vec::new();
+            for y in 0..10 {
+                for x in 0..200 {
+                    p.read(&read(x * 256, y * 256, Found::Waited, room));
+                    is_far.push(p.is_far());
+                }
+            }
+            assert!(!is_far[..100].contains(&true));
+            assert_eq!(is_far.last(), Some(&far), "{room}");
+        }
     }
 
     /// The windows of runs that failed are left to the reads, those of runs taken back are announced

@@ -4,7 +4,10 @@
 use std::{
     ops::Range,
     pin::pin,
-    sync::{Arc, Barrier},
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicI64, Ordering},
+    },
     task::{Context, Waker},
     time::{Duration, Instant},
 };
@@ -19,7 +22,10 @@ use crate::{
     ByteSize, Location, ReadRequest, Slide, StoreOptions,
     api::Engine,
     core::{task::block_on, tuning::Tuning},
-    store::adapter::faulty::{Fault, Faulty, counted, engine_over},
+    store::{
+        DiskCache,
+        adapter::faulty::{Fault, Faulty, counted, engine_over, engine_over_unprefetched},
+    },
 };
 
 const SIDE: i64 = 256;
@@ -173,6 +179,60 @@ fn slides_read_at_once_are_prepared_while_slots_are_left(
             assert!(ahead.names_nothing(), "{name}");
         }
     }
+}
+
+/// A scan whose first columns are in the disk cache, with a reader for each core, is prepared once it
+/// comes to those that are not. A row of tiles is longer than what the file's own readahead takes for
+/// near: the reads of the first column that is not there all wait.
+#[test]
+fn a_scan_that_leaves_the_disk_cache_is_prepared() {
+    const SIDE: i64 = 128;
+    const ROWS: i64 = 2048 / SIDE;
+    const READ: i64 = 24 * ROWS;
+    let dir = std::env::temp_dir().join(format!("lamelle-part-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Faulty::new();
+    store.put("grid.tif", tiff_bytes(8192, 2048, 64));
+    store.sticky(Some(Fault::Slow(Duration::from_millis(3))));
+    let opts = counted()
+        .max_block_bytes(ByteSize::kib(64))
+        .disk_cache(Some(DiskCache::new(dir.join("cache"))));
+    let engine = engine_over_unprefetched("b", store, opts);
+    let slide = engine.open("mem://b/grid.tif").unwrap();
+    // sixteen columns of windows, in one read: no scan
+    let first = ReadRequest::at_level(0, 0, 0, 2048, 2048);
+    slide.read(first).unwrap();
+    wait_for(Duration::from_secs(60), "the columns on disk", || {
+        engine
+            .stats()
+            .store
+            .is_some_and(|s| s.disk_bytes >= 2048 * 2048 * 3)
+    });
+    engine.clear();
+    let next = AtomicI64::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    if n >= READ {
+                        break;
+                    }
+                    let (x, y) = (n / ROWS * SIDE, n % ROWS * SIDE);
+                    let window = ReadRequest::at_level(0, x, y, 128, 128);
+                    slide.read(window).unwrap();
+                }
+            });
+        }
+    });
+    // four tiles to a window
+    let read = u64::try_from(READ).unwrap() * 4;
+    wait_for(Duration::from_secs(20), "windows prepared", || {
+        engine.stats().tiles.entries > read
+    });
+    drop((slide, engine));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A read that waits for the store counts as one at work, which decides where the other reads decode.

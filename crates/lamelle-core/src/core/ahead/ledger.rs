@@ -67,6 +67,10 @@ struct Sums {
     /// Bytes admitted, and those of guesses.
     held: u64,
     guessed_held: u64,
+    /// The runs sure to be read that wait for the right to fetch, and those that may not be decoded
+    /// yet: once no guess may, only these are looked for among hundreds.
+    sure_waiting: u64,
+    sure_far: u64,
 }
 
 impl Sums {
@@ -77,6 +81,8 @@ impl Sums {
         self.decoded = self.decoded.saturating_add(of.decoded);
         self.held = self.held.saturating_add(of.held);
         self.guessed_held = self.guessed_held.saturating_add(of.guessed_held);
+        self.sure_waiting = self.sure_waiting.saturating_add(of.sure_waiting);
+        self.sure_far = self.sure_far.saturating_add(of.sure_far);
     }
 
     fn remove(&mut self, of: Sums) {
@@ -86,6 +92,8 @@ impl Sums {
         self.decoded = self.decoded.saturating_sub(of.decoded);
         self.held = self.held.saturating_sub(of.held);
         self.guessed_held = self.guessed_held.saturating_sub(of.guessed_held);
+        self.sure_waiting = self.sure_waiting.saturating_sub(of.sure_waiting);
+        self.sure_far = self.sure_far.saturating_sub(of.sure_far);
     }
 }
 
@@ -287,8 +295,12 @@ impl Ledger {
             .max(self.free_bytes)
             .saturating_sub(self.wasted_bytes)
             .saturating_sub(self.sums.guessed_held);
+        let mut sure = self.sums.sure_waiting;
         let mut admitted = Vec::new();
         for &id in &self.waiting {
+            if left == 0 && sure == 0 {
+                break;
+            }
             let Some(job) = self.jobs.get(&id) else {
                 continue;
             };
@@ -297,7 +309,7 @@ impl Ledger {
                 break;
             }
             match job.trust {
-                Trust::Sure => {}
+                Trust::Sure => sure = sure.saturating_sub(1),
                 Trust::Left => continue,
                 Trust::Guess if bytes > left => {
                     // those after it are further: they wait too
@@ -323,8 +335,12 @@ impl Ledger {
     pub(crate) fn bring_near(&mut self, room: u64) {
         let mut room = room.saturating_sub(self.sums.decoded);
         let mut guesses = self.spare_windows().saturating_sub(self.sums.guessed_near);
+        let mut sure = self.sums.sure_far;
         let mut near = Vec::new();
         for &id in &self.far {
+            if guesses == 0 && sure == 0 {
+                break;
+            }
             let Some(job) = self.jobs.get(&id) else {
                 continue;
             };
@@ -332,7 +348,7 @@ impl Ledger {
                 break;
             };
             match job.trust {
-                Trust::Sure => {}
+                Trust::Sure => sure = sure.saturating_sub(1),
                 Trust::Left => continue,
                 Trust::Guess if job.left > guesses => {
                     guesses = 0;
@@ -385,6 +401,8 @@ impl Job {
             decoded: self.decoded.filter(|_| self.near).unwrap_or(0),
             held: bytes,
             guessed_held: if guess { bytes } else { 0 },
+            sure_waiting: u64::from(!guess && self.bytes.is_some() && !self.admitted),
+            sure_far: u64::from(!guess && !self.near),
         }
     }
 }

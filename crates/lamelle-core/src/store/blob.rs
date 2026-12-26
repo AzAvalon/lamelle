@@ -2,7 +2,10 @@
 
 use std::{
     ops::Range,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use bytes::Bytes;
@@ -12,7 +15,7 @@ use super::{
     blocks::Blocks,
     limiter::Target,
     policy::Policy,
-    readahead::{Found, Readahead},
+    readahead::{Ahead, Found, Readahead},
     state::Inner,
     trace::Recorder,
 };
@@ -22,6 +25,9 @@ use crate::core::{
     io::{Access, Advice, Blob, BoxFut, METADATA_BLOCK_BYTES, ToFetch, Version},
     sync::lock,
 };
+
+/// The least step of a file that reads far ahead of its scans.
+const LARGE_STEP: u64 = 2 << 20;
 
 /// One version of an object in a store.
 pub(super) struct RemoteBlob {
@@ -41,6 +47,8 @@ pub(super) struct RemoteBlob {
     pub(super) ra: Readahead,
     /// The ranges its open awaits, while its open traces them.
     pub(super) trace: Recorder,
+    /// [`Blob::store_waits`].
+    pub(super) waits: AtomicU64,
     /// Ends the prefetches it started when it is dropped.
     pub(super) alive: Alive,
 }
@@ -262,6 +270,10 @@ impl Blob for RemoteBlob {
         self.missing(ranges)
     }
 
+    fn store_waits(&self) -> u64 {
+        self.waits.load(Ordering::Relaxed)
+    }
+
     fn advise(&self, advice: Advice) {
         match advice {
             Advice::Profile(id) => self.set_policy(self.store.policy.get(id)),
@@ -271,7 +283,14 @@ impl Blob for RemoteBlob {
                 self.prefetch(&ranges);
             }
             Advice::Sequential => self.ra.set_sequential(),
-            Advice::Led(on) => self.ra.set_led(on),
+            // Steps this large, with the disk tier, bring much that the windows prepared bring too.
+            // Without it, or in smaller ones, they come before the first of these windows do
+            Advice::Led { on, alone } => {
+                let is_large = |a: Ahead| a.least >= LARGE_STEP;
+                let of_both = self.target.disk.is_some()
+                    && self.ahead_of(self.blocks()).is_some_and(is_large);
+                self.ra.set_led(on && (alone || of_both));
+            }
         }
     }
 }

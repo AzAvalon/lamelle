@@ -3,7 +3,10 @@
 //! that turns out not to hold them any more (evicted meanwhile) is replaced by a request for
 //! exactly those bytes, once: nothing else in the store asks again.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, atomic::Ordering},
+};
 
 use bytes::Bytes;
 use futures_util::future::join_all;
@@ -114,6 +117,7 @@ impl RemoteBlob {
             .map(|(q, _)| q.range.clone())
             .collect();
         let mut found = self.blocks_of(&self.target, at, &need, why).into_iter();
+        let from_disk = requests.len();
         for ((q, chunks), in_blocks) in batch.merged.iter().zip(chunked).zip(in_blocks) {
             let from = if in_blocks {
                 found.next().flatten().map(|p| Source::Parts(at, p))
@@ -128,6 +132,14 @@ impl RemoteBlob {
                     .collect(),
                 from: from.unwrap_or(Source::Exact),
             });
+        }
+        // blocks that are all in memory are not waited for
+        let waits = |q: &Request| match &q.from {
+            Source::Parts(_, parts) => parts.iter().any(Result::is_err),
+            _ => true,
+        };
+        if requests[from_disk..].iter().any(waits) {
+            self.waits.fetch_add(1, Ordering::Relaxed);
         }
         requests
     }
@@ -193,6 +205,7 @@ impl RemoteBlob {
         if let Some(b) = self.held(&m, from).await? {
             return Ok(b);
         }
+        self.waits.fetch_add(1, Ordering::Relaxed);
         // like the bytes of any source, those of the flight may be gone when it lands: the store
         // it was sent for was dropped
         match self
