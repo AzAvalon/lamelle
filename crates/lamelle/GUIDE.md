@@ -8,7 +8,8 @@ describe every item. Every example here is compiled by the doc tests with
 ## Open a slide and read a window
 
 Every request needs a level, a size and exactly one origin: `location` in the pixels of that
-level, or `location_level0` in full-resolution pixels. The size is always in the level's pixels.
+level, or `location_level0` in full-resolution pixels. The size is in the pixels of that level too,
+whichever origin you give.
 A request without one of the three does not compile. It is a small value you can copy, and it does
 not depend on a slide.
 
@@ -58,15 +59,22 @@ A `location_level0` origin is divided by the level's downsample and rounded down
 of the level, negative origins too. OpenSlide keeps the fraction and resamples there, so its
 pixels differ when the origin is not a multiple of the downsample.
 
-`reduce(n)` on the builder reads the level at 1/2^n of its resolution, for less decoding. It works
-on levels whose tiles are JPEG or JPEG 2000, for n up to 3, when the sides of the tiles are
-multiples of 2^n. On any other level the read fails with `InvalidRequest::Reduce`: read it without
-`reduce`, and resize the image.
+`reduce(n)` on the builder reads the level at 1/2^n of its resolution, for less decoding. `size` and
+`location` are then in those reduced pixels: to read the same area with `reduce(1)`, halve both. A
+`location_level0` origin stays in level-0 pixels.
+
+`reduce` works on levels whose tiles are JPEG or JPEG 2000, for n up to 3, when the sides of the
+tiles are multiples of 2^n. On any other level the read fails with `InvalidRequest::Reduce`: read it
+without `reduce`, and resize the image.
 
 Every format gives one image of 8-bit RGB today, which converts to RGBA and BGRA. The grey and
 16-bit values of `PixelFormat`, and the `image` of a request, are there for formats to come.
 
 `Slide` is cheap to clone, and every thread can share one.
+
+Some slides are several files. Open the `.mrxs`, `.vsi`, `.vms` or `.vmu` file, and keep its companion
+files beside it under their own names. Open a DICOM series by one of its files, or by the directory that
+holds it (in a bucket, without a `/` at the end).
 
 ## What the slide is
 
@@ -248,6 +256,10 @@ Keys given by variables are read once, when the engine first uses the bucket. Fo
 expire, use a role or a web identity, which are renewed, or make a new engine.
 A build without the feature returns `Error::FeatureDisabled` for such a URL.
 
+For an S3 server on plain HTTP, such as a local MinIO, also set `AWS_ALLOW_HTTP=true`. The files of
+the AWS CLI (`~/.aws/credentials`, profiles, SSO) are not read: export the keys as variables, for
+example with `eval "$(aws configure export-credentials --format env)"`.
+
 What follows the bucket of an `s3`, `gs` or `az` URL is the object's key as it is, not
 percent-encoded: `s3://bucket/slide [1].svs`. The path given to `open_store` is a key too, and
 any `/` at its start is left out. An
@@ -318,12 +330,14 @@ decoded when the scan comes closer. A larger `readahead` alone then brings the b
 larger `tile_cache` lets more of them be decoded. That quarter is a target: many slides scanned at
 once, or left in the middle of a scan, may pass it for a while. The tile cache itself is never exceeded.
 
-With many slides scanned at once, their reads may need most of the requests that `max_requests` lets
-out, 64 by default, or `max_requests_per_backend` when it is set. When more than three quarters as many
-reads are in progress in the engine, those of local files too, nothing more is prepared, and the scans
-go as fast as without the look-ahead. A larger `max_requests` moves that point. Below it, a scan can
-still be slower with few request slots and large blocks, or with several readers for each thread of the
-engine on a format that is fast to read: `readahead` 0 avoids it.
+Many slides scanned at once need most of the requests for their own reads. When the reads in progress
+in the engine, those of local files too, pass three quarters of `max_requests` (48 with the default),
+lamelle prepares no more windows for the slides in stores, and their scans go as fast as without the
+look-ahead. Raise `max_requests` to move that point. When `max_requests_per_backend` is set, it counts instead.
+
+Below that point, a scan can still be slower than without the look-ahead: with few request slots and
+large blocks, or with several readers for each decode thread on a format that is fast to read.
+`readahead` 0 avoids it.
 
 A reader that goes round many slides in turn, one window of each at a time, gains nothing: it comes
 back to a slide too late for the look-ahead to pay. Random reads do not start it either, nor does a
@@ -412,7 +426,7 @@ fn main() {
             ErrorKind::Changed => eprintln!("the slide was replaced, open it again: {e}"),
             ErrorKind::BadInput => eprintln!("damaged or hostile file: {e}"),
             ErrorKind::Unsupported => eprintln!("not a slide this build reads: {e}"),
-            ErrorKind::Caller => eprintln!("a wrong request: {e}"),
+            ErrorKind::Caller => eprintln!("the request, a setting or the credentials must change: {e}"),
             _ => eprintln!("a bug in lamelle, please report it: {e}"),
         },
     }

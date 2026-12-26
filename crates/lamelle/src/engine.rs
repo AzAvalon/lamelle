@@ -12,10 +12,10 @@ mod sealed {
 
 /// What [`Engine::open`] and [`Slide::open`] accept.
 ///
-/// A [`Path`] or [`PathBuf`] is always a local file, whatever its text: a file named
-/// `a://b/slide.svs` opens from disk. Text (`&str`, [`String`]) is a URL when it starts with
-/// `scheme://` (`https`, `s3`, `gs`, `az`, ... with the matching feature) and a local path
-/// otherwise.
+/// A [`Path`] or [`PathBuf`] is always a local file, or the local directory of a DICOM series,
+/// whatever its text: a file named `a://b/slide.svs` opens from disk. Text (`&str`, [`String`]) is
+/// a URL when it starts with `scheme://` (`https`, `s3`, `gs`, `az`, ... with the matching feature)
+/// and a local path otherwise.
 ///
 /// What follows the bucket of an `s3`, `gs` or `az` URL is the key of the object as it is, never
 /// encoded: `s3://bucket/slide [1].svs`. An `http` or `https` URL is percent-encoded, as in a
@@ -81,19 +81,19 @@ impl EngineBuilder {
         Self(self.0.threads(n))
     }
 
-    /// Most memory the decoded tiles may take.
+    /// Most memory the decoded tiles may take. Default 256 MiB (128 MiB on 32-bit targets).
     pub fn tile_cache(self, size: ByteSize) -> Self {
         Self(self.0.tile_cache(size.as_bytes()))
     }
 
     /// Most memory the parsed tile tables and headers of slides may take. They serve later reads
-    /// and opens.
+    /// and opens. Default 64 MiB (32 MiB on 32-bit targets).
     pub fn metadata_cache(self, size: ByteSize) -> Self {
         Self(self.0.metadata_cache(size.as_bytes()))
     }
 
     /// Most memory the composed Deep Zoom levels may take
-    /// (`DeepZoomOptions::composed_levels`).
+    /// (`DeepZoomOptions::composed_levels`). Default 64 MiB (32 MiB on 32-bit targets).
     pub fn deepzoom_cache(self, size: ByteSize) -> Self {
         Self(self.0.deepzoom_cache(size.as_bytes()))
     }

@@ -52,8 +52,8 @@ you can run.
 
 ## Features
 
-The default build reads local files. Its decoders are all Rust. Each Cargo feature adds one
-thing:
+The default build reads local files. Its decoders are all Rust. The features that open URLs build
+AWS-LC, the TLS library, and need a C compiler. Each Cargo feature adds one thing:
 
 | Feature | Adds |
 |---|---|
@@ -69,7 +69,8 @@ JPEG pixels, lamelle returns the same bytes as OpenSlide 4.0.1: its JPEG decoder
 gives libjpeg-turbo's bytes. Its JPEG 2000 decoder, lamelle-j2k, is within one level of OpenJPEG
 where the 9/7 wavelet rounds with fused multiply-adds. lamelle differs from OpenSlide where
 OpenSlide resamples (levels whose downsample is not a whole number, tiles at fractional positions
-in MIRAX and CZI), for Ventana BIF tile positions, and for overlapping CZI fields. `make parity` checks all of this on the test slides
+in MIRAX and CZI), for the tile positions and level sizes of Roche BIF, and for overlapping CZI fields.
+`make parity` checks this on the test slides, except for BIF
 ([bench/tests/parity.rs](https://github.com/AzAvalon/lamelle/blob/main/bench/tests/parity.rs)).
 
 ## Support

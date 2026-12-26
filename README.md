@@ -19,11 +19,12 @@ without downloading them first.
   holds one tile cache and one pool of decode threads for all its slides.
 - **Fast on object storage.** A read fetches only the bytes it needs, in as few requests as it
   can. Fetched bytes can be kept in memory and on disk.
-- **Close to OpenSlide.** Same levels and property names. The same JPEG pixels as OpenSlide
-  4.0.1, apart from a few cases (see the
+- **Close to OpenSlide.** The same names for the properties it gives, and the same levels except on
+  Roche BIF. The same JPEG pixels as OpenSlide 4.0.1, apart from a few cases (see the
   [crate README](crates/lamelle/README.md#pixels-and-openslide)).
 - **Decoders in Rust.** One decoder per format, all written in Rust: lamelle-jpeg,
-  lamelle-j2k, lamelle-jxr and lamelle-zstd. No C decoder to build.
+  lamelle-j2k, lamelle-jxr and lamelle-zstd. No C decoder to build. The features that open URLs
+  build AWS-LC, the TLS library, and need a C compiler.
 
 ## Example
 
@@ -102,7 +103,8 @@ The default build reads local files. Each Cargo feature adds one thing:
   [docs.rs](https://docs.rs/lamelle).
 - [TUNING.md](TUNING.md): the settings and the number of reads that suit your slides, your link and your way
   of reading, with measured gains and costs.
-- [MIGRATION.md](MIGRATION.md): upgrading from 0.2 to 0.3, for Rust, Python and JavaScript.
+- [MIGRATION.md](MIGRATION.md): upgrading from 0.2 to 0.3, and what changes after 0.3.0, for Rust,
+  Python and JavaScript.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how lamelle works inside.
   [specs/design-notes.md](specs/design-notes.md): why it is built this way.
 - [specs/](specs/README.md): one file per slide format.

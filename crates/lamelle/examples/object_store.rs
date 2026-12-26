@@ -6,7 +6,8 @@
 //! ```
 //!
 //! Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
-//! `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT` for MinIO, RustFS, Cloudflare R2...).
+//! `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT` for MinIO, RustFS, Cloudflare R2...). A
+//! server on plain HTTP also needs `AWS_ALLOW_HTTP=true`.
 
 use std::{error::Error, time::Instant};
 

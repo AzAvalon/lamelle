@@ -387,7 +387,7 @@ pub struct Corrupt {
     pub blob: Option<u32>,
     /// Its offset in that blob.
     pub offset: Option<u64>,
-    /// The values that tell this case apart, as today's messages carry them.
+    /// The values found in the file, as text for the message. Not stable: do not parse it.
     pub detail: Cow<'static, str>,
 }
 
