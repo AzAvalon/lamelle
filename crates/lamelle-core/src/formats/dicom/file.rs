@@ -23,8 +23,8 @@ use crate::{
 
 use super::{
     part10::{
-        Elems, MAX_ELEMS, Rd, UNDEFINED, Val, WSI_SOP_CLASS, check_end, get_seq, get_str, get_uint,
-        parse_elems, read_hdr, tags,
+        Elems, MAX_ELEMS, MAX_INLINE, Rd, UNDEFINED, Val, WSI_SOP_CLASS, check_end, get_seq,
+        get_str, get_uint, parse_elems, read_hdr, tags,
     },
     shared::{SHARED_INDEX, decode_index, encode_index},
 };
@@ -247,7 +247,8 @@ pub(super) async fn parse_file(
     }
     let mut rd = Rd::new(cx, Arc::clone(&blob), len);
     let (meta, mut pos) = {
-        // group 2 is explicit VR little endian; stop at the first other group
+        // group 2 is explicit VR little endian; stop at the first other group. The values that are
+        // not used stay in the file, as does one too long to be a UID: this file may be no slide
         let mut meta = Elems::new();
         let mut pos = 132;
         loop {
@@ -255,9 +256,16 @@ pub(super) async fn parse_file(
             if h.tag >> 16 != 0x0002 {
                 break;
             }
-            let v = rd.get(h.value, h.len as usize).await?.to_vec();
-            meta.insert(h.tag, Val::Bytes(h.vr, v));
-            pos = h.value + u64::from(h.len);
+            rd.take()?;
+            if h.len == UNDEFINED {
+                bail!(Unrecognised, "DICOM: undefined length on tag {:08x}", h.tag);
+            }
+            if matches!(h.tag, tags::SOP_CLASS_META | tags::TRANSFER_SYNTAX) && h.len <= MAX_INLINE
+            {
+                let v = rd.get(h.value, h.len as usize).await?.to_vec();
+                meta.insert(h.tag, Val::Bytes(h.vr, v));
+            }
+            pos = h.value.saturating_add(u64::from(h.len));
         }
         (meta, pos)
     };

@@ -29,7 +29,7 @@ use crate::{
     },
     formats::{
         opened::{Slide, around, check, peak_bytes, refused_at, same_regions, same_slide},
-        watched::Watched,
+        watched::{Sparse, Watched},
     },
     test_support::engine,
 };
@@ -1139,6 +1139,73 @@ mod deep {
         e.extend_from_slice(&len.to_le_bytes());
         e.extend_from_slice(val);
         [&bytes[..at], &e, &bytes[at..]].concat()
+    }
+
+    /// The preamble and the file meta of a slide, then an element of the file meta of `len` bytes,
+    /// whose value is left out.
+    fn meta_then_long_value(len: u32) -> Vec<u8> {
+        let mut f = vec![0u8; 128];
+        f.extend_from_slice(b"DICM");
+        f.extend(elem(tags::SOP_CLASS_META, b"UI", WSI_SOP_CLASS.as_bytes()));
+        f.extend(elem(tags::TRANSFER_SYNTAX, b"UI", EXPLICIT.as_bytes()));
+        f.extend_from_slice(&[0x02, 0x00, 0x02, 0x01, b'O', b'B', 0, 0]);
+        f.extend_from_slice(&len.to_le_bytes());
+        f
+    }
+
+    /// An element of the file meta that is not used is not read, whatever its length: neither of
+    /// the file opened nor of one beside it. The value is 400 MiB in a file that holds nothing
+    /// after it.
+    #[test]
+    fn a_long_file_meta_value_is_not_read() {
+        const LEN: u32 = 400 << 20;
+        let head = meta_then_long_value(LEN);
+        let len = u64::from(LEN) + 4096;
+        for at_hand in [true, false] {
+            let long = Sparse::new(head.clone(), len, at_hand);
+            let mut dir = MemDir::new().with("a.dcm", native_dcm().bytes()).unwrap();
+            dir.insert("b.dcm", long.clone()).unwrap();
+            let dir = Arc::new(dir);
+            let s = Slide::open(Location::Dir(dir.clone(), "a.dcm".into())).unwrap();
+            assert_eq!(s.dimensions(), (8, 8));
+            assert!(long.given() < 1 << 20, "{} bytes read", long.given());
+            assert!(Slide::open(Location::Dir(dir, "b.dcm".into())).is_err());
+            assert!(long.given() < 1 << 20, "{} bytes read", long.given());
+        }
+    }
+
+    /// A slide whose file meta holds a private value of 100 KiB reads as without it.
+    #[test]
+    fn a_slide_with_a_long_file_meta_value_opens() {
+        let long = [&meta_then_long_value(100 << 10)[..], &[1; 100 << 10]].concat();
+        let d = [&long[..], &native_dcm().bytes()[132..]].concat();
+        let dir = MemDir::new().with("a.dcm", d).unwrap();
+        let s = Slide::open(Location::Dir(Arc::new(dir), "a.dcm".into())).unwrap();
+        let img = s.read_region(0, 0, 0, 8, 8).unwrap();
+        check(&img, 0, 0, |x, y| full_px(x, y, 8, 8));
+    }
+
+    /// A value of the file meta of undefined length has no end to skip to: the file is refused, and
+    /// left out when it is beside the one opened.
+    #[test]
+    fn a_file_meta_value_of_undefined_length_is_refused() {
+        let d = [
+            &meta_then_long_value(u32::MAX)[..],
+            &native_dcm().bytes()[132..],
+        ]
+        .concat();
+        let mut dir = MemDir::new().with("a.dcm", native_dcm().bytes()).unwrap();
+        dir.insert("b.dcm", Arc::new(MemBlob::new(d))).unwrap();
+        let dir = Arc::new(dir);
+        let e = Slide::open(Location::Dir(dir.clone(), "b.dcm".into()))
+            .err()
+            .expect("refused");
+        assert!(
+            e.to_string().contains("undefined length on tag 00020102"),
+            "{e}"
+        );
+        let s = Slide::open(Location::Dir(dir, "a.dcm".into())).unwrap();
+        assert_eq!(s.dimensions(), (8, 8));
     }
 
     /// An extended offset table the file's length allows only because the file is sparse is
