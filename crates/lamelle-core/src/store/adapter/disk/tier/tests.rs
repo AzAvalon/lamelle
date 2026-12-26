@@ -100,6 +100,28 @@ fn bytes(n: usize, v: u8) -> Bytes {
     Bytes::from(vec![v; n])
 }
 
+/// The parts one request reads are one hit, counted once they are all read; a request that finds
+/// some of them missing is none.
+#[test]
+fn the_parts_of_a_request_are_one_hit() {
+    let base = scratch("one-hit");
+    let disk = Disk::new(DiskOptions::new(&base));
+    let m = disk.object("s3://b", "a", 1_000, "E").unwrap();
+    // the writer waits for this lock before each write: the pieces stay in memory
+    let stopped = lock(&disk.writing);
+    m.write(0, &bytes(300, 7));
+    let count = || (disk.stats().hits, disk.stats().hit_bytes);
+    let got = m.read_parts(&[0..100, 100..200, 250..300], true).unwrap();
+    assert_eq!(got.unwrap().iter().map(Bytes::len).sum::<usize>(), 250);
+    assert_eq!(count(), (1, 250));
+    assert!(m.read_parts(&[0..100, 250..301], true).unwrap().is_none());
+    assert!(m.read_parts(&[], true).unwrap().unwrap().is_empty());
+    assert_eq!(count(), (1, 250));
+    drop(stopped);
+    drop((m, disk));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 /// Bytes written are read back, from memory before the writer is done and from the file
 /// after; reads are counted; a range with a byte missing is a miss.
 #[test]

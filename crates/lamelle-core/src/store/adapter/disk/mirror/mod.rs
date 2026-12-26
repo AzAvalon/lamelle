@@ -24,7 +24,7 @@ use bytes::Bytes;
 use super::{
     pread::{read_file, write_all_at},
     record::{Kept, Record},
-    spans::{Spans, outside},
+    spans::{Spans, bridged, outside},
     tier::Disk,
     writer::WRITE_COST,
 };
@@ -189,12 +189,29 @@ impl Mirror {
 
     /// The bytes of `r` when all are on disk (or on their way there), waiting for the disk.
     pub(crate) fn read(&self, r: &Range<u64>) -> Option<Bytes> {
-        let got = self.read_with(r, false).ok().flatten()?;
+        let parts = std::slice::from_ref(r);
+        self.read_parts(parts, false).ok().flatten()?.pop()
+    }
+
+    /// The bytes of each of `parts`, which one request reads, when all are on disk: counted as one
+    /// hit. With `nowait`, `Err(OnDisk)` when some of them are not in memory.
+    pub(crate) fn read_parts(
+        &self,
+        parts: &[Range<u64>],
+        nowait: bool,
+    ) -> Result<Option<Vec<Bytes>>, OnDisk> {
+        let got: Result<Option<Vec<Bytes>>, OnDisk> =
+            parts.iter().map(|r| self.read_with(r, nowait)).collect();
+        let Some(got) = got? else {
+            return Ok(None);
+        };
         if !self.disk.owns_dir_still() {
-            return None;
+            return Ok(None);
         }
-        self.hit(got.len() as u64);
-        Some(got)
+        if !got.is_empty() {
+            self.hit(got.iter().map(|b| b.len() as u64).sum());
+        }
+        Ok(Some(got))
     }
 
     /// [`Mirror::read`] of each of `ranges` without waiting for the disk: `Err(OnDisk)` for the
@@ -306,19 +323,26 @@ impl Mirror {
     ) -> (Vec<Range<u64>>, Option<Claim>, Vec<Fetched>) {
         let mut pending = lock(&self.pending);
         let gaps = read_lock(&self.have).gaps(r, bridge);
-        let mut own = Vec::new();
+        let mut own: Vec<Range<u64>> = Vec::new();
         let mut waits: Vec<Arc<Signal>> = Vec::new();
         for g in gaps {
             // the gap minus the ranges other requests are fetching
-            let mut cut = vec![g];
+            let mut cut = vec![g.clone()];
+            let mut others = Vec::new();
             for (p, signal) in pending.iter() {
-                if !cut.iter().any(|c| p.start < c.end && c.start < p.end) {
-                    continue;
+                if cut.iter().any(|c| p.start < c.end && c.start < p.end) {
+                    cut = outside(cut, p);
+                    others.push((p.start.max(g.start)..p.end.min(g.end), signal));
                 }
-                if !waits.iter().any(|w| Arc::ptr_eq(w, signal)) {
+            }
+            // A few bytes on their way between two parts are fetched here too: one request, that
+            // waits for no other
+            let cut = bridged(cut, bridge);
+            for (p, signal) in others {
+                let fetched = cut.iter().any(|c| c.start <= p.start && p.end <= c.end);
+                if !fetched && !waits.iter().any(|w| Arc::ptr_eq(w, signal)) {
                     waits.push(Arc::clone(signal));
                 }
-                cut = outside(cut, p);
             }
             own.extend(cut);
         }

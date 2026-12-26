@@ -16,7 +16,7 @@ use super::{
     state::Inner,
 };
 use crate::core::{
-    cursor::wide,
+    cursor::{saturating_usize, wide},
     error::Result,
     io::{BoxFut, MaybeSend, MaybeSync, Version},
 };
@@ -49,8 +49,21 @@ pub(crate) trait DiskObject: MaybeSend + MaybeSync {
     /// [`Self::read`]). One answer per range, in the order asked.
     fn read_nowait(&self, ranges: &[Range<u64>])
     -> Vec<std::result::Result<Option<Bytes>, OnDisk>>;
-    /// The bytes of `r` when all are on disk, read on a thread that may block.
-    fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>>;
+    /// The bytes of each of `parts`, which one request reads, without waiting for the disk:
+    /// `Ok(None)` when they are not all on disk, `Err(OnDisk)` when they are but not all in memory
+    /// (read them with [`Self::read_parts`]).
+    fn read_parts_nowait(
+        &self,
+        parts: &[Range<u64>],
+    ) -> std::result::Result<Option<Vec<Bytes>>, OnDisk>;
+    /// The bytes of each of `parts`, which one request reads, when all are on disk, read on a
+    /// thread that may block.
+    fn read_parts(&self, parts: Vec<Range<u64>>) -> BoxFut<'static, Option<Vec<Bytes>>>;
+    /// [`Self::read_parts`] of `r` alone.
+    fn read(&self, r: Range<u64>) -> BoxFut<'static, Option<Bytes>> {
+        let read = self.read_parts(vec![r]);
+        Box::pin(async move { read.await?.pop() })
+    }
     /// What a request for `r` must do: the parts it fetches itself, claimed until the guard is
     /// dropped, and the fetches of other requests to wait for.
     fn claim(&self, r: &Range<u64>, bridge: u64) -> Claimed;
@@ -139,16 +152,9 @@ impl Inner {
             d.write(g.start, b);
         }
         drop(guard);
-        if let Some(b) = read_disk(d.as_ref(), &r).await {
-            return Ok(in_blocks(&b, block));
-        }
-        if gaps.is_empty() {
-            // the other requests brought it all, and the disk does not have it
-            return self.limiter.get_blocks(t, r, block).await;
-        }
-        // Not all on disk: dropped again before the read, or never kept (the disk is behind).
-        // The parts fetched here are not fetched again, only those between them that the disk
-        // does not have.
+        // The parts fetched here are not read back from disk. Those between them, which the other
+        // requests brought, are read from there, or fetched when it does not have them all: dropped
+        // again before the read, or never kept (the disk is behind).
         let mut between = Vec::new();
         let mut from = r.start;
         for g in &gaps {
@@ -160,13 +166,10 @@ impl Inner {
         if from < r.end {
             between.push(from..r.end);
         }
-        let rest = try_join_all(between.iter().map(|p| async move {
-            match read_disk(d.as_ref(), p).await {
-                Some(b) => Ok(b),
-                None => self.limiter.get(t, p.clone()).await,
-            }
-        }))
-        .await?;
+        let rest = match read_parts(d.as_ref(), &between).await {
+            Some(b) => b,
+            None => try_join_all(between.iter().map(|p| self.limiter.get(t, p.clone()))).await?,
+        };
         let mut parts: Vec<(u64, Bytes)> = gaps
             .iter()
             .chain(&between)
@@ -174,7 +177,11 @@ impl Inner {
             .zip(got.into_iter().chain(rest))
             .collect();
         parts.sort_unstable_by_key(|(at, _)| *at);
-        let mut joined = BytesMut::new();
+        if let [(_, b)] = parts.as_slice() {
+            return Ok(in_blocks(b, block));
+        }
+        // room for the range and no more: a cached block keeps all of its buffer
+        let mut joined = BytesMut::with_capacity(saturating_usize(r.end - r.start));
         for (_, b) in &parts {
             joined.extend_from_slice(b);
         }
@@ -206,9 +213,14 @@ impl Inner {
 /// The bytes of `r` from disk, if all are there: read here when they are in memory, else on a
 /// thread that may block (a request's thread waiting for the disk stalls every request).
 pub(super) async fn read_disk(d: &dyn DiskObject, r: &Range<u64>) -> Option<Bytes> {
-    match d.read_nowait(std::slice::from_ref(r)).pop()? {
+    read_parts(d, std::slice::from_ref(r)).await?.pop()
+}
+
+/// [`read_disk`] of each of `parts`, which one request reads: `None` when they are not all there.
+async fn read_parts(d: &dyn DiskObject, parts: &[Range<u64>]) -> Option<Vec<Bytes>> {
+    match d.read_parts_nowait(parts) {
         Ok(b) => b,
-        Err(OnDisk) => d.read(r.clone()).await,
+        Err(OnDisk) => d.read_parts(parts.to_vec()).await,
     }
 }
 
@@ -238,6 +250,28 @@ mod tests {
         let got = block_on(rig.store.inner().fetch(&t, 50..400)).unwrap();
         assert_eq!(&got[..], &data[50..400]);
         assert_eq!((rig.mem.gets(), rig.mem.bytes()), (2, 50 + 200));
+    }
+
+    /// The bytes a request fetched are not read back from the disk, only those between them. The
+    /// buffer they are joined in has no room to spare: the block cache counts its bytes only.
+    #[test]
+    fn bytes_fetched_are_not_read_back() {
+        let data = pattern(1_000);
+        let rig = Rig::new();
+        rig.mem.put("f", data.clone());
+        let mut t = rig.open("f").target.clone();
+        let disk = MemDisk::default();
+        disk.be_cold(true);
+        t.disk = disk.object("b", "f", 1_000, t.version.as_ref().unwrap());
+        t.disk
+            .as_ref()
+            .unwrap()
+            .write(100, &data[100..200].to_vec().into());
+        let got = block_on(rig.store.inner().fetch(&t, 0..401)).unwrap();
+        assert_eq!(&got[..], &data[..401]);
+        assert_eq!(disk.read(), std::slice::from_ref(&(100..200)));
+        let got = got.try_into_mut().expect("one owner");
+        assert_eq!(got.capacity(), 401);
     }
 
     /// A request in blocks writes each block at its place on disk, whether it is sent for all
