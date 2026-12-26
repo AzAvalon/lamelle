@@ -245,8 +245,11 @@ non-regression-pixels:
 parity:
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) cargo test --profile ci -p lamelle-bench --test parity
 
-## iSyntax pixels against fastslide 0.8.3 or later (its pixels match the Philips SDK), found
-## under FASTSLIDE_PREFIX as for the benchmark.
+# Where the fastslide-capi package is installed: its library is in lib/fastslide
+FASTSLIDE_PREFIX ?= /usr
+
+## iSyntax pixels against fastslide 0.8.3 or later (its pixels match the Philips SDK), loaded
+## from FASTSLIDE_PREFIX/lib/fastslide as for the benchmark.
 parity-fastslide:
 	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LD_LIBRARY_PATH=$(FASTSLIDE_PREFIX)/lib/fastslide:$(LD_LIBRARY_PATH) \
 		cargo test --profile ci -p lamelle-bench --features fastslide --test parity_fastslide
@@ -275,7 +278,7 @@ BENCH_RUN = --threads $(BENCH_THREADS) --reps $(BENCH_REPS)
 BENCH_COMPARE = --scenarios $(BENCH_SCENARIOS) --all-threads $(BENCH_RUN)
 
 ## compare: lamelle against OpenSlide and fastslide on local files with the blocking API (in the CI
-## image; fastslide found under FASTSLIDE_PREFIX). Each library's pixels are checked against
+## image; fastslide from FASTSLIDE_PREFIX/lib/fastslide). Each library's pixels are checked against
 ## lamelle's before it is timed: one that reads another image is recorded not comparable, with its
 ## reason. Then lamelle from the bucket with the async API, without and with its disk cache: each
 ## storage with the API it is used with (local files block for microseconds; object storage waits
@@ -285,7 +288,8 @@ BENCH_COMPARE = --scenarios $(BENCH_SCENARIOS) --all-threads $(BENCH_RUN)
 bench-compare:
 	cargo build --release --locked -p lamelle-bench --features fastslide --bin lamelle-bench
 	rm -rf $(BENCH_OUT)/bucket
-	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) $(BENCH) matrix --storage fs --libs lamelle,openslide,fastslide \
+	LAMELLE_TEST_DATA=$(LAMELLE_TEST_DATA) LD_LIBRARY_PATH=$(FASTSLIDE_PREFIX)/lib/fastslide:$(LD_LIBRARY_PATH) \
+		$(BENCH) matrix --storage fs --libs lamelle,openslide,fastslide \
 		$(if $(BENCH_SLIDES),--slides $(BENCH_SLIDES)) $(BENCH_COMPARE) --out $(BENCH_OUT)/fs
 	$(BENCH) report $(BENCH_OUT)/fs
 ifeq ($(BENCH_BUCKET),1)

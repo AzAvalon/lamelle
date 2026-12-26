@@ -21,10 +21,10 @@ On your own machine:
   tests are built from source; `clang` for `make asan`.
 - [cargo-nextest](https://nexte.st) for the tests: `cargo install cargo-nextest --locked`.
 - [uv](https://docs.astral.sh/uv/) for the Python bindings, the browser check and the commit hooks.
-- For `make lint`, `make parity` and the benchmark: OpenSlide 4.0.1, found by pkg-config. For
-  `make lint` and the benchmark's comparison, fastslide too (its C API under `FASTSLIDE_PREFIX`,
-  default `/usr`). `make lint` also needs `rustup target add wasm32-unknown-unknown`. If you do not
-  have these, run it in the CI image.
+- For `make lint`, `make parity` and the benchmark: OpenSlide 4.0.1, found by pkg-config. For the
+  benchmark's comparison, fastslide too, loaded from `FASTSLIDE_PREFIX/lib/fastslide`
+  (`FASTSLIDE_PREFIX` is `/usr` by default). `make lint` also needs
+  `rustup target add wasm32-unknown-unknown`. If you do not have these, run it in the CI image.
 
 ## Build and test
 

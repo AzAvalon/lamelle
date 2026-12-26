@@ -306,11 +306,18 @@ impl Walk {
     }
 
     /// The next `most` windows after the first reader, on its line and at most `lines` after it,
-    /// those past the end of the level left out.
+    /// those past the end of the level left out. Of these, those past `told`.
     /// The windows of a line are where those of the line before it were: a scan of tissue leaves
     /// the same holes in two lines side by side.
-    pub(super) fn next(&self, extent: Extent, most: usize, lines: usize) -> Vec<Place> {
+    pub(super) fn next(
+        &self,
+        extent: Extent,
+        most: usize,
+        lines: usize,
+        told: Option<Place>,
+    ) -> Vec<Place> {
         let mut out = Vec::new();
+        let is_new = |p: &Place| told.is_none_or(|told| *p > told && !p.is(told));
         let Some(last) = self.lines.back().filter(|_| self.scan && self.step > 0) else {
             return out;
         };
@@ -328,10 +335,13 @@ impl Walk {
                 if at >= end_at {
                     break;
                 }
-                out.push(Place {
-                    line: last.line,
-                    at,
-                });
+                out.extend(
+                    Some(Place {
+                        line: last.line,
+                        at,
+                    })
+                    .filter(is_new),
+                );
             }
             return out;
         };
@@ -348,28 +358,29 @@ impl Walk {
         }
         let mut line = last.line;
         let mut lines = lines;
-        let mut places = after(last.last(), &whole);
+        let mut most = most;
+        let rest = after(last.last(), &whole);
         // the lines after this one: as far as it was read, then as the line before it
         let mut full = last.at.clone();
-        full.extend_from_slice(&places);
+        full.extend_from_slice(&rest);
         if last.last() < last.first().saturating_add(self.reach()) {
             full = whole;
         }
+        let mut places = &rest;
         loop {
-            for &at in &places {
-                if out.len() >= most {
-                    return out;
-                }
-                if at < end_at {
-                    out.push(Place { line, at });
-                }
+            let count = places.partition_point(|&at| at < end_at).min(most);
+            most -= count;
+            // a line told whole is only counted: they may be hundreds of windows
+            if told.is_none_or(|told| line >= told.line) {
+                let here = places.iter().take(count);
+                out.extend(here.map(|&at| Place { line, at }).filter(is_new));
             }
             line = line.saturating_add(self.pitch);
-            if self.pitch == 0 || lines == 0 || line >= end_line {
+            if most == 0 || self.pitch == 0 || lines == 0 || line >= end_line {
                 return out;
             }
             lines -= 1;
-            places.clone_from(&full);
+            places = &full;
         }
     }
 }
@@ -401,7 +412,7 @@ mod tests {
     }
 
     fn windows(w: &Walk, most: usize) -> Vec<(i64, i64)> {
-        w.next(LEVEL, most, usize::MAX)
+        w.next(LEVEL, most, usize::MAX, None)
             .into_iter()
             .map(|p| w.window(p))
             .map(|r| (r.x, r.y))
@@ -425,7 +436,7 @@ mod tests {
             for read in [35, 59, 60, 61, 100, 239] {
                 let walk = walk(&at[..read]);
                 assert_eq!(windows(&walk, 50), at[read..read + 50]);
-                let line = walk.next(LEVEL, 50, 0).len();
+                let line = walk.next(LEVEL, 50, 0, None).len();
                 assert_eq!(line, (30 - read % 30) % 30, "what is left of its line");
             }
             let first = windows(&walk(&at[..20]), 50);
@@ -491,15 +502,15 @@ mod tests {
     fn nothing_past_the_level_is_expected() {
         let level = Extent { w: 7800, h: 1100 };
         let w = walk(&grid(false, 256)[..45]);
-        let next = w.next(level, 1000, usize::MAX);
+        let next = w.next(level, 1000, usize::MAX, None);
         assert!(!next.is_empty());
         for p in next {
             assert!(p.at < 7800 && p.line < 1100, "{p:?}");
         }
     }
 
-    /// Any reads, at the ends of the coordinates too: no panic, no endless loop, and never more
-    /// windows than asked for.
+    /// Any reads, at the ends of the coordinates too: no panic, no endless loop, never more windows
+    /// than asked for, and past a window told before the same ones as without it.
     #[test]
     fn any_reads_are_taken_or_refused() {
         let mut rng = Rng::new(11);
@@ -527,7 +538,12 @@ mod tests {
                         h: u64::MAX,
                     },
                 ] {
-                    assert!(w.next(extent, 9, usize::MAX).len() <= 9);
+                    let next = w.next(extent, 9, usize::MAX, None);
+                    assert!(next.len() <= 9);
+                    let Some(&told) = next.get(4) else { continue };
+                    let mut past = next;
+                    past.retain(|p| *p > told && !p.is(told));
+                    assert_eq!(w.next(extent, 9, usize::MAX, Some(told)), past);
                 }
             }
         }

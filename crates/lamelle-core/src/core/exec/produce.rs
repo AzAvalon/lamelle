@@ -417,14 +417,14 @@ impl<'a> Read<'a> {
                     break;
                 }
             }
-            let from = work.lost.now();
+            let slide = self.job.slide;
+            let from = work.lost.begins(slide);
             let mut progress = self.expand(work).await?;
             progress |= self.locate(work).await?;
             // tables that came from a store are waited for like tiles; the rest is work
-            work.lost.waited(from, STORE_NS);
+            work.lost.waited(slide, from, STORE_NS);
             self.hold_awaited(work)?;
-            let from = work.lost.now();
-            let slide = self.job.slide;
+            let from = work.lost.begins(slide);
             let fetched = {
                 // a read that waits for a store leaves its core to the windows prepared ahead
                 let leaves = !slide.blocking_io && slide.ahead.prepares();
@@ -432,9 +432,8 @@ impl<'a> Read<'a> {
                 self.fetch(&mut work.steps, &mut work.out.hold).await?
             };
             if fetched {
-                // bytes of a store that are on disk are read by this core
                 let least = if slide.blocking_io { 0 } else { STORE_NS };
-                work.lost.waited(from, least);
+                work.lost.waited(slide, from, least);
             }
             progress |= fetched;
             progress |= self.decode(&mut work.steps).await?;
@@ -473,9 +472,9 @@ impl<'a> Read<'a> {
                 break;
             };
             if let Some(waiter) = step.flight_mut().take_waiter() {
-                let from = work.lost.now();
+                let from = work.lost.begins_for_tile(self.core, slide);
                 let outcome = self.sched.wait(waiter).await;
-                work.lost.waited(from, 0);
+                work.lost.waited_for_tile(from);
                 step.flight_mut().settle(self.core, outcome)?;
                 if step.flight().done().is_some() {
                     work.out.hold.join(step.awaited.take().unwrap_or_default());

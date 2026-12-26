@@ -156,8 +156,9 @@ impl RemoteBlob {
                 continue;
             }
             if disk.is_some_and(|d| d.has(r) == Some(true)) {
-                need.on_disk = true;
-            } else if let Some(whole) = whole {
+                continue;
+            }
+            if let Some(whole) = whole {
                 blocks.extend(whole.holding(r));
             } else if self.exact_flight(r).is_none() {
                 need.bytes = need.bytes.saturating_add(r.end - r.start);
