@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 
 use crate::{
     core::{
+        cursor::wide,
         error::{
             CodecName, CorruptKind, Error, ErrorKind, Feature, Result, bail, corrupt, decode_err,
             unsupported,
@@ -36,6 +37,12 @@ use super::{
 
 /// A camera position: its place and its flag.
 const POSITION_BYTES: u64 = (size_of::<(i64, i64)>() + size_of::<bool>()) as u64;
+
+/// A record of `Index.dat`, read: its place and stored image in the level's list grown by
+/// doubling (2), and its entry in the map of last records, whose buckets are a power of two
+/// (counted as 2 an entry; just after the map grows there are up to 2.3).
+const RECORD_BYTES: u64 =
+    2 * (size_of::<(i64, i64, Stored)>() + size_of::<((i64, i64), usize)>()) as u64;
 
 /// A step of the loops placing the tiles: the default 1 GiB allows 2^26 steps (a fixed bound
 /// otherwise), so loops that place nothing still end.
@@ -565,6 +572,9 @@ async fn open(cx: &OpenCtx<'_>, dir: &str) -> Result<SlideParts> {
             let Ok(count) = usize::try_from(count) else {
                 bail!(Other, "MRXS: bad page");
             };
+            // no more records are read than the file holds, whatever the page says
+            let read = count.min(most_records.saturating_sub(records));
+            cx.charge_table(wide(read).saturating_mul(RECORD_BYTES))?;
             for r in 0..count {
                 records += 1;
                 if records > most_records {
