@@ -189,7 +189,8 @@ pub(super) async fn prepare_window(core: &Core, job: &ReadJob<'_>, run: &Going) 
         window
             .decode(&mut work.steps[place.step..=place.step])
             .await?;
-        // one stored and not there is rebuilt by its read
+        // one stored and not there is rebuilt by its read, which must not wait for this run
+        work.steps[place.step].flight_mut().unclaim();
         whole &= place.input.is_some() || work.steps[place.step].is_stored();
         if job.slide.blocking_io {
             give_way().await;
