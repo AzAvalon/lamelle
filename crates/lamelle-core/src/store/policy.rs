@@ -84,10 +84,11 @@ pub(super) struct PolicyTable {
 const ROWS: usize = 12;
 
 impl PolicyTable {
-    /// The table without the disk tier (`disk` false), or with it: Philips TIFF then reads
-    /// blocks of 256 KiB and prefetches 4 MiB at least (8 MiB ahead), and MRXS and VMS read
-    /// exact ranges with chunk readahead. Blocks are `max_block_bytes` at most (0: no cap),
-    /// rounded down to a power of two: blocks are powers of two, rounded up.
+    /// The table without the disk tier (`disk` false), or with it. With it, files that read ahead in
+    /// blocks prefetch 2 MiB at least and up to 8 MiB ahead, Philips TIFF reads blocks of 256 KiB and
+    /// prefetches 4 MiB at least, and VMS reads exact ranges with chunk readahead. Blocks are
+    /// `max_block_bytes` at most (0: no cap), rounded down to a power of two: blocks are powers of
+    /// two, rounded up.
     pub(super) fn new(disk: bool, max_block_bytes: u64) -> PolicyTable {
         let other = Policy::default();
         let blocks = |least, ahead| Policy::new(least, ahead).with_block_reads(true);
@@ -114,15 +115,23 @@ impl PolicyTable {
         set(ProfileId::VMS, blocks(256 * kib, 0));
         set(ProfileId::VSI, other);
         if disk {
+            // Blocks read ahead that leave memory before use are read from disk instead of being
+            // fetched again: small steps would only multiply requests. Files read in exact ranges
+            // keep the chunks of their format: larger ones overlap the reads on their way. Files
+            // that read nothing ahead (NDPI) still do not.
+            for p in rows
+                .iter_mut()
+                .filter(|p| p.block_reads && p.max_ahead_bytes > 0)
+            {
+                p.chunk_bytes = p.chunk_bytes.max(2 * mib);
+                p.max_ahead_bytes = p.max_ahead_bytes.max(8 * mib);
+            }
+            let mut set = |id: ProfileId, p: Policy| rows[usize::from(id.0)] = p;
             set(
                 ProfileId::PHILIPS_TIFF,
                 Policy::new(4 * mib, 8 * mib)
                     .with_block_reads(true)
                     .with_block_bytes(256 * kib),
-            );
-            set(
-                ProfileId::MRXS,
-                Policy::default().with_block_bytes(256 * kib),
             );
             set(ProfileId::VMS, Policy::new(2 * mib, 8 * mib));
         }
@@ -210,24 +219,24 @@ mod tests {
         assert_eq!(table.get(ProfileId(12)), default);
         assert_eq!(table.get(ProfileId(u16::MAX)), default);
 
-        // with the disk tier: Philips TIFF with small blocks and a deep least prefetch, MRXS and
-        // VMS without block reads
+        // with the disk tier: Philips TIFF with small blocks and a deep least prefetch, VMS
+        // without block reads, the others read in blocks with a deeper prefetch
         let dc = PolicyTable::new(true, 0);
-        let (philips, mrxs, vms) = (
-            dc.get(ProfileId::PHILIPS_TIFF),
-            dc.get(ProfileId::MRXS),
-            dc.get(ProfileId::VMS),
-        );
-        assert!(philips.block_reads && !mrxs.block_reads && !vms.block_reads);
+        let (philips, vms) = (dc.get(ProfileId::PHILIPS_TIFF), dc.get(ProfileId::VMS));
+        assert!(philips.block_reads && !vms.block_reads);
         assert_eq!(
             (philips.block_bytes, philips.chunk_bytes),
             (256 * kib, 4 * mib)
         );
-        assert_eq!(mrxs.block_bytes, 256 * kib);
         assert_eq!(vms.max_ahead_bytes, 8 * mib);
         for (name, id) in ALL {
-            if !matches!(name, "philips_tiff" | "mrxs" | "vms") {
-                assert_eq!(dc.get(id), table.get(id), "{name}");
+            if !matches!(name, "philips_tiff" | "vms") {
+                let mut want = table.get(id);
+                if want.block_reads && want.max_ahead_bytes > 0 {
+                    want.chunk_bytes = 2 * mib;
+                    want.max_ahead_bytes = 8 * mib;
+                }
+                assert_eq!(dc.get(id), want, "{name}");
             }
         }
         assert_eq!(dc.get(ProfileId::DEFAULT), default);

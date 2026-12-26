@@ -55,9 +55,9 @@ const HISTORY: usize = 256;
 /// to the first one, where it continues the read of the row before. The chunks prefetched for
 /// every column outlive the memory cache on disk only.
 pub(super) const DISK_HISTORY: usize = 4096;
-/// Most words of the bitmap of chunks readahead brought to disk (1 MiB: 2^23 chunks, 16 TiB
-/// of the 2 MiB chunks the disk tier reads ahead in at least). Bounded before it is allocated:
-/// it is sized by the object's length, which comes from the server (I8).
+/// Most words of the bitmap of chunks readahead brought to disk (1 MiB: 2^23 chunks, 2 TiB of
+/// chunks of 256 KiB). Bounded before it is allocated: it is sized by the object's length, which
+/// comes from the server (I8).
 const MAX_DISK_BITS: u64 = 1 << 17;
 /// Most ranges read as metadata remembered per file (merged when they touch): the tables a
 /// slide reads are fewer.
@@ -92,23 +92,12 @@ impl RemoteBlob {
         if p.max_ahead_bytes == 0 {
             return None;
         }
-        // with the disk tier, chunks prefetched that leave memory before use are read from disk
-        // instead of being fetched again: the least is raised, larger profiles are kept
-        let (least, max) = if self.target.disk.is_some() {
-            let t = &self.store.tuning;
-            (
-                p.chunk_bytes.max(t.disk_chunk_bytes),
-                p.max_ahead_bytes.max(t.disk_ahead_bytes),
-            )
-        } else {
-            (p.chunk_bytes, p.max_ahead_bytes)
-        };
         // files with block reads read ahead in blocks; the others in chunks of their own, kept
         // apart from their blocks
         let chunks = if p.block_reads {
             at
         } else {
-            let c = block_size(&p.with_block_bytes(least));
+            let c = block_size(&p.with_block_bytes(p.chunk_bytes));
             Blocks {
                 id: chunk_key(self.id, c),
                 block: c,
@@ -117,8 +106,8 @@ impl RemoteBlob {
         let most = self.store.readahead;
         (chunks.block <= most).then(|| Ahead {
             chunks,
-            max: max.min(most),
-            least: least.min(most),
+            max: p.max_ahead_bytes.min(most),
+            least: p.chunk_bytes.min(most),
         })
     }
 
