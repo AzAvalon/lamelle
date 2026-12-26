@@ -475,6 +475,8 @@ API exposes only the slide profile.
   - A sequence is VR SQ, or undefined length with VR UN or in implicit VR, or VR UN on one of the
     sequence tags above, whatever its length. UN sequences are parsed as implicit VR. Undefined length
     on anything else is an error.
+  - Of the file meta, only the SOP class and the transfer syntax are read; the other values are
+    skipped by length. An undefined length there is an error too.
   - Values over 64 KiB are not read: their offset and length are kept. Nesting deeper than 16
     levels is an error, and so is a dataset of more than 2^20 elements and items.
   - Top-level parsing stops at the first tag >= (7FE0,0001); it does not stop at (0048,0200).
