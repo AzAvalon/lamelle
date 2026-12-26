@@ -932,7 +932,7 @@ pipeline, and lamelle does not expose it.
   finds the first image of type `WSI` (error if none). Version: major of
   `PIM_DP_UFS_INTERFACE_VERSION` (5 if absent). Rejects: general header with fewer than 4 ranges,
   level count outside `1..=16`, image sides outside `1..=2³¹` or offsets past ±2³¹ grid pixels,
-  more than 2²⁶ level-0 blocks (the samples: 393 216), no block template; `Unsupported`:
+  an image not larger than its padding (`width` or `height` below 1 without it), more than 2²⁶ level-0 blocks (the samples: 393 216), no block template; `Unsupported`:
   codeblock size (from template 0's x range) other than 128, compression method other than
   16/19. Block coordinates off the grid (negative, or more than a block past it) and colours other
   than 0-2 are skipped; header envelopes keep at most 1024 polygons of 256 vertices, 4096
