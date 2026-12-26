@@ -31,11 +31,12 @@ const ALLOWED: &[(&str, &str)] = &[
     ("core/telemetry/mod.rs", "SHARD"),
     ("core/telemetry/mod.rs", "NEXT_SHARD"),
     ("core/telemetry/browser.rs", "CLOCK"),
-    // per-thread test switches and counters of the part decodes (`#[cfg(test)]`)
+    // per-thread test switches and counters (`#[cfg(test)]`)
     ("codecs/j2k/codestream.rs", "FAIL_NATIVE"),
     ("codecs/j2k/codestream.rs", "NATIVE_TRIES"),
     ("codecs/jpegxr.rs", "FAIL_REGIONS"),
     ("codecs/jpegxr.rs", "FALLBACKS"),
+    ("core/exec/canvas.rs", "SWEPT_EDGES"),
     ("core/exec/part.rs", "PART_BOX_RUNS"),
     ("core/exec/produce.rs", "CACHE_HIT_RUNS"),
     ("core/exec/produce.rs", "AWAITED_VISITS"),
