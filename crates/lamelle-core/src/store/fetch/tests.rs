@@ -1195,6 +1195,31 @@ fn reads_from_disk_keep_the_blocks_of_small_tiles(#[case] profile: ProfileId, #[
     assert_eq!(f.try_get(tile.end..tile.end + 40).is_some(), kept);
 }
 
+/// Ranges on disk are read together over the gap of their format's requests, and over 4 KiB in a file
+/// whose tiles are many small ranges (NDPI).
+#[rstest]
+#[case::near(ProfileId::NDPI, 4 << 10, 1)]
+#[case::a_byte_more(ProfileId::NDPI, (4 << 10) + 1, 2)]
+#[case::another_format(ProfileId::APERIO, 32 << 10, 1)]
+#[case::another_format_a_byte_more(ProfileId::APERIO, (32 << 10) + 1, 2)]
+fn near_ranges_on_disk_are_read_together(
+    #[case] profile: ProfileId,
+    #[case] gap: u64,
+    #[case] reads: usize,
+) {
+    let data = pattern(saturating_usize(2 * BLOCK));
+    let rig = Rig::with_disk(Arc::new(MemDisk::default()));
+    rig.mem.put("f", data.clone());
+    let f = rig.open("f");
+    f.advise(Advice::Profile(profile));
+    let disk = f.target.disk.as_ref().unwrap();
+    disk.write(0, &Bytes::from(data));
+    let ranges = [0..100, 100 + gap..200 + gap];
+    let (got, absent) = f.on_disk(f.blocks(), &f.policy(), &ranges, Access::Tiles);
+    assert_eq!(got.len(), reads);
+    assert!(absent.is_empty());
+}
+
 /// A read whose bytes are on disk sends nothing when the rest of their block is not there.
 #[rstest]
 fn bytes_on_disk_without_their_block_are_enough(
