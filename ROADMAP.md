@@ -1,11 +1,12 @@
 # Roadmap
 
-On local slides, lamelle reads on average 8.59 times as fast as OpenSlide (geometric mean over
-320 compared cells) and 2.43 times as fast as fastslide (188 cells). It is slower in 4 of those
-cells, all against OpenSlide. This page lists the work planned to close those gaps and the other
-cases where it is slower than it could be. Numbers are tiles per second from
-[BENCH.md](BENCH.md): "t1" and "t4" are 1 and 4 threads, "cold" and "warm" are an empty and a
-full page cache. Nothing here changes pixels.
+On local slides, lamelle 0.1.0 read on average 8.59 times as fast as OpenSlide (geometric mean over
+320 compared cells) and 2.43 times as fast as fastslide (188 cells). It was slower in 4 of those
+cells, all against OpenSlide. Later versions use other decoders: the
+[benchmark site](https://azavalon.github.io/lamelle/) has their numbers. This page lists the work
+planned to close those gaps and the other cases where lamelle is slower than it could be. Numbers
+are tiles per second from [BENCH.md](BENCH.md): "t1" and "t4" are 1 and 4 threads, "cold" and "warm"
+are an empty and a full page cache. Nothing here changes pixels.
 
 ## Performance (local files)
 
@@ -13,8 +14,9 @@ full page cache. Nothing here changes pixels.
 
 Cold 512-pixel scans (`scan512@4`) of VMU and VMU-fract are at 0.76 to 0.88 of OpenSlide.
 Worst: VMU t1, 470 vs 616. Warm scans of the same slides are 5.0 to 7.1 times as fast as
-OpenSlide, so the loss is in reading from disk. Idea: read raw data in larger runs when a scan is
-detected.
+OpenSlide, so the loss is in reading from disk. Scans of local files are now read ahead on engines
+of two threads or more, which these numbers do not include: measure VMU again first with 4 threads.
+With one thread, nothing is read ahead.
 
 ### Copy-free reads of uncompressed tiles
 
@@ -36,8 +38,8 @@ Opening an iSyntax slide again parses the header again. Idea: reuse the first pa
 ### Not measured by the benchmark: Deep Zoom on VMU
 
 The benchmark reads Deep Zoom tiles as regions; it does not time lamelle's Deep Zoom layer. When
-it did (commit 4b28348), Deep Zoom reads of VMU slides were at 0.48 to 0.99 of OpenSlide where
-plain reads of the same slides were 2 to 11 times as fast. The layer has not changed since.
+an early version did, Deep Zoom reads of VMU slides were at 0.48 to 0.99 of OpenSlide where
+plain reads of the same slides were 2 to 11 times as fast. The layer has changed since.
 Idea: profile a Deep Zoom tile on VMU; tiles are uncompressed, so it should cost about as much
 as a plain read.
 

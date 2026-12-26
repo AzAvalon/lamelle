@@ -15,12 +15,12 @@ compared with them. Their results stay in each run's job summary and artifacts.
 The run is `make bench-compare` ([How we benchmark](#how-we-benchmark)) on AWS instead of
 GitHub's runners.
 
-- **Machine:** one AWS m6a.2xlarge node (AMD EPYC 7R13) per family of formats, one test pod per
-  node. The benchmark gets 4 dedicated cores. Slides sit on a gp3 volume (local file) or in an S3
-  bucket in the same region.
-- **Build:** lamelle at commit afbd1e3, release profile, `target-cpu=x86-64-v3`, Rust 1.99, in
-  the CI image of [base-images](https://github.com/AzAvalon/base-images) with OpenSlide 4.0.1
-  and fastslide 0.8.6 (the build of the change released as its 0.5.0).
+- **Machine:** one AWS m6a.2xlarge machine (AMD EPYC 7R13) per family of formats, one benchmark at a
+  time on each. The benchmark gets 4 dedicated cores. Slides sit on a gp3 volume (local file) or in an
+  S3 bucket in the same region.
+- **Build:** lamelle 0.1.0, release profile, `target-cpu=x86-64-v3`, Rust 1.99, in the CI image of
+  [base-images](https://github.com/AzAvalon/base-images) (the build released as base-images 0.5.0),
+  with OpenSlide 4.0.1 and fastslide 0.8.6.
 - **Libraries:** the same 1 GiB tile cache and the same number of decode threads for all three,
   jemalloc for every allocation. Each measurement (library, slide, scenario, thread count) runs
   in its own process, and the order of the libraries changes at every repetition.
@@ -40,7 +40,7 @@ GitHub's runners.
   byte comes from the volume; *warm* runs with the file in the page cache. From S3 a pass reads
   the workload once: *cold* is the first pass of the process (with an empty disk cache), *warm*
   the second (the disk cache holds what the cold pass fetched).
-- **Storage and API:** *local file* reads the slide on the node's volume: lamelle, OpenSlide and
+- **Storage and API:** *local file* reads the slide on the machine's volume: lamelle, OpenSlide and
   fastslide, with the blocking `read_region`. *S3* is lamelle alone, reading the slide in place
   from the bucket with its async API (4 runtime threads, as many reads in flight as the blocking
   run). *S3 + disk cache* is the same with lamelle's disk cache, which keeps the fetched bytes.
@@ -61,7 +61,7 @@ GitHub's runners.
   alignment (within 32 px, widened by up to 128 px for levels of slightly different sizes). A
   cell that fails is not timed, shows as not comparable with its reason, and is left out of every
   ratio. In this run only fastslide fails it, on 148 cells (the reasons are under each format).
-  This is the check at commit afbd1e3; the one in the repository now also lets a level of the same
+  This is the check at 0.1.0; the one in the repository now also lets a level of the same
   index but another size pass on its pixels.
 - Pixels are tested apart from these runs: lamelle against OpenSlide, and against stored
   references for the formats OpenSlide does not read ([bench/README.md](bench/README.md)).
@@ -90,27 +90,28 @@ lamelle reading the slide from S3 with the async API, against the blocking reads
 | lamelle, S3 | 0.30 (224 cells) | 0.42 (224 cells) |
 | lamelle, S3 + disk cache | 0.81 (224 cells) | 0.49 (224 cells) |
 
-## Network: the sandbox and GitHub's runners
+## Network: AWS and GitHub's runners
 
 lamelle reads a slide from S3 slower than from a local file, by how much the network allows. On
-the sandbox, where the node and the bucket are in the same AWS region, an S3 read keeps about half
+AWS, with the machine and the bucket in the same region, an S3 read keeps about half
 of the tiles per second of the same read from a local file. On GitHub's shared runners, which reach
 the bucket across the internet, it keeps about a fifth. Median over the slides of S3 tiles/s
 divided by local-file tiles/s, lamelle, 4 threads, the S3 run without disk cache:
 
-| scenario | sandbox x86-64 | sandbox arm64 | GitHub runner |
+| scenario | AWS x86-64 | AWS arm64 | GitHub runner |
 |---|--:|--:|--:|
 | viewer, cold | 0.61 | 0.61 | 0.27 |
 | viewer, warm | 0.47 | 0.49 | 0.18 |
 | random, cold | 0.62 | 0.72 | 0.27 |
 | random, warm | 0.53 | 0.58 | 0.18 |
 
-For example, svs in the `viewer` scenario, warm, 4 threads, reads 2,713 tiles/s from S3 on the
-sandbox and 842 on a GitHub runner (3,533 and 2,335 from a local file); iSyntax 1,552 against 350.
-GitHub's local-file numbers are of the same order as the sandbox's, so the gap comes from the
-network, not the CPU. The same ratio on Graviton3 and on the x86-64 nodes points the same way.
+For example, svs in the `viewer` scenario, warm, 4 threads, reads 2,713 tiles/s from S3 on
+AWS and 842 on a GitHub runner (3,533 and 2,335 from a local file); iSyntax 1,552 against 350.
+GitHub's local-file numbers are of the same order as those on AWS, so the gap comes from the
+network, not the CPU. The same ratio on Graviton3 and on the x86-64 machines points the same way.
 So the S3 numbers of a run on GitHub's runners measure the link between the runner and the bucket
-as much as lamelle, and are never compared with these; use the sandbox for any S3 figure.
+as much as lamelle, and are never compared with these; use a machine in the bucket's region for any
+S3 figure.
 
 ## Aperio SVS
 
@@ -1413,15 +1414,9 @@ GitHub's runners are shared machines: numbers are compared only within one job, 
 against another's.
 
 **The same image.** Before OpenSlide or fastslide is timed on a cell, `lamelle-bench` checks that
-it reads the same image as lamelle. Each planned read must be the same rectangle of the same
-level (the same index in both libraries), whatever size each library gives that level, or else
-a read of a level of the same size (sides within 1 %). Then the pixels must be close to
-lamelle's on six reads (more, up to 64, until one shows detail): 16 px block means at most 8
-apart on average, at their best alignment (within 32 px, widened by the difference of the two
-levels' sides, at most 160 px). JPEG decoders and OpenSlide's resampling pass; another level or
-another image fails. A cell that fails is "not comparable": not timed, shown as `n/c`, left out
-of every ratio, with its reason; a check that cannot run (a library that cannot open the slide,
-crashes or takes more than 15 minutes) makes the cell an error, never a timed cell. In the
+it reads the same image as lamelle: the same areas of the same levels, with pixels close to
+lamelle's ([bench/README.md](bench/README.md#the-same-image) gives the rules). A cell that fails is
+"not comparable": not timed, shown as `n/c`, left out of every ratio, with its reason. In the
 reference run ([Summary](#summary)) it found fastslide 0.8.6 reading another image or level than lamelle on
 the strip TIFF pyramid (random and scan512@4), Huron (all but scan224@0.5; there, fastslide cannot
 decode the tiles of the uncompressed Huron slide), both Trestle slides (fastslide ignores Trestle's tile

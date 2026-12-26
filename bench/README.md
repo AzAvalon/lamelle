@@ -24,7 +24,8 @@ bench/
 │       ├── lamelle-bench/  the benchmark (below)
 │       └── stress.rs       many threads read one slide through a small tile cache: every read must match a
 │                           single-threaded read
-├── tests/                 parity.rs (pixel parity with OpenSlide 4.0.1), verify_reference.rs (the stored
+├── tests/                 parity.rs (pixel parity with OpenSlide 4.0.1), parity_fastslide.rs (iSyntax pixels
+│                          against fastslide, `make parity-fastslide`), verify_reference.rs (the stored
 │                          reads of reference/), cli.rs (`lamelle-bench run` on a small slide)
 ├── reference/             stored reads of every slide (`lamelle-bench verify --against`)
 ├── results/               the reference run of BENCH.md (results/0.1.0/cells.tsv), and the runs on AWS (results/aws/)
@@ -55,7 +56,7 @@ place (`SLIDES_BUCKET` and the AWS_* variables).
 The bucket pass is off by default because R2 bills it: each tile read from the bucket is a GET,
 an R2 Class B request, paid past the free tier of 10 million a month. A compare run of every
 slide sent about 515,000 of them and an A/B run about 260,000 (iSyntax alone about 330,000 and
-200,000), most of the account's requests. So CI reads the bucket only on a published release
+200,000). So CI reads the bucket only on a published release
 and on a run started by hand with `bucket` checked (`bench.yml`); a push to `develop` and the
 `bench` label read local files only, and the benchmark site has S3 numbers for releases and for the runs
 on AWS only.

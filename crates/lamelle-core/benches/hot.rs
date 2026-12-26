@@ -1,7 +1,7 @@
 //! Micro-benchmarks of the hot paths.
 //!
-//! `plan` and the warm read are prepared in the crate: a slide owns blobs, and `Blob` is
-//! crate-private. `claim` and `paint` are called directly. 16 and 64 threads on this machine
+//! `plan` and the warm read are prepared in the crate, as a slide owns its blobs. `claim` and
+//! `paint` are called directly. 16 and 64 threads on this machine
 //! are more threads than cores; the run record says so.
 
 use std::{
