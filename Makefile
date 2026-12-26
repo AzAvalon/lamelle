@@ -31,6 +31,14 @@ X86_64_V3 := $(shell [ "$$(uname -m)" = x86_64 ] && grep -m1 '^flags' /proc/cpui
 	| grep -cxE 'avx2|bmi2|fma|movbe')
 NOT_GOLDEN := $(if $(filter 4,$(X86_64_V3)),,-E 'not test(/^api::golden::/)')
 
+# `--all-features` turns the feature `avx512` on. The decoders stay on AVX2 all the same, what the
+# default features run, so that no target depends on the processor it runs on. `make test-avx512`
+# runs the AVX-512 kernels.
+LAMELLE_JPEG_SIMD ?= avx2
+LAMELLE_J2K_SIMD ?= avx2
+LAMELLE_JXR_SIMD ?= avx2
+export LAMELLE_JPEG_SIMD LAMELLE_J2K_SIMD LAMELLE_JXR_SIMD
+
 # The real-slide golden checks: every real slide read and compared with its stored answers.
 GOLDEN := test(/^api::golden::/) | binary(deepzoom_golden)
 # Ignored tests that a harness runs, not `--run-ignored all`: through a local S3 server, and the
@@ -42,7 +50,7 @@ HARNESS := test(/local_s3_server|from_a_browser|write_browser_site/)
 HOST := $(shell rustc -vV | sed -n 's/^host: //p')
 
 .PHONY: fmt lint rules hack pre-commit semver \
-        test test-baseline-cpu test-32bit python fuzz-build fuzz \
+        test test-avx512 test-baseline-cpu test-32bit python fuzz-build fuzz \
         wasm-build wasm-test wasm-pack \
         conformance-full pull-slides check-slides slides-manifest test-slides non-regression-pixels parity parity-fastslide \
         bench-compare bench-self coverage miri asan
@@ -105,6 +113,14 @@ test:
 	cargo nextest run $(LAMELLE_PACKAGES) --no-fail-fast -E '($(DEFAULT_FEATURES)) & not test(/^api::golden::/)'
 	cargo test -p lamelle-wasm
 	cargo test $(LAMELLE_PACKAGES) --doc --all-features
+
+## The tests of the pixels on the AVX-512 kernels of the decoders (feature `avx512`). Run by hand: it
+## needs a processor that has them (Ice Lake, Zen 4 and later), which a CI runner may not have.
+test-avx512:
+	grep -qw avx512_vbmi2 /proc/cpuinfo || { echo "test-avx512: this processor has no AVX-512 kernels to run"; exit 1; }
+	LAMELLE_JPEG_SIMD=avx512 LAMELLE_J2K_SIMD=avx512 LAMELLE_JXR_SIMD=avx512 \
+		cargo nextest run $(LAMELLE_PACKAGES) --all-features --no-fail-fast \
+		-E 'test(/^(codecs|api::(golden|same_pixels))::/)'
 
 ## x86-64 without the repository's x86-64-v3 default (.cargo/config.toml): the build a baseline
 ## CPU runs. RUSTFLAGS replaces the configured flags; the golden corpus is left out, and so are the

@@ -13,7 +13,7 @@ categories = ["multimedia::images", "science", "parser-implementations"]
 include = ["/src/**/*.rs", "/README.md", "/GUIDE.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/NOTICE"]
 
 [package.metadata.docs.rs]
-features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "tracing"]
+features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "avx512", "tracing"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
@@ -24,6 +24,7 @@ gcs = ["object-store", "lamelle-core/gcs"]
 azure = ["object-store", "lamelle-core/azure"]
 http = ["object-store", "lamelle-core/http"]
 deepzoom = ["lamelle-core/deepzoom"]
+avx512 = ["lamelle-core/avx512"]
 tracing = ["lamelle-core/tracing"]
 # Only the integration tests access the implementation directly.
 testing = ["lamelle-core/testing"]
