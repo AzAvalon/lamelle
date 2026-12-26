@@ -4,7 +4,7 @@
 //! background in the gaps, and nothing is zeroed first. A caller's [`Sink`] is written in place;
 //! the same sweep then fills only the gaps. When the sweep would be larger than the output, or
 //! a band's paints are all smaller than 64 px across or down, the window is filled with the
-//! background and the paints are applied in order.
+//! background and the paints are applied in order; the gaps of a sink are then found row by row.
 //!
 //! Paints run in the order they were given. A later paint is on top.
 //!
@@ -16,7 +16,7 @@ use std::{borrow::Cow, collections::BinaryHeap, ops::Range};
 use crate::core::{
     buf::{append_filled, fill_pattern},
     cursor::{saturating_usize, to_usize, wide},
-    error::{CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, exceeded},
+    error::{Error, InvalidRequest, Limit, Result, exceeded},
     geom::{Point, Size},
     io::MaybeSend,
     pixel::{PixelFormat, SampleLayout, rgb8_to},
@@ -333,13 +333,9 @@ impl<'s> Canvas<'s> {
         let Some((x1, y1)) = self.ends() else {
             return self.fill_all(bg);
         };
-        // The paints are in the sink already and their samples were not kept, so the sweep
-        // runs without a work budget: filling everything and painting again is not possible.
-        let Some(covered) = sweep(layers, self.origin.x, self.origin.y, x1, y1, usize::MAX) else {
-            return Err(corrupt(
-                CorruptKind::Inconsistent,
-                "the gap sweep of a sink has no budget and cannot give up",
-            ));
+        let budget = (byte_len(self.size, self.bpp())? / 8).max(4096);
+        let Some(covered) = sweep(layers, self.origin.x, self.origin.y, x1, y1, budget) else {
+            return self.cover_rows(layers, bg);
         };
         let (ox, oy, bpp) = (self.origin.x, self.origin.y, self.bpp());
         for band in &covered.bands {
@@ -359,6 +355,43 @@ impl<'s> Canvas<'s> {
                     Ok(())
                 })?;
             }
+        }
+        Ok(())
+    }
+
+    /// [`cover`](Self::cover) for paints whose sweep passes its budget. They are in the sink
+    /// already and their samples were not kept, so filling everything and painting again is not
+    /// possible: each row marks the pixels its paints cover and fills the others. A paint is
+    /// looked at once for each of its rows, as when it was painted, so this costs no more than
+    /// the paints did.
+    fn cover_rows(&mut self, layers: &[Layer<'_>], bg: &[u8]) -> Result<()> {
+        let (origin, bpp) = (self.origin, self.bpp());
+        let mut by_top: Vec<LevelRect> = layers.iter().map(|l| l.rect).collect();
+        by_top.sort_unstable_by_key(|r| r.y0);
+        let mut entering = by_top.into_iter().peekable();
+        let mut active = Vec::<LevelRect>::new();
+        let mut painted = vec![false; uz(self.size.w)];
+        let bytes = painted.len().saturating_mul(bpp);
+        for row_y in 0..self.size.h {
+            let y = origin.y.saturating_add(i64::from(row_y));
+            while let Some(r) = entering.next_if(|r| r.y0 <= y) {
+                active.push(r);
+            }
+            active.retain(|r| r.y1 > y);
+            painted.fill(false);
+            for r in &active {
+                painted[dist(origin.x, r.x0)..dist(origin.x, r.x1)].fill(true);
+            }
+            self.with_row(row_y, |row| {
+                let len = row.len();
+                let row = row.get_mut(..bytes).ok_or_else(|| short(bytes, len))?;
+                for (px, &painted) in row.chunks_exact_mut(bpp).zip(&painted) {
+                    if !painted {
+                        px.copy_from_slice(bg);
+                    }
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -741,6 +774,12 @@ impl Layer<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The edges [`sweep`] visited on this thread.
+    static SWEPT_EDGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The horizontal bands of the window between the paints' edges. Within one, which paint is on
 /// top changes only at those paints' left and right edges. `None` when that sweep takes more
 /// steps than an eighth of the output: filling the background and painting in order is cheaper.
@@ -796,6 +835,8 @@ fn sweep(
             ]);
         }
         xs.sort_unstable_by_key(|e| e.x);
+        #[cfg(test)]
+        SWEPT_EDGES.set(SWEPT_EDGES.get() + xs.len());
         work = work.saturating_add(xs.len()).saturating_add(1);
         if work > budget {
             return None;
@@ -1090,7 +1131,8 @@ mod tests {
         }
     }
 
-    /// The band sweep fills exactly the pixels no rectangle painted, whatever the overlaps.
+    /// The band sweep fills exactly the pixels no rectangle painted, whatever the overlaps, and so
+    /// does the fill row by row.
     #[test]
     #[cfg_attr(miri, ignore = "too slow under Miri (large inputs)")]
     fn background_fills_only_unpainted_pixels() {
@@ -1101,7 +1143,7 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        for _ in 0..200 {
+        for case in 0..200 {
             let w = 1 + u32::try_from(rnd(40)).unwrap_or(1);
             let h = 1 + u32::try_from(rnd(40)).unwrap_or(1);
             let mut buf = vec![0u8; uz(w) * uz(h) * 3];
@@ -1126,13 +1168,48 @@ mod tests {
                         }
                     }
                 }
-                c.fill_background(&[200, 100, 50]).unwrap();
+                if case % 2 == 0 {
+                    c.fill_background(&[200, 100, 50]).unwrap();
+                } else {
+                    let layers = c.recorded.take().unwrap();
+                    c.cover_rows(&layers, &[200, 100, 50]).unwrap();
+                }
             }
             for (i, p) in painted.iter().enumerate() {
                 let want: &[u8] = if *p { &[1, 1, 1] } else { &[200, 100, 50] };
                 assert_eq!(&buf[i * 3..i * 3 + 3], want, "pixel {i} of {w}x{h}");
             }
         }
+    }
+
+    /// Tall paints that each start a row lower than the one before: the sweep would visit all of
+    /// them again at each row. The gaps of a sink are filled within the work an owned window
+    /// allows its sweep, with the same pixels.
+    #[test]
+    #[cfg_attr(miri, ignore = "too slow under Miri (large inputs)")]
+    fn a_pile_of_paints_on_a_sink_is_filled_within_a_budget() {
+        let (w, h, n) = (64u32, 512u32, 500u32);
+        let bg = [200, 100, 50];
+        let mut owned = Canvas::owned(Point::default(), PixelFormat::Rgb8, Size { w, h });
+        let mut buf = vec![0u8; uz(w) * uz(h) * 3];
+        let budget = buf.len() / 8;
+        {
+            let mut mem = Mem::packed(PixelFormat::Rgb8, w, h, &mut buf);
+            let mut c = Canvas::on_sink(Point::default(), &mut mem, true);
+            for k in 0..n {
+                let src = solid(4, h, [u8::try_from(k % 251).unwrap_or(0), 7, 9]);
+                // four columns of every eight are never painted
+                let paint = at(i64::from(k % 8) * 8, i64::from(k), 4, h, rgb(&src, 12, 0));
+                c.paint(paint).unwrap();
+                owned.paint(paint).unwrap();
+            }
+            let before = SWEPT_EDGES.get();
+            c.fill_background(&bg).unwrap();
+            let swept = SWEPT_EDGES.get() - before;
+            // the budget is looked at once a band, whose edges are two a paint
+            assert!(swept <= budget + 2 * uz(n), "{swept} edges");
+        }
+        assert!(buf == owned.compose(&bg).unwrap());
     }
 
     /// An owned window matches painting in place over the background: later paints on top, any
