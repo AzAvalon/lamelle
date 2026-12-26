@@ -31,6 +31,9 @@ use crate::{
 /// In the key of a flight, what marks exact bytes: no block size has this many bits.
 const EXACT: u64 = 63;
 
+/// Ranges at most this far apart are read from disk together, in files read from disk as blocks.
+const DISK_GAP: u64 = 4 << 10;
+
 /// What gives the bytes of a request.
 pub(super) enum Source {
     /// They are here.
@@ -157,7 +160,14 @@ impl RemoteBlob {
         let Some(disk) = self.target.disk.as_deref() else {
             return (Vec::new(), (0..ranges.len()).collect());
         };
-        let batch = Batch::of_held(ranges, policy.merge_gap, |r| disk.has(r) == Some(true));
+        // bytes that are not in the page cache come as whole blocks here. Of those that are, only the
+        // ones asked for: the bytes between them can be eight times those of a tile
+        let gap = if policy.disk_blocks {
+            DISK_GAP.min(policy.merge_gap)
+        } else {
+            policy.merge_gap
+        };
+        let batch = Batch::of_held(ranges, gap, |r| disk.has(r) == Some(true));
         let asked: Vec<Range<u64>> = batch.merged.iter().map(|q| q.range.clone()).collect();
         let mut requests = Vec::new();
         let mut absent = Vec::new();
