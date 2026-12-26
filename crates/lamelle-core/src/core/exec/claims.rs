@@ -169,10 +169,12 @@ impl Blob for Ctl {
 }
 
 /// `Pattern`'s pixels, with chosen decodes that panic once, every `chaos`-th decode panicking
-/// or failing, chunks whose decode blocks until released, and the order of decodes.
+/// or failing, chunks stored but not there, chunks whose decode blocks until released, and the
+/// order of decodes.
 pub(super) struct Dec {
     pattern: Pattern,
     pub(super) panic_once: Mutex<BTreeSet<u64>>,
+    pub(super) absent: Mutex<BTreeSet<u64>>,
     pub(super) order: Mutex<Vec<u64>>,
     block: BTreeSet<u64>,
     released: Mutex<BTreeSet<u64>>,
@@ -195,6 +197,7 @@ impl Dec {
                 calls: AtomicUsize::new(0),
             },
             panic_once: Mutex::new(BTreeSet::new()),
+            absent: Mutex::new(BTreeSet::new()),
             order: Mutex::new(Vec::new()),
             block,
             released: Mutex::new(BTreeSet::new()),
@@ -231,6 +234,9 @@ impl Decoders for Dec {
         }
         if self.panic_once.lock().unwrap().remove(&index) {
             panic!("a decode panicked");
+        }
+        if self.absent.lock().unwrap().contains(&index) {
+            return Ok(Chunk::Absent);
         }
         let chaos = self.chaos.load(Ordering::SeqCst);
         if chaos > 0 {

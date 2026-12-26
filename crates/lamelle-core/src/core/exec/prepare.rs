@@ -929,6 +929,7 @@ mod tests {
         ahead::ledger::Trust,
         cursor::saturating_usize,
         exec::{
+            checks::Ramp,
             claims::{
                 Ctl, Dec, Nest, Threads, core, ended, is_tile, no_claims, read_on_thread, slide,
                 until,
@@ -938,6 +939,7 @@ mod tests {
         },
         geom::Rect,
         pixel::{PixelFormat, SampleLayout, SampleType},
+        source::Missing,
         task::block_on,
     };
 
@@ -1242,6 +1244,29 @@ mod tests {
         going.near.open();
         until_ended(&slide);
         assert_eq!(dec.decoded(), [2, 0, 1, 3]);
+    }
+
+    /// A chunk that is stored and not there is rebuilt by its read: the run gives it up before it
+    /// decodes the next one, and the read does not wait for that.
+    #[test]
+    fn a_run_gives_up_a_chunk_that_is_not_there() {
+        let dec = Dec::with(BTreeSet::from([1]), u64::MAX);
+        dec.absent.lock().unwrap().insert(0);
+        let core = core(dec.clone(), Arc::new(Threads), 2);
+        let mut slide = in_store(&Ctl::new(16));
+        let desc = Arc::get_mut(&mut Arc::get_mut(&mut slide).unwrap().desc).unwrap();
+        desc.images[0].levels[0].missing = Missing::Derive(Arc::new(Ramp));
+        prepare_all(&core, &slide).near.open();
+        until(|| dec.decoded() == [0, 1], "the second chunk is not begun");
+        let first = read_on_thread(&core, &slide, 0, Rect::new(0, 0, 4, 4), Mode::Caller);
+        let got = ended(&first)
+            .expect("no panic")
+            .expect("the read ends well");
+        assert!(is_tile(&got, 200), "rebuilt");
+        dec.release(1);
+        until_ended(&slide);
+        no_claims(&core);
+        assert_eq!(dec.decoded(), [0, 1, 0, 2, 3]);
     }
 
     /// A read that meets a chunk the run is decoding makes the others from the other end, and waits

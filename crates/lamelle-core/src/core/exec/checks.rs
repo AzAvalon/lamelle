@@ -1386,7 +1386,7 @@ fn a_placed_source_before_its_chunk_paints_as_the_whole_decode() {
 
 /// Missing cells rebuilt in a level's pixels: a solid ramp of the level's coordinates, so a
 /// piece painted anywhere but its own place shows.
-struct Ramp;
+pub(super) struct Ramp;
 
 impl crate::core::source::Synthesize for Ramp {
     fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
