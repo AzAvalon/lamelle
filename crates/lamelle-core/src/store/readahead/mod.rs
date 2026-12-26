@@ -351,10 +351,7 @@ impl RemoteBlob {
         if started.is_empty() {
             return;
         }
-        self.ra
-            .fetched
-            .fetch_add(bytes.saturating_sub(own_bytes), Ordering::Relaxed);
-        self.ra.prefetches.fetch_add(requests, Ordering::Relaxed);
+        self.ra.sent(requests, bytes.saturating_sub(own_bytes));
         store.limiter.count_prefetches(requests);
         self.ra.started.store(true, Ordering::Relaxed);
         // ended with the file: a prefetch for a slide dropped meanwhile is never sent

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rstest::rstest;
 
-use super::{recent::Recent, *};
+use super::{judge::Counts, recent::Recent, *};
 use crate::{
     core::{
         io::{Access, Advice, Blob, ProfileId, read},
@@ -187,16 +187,16 @@ fn unused_readahead_backs_off_to_a_probe() {
     let chunk = 512 * KIB;
     let a = ahead_of(chunk, 2 * MIB, chunk);
     let ra = Readahead::default();
-    ra.fetched.store(5 * MIB, Ordering::Relaxed);
+    lock(&ra.counts).fetched = 5 * MIB;
     let got: Vec<u64> = (0..1025).map(|_| ra.ahead(MIB, a, 100, "x")).collect();
     // halved once past four times the scale
-    assert_eq!(ra.fetched.load(Ordering::Relaxed), 5 * MIB / 2);
+    assert_eq!(ra.fetched(), 5 * MIB / 2);
     assert!(ra.off.load(Ordering::Relaxed));
     let probes: Vec<usize> = (0..got.len()).filter(|&i| got[i] != 0).collect();
     assert_eq!(probes, [0, 512, 1024]);
     assert!(probes.iter().all(|&i| got[i] == chunk));
     // used again: on at once
-    ra.used.store(MIB, Ordering::Relaxed);
+    lock(&ra.counts).used = MIB;
     assert_eq!(ra.ahead(MIB, a, 100, "x"), chunk);
     assert!(!ra.off.load(Ordering::Relaxed));
 }
@@ -209,8 +209,11 @@ fn unused_readahead_backs_off_to_a_probe() {
 #[case::at_the_scale(4 * MIB, 0, false)]
 fn readahead_pays_from_a_quarter_used(#[case] fetched: u64, #[case] used: u64, #[case] pays: bool) {
     let ra = Readahead::default();
-    ra.fetched.store(fetched, Ordering::Relaxed);
-    ra.used.store(used, Ordering::Relaxed);
+    *lock(&ra.counts) = Counts {
+        fetched,
+        used,
+        ..Counts::default()
+    };
     // the first probe of an unpaid readahead is a chunk too: take the second answer
     let a = ahead_of(512 * KIB, 2 * MIB, 0);
     ra.ahead(4 * MIB, a, 3 * MIB, "x");
@@ -232,15 +235,18 @@ fn readahead_pays_when_it_saves_requests(
     #[case] pays: bool,
 ) {
     let ra = Readahead::default();
-    ra.prefetches.store(prefetches, Ordering::Relaxed);
-    ra.hits.store(hits, Ordering::Relaxed);
+    *lock(&ra.counts) = Counts {
+        prefetches,
+        hits,
+        ..Counts::default()
+    };
     let a = ahead_of(512 * KIB, 2 * MIB, 0);
     ra.ahead(4 * MIB, a, 3 * MIB, "x");
     let second = ra.ahead(4 * MIB, a, 3 * MIB, "x");
     assert_eq!(second, if pays { 2 * MIB } else { 0 });
     if prefetches > 4096 {
-        assert_eq!(ra.prefetches.load(Ordering::Relaxed), prefetches / 2);
-        assert_eq!(ra.hits.load(Ordering::Relaxed), hits / 2);
+        assert_eq!(ra.prefetches(), prefetches / 2);
+        assert_eq!(ra.hits(), hits / 2);
     }
 }
 
@@ -255,7 +261,7 @@ fn readahead_stays_inside_the_file() {
     rig.mem.put("empty", Vec::new());
     let f: Arc<RemoteBlob> = rig.open("o");
     let a = f.ahead_of(f.blocks()).expect("readahead on");
-    let fetched = || f.ra.fetched.load(Ordering::Relaxed);
+    let fetched = || f.ra.fetched();
     // a scan moving down the file, its requests past the end
     f.ra.down.store(100, Ordering::Relaxed);
     let far = 40 * MIB;
@@ -281,7 +287,7 @@ fn readahead_stays_inside_the_file() {
     e.note(a, &(far..far + 100), Found::Nowhere, Access::Tiles);
     e.note(a, &(far - 200..far - 100), Found::Nowhere, Access::Tiles);
     e.prefetch_chunks(a, 0, u64::MAX, None);
-    assert_eq!(e.ra.fetched.load(Ordering::Relaxed), 0);
+    assert_eq!(e.ra.fetched(), 0);
 }
 
 /// The bytes of a scan whose reads all have to find what was read ahead of them: with the chunks after
@@ -732,7 +738,7 @@ fn chunks_on_disk_are_waited_for(#[case] on_disk: bool, #[case] prefetches: u64)
     rig.mem.put("f", pattern((40 * MIB) as usize));
     let f = rig.open("f");
     f.advise(Advice::Profile(ProfileId::ISYNTAX));
-    f.ra.fetched.store(32 * MIB, Ordering::Relaxed);
+    lock(&f.ra.counts).fetched = 32 * MIB;
     // one read in 512 reads ahead all the same, the first is one
     for at in [2 * MIB, 14 * MIB, 26 * MIB] {
         block_on(read(&*f, at..at + 100, Access::Scan)).unwrap();
@@ -815,7 +821,7 @@ fn a_busy_spans_lock_is_not_a_disk_hit_for_a_fetch() {
         1,
         "the second request was sent to the store"
     );
-    assert_eq!(f.ra.hits.load(Ordering::Relaxed), 0);
+    assert_eq!(f.ra.hits(), 0);
 }
 
 /// A prefetch fetches what is surely not on disk: a chunk nobody can tell of without waiting is
