@@ -11,7 +11,7 @@ use crate::{
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-        properties::{Properties, tiff_resolution_mpp, tiff_scanner},
+        properties::{Nested, tiff_resolution_mpp, tiff_scanner},
         tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
     },
 };
@@ -74,15 +74,16 @@ impl Format for Huron {
             associated.extend(tiff_image(name, main, blob, tiff, i).await?);
         }
 
-        let mut props = Properties::new();
+        let mut props = Nested::new(cx.limits());
         // OpenSlide keeps the description out of the properties: its lines are the huron.* ones
         let desc = cx
             .tiff_string(tiff, 0, tag::IMAGE_DESCRIPTION)
             .await?
             .unwrap_or_default();
         for (k, v) in description_properties(&desc) {
-            props.insert(format!("huron.{k}"), v.to_string());
+            props.insert("huron", k, v)?;
         }
+        let mut props = props.into_properties();
         let d0 = &tiff.ifds[0];
         tiff_scanner(cx, tiff, 0, &mut props).await?;
         // no objective power: the description gives the resolution only (OpenSlide sets none either)

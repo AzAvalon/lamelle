@@ -1,9 +1,12 @@
 //! The OME-XML of an OME-TIFF: its images, where their planes are, their pixel sizes and
 //! objectives.
 
-use crate::formats::{
-    properties::{Properties, fmt_f64},
-    xml::parse_xml,
+use crate::{
+    core::{error::Result, limits::Limits},
+    formats::{
+        properties::{Nested, Properties, fmt_f64},
+        xml::parse_xml,
+    },
 };
 
 /// Images read from the XML; a file with more is cut there (plates hold thousands of fields).
@@ -199,27 +202,35 @@ impl Ome {
 
     /// `ome.*` properties: the document's creator and UUID, the attributes of the images, their
     /// pixels and channels.
-    pub fn add_properties(&self, props: &mut Properties) {
+    ///
+    /// # Errors
+    ///
+    /// They would take more than [`Limits::tag_bytes`].
+    pub fn properties(&self, limits: &Limits) -> Result<Properties> {
+        let mut props = Nested::new(limits);
         if let Some(c) = &self.creator {
-            props.insert("ome.Creator".into(), c.clone());
+            props.insert("ome", "Creator", c)?;
         }
         if let Some(u) = &self.uuid {
-            props.insert("ome.UUID".into(), u.clone());
+            props.insert("ome", "UUID", u)?;
         }
         for (i, img) in self.images.iter().take(MAX_PROPERTY_IMAGES).enumerate() {
-            let prefix = format!("ome.image[{i}]");
+            let image = format!("ome.image[{i}]");
             for (k, v) in &img.attributes {
-                props.insert(format!("{prefix}.{k}"), v.clone());
+                props.insert(&image, k, v)?;
             }
+            let pixels = format!("{image}.Pixels");
             for (k, v) in &img.pixels_attributes {
-                props.insert(format!("{prefix}.Pixels.{k}"), v.clone());
+                props.insert(&pixels, k, v)?;
             }
             for (c, attrs) in img.channel_attributes.iter().enumerate() {
+                let channel = format!("{pixels}.Channel[{c}]");
                 for (k, v) in attrs {
-                    props.insert(format!("{prefix}.Pixels.Channel[{c}].{k}"), v.clone());
+                    props.insert(&channel, k, v)?;
                 }
             }
         }
+        Ok(props.into_properties())
     }
 }
 
@@ -306,8 +317,7 @@ mod tests {
         // two objectives, none named: no power
         assert_eq!(ome.objective_power(last), None);
 
-        let mut props = Properties::new();
-        ome.add_properties(&mut props);
+        let props = ome.properties(&Limits::DEFAULT).unwrap();
         assert_eq!(props["ome.image[1].Pixels.PhysicalSizeXUnit"], "nm");
         assert_eq!(props["ome.image[0].Pixels.Channel[0].SamplesPerPixel"], "3");
         assert_eq!(props["ome.UUID"], "urn:uuid:a");
@@ -508,8 +518,7 @@ mod tests {
         );
         let ome = parse(&xml, |_| 1).unwrap();
         assert_eq!(ome.images.len(), 70);
-        let mut props = Properties::new();
-        ome.add_properties(&mut props);
+        let props = ome.properties(&Limits::DEFAULT).unwrap();
         assert!(props.contains_key("ome.image[63].Name"));
         assert!(!props.contains_key("ome.image[64].Name"));
         assert!(props.contains_key("ome.image[0].Pixels.Channel[15].Name"));

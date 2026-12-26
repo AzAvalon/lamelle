@@ -8,9 +8,12 @@ use lamelle_testkit::{
 use rstest::rstest;
 
 use crate::{
+    OpenOptions,
     api::Slide,
     core::{
-        error::{Error, ErrorKind},
+        error::{Error, ErrorKind, Limit},
+        limits::Limits,
+        size::ByteSize,
         source::Container,
     },
     formats::{
@@ -506,6 +509,45 @@ fn a_store_reads_like_a_file() {
         .unwrap();
     assert_eq!(s.levels().len(), 3);
     check_region(&s, 1, 2, (20, 10, 130, 90));
+}
+
+/// 40,000 short attributes, less than 1 MiB of XML, take several MiB as properties: refused under a
+/// `tag_bytes` of 1 MiB. At the default the slide opens with them.
+#[test]
+fn many_short_attributes_are_bounded() {
+    let attrs: String = (0..40).map(|i| format!(" a{i}=\"1\"")).collect();
+    let image = format!(
+        "<Image><Pixels>{}</Pixels></Image>",
+        format!("<Channel{attrs}/>").repeat(16)
+    );
+    let xml = ome_xml(&[("", "uint8", 300, 200, 3, 1, 0)])
+        .replace("</OME>", &format!("{}</OME>", image.repeat(63)));
+    assert!(xml.len() < 1 << 20);
+    let d = Dir {
+        desc: Some(xml),
+        ..pyramid(300, 200, false)
+    };
+    let (p, _dir) = write_ome("many", &tiff_dirs(&[d]));
+    let tight = Limits {
+        tag_bytes: ByteSize::mib(1),
+        ..Limits::DEFAULT
+    };
+    let e = engine()
+        .open_with(&p, OpenOptions::default().with_limits(tight))
+        .err()
+        .expect("refused");
+    assert!(
+        matches!(
+            e,
+            Error::LimitExceeded {
+                limit: Limit::TagBytes,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    let s = engine().open(&p).unwrap();
+    assert_eq!(s.properties()["ome.image[63].Pixels.Channel[15].a39"], "1");
 }
 
 /// The OME sample `ome-tiff/Leica-1.ome.tiff` (Bio-Formats 6.0, separate RGB

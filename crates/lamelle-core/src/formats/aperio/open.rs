@@ -11,7 +11,7 @@ use crate::{
     },
     formats::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts, check_level_count,
-        properties::Properties,
+        properties::Nested,
         tiff::{Tiff, TiffImage, name_by_subfile, tag, tiff_image, tiff_levels},
     },
 };
@@ -71,14 +71,15 @@ impl Format for Aperio {
             };
             associated.extend(tiff_image(name, main, blob, tiff, i).await?);
         }
-        let mut props = Properties::new();
-        props.insert("openslide.comment".into(), desc.clone());
+        let mut props = Nested::new(cx.limits());
         // "Aperio Image Library v10.0.50\r\n<size> [...] JPEG/RGB Q=70|AppMag = 20|MPP = 0.499"
         for item in desc.split('|').skip(1) {
             if let Some((k, v)) = item.split_once('=') {
-                props.insert(format!("aperio.{}", k.trim()), v.trim().to_string());
+                props.insert("aperio", k.trim(), v.trim())?;
             }
         }
+        let mut props = props.into_properties();
+        props.insert("openslide.comment".into(), desc.clone());
         props.insert("tiff.ImageDescription".into(), desc);
         if let Some(mpp) = props.get("aperio.MPP").cloned() {
             props.insert("openslide.mpp-x".into(), mpp.clone());

@@ -150,7 +150,7 @@ digits).
 
 The XML (350 KB, 19 levels deep in the samples) is checked for nesting depth (64) before
 roxmltree parses it, and parsed with a node limit. The names and values of the properties made
-from it take at most `Limits::tag_bytes` in all.
+from it, and 64 bytes a property, take at most `Limits::tag_bytes` in all.
 
 ## ICC profile
 
