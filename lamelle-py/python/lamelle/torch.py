@@ -76,9 +76,9 @@ class PatchDataset:
     """One item per ``(location, level, x, y)`` of ``patches``: the ``size`` window of
     ``level`` at ``(x, y)`` (level pixels), passed through ``transform`` when given.
 
-    ``max_open``: the slides each process keeps open, the least recently read closed first (an
-    open slide holds its files and its parsed tables). ``engine``: makes the engine
-    it reads on, called once per dataset in each process that reads (default
+    ``max_open``: the slides this dataset keeps open in each process, the least recently read
+    closed first (an open slide holds its files and its parsed tables). ``engine``: makes the
+    engine it reads on, called once per dataset in each process that reads (default
     :func:`process_engine`, which gives one engine to all of them)."""
 
     def __init__(

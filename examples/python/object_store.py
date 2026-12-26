@@ -1,6 +1,6 @@
 """Reads a slide in place from S3 (or gs://, az://, https://) with a disk cache: the second pass
 only checks that the slide has not changed. Credentials come from the usual variables (AWS_ACCESS_KEY_ID, AWS_REGION,
-AWS_ENDPOINT for MinIO, RustFS, Cloudflare R2...).
+AWS_ENDPOINT for MinIO, RustFS, Cloudflare R2...). A server on plain HTTP also needs AWS_ALLOW_HTTP=true.
 
     python object_store.py s3://bucket/CMU-1.svs ./lamelle-cache
 """
@@ -15,7 +15,7 @@ def main() -> None:
     url, cache_dir = sys.argv[1], sys.argv[2]
     engine = lamelle.Engine(
         store=lamelle.StoreOptions(
-            disk_cache=lamelle.DiskCache(directory=cache_dir, keep=True),
+            disk_cache=lamelle.DiskCache(directory=f"{cache_dir}/bytes", keep=True),
             open_traces_dir=f"{cache_dir}/traces",
         ),
     )

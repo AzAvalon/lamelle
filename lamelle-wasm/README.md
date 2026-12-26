@@ -67,6 +67,9 @@ The calls are those of the Rust and Python APIs, in camelCase:
   by default here (RGB in Rust and Python), or `"rgb"`. A tile's or `thumbnail`'s `as` is
   `"bitmap"` or the pyramid's `pixelFormat`. `dz.tileRegion(level, col, row)` and
   `dz.composed(level)` say where a tile comes from.
+- Turn `composedLevels` on for slides without small levels. Without it, their overview tiles and
+  `slide.thumbnail` read the full resolution at once, and fail past the read limit (`maxRegionMiB`, 1 GiB
+  by default). For the thumbnail of such a slide, call `thumbnail` on a pyramid made with it.
 - An option or setting given as `null` or `undefined` keeps its default, as when it is left
   out. One that a call does not know is an `InvalidArgument` error naming it.
 
@@ -130,7 +133,7 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | Setting | Default | Meaning |
 |---|---|---|
 | `workers` | one per core except one, as many as get 128 MiB each | Web Workers that read side by side; a positive integer |
-| `memoryMiB` | a quarter of the device's memory, 512 to 2048 | the caches of all workers together; a positive number |
+| `memoryMiB` | a quarter of the device's memory, 512 to 2048; 1024 where the browser does not say it (Firefox, Safari) | the caches of all workers together; a positive number |
 | `inFlight` | 4 | reads sent to one worker at once; a positive integer |
 | `workerUrl` | the package's `worker.js` | where the worker script is |
 | `store.diskCacheMiB` | 1024 | ranges of files on HTTP servers kept across visits in the browser's private storage (files with a strong `ETag` only); 0 turns it off |
@@ -157,23 +160,34 @@ sends one. Without it, the total is 64, or 8 per worker with more than 8 workers
 An engine is a JavaScript object: a page may have several, and each has its own workers and
 caches.
 
-`await slide.stats()` sums successful `reads` (including Deep Zoom tiles), `readMs`, `pixels`,
-`failed` and `cancelled` for one open across its current worker replicas. Call before closing.
-`await engine.stats()` includes closed slides, cache activity (`tiles`, `metadata`, `deepzoom`),
-`pool` jobs and `store` work. `store`, browser hedge counters (`requests`) and `disk` are
-`null` when absent. Browser fetch retries are not reported. Snapshots are detached but not
-atomic; a restarted worker loses its history. Subtract cumulative counts and buckets only
-between snapshots of the same workers, not gauges, percentiles or peaks. `store.peakInFlight`
-and `peakInFlightBytes`, like `pixels.peakBytes`, are the highest individual worker peaks,
-not simultaneous pool peaks. `pixels.bytes` includes cached tiles; `pixels.idleBytes` counts
-reusable idle capacity separately. `pinnedSlideIds` and `retainedSlideIds` sum worker-local
-identity counts, so the same slide can count once per replica.
+## Statistics
 
-`reads.latency`, `pool.decode`, `pool.wait`, `store.service` and `store.slotWait` report
-`count`, `sumMs`, `meanMs`, `p50Ms`, `p90Ms`, `p95Ms`, `p99Ms`, `maxMs` and `buckets`.
-`store.sizes` uses bytes without the `Ms` suffix. Maxima come from actual samples; percentile
-estimates interpolate within merged buckets (below 1024 ns or bytes, four per power of two,
-then capped at 2^40). Browser clock precision may be coarser than a bucket.
+`await slide.stats()` gives the `reads` of one open slide that returned pixels (Deep Zoom tiles too),
+their time `readMs`, their `pixels`, and the reads that `failed` or were `cancelled`. Call it before
+`slide.close()`. `await engine.stats()` adds up the counters of all the workers, for every slide, even
+closed ones:
+
+| Key of `engine.stats()` | What it holds |
+|---|---|
+| `reads` | the counts of `slide.stats()` for every slide, with `latency`, how long each read took, in place of `readMs` |
+| `tiles`, `metadata`, `deepzoom` | the three caches. `hits`: found ready in the cache. `misses`: had to be made (a tile decoded, a table parsed). `uncachedRegions`: made, but could not be kept |
+| `pixels` | `bytes`: memory of the pixel buffers in use, those of cached tiles included. `peakBytes`: the most so far. `idleBytes`: buffers kept for the next reads, not counted in the other two |
+| `pinnedSlideIds`, `retainedSlideIds` | slides open now, and closed slides whose data is still kept. A slide counts once in each worker that has it |
+| `pool` | the decode jobs. `decode`: how long each took. `wait`: how long jobs waited to start |
+| `store` | requests to HTTP servers. `bytesAsked`: what the reads needed, from a cache or not. `bytesRequested`: what the requests asked for, those sent ahead included. `bytesRefetched`: about how much was fetched more than once. `null` when there is no store |
+| `requests`, `disk` | second requests sent for slow ones (`hedges`); what the disk cache served and holds. `null` when absent |
+
+- A peak (`pixels.peakBytes`, `store.peakInFlight`, `store.peakInFlightBytes`) is the highest of one
+  worker, not of all the workers together.
+- `reads.latency`, `pool.decode`, `pool.wait`, `store.service` and `store.slotWait` are histograms in
+  milliseconds: `count`, `sumMs`, `meanMs`, `maxMs`, the estimates `p50Ms`, `p90Ms`, `p95Ms` and `p99Ms`,
+  and `buckets`. `store.sizes` is one in bytes, without `Ms` in its names.
+- To measure a period, subtract the counters of two calls. Percentiles, peaks and present sizes cannot
+  be subtracted. A worker that was started again has lost its counts.
+- The times are as exact as the clock of the browser. The tries that a browser makes again are not
+  counted.
+
+The [guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.md#statistics) says more.
 
 ## How it works
 
@@ -215,7 +229,8 @@ then capped at 2^40). Browser clock precision may be coarser than a bucket.
 - An open takes one round trip per chain of dependent reads, so a slide whose open reads many
   tables one after another (iSyntax, a long DICOM series) opens more slowly over a slow link
   than natively.
-- On one thread, reads run at about a third of the native library's speed. Each result is
+- On one thread, reads run at about a third of the native library's speed over a local HTTP
+  server, and at about a fifth on local files. Each result is
   copied out of the module's memory. Four workers read up to about twice as fast as one,
   depending on the slide.
 - JPEG 2000 with the irreversible colour transform can decode one level apart from the native
