@@ -88,6 +88,9 @@ other than 1 is left out: its pixels would show turned or mirrored.
 | `ome.Creator`, `ome.UUID` | root attributes |
 | `ome.image[i].<attr>`, `ome.image[i].Pixels.<attr>`, `ome.image[i].Pixels.Channel[c].<attr>` | the attributes of the first 64 images, 16 channels each |
 
+The names and values of the `ome.*` properties, and 64 bytes a property, take at most
+`Limits::tag_bytes` in all; a name over 1024 bytes is left out.
+
 ## ICC profile
 
 Tag 34675 of the level-0 directory.

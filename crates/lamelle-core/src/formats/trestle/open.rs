@@ -15,7 +15,7 @@ use crate::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
         associated::jpeg_image,
         check_level_count, fails_the_open, mean_downsample,
-        properties::{Properties, fmt_f64, tiff_description, tiff_scanner},
+        properties::{Nested, Properties, fmt_f64, tiff_description, tiff_scanner},
         tiff::{Tiff, TiffImage, tag},
     },
 };
@@ -81,17 +81,15 @@ impl Format for Trestle {
         let main = cx.main();
         let main_blob = cx.blob(main)?;
         let blob = main_blob.as_ref();
-        let mut props = Properties::new();
+        let mut props = Nested::new(cx.limits());
         // "Background Color=FFFFFF;White Balance=...;Objective Power=10;...;OverlapsXY=64 64 32 32 ..."
         for item in desc.split(';') {
             if let Some((k, v)) = item.split_once('=') {
-                let trim = |s: &str| {
-                    s.trim_matches(|c: char| c.is_ascii_whitespace())
-                        .to_string()
-                };
-                props.insert(format!("trestle.{}", trim(k)), trim(v));
+                let space = |c: char| c.is_ascii_whitespace();
+                props.insert("trestle", k.trim_matches(space), v.trim_matches(space))?;
             }
         }
+        let mut props = props.into_properties();
         // (x, y) per directory; directories past the list have none. OpenSlide leaves a value that
         // does not parse undefined: 0 here. Values are separated by runs of whitespace: OpenSlide
         // splits on each single space, so two spaces in a row shift the later pairs there

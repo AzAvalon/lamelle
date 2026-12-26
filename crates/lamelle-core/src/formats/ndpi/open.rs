@@ -17,7 +17,9 @@ use crate::{
         Format, FormatInfo, OpenCtx, Paths, Probe, SlideParts,
         associated::{broken, jpeg_image},
         check_level_count, mean_downsample,
-        properties::{Properties, fmt_f64, tiff_description, tiff_resolution_mpp, tiff_scanner},
+        properties::{
+            Nested, Properties, fmt_f64, tiff_description, tiff_resolution_mpp, tiff_scanner,
+        },
         restart::restart_codec,
         tiff::{Tiff, tag},
     },
@@ -149,14 +151,16 @@ impl Format for Ndpi {
             props.insert("hamamatsu.Reference".into(), r.to_string());
         }
         if let Some(m) = cx.tiff_string(tiff, 0, PROPERTY_MAP).await? {
+            let mut map = Nested::new(cx.limits());
             for line in m.split("\r\n") {
                 if let Some((k, v)) = line.split_once('=')
                     && !k.is_empty()
                     && !v.is_empty()
                 {
-                    props.insert(format!("hamamatsu.{k}"), v.to_string());
+                    map.insert("hamamatsu", k, v)?;
                 }
             }
+            props.extend(map.into_properties());
         }
 
         let strips: Vec<Arc<Strip>> = strips.into_iter().map(Arc::new).collect();

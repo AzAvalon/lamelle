@@ -67,7 +67,9 @@ Parsing:
 4. Trim leading and trailing whitespace (space, tab, CR, LF, VT, FF) from key and value. Keys may
    contain spaces (`ScanScope ID`, `Focus Offset`, `ICC Profile`). A value may be empty.
 5. Duplicate keys: the later value wins.
-6. Each pair becomes property `aperio.<key>` = `<value>`.
+6. Each pair becomes property `aperio.<key>` = `<value>`. The names and values, and 64 bytes a
+   property, take at most `Limits::tag_bytes` in all; a name over 1024 bytes is left out. The same
+   holds for the descriptions of Huron and Trestle and the property map of NDPI.
 
 Keys seen include `AppMag`, `MPP`, `StripeWidth`, `ScanScope ID`, `Filename`, `Date`, `Time`,
 `Time Zone`, `Left`, `Top`, `LineCameraSkew`, `LineAreaXOffset`, `LineAreaYOffset`,

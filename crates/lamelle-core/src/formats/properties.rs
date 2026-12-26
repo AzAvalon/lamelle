@@ -22,11 +22,16 @@ pub(crate) type Properties = BTreeMap<String, String>;
 /// longest have about a hundred.
 pub(crate) const MAX_NAME_BYTES: usize = 1024;
 
-/// Properties named `prefix.name` after their place in metadata the file nests or groups (the
-/// elements of an XML document, the sections of an INI file). Each repeats the names above it, so
-/// one long name over many short ones would make a file of a few megabytes hold gigabytes: a
-/// property named past [`MAX_NAME_BYTES`] is left out, and the names and values made take at most
-/// [`Limits::tag_bytes`], a value set twice counted twice.
+/// What a property takes beside the text of its name and value: the two strings and their share of
+/// the map's nodes.
+const ENTRY_BYTES: u64 = 64;
+
+/// Properties named `prefix.name` after names the file gives: their place in metadata it nests or
+/// groups (the elements of an XML document, the sections of an INI file), or the items of a
+/// description. Each repeats the names above it, so one long name over many short ones would make
+/// a file of a few megabytes hold gigabytes: a property named past [`MAX_NAME_BYTES`] is left out,
+/// and the properties made take at most [`Limits::tag_bytes`], each its name, its value and
+/// [`ENTRY_BYTES`], a value set twice counted twice.
 pub(crate) struct Nested<'l> {
     props: Properties,
     bytes: u64,
@@ -50,7 +55,7 @@ impl<'l> Nested<'l> {
         if len > MAX_NAME_BYTES {
             return Ok(());
         }
-        self.bytes += wide(len + value.len());
+        self.bytes += wide(len + value.len()) + ENTRY_BYTES;
         self.limits.within(Limit::TagBytes, self.bytes)?;
         self.props
             .insert(format!("{prefix}.{name}"), value.to_string());
@@ -170,12 +175,17 @@ pub(crate) fn fmt_f64(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{size::ByteSize, task::block_on};
+    use crate::core::{error::Error, size::ByteSize, task::block_on};
     use crate::formats::tiff::testutil::{self, V};
+    use crate::{OpenOptions, test_support::engine};
+    use lamelle_testkit::{
+        slides::MACRO_JPEG,
+        tiff::{ASCII, FLOAT, LONG, ascii, ndpi, pyramid, write},
+    };
     use rstest::rstest;
 
-    /// A name past the limit is left out; past `tag_bytes`, all names and values together, none
-    /// more is made.
+    /// A name past the limit is left out; past `tag_bytes`, all names, values and entries together,
+    /// none more is made.
     #[test]
     fn nested_names_are_bounded() {
         let limits = Limits {
@@ -188,13 +198,69 @@ mod tests {
         for v in ["", "again", "last"] {
             nested.insert(&longest, "a", v).unwrap();
         }
-        // three names of 1024 bytes and 9 of values: 1015 left
-        nested.insert("q", "a", &"v".repeat(1012)).unwrap();
+        // three names of 1024 bytes, 9 of values and 64 an entry: 823 left, 759 of text
+        nested.insert("q", "a", &"v".repeat(756)).unwrap();
         let e = nested.insert("q", "", "").unwrap_err();
         assert!(e.to_string().contains("tag_bytes"), "{e}");
         let props = nested.into_properties();
         assert_eq!(props.len(), 2);
         assert_eq!(props[&format!("{longest}.a")], "last");
+    }
+
+    /// A TIFF whose first directory has `tags`.
+    fn described(tags: &[(u16, &str)]) -> Vec<u8> {
+        pyramid(tags.iter().map(|&(t, v)| ascii(t, v)).collect())
+    }
+
+    /// An NDPI of one level with the property map `map`.
+    fn ndpi_with(map: &str) -> Vec<u8> {
+        let text = format!("{map}\0");
+        ndpi(&[MACRO_JPEG, text.as_bytes()], |at| {
+            vec![vec![
+                (256, LONG, 1, 24, 0),
+                (257, LONG, 1, 16, 0),
+                (273, LONG, 1, at[0], 0),
+                (279, LONG, 1, MACRO_JPEG.len() as u32, 0),
+                (65420, LONG, 1, 1, 0),
+                (65421, FLOAT, 1, 20f32.to_bits(), 0),
+                (65449, ASCII, text.len() as u32, at[1], 0),
+            ]]
+        })
+        .0
+    }
+
+    /// 50,000 short items in a description, less than 1 MiB of names and values, take several MiB
+    /// as properties: refused under a `tag_bytes` of 1 MiB. At the default the slide opens with them.
+    #[rstest]
+    #[case::aperio("|", |items: &str| described(&[(270, &format!("Aperio Image Library v1|{items}"))]), "aperio")]
+    #[case::huron("\n", |items: &str| described(&[(270, items), (271, "Huron")]), "huron")]
+    #[case::trestle(";", |items: &str| described(&[(270, items), (305, "MedScan")]), "trestle")]
+    #[case::ndpi("\r\n", ndpi_with, "hamamatsu")]
+    fn many_short_items_are_bounded(
+        #[case] end: &str,
+        #[case] file: impl Fn(&str) -> Vec<u8>,
+        #[case] prefix: &str,
+    ) {
+        let items: String = (0..50_000).map(|i| format!("a{i}=1{end}")).collect();
+        let (p, _dir) = write("items.tif", &file(&items));
+        let tight = Limits {
+            tag_bytes: ByteSize::mib(1),
+            ..Limits::DEFAULT
+        };
+        let opts = OpenOptions::default().with_limits(tight);
+        let e = engine().open_with(&p, opts).err().expect("refused");
+        assert!(
+            matches!(
+                e,
+                Error::LimitExceeded {
+                    limit: Limit::TagBytes,
+                    ..
+                }
+            ),
+            "{e}"
+        );
+        let s = engine().open(&p).unwrap();
+        assert_eq!(s.properties()[&format!("{prefix}.a49999")], "1");
     }
 
     /// The two axes together, or each apart.
