@@ -128,12 +128,11 @@ impl Inner {
         let Some(d) = &t.disk else {
             return self.limiter.get_blocks(t, r, block).await;
         };
-        if let Some(b) = read_disk(d.as_ref(), &r).await {
-            return Ok(in_blocks(&b, block));
+        if let Some(b) = read_parts(d.as_ref(), &cut(&r, block)).await {
+            return Ok(b);
         }
         let Claimed { gaps, guard, waits } = d.claim(&r, BRIDGE);
-        if waits.is_empty()
-            && let [g] = gaps.as_slice()
+        if let [g] = gaps.as_slice()
             && *g == r
         {
             let got = self.limiter.get_blocks(t, r, block).await?;
@@ -152,8 +151,16 @@ impl Inner {
             d.write(g.start, b);
         }
         drop(guard);
+        if gaps.is_empty() {
+            // The other requests brought it all. In blocks of its own if it is fetched all the same:
+            // a slice of a reply shared with other requests would keep all of it in memory
+            return match read_parts(d.as_ref(), &cut(&r, block)).await {
+                Some(b) => Ok(b),
+                None => self.limiter.get_blocks(t, r, block).await,
+            };
+        }
         // The parts fetched here are not read back from disk. Those between them, which the other
-        // requests brought, are read from there, or fetched when it does not have them all: dropped
+        // requests brought, are read from there, or fetched when it does not have them: dropped
         // again before the read, or never kept (the disk is behind).
         let mut between = Vec::new();
         let mut from = r.start;
@@ -168,7 +175,15 @@ impl Inner {
         }
         let rest = match read_parts(d.as_ref(), &between).await {
             Some(b) => b,
-            None => try_join_all(between.iter().map(|p| self.limiter.get(t, p.clone()))).await?,
+            None => {
+                try_join_all(between.iter().map(|p| async move {
+                    match read_disk(d.as_ref(), p).await {
+                        Some(b) => Ok(b),
+                        None => self.limiter.get(t, p.clone()).await,
+                    }
+                }))
+                .await?
+            }
         };
         let mut parts: Vec<(u64, Bytes)> = gaps
             .iter()
@@ -177,9 +192,6 @@ impl Inner {
             .zip(got.into_iter().chain(rest))
             .collect();
         parts.sort_unstable_by_key(|(at, _)| *at);
-        if let [(_, b)] = parts.as_slice() {
-            return Ok(in_blocks(b, block));
-        }
         // room for the range and no more: a cached block keeps all of its buffer
         let mut joined = BytesMut::with_capacity(saturating_usize(r.end - r.start));
         for (_, b) in &parts {
@@ -210,6 +222,15 @@ impl Inner {
     }
 }
 
+/// `r` in blocks of `block` bytes, the last one may be shorter.
+fn cut(r: &Range<u64>, block: usize) -> Vec<Range<u64>> {
+    let step = wide(block);
+    (0..(r.end - r.start).div_ceil(step))
+        .map(|k| r.start + k * step)
+        .map(|a| a..a.saturating_add(step).min(r.end))
+        .collect()
+}
+
 /// The bytes of `r` from disk, if all are there: read here when they are in memory, else on a
 /// thread that may block (a request's thread waiting for the disk stalls every request).
 pub(super) async fn read_disk(d: &dyn DiskObject, r: &Range<u64>) -> Option<Bytes> {
@@ -226,11 +247,131 @@ async fn read_parts(d: &dyn DiskObject, parts: &[Range<u64>]) -> Option<Vec<Byte
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        pin::pin,
+        sync::Arc,
+        task::{Context, Waker},
+    };
+
     use super::*;
     use crate::{
-        core::task::block_on,
-        store::mem::{MemDisk, Rig, pattern},
+        core::{limits::Limits, task::block_on},
+        store::{
+            StoreOptions,
+            mem::{Inline, MemDisk, Rig, pattern},
+        },
     };
+
+    /// A disk copy that holds `held` and keeps nothing more. A request fetches `gaps`, and other
+    /// requests were to bring the rest.
+    struct Lossy {
+        data: Bytes,
+        held: Vec<Range<u64>>,
+        gaps: Vec<Range<u64>>,
+    }
+
+    impl DiskObject for Lossy {
+        fn has(&self, r: &Range<u64>) -> Option<bool> {
+            Some(
+                self.held
+                    .iter()
+                    .any(|h| h.start <= r.start && r.end <= h.end),
+            )
+        }
+
+        fn read_nowait(
+            &self,
+            ranges: &[Range<u64>],
+        ) -> Vec<std::result::Result<Option<Bytes>, OnDisk>> {
+            let held = |r: &Range<u64>| self.data.slice(r.start as usize..r.end as usize);
+            ranges
+                .iter()
+                .map(|r| Ok((self.has(r) == Some(true)).then(|| held(r))))
+                .collect()
+        }
+
+        fn read_parts_nowait(
+            &self,
+            parts: &[Range<u64>],
+        ) -> std::result::Result<Option<Vec<Bytes>>, OnDisk> {
+            self.read_nowait(parts).into_iter().collect()
+        }
+
+        fn read_parts(&self, parts: Vec<Range<u64>>) -> BoxFut<'static, Option<Vec<Bytes>>> {
+            let read = self.read_parts_nowait(&parts).ok().flatten();
+            Box::pin(async move { read })
+        }
+
+        fn claim(&self, _: &Range<u64>, _: u64) -> Claimed {
+            Claimed {
+                gaps: self.gaps.clone(),
+                guard: None,
+                waits: Vec::new(),
+            }
+        }
+
+        fn write(&self, _: u64, _: &Bytes) {}
+    }
+
+    /// Blocks that other requests were to bring to disk, and that it does not have, are fetched in
+    /// buffers of their own, also when one GET serves two requests: a cached block keeps no more
+    /// than its bytes.
+    #[test]
+    fn blocks_the_disk_lost_keep_no_shared_reply() {
+        let data = pattern(10_000);
+        let opts = StoreOptions::default().max_requests(1);
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
+        rig.mem.put("f", data.clone());
+        let t = rig.open("f").target.clone();
+        let store = rig.store.inner();
+        rig.mem.hold();
+        let mut cx = Context::from_waker(Waker::noop());
+        // it holds the one request slot: the next two wait, and share a GET
+        let mut first = pin!(store.limiter.get(&t, 0..10));
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        let mut lost = t.clone();
+        lost.disk = Some(Arc::new(Lossy {
+            data: data.clone().into(),
+            held: Vec::new(),
+            gaps: Vec::new(),
+        }));
+        let mut a = Box::pin(store.fetch_blocks(&lost, 1_000..1_500, 1_000));
+        let mut b = Box::pin(store.fetch_blocks(&lost, 2_000..2_700, 1_000));
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(b.as_mut().poll(&mut cx).is_pending());
+        rig.mem.release();
+        block_on(first).unwrap();
+        let (a, b) = block_on(join(a, b));
+        assert_eq!(rig.mem.gets(), 2, "one GET for both");
+        for (mut got, want) in [
+            (a.unwrap(), &data[1_000..1_500]),
+            (b.unwrap(), &data[2_000..2_700]),
+        ] {
+            assert_eq!(got, [want]);
+            let block = got.remove(0).try_into_mut().expect("one owner");
+            assert_eq!(block.capacity(), want.len());
+        }
+    }
+
+    /// Of the parts that other requests were to bring to disk, only those it does not have are
+    /// fetched.
+    #[test]
+    fn only_the_parts_the_disk_lost_are_fetched_again() {
+        let data = pattern(1_000);
+        let rig = Rig::new();
+        rig.mem.put("f", data.clone());
+        let mut t = rig.open("f").target.clone();
+        t.disk = Some(Arc::new(Lossy {
+            data: data.clone().into(),
+            held: vec![100..200],
+            gaps: vec![0..100, 200..300, 400..500],
+        }));
+        let got = block_on(rig.store.inner().fetch_blocks(&t, 0..500, 200)).unwrap();
+        assert_eq!(got, data[..500].chunks(200).collect::<Vec<_>>());
+        let mut asked: Vec<_> = rig.mem.asked().into_iter().map(|(_, r)| r).collect();
+        asked.sort_unstable_by_key(|r| r.start);
+        assert_eq!(asked, [0..100, 200..300, 300..400, 400..500]);
+    }
 
     /// The bytes a request fetched are not fetched again when the disk did not keep them.
     #[test]
@@ -294,5 +435,27 @@ mod tests {
         }
         let kept = copy.unwrap().read_nowait(&[0..1_000]).remove(0).unwrap();
         assert_eq!(&kept.unwrap()[..], &data[..]);
+    }
+
+    /// Blocks on disk are read from there, the last one shorter, each into its own buffer, whether
+    /// the system has their bytes in memory or not.
+    #[test]
+    fn blocks_are_read_from_disk() {
+        let data = pattern(1_000);
+        let rig = Rig::new();
+        rig.mem.put("f", data.clone());
+        let mut t = rig.open("f").target.clone();
+        let disk = MemDisk::default();
+        t.disk = disk.object("b", "f", 1_000, t.version.as_ref().unwrap());
+        t.disk.as_ref().unwrap().write(0, &data.clone().into());
+        for (cold, reads) in [
+            (false, vec![]),
+            (true, vec![150..550, 550..950, 950..1_000]),
+        ] {
+            disk.be_cold(cold);
+            let got = block_on(rig.store.inner().fetch_blocks(&t, 150..1_000, 400)).unwrap();
+            assert_eq!(got, data[150..].chunks(400).collect::<Vec<_>>());
+            assert_eq!((rig.mem.gets(), disk.read()), (0, reads));
+        }
     }
 }
