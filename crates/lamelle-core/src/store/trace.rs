@@ -4,20 +4,23 @@
 //! using it (the store adapter writes them there).
 //!
 //! * per object (keyed by back-end, key, size and entity tag): the byte ranges the open
-//!   awaited. The next open of the object starts fetching them right after its first request,
-//!   and the parse's reads join those fetches;
+//!   read, those it found in memory too (another open brought them, and a later one may find
+//!   nothing there). The next open of the object starts fetching them right after its first
+//!   request, and the parse's reads join those fetches;
 //! * per slide (keyed by back-end and location), for slides of several objects (MRXS, DICOM,
 //!   VMS): the objects the open opened. The next open opens them all at once before the
 //!   format's parse asks for them.
 //!
 //! A trace only says what to fetch early: the bytes always come from the objects as they are
 //! now, so a stale trace costs requests, never correctness. A trace is recorded by the blob
-//! itself while its open's session lasts, not by the parsers: the ranges the open awaited, and
+//! itself while its open's session lasts, not by the parsers: the ranges the open read, and
 //! those it said it will need (`Advice::WillNeed`). A metadata range over 64 KiB is not
-//! recorded: it is read exactly and kept nowhere, and a replay would fetch it as blocks.
+//! recorded: it is read exactly and kept nowhere, and a replay would fetch it as blocks. A range
+//! found in memory is recorded only when a replay of those before it would not fetch all its
+//! blocks: a long walk in short ranges adds one a block, and stays within [`MAX_TRACE_BYTES`].
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Write,
     ops::Range,
     sync::{
@@ -26,10 +29,10 @@ use std::{
     },
 };
 
-use super::blob::RemoteBlob;
+use super::{blob::RemoteBlob, blocks::Blocks};
 use crate::core::{
     error::Error,
-    io::{Dir, Version},
+    io::{Dir, METADATA_BLOCK_BYTES, Version},
     log,
     sync::lock,
 };
@@ -129,11 +132,30 @@ impl Traces {
     }
 }
 
-/// The ranges an object's open awaited: `Some` while its session records them.
+/// The ranges an object's open read: `Some` while its session records them.
 #[derive(Default)]
 pub(super) struct Recorder {
     on: AtomicBool,
-    ranges: Mutex<Option<Vec<(u64, u64)>>>,
+    noted: Mutex<Option<Noted>>,
+}
+
+/// The ranges noted so far, and the blocks a replay of them fetches.
+struct Noted {
+    ranges: Vec<(u64, u64)>,
+    /// How a replay cuts the object: as an open does before it knows the format.
+    at: Blocks,
+    blocks: HashSet<u64>,
+}
+
+impl Noted {
+    fn add(&mut self, r: &Range<u64>) {
+        let len = r.end - r.start;
+        self.ranges.push((r.start, len));
+        // with a longer one no trace is saved: its blocks, as many as a file asks for, are not listed
+        if len <= MAX_TRACE_BYTES {
+            self.blocks.extend(self.at.holding(r));
+        }
+    }
 }
 
 impl Recorder {
@@ -147,24 +169,42 @@ impl Recorder {
         if !self.on.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(v) = lock(&self.ranges).as_mut() {
-            v.extend(
-                ranges
-                    .iter()
-                    .filter(|r| r.start < r.end && r.end - r.start <= longest)
-                    .map(|r| (r.start, r.end - r.start)),
-            );
+        if let Some(noted) = lock(&self.noted).as_mut() {
+            for r in ranges {
+                if r.start < r.end && r.end - r.start <= longest {
+                    noted.add(r);
+                }
+            }
         }
     }
 
-    fn start(&self) {
-        *lock(&self.ranges) = Some(Vec::new());
+    /// Records a range that a read found in memory, unless a replay fetches its blocks already.
+    /// A long one is left out, as [`Self::note`] leaves a long metadata range out.
+    pub(super) fn note_held(&self, r: &Range<u64>) {
+        if !self.on.load(Ordering::Relaxed) || r.end.saturating_sub(r.start) > METADATA_BLOCK_BYTES
+        {
+            return;
+        }
+        if let Some(noted) = lock(&self.noted).as_mut()
+            && !noted.at.holding(r).all(|k| noted.blocks.contains(&k))
+        {
+            noted.add(r);
+        }
+    }
+
+    /// Starts recording the open of an object that a replay cuts as `at`.
+    fn start(&self, at: Blocks) {
+        *lock(&self.noted) = Some(Noted {
+            ranges: Vec::new(),
+            at,
+            blocks: HashSet::new(),
+        });
         self.on.store(true, Ordering::Relaxed);
     }
 
     fn stop(&self) -> Option<Vec<(u64, u64)>> {
         self.on.store(false, Ordering::Relaxed);
-        lock(&self.ranges).take()
+        lock(&self.noted).take().map(|noted| noted.ranges)
     }
 }
 
@@ -172,7 +212,7 @@ impl Recorder {
 /// open (`None` where nothing traces it).
 pub(crate) type UrlDir = (Arc<dyn Dir>, String, Option<Arc<Session>>);
 
-/// The open of one slide: records the objects it opens and the ranges each awaited, and hands
+/// The open of one slide: records the objects it opens and the ranges each read, and hands
 /// out those a replayed slide trace opened ahead of the parse.
 pub(crate) struct Session {
     traces: Arc<Traces>,
@@ -230,7 +270,7 @@ impl Session {
     }
 
     /// For an object opened in this session: the ranges to replay when it has a trace; without
-    /// one, the object records the ranges its open awaits.
+    /// one, the object records the ranges its open reads.
     pub(super) fn object(
         &self,
         blob: &Arc<RemoteBlob>,
@@ -267,7 +307,7 @@ impl Session {
                 .collect();
             return Some(ranges);
         }
-        blob.trace.start();
+        blob.trace.start(blob.blocks());
         lock(&self.recording).push((
             Arc::clone(blob),
             trace_key.iter().map(|s| s.to_string()).collect(),
@@ -327,7 +367,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        core::task::block_on,
+        core::{
+            io::{Access, read, read_many},
+            task::block_on,
+        },
         store::{
             backend::Remote,
             mem::{Rig, pattern},
@@ -540,7 +583,6 @@ mod tests {
     /// The first open saves the slide trace and one per object; the replayed one, nothing new.
     #[test]
     fn a_slide_trace_opens_every_object_at_once() {
-        use crate::core::io::Access;
         let rig = Rig::new();
         rig.mem.put("s/a", pattern(1000));
         rig.mem.put("s/b", pattern(3 << 20));
@@ -593,14 +635,83 @@ mod tests {
         assert_eq!(s.replayed, None);
     }
 
+    /// An open that finds in memory what another open brought there, one under way beside it or one
+    /// that failed, records it as if it had fetched it: its trace, saved last, replays all of it.
+    /// A long range is left out, as when it is fetched.
+    #[rstest]
+    fn a_trace_holds_what_was_found_in_memory(#[values(true, false)] other_ends_well: bool) {
+        const MIB: u64 = 1 << 20;
+        let rig = Rig::new();
+        rig.mem.put("s/a", pattern(6 << 20));
+        let session = || {
+            let backend = Remote::Handed(rig.mem.clone());
+            let (dir, session) = rig.store.traced_dir(backend, "mem://x", "s", "s");
+            (block_on(dir.open("a")).unwrap(), session)
+        };
+        let short = [MIB..MIB + 50, 2 * MIB..2 * MIB + 50, 3 * MIB..3 * MIB + 50];
+        let long = 4 * MIB..4 * MIB + METADATA_BLOCK_BYTES + 1;
+        let opens = [session(), session()];
+        // the block that holds the long range too
+        let of_long = 4 * MIB..4 * MIB + 1;
+        block_on(read(&*rig.open("s/a"), of_long, Access::Metadata)).unwrap();
+        let mut gets = Vec::new();
+        for ((blob, session), ok) in opens.into_iter().zip([other_ends_well, true]) {
+            block_on(read(&*blob, short[0].clone(), Access::Metadata)).unwrap();
+            block_on(read_many(&*blob, &short[1..], Access::Metadata)).unwrap();
+            block_on(read(&*blob, long.clone(), Access::Metadata)).unwrap();
+            gets.push(rig.mem.gets());
+            session.finish(ok);
+        }
+        assert_eq!(
+            gets[0], gets[1],
+            "the second open found all of it in memory"
+        );
+        rig.store.clear();
+        let (blob, _session) = session();
+        for r in short {
+            assert!(blob.try_get(r.clone()).is_some(), "{r:?} is not replayed");
+        }
+        assert!(blob.try_get(long).is_none(), "a long range is replayed");
+    }
+
+    /// An open that walks 40 MiB in ranges of 64 KiB, most of them found in the block that the one
+    /// before them brought, has a trace, and the next open fetches all of it.
+    #[test]
+    fn a_long_walk_in_short_ranges_is_replayed() {
+        const MIB: u64 = 1 << 20;
+        let walk = MIB..41 * MIB;
+        let rig = Rig::new();
+        rig.mem.put("s/a", pattern(42 << 20));
+        let open = || {
+            let backend = Remote::Handed(rig.mem.clone());
+            let (dir, session) = rig.store.traced_dir(backend, "mem://x", "s", "s");
+            (block_on(dir.open("a")).unwrap(), session)
+        };
+        let (blob, session) = open();
+        for start in walk.clone().step_by(64 << 10) {
+            let window = start..start + (64 << 10);
+            block_on(read(&*blob, window, Access::Metadata)).unwrap();
+        }
+        session.finish(true);
+        rig.store.clear();
+        let before = rig.mem.bytes();
+        let _replayed = open();
+        assert!(rig.mem.bytes() - before >= walk.end - walk.start);
+    }
+
     /// A recorder keeps ranges only while on, and none that is empty.
     #[test]
     fn a_recorder_records_while_on() {
         let r = Recorder::default();
         r.note(&[0..10], u64::MAX);
-        r.start();
+        r.note_held(&(0..10));
+        r.start(Blocks { id: 1, block: 100 });
         r.note(&[5..5, 20..30, 0..10], u64::MAX);
-        assert_eq!(r.stop(), Some(vec![(20, 10), (0, 10)]));
+        // in memory: in a block recorded, empty, partly in another block, then in that one
+        for held in [40..50, 300..300, 95..105, 150..160] {
+            r.note_held(&held);
+        }
+        assert_eq!(r.stop(), Some(vec![(20, 10), (0, 10), (95, 10)]));
         r.note(&[40..50], u64::MAX);
         assert_eq!(r.stop(), None);
     }
