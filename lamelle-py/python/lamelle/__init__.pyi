@@ -46,7 +46,8 @@ default engine. A closed slide does not pickle.
 Object storage
 --------------
 Credentials and endpoints come from the usual environment variables (``AWS_ACCESS_KEY_ID``,
-``AWS_REGION``, ``AWS_ENDPOINT``, ``GOOGLE_APPLICATION_CREDENTIALS``, ``AZURE_STORAGE_*``...).
+``AWS_REGION``, ``AWS_ENDPOINT``, ``GOOGLE_APPLICATION_CREDENTIALS``, ``AZURE_STORAGE_*``...). An S3
+server on plain HTTP also needs ``AWS_ALLOW_HTTP=true``. The files of the AWS CLI are not read.
 
 The key in an ``s3://``, ``gs://`` or ``az://`` URL is the object's name as it is, without percent
 encoding: ``"s3://bucket/slide [1].svs"``. A key with an empty part (``a//b.svs``) is refused. The
@@ -349,11 +350,13 @@ class Engine:
         store: StoreOptions | None = None,
         limits: Mapping[str, Bytes] | _Limits | None = None,
     ) -> Self:
-        """``limits``: the library's ``Limits`` fields (``read_bytes``, ``tile_bytes``,
-        ``image_bytes``, ``decode_pixels``, ``planned_tiles``...); the others keep their
-        defaults. ``metadata_cache``: the parsed tile tables and headers of the slides kept
-        for their next reads and opens. ``deepzoom_cache``:
-        the composed Deep Zoom levels, apart from decoded tiles. ``local``: a
+        """``tile_cache``: most memory the decoded tiles may take (256 MiB). ``metadata_cache``:
+        the same for the parsed tile tables and headers of the slides, kept for their next
+        reads and opens (64 MiB). ``deepzoom_cache``: the same for the composed Deep Zoom
+        levels, apart from decoded tiles (64 MiB). ``threads``: decode threads (0, the default,
+        is one per core). ``limits``: the library's ``Limits`` fields (``read_bytes``,
+        ``tile_bytes``, ``image_bytes``, ``decode_pixels``, ``planned_tiles``...); the others
+        keep their defaults. ``local``: a
         :class:`LocalOptions`. ``store``: a :class:`StoreOptions`."""
 
     @staticmethod
@@ -554,7 +557,9 @@ class Slide:
     def read_associated(self, name: str) -> Pixels:
         """An associated image, RGB. ``KeyError`` if the slide has none of that name."""
     def thumbnail(self, max_width: SupportsIndex, max_height: SupportsIndex) -> Pixels:
-        """The slide fitting in ``max_width`` x ``max_height``, aspect ratio kept, RGB."""
+        """The slide fitting in ``max_width`` x ``max_height``, aspect ratio kept, RGB. On a large
+        slide without small levels it raises ``ValueError`` past the ``read_bytes`` limit: use
+        ``DeepZoom(slide, tile_size=254, composed_levels=True).thumbnail(...)`` for it."""
     def icc_profile(self) -> bytes | None:
         """The ICC colour profile, ``None`` when the slide has none. Reads never apply it."""
     def data_regions(self, level: SupportsIndex, *, image: SupportsIndex = 0) -> list[Rect]:
@@ -645,7 +650,9 @@ class DeepZoom:
     def tile_count(self) -> int:
         """How many tiles the levels have together."""
     def tile(self, level: SupportsIndex, col: SupportsIndex, row: SupportsIndex) -> Pixels:
-        """Tile (``col``, ``row``) of ``level``, resized from the native level it reads."""
+        """Tile (``col``, ``row``) of ``level``, resized from the native level it reads. On a large
+        slide without small levels, an overview tile raises ``ValueError`` past the
+        ``read_bytes`` limit, unless the pyramid has ``composed_levels``."""
     def tile_region(self, level: SupportsIndex, col: SupportsIndex, row: SupportsIndex) -> TileRegion:
         """The region of the slide tile (``col``, ``row``) of ``level`` is made of."""
     def composed(self, level: SupportsIndex) -> bool:

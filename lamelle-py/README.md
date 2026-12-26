@@ -21,8 +21,8 @@ Wheels exist for Linux (x86-64 and aarch64), macOS (Apple silicon) and Windows (
 CPython 3.11 and later. The only dependency is NumPy. The x86-64 wheels need an x86-64-v3 CPU
 (AVX2: Intel Haswell from 2013, AMD Zen, every x86 cloud instance); on an older one,
 `import lamelle` raises `ImportError`, and `pip install --no-binary lamelle lamelle` builds
-lamelle for it from source. There is no wheel for the free-threaded builds of CPython (`3.13t`,
-`3.14t`): use the standard build.
+lamelle for it from source (it needs Rust 1.99 or later and a C compiler). There is no wheel for the
+free-threaded builds of CPython (`3.13t`, `3.14t`): use the standard build.
 
 ## Quick start
 
@@ -34,6 +34,10 @@ with lamelle.open("CMU-1.svs") as s:               # or "s3://bucket/CMU-1.svs"
     level = s.best_level(4.0)
     a = s.read(level=level, location=(1024, 2048), size=512)  # (512, 512, 3) uint8
 ```
+
+Some slides are several files. Open the `.mrxs`, `.vsi`, `.vms` or `.vmu` file, and keep its companion
+files beside it under their own names. Open a DICOM series by one of its files, or by the directory that
+holds it (in a bucket, without a `/` at the end).
 
 The [examples](https://github.com/AzAvalon/lamelle/blob/main/examples/README.md#python-python)
 are small programs you can run.
@@ -78,6 +82,7 @@ NumPy arrays export DLPack, so `torch.from_dlpack(a)` takes a window without a c
 ## Deep Zoom
 
 ```python
+s = lamelle.open("CMU-1.svs")
 dz = lamelle.DeepZoom(s, tile_size=254)               # required; overlap defaults to zero
 tile = dz.tile(dz.level_count - 1, 0, 0)             # (h, w, 3) uint8
 thumb = s.thumbnail(512, 512)
@@ -87,7 +92,11 @@ The pyramid reads the slide it is given: keep the slide open while you use it. O
 closed, its files are closed and every call of the pyramid raises `ValueError`.
 
 `composed_levels=True` makes the overview levels from the next finer level, in bounded memory
-whatever the slide. `lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over it.
+whatever the slide. Turn it on for slides without small levels: without it, their overview tiles and
+`s.thumbnail` read the full resolution at once, and fail past the read limit (1 GiB). For the
+thumbnail of such a slide, call `thumbnail` on a `DeepZoom` made with it.
+
+`lamelle.compat.openslide.DeepZoomGenerator` gives OpenSlide's interface over a pyramid.
 
 ## Engines
 
@@ -100,8 +109,7 @@ engine = lamelle.Engine(
     threads=8,
     local=lamelle.LocalOptions(mmap=True),
     store=lamelle.StoreOptions(
-        max_requests=32,
-        disk_cache=lamelle.DiskCache(directory="/tmp/slides", max_size="1GiB"),
+        disk_cache=lamelle.DiskCache(directory="/var/cache/lamelle", max_size="50GiB"),
     ),
 )
 s = engine.open("slide.svs")
@@ -113,42 +121,6 @@ written in Rust, as are the other codecs: the wheel holds no C decoder.
 
 Two engines share nothing. Each has its own threads, so several engines in one process may use
 more cores than you have unless you set `threads`.
-
-## Statistics
-
-`engine.stats()` returns a detached dictionary covering all slides, even closed ones.
-`slide.stats()` covers just that open; reopening the path starts fresh. A successful
-region read (including `out=`) or Deep Zoom tile counts once, with its returned pixels
-and elapsed time. Failures and cancellations count separately. Snapshots do no I/O;
-fields can change independently while workers run. `clear()` does not reset counters.
-
-Durations are seconds and sizes are bytes. Histograms report `count`, `sum`, `mean`,
-observed `max`, estimated `p50`, `p90`, `p95`, `p99` and nonempty `buckets` as
-`(lower bound, count)` pairs. Estimates use four buckets per doubling between 1,024
-and 2^40 nanoseconds or bytes; the first and overflow buckets are coarser. For intervals,
-subtract cumulative counters or matching bucket counts on the same instance, not
-percentiles, lifetime peaks or current gauges.
-
-`pixel_bytes` includes pooled buffers held by cached tiles. `peak_pixel_bytes` is its
-lifetime peak and `idle_pixel_bytes` counts reusable buffers separately. `pinned_slide_ids`
-and `retained_slide_ids` count versioned identities in use and kept after close.
-`pool.busy_seconds` sums decode and composition job times, including `caller_seconds`;
-parallel jobs overlap. Cache hits count ready reuse, misses count producer claims,
-and `uncached_regions` counts unkeyable regions. `store` is `None` until a remote
-store exists. Its `bytes_asked` includes cache hits, `bytes_requested` counts GET
-bytes including prefetch and hedges, and `bytes_refetched` estimates overlap per open.
-
-```python
-before = engine.stats()
-# ... reads ...
-after = engine.stats()
-reads = after["reads"]["reads"] - before["reads"]["reads"]
-after["reads"]["latency"]["p99"]  # reads and Deep Zoom tiles, call to result
-busy = after["pool"]["busy_seconds"] - before["pool"]["busy_seconds"]  # decode time
-s = after["store"]  # object storage: service, slot_wait, sizes, bytes_asked, bytes_refetched,
-                    # prefetched_bytes, prefetch_used_bytes, retries, throttled, ...
-slide.stats()       # this slide's reads, read_seconds, pixels, failed, cancelled
-```
 
 ## Threads and processes
 
@@ -169,10 +141,10 @@ slide.stats()       # this slide's reads, read_seconds, pixels, failed, cancelle
   (`FATAL: exception not rethrown`): CPython ends such threads in a way native code cannot
   survive. Join your threads, or wait for their reads, before the program ends.
 - `lamelle.torch.PatchDataset` is a dataset of patches for PyTorch's `DataLoader`. It holds
-  locations and opens the slides in each worker. Each worker keeps the last `max_open` slides it
-  read open (32 by default), on an engine of its own with the default caches and threads divided by
-  the number of workers. `engine=` takes a function that makes an engine, called once per dataset
-  in each worker.
+  locations and opens the slides in each worker. In each worker, each dataset keeps the last
+  `max_open` slides it read open (32 by default). A worker has an engine of its own, with the default
+  caches and threads divided by the number of workers. `engine=` takes a function that makes an engine,
+  called once per dataset in each worker.
 
 ## Object storage
 
@@ -191,6 +163,10 @@ A location that is refused raises `InvalidLocationError`.
 
 Credentials and endpoints come from the usual environment variables (`AWS_ACCESS_KEY_ID`,
 `AWS_REGION`, `AWS_ENDPOINT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_STORAGE_*` and so on).
+For an S3 server on plain HTTP, such as a local MinIO, also set `AWS_ALLOW_HTTP=true`. The files of the
+AWS CLI (`~/.aws/credentials`, profiles, SSO) are not read: export the keys as variables, for example
+with `eval "$(aws configure export-credentials --format env)"`.
+
 `StoreOptions` groups `io_threads`, `max_requests`, `max_requests_per_backend`, `block_cache`,
 `max_block`, `readahead`, `hedge`, `request_timeout`, `retries`, `retry_timeout`, `disk_cache`
 (a `DiskCache`) and `open_traces_dir`. Reads fetch whole blocks,
@@ -199,7 +175,7 @@ Credentials and endpoints come from the usual environment variables (`AWS_ACCESS
 for large reads on a slow link. A request is not tried again once `retry_timeout` is over, twice
 `request_timeout` by default and at most 240: by default, an open or a read of a store that does not
 answer fails after 60 to 90 seconds. `retries` defaults to 3 and goes up to 10, for a store that refuses
-requests when it is busy.
+requests when it is busy. Give `retries` too when you set `retry_timeout`.
 
 [TUNING.md](https://github.com/AzAvalon/lamelle/blob/main/TUNING.md) says which settings to change for
 your link and your way of reading, with measured figures.
@@ -215,6 +191,37 @@ none, `"256MiB"` at most. The tiles that a scan in rows or columns comes to next
 decoded on idle cores. Local slides prepare such tiles whatever it is, 32 MiB ahead or `readahead` if
 that is more. The [guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.md#reading-ahead)
 says more.
+
+## Statistics
+
+`engine.stats()` returns a dictionary of counters for all the slides of the engine, even closed ones.
+`slide.stats()` counts the reads of one open slide: open it again, and it starts from zero. Both
+return a copy, send no request, and are not reset by `engine.clear()`.
+
+```python
+before = engine.stats()
+s.read(level=0, location=(0, 0), size=512)
+after = engine.stats()
+reads = after["reads"]["reads"] - before["reads"]["reads"]
+after["reads"]["latency"]["p99"]  # seconds, from the call to the result
+busy = after["pool"]["busy_seconds"] - before["pool"]["busy_seconds"]  # decode time
+s.stats()  # this slide's reads, read_seconds, pixels, failed, cancelled
+```
+
+| Key of `engine.stats()` | What it holds |
+|---|---|
+| `reads` | `reads`: region reads and Deep Zoom tiles that returned pixels. `pixels`: how many pixels they returned. `latency`: how long each took. `failed`, `cancelled`: the others |
+| `tiles`, `metadata`, `deepzoom` | the three caches. `hits`: found ready in the cache. `misses`: had to be made (a tile decoded, a table parsed). `uncached_regions`: made, but could not be kept |
+| `pixel_bytes` | memory of the pixel buffers in use, those of cached tiles included. `peak_pixel_bytes`: the most so far. `idle_pixel_bytes`: buffers kept for the next reads, not counted in the other two |
+| `pinned_slide_ids`, `retained_slide_ids` | slides open now, and closed slides whose data is still kept. A file replaced by another counts as another slide |
+| `pool` | the decode jobs. `decode`: how long each took. `busy_seconds`: their total, where jobs that run at the same time all count. `caller_seconds`: the part done by the threads that read. `wait`: how long jobs waited to start |
+| `store` | object storage, `None` until a slide in a store is opened. `bytes_asked`: what the reads needed, from a cache or not. `bytes_requested`: what the requests asked for, those sent ahead included. `bytes_refetched`: about how much was fetched more than once. Also `requests`, `retries`, `throttled`, `service` (time of each request), `slot_wait`, `sizes` and others |
+
+Times are in seconds and sizes in bytes. `latency`, `decode`, `wait`, `service`, `slot_wait` and `sizes`
+are histograms: `count`, `sum`, `mean`, `max`, the estimates `p50`, `p90`, `p95` and `p99`, and `buckets`, a
+list of `(lower bound, count)`. To measure a period, subtract the counters of two calls, as above.
+Percentiles, peaks and present sizes cannot be subtracted. The
+[guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.md#statistics) says more.
 
 ## Coming from openslide-python
 
@@ -254,6 +261,7 @@ the right type that is not allowed (a negative size, count or number of bytes, a
 
 The library logs to the `lamelle` logger, silent until `logging` is configured. Its own
 events arrive from DEBUG, those of the libraries under it (object storage, HTTP) from WARN.
+Configure `logging` before you open slides: a level lowered later applies from the next open.
 
 ## Development
 

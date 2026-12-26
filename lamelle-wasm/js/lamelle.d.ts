@@ -37,7 +37,7 @@ export interface EngineOptions {
    *  the memory). Another value rejects `createEngine` with an `InvalidArgument`. */
   workers?: number | null;
   /** Every worker's caches together, a positive number (default a quarter of the device's
-   *  memory, 512 to 2048). */
+   *  memory, 512 to 2048; 1024 where the browser does not say it: Firefox, Safari). */
   memoryMiB?: number | null;
   /** Reads per worker at once, a positive integer (default 4). */
   inFlight?: number | null;
@@ -463,7 +463,9 @@ export declare class Slide {
    *  `deepZoom(options)` then its `tileSource()`). For OpenSeadragon 4 and 5; version 6 is not
    *  tested. */
   tileSource(options: DeepZoomOptions): TileSource;
-  /** The whole slide within `maxWidth` x `maxHeight`, aspect kept, in `read`'s formats (opaque). */
+  /** The whole slide within `maxWidth` x `maxHeight`, aspect kept, in `read`'s formats (opaque). On
+   *  a large slide without small levels it fails past `maxRegionMiB`: use the `thumbnail` of a
+   *  `deepZoom` with `composedLevels` for it. */
   thumbnail(maxWidth: number, maxHeight: number, options?: ImageOptions & { as?: "bitmap" | null }): Promise<ImageBitmap>;
   thumbnail(maxWidth: number, maxHeight: number, options: ImageOptions & { as: Format8 }): Promise<Pixels>;
   thumbnail(maxWidth: number, maxHeight: number, options: ImageOptions & { as: Format16 }): Promise<Pixels16>;

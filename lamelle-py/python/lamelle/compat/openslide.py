@@ -2,7 +2,7 @@
 
 Needs Pillow (``pip install pillow``), which lamelle itself does not depend on.
 
-    from lamelle.compat.openslide import OpenSlide
+    from lamelle.compat.openslide import DeepZoomGenerator, OpenSlide
 
     with OpenSlide("CMU-1.svs") as s:
         tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL.Image, RGBA
