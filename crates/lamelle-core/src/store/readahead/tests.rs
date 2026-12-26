@@ -175,7 +175,7 @@ fn lookahead_while_it_pays(
 ) {
     let ra = Readahead::default();
     assert_eq!(
-        ra.ahead(128 * MIB, ahead_of(chunk, max, least), len, "x"),
+        ra.ahead(128 * MIB, 4, ahead_of(chunk, max, least), len, "x"),
         ahead
     );
 }
@@ -188,7 +188,7 @@ fn unused_readahead_backs_off_to_a_probe() {
     let a = ahead_of(chunk, 2 * MIB, chunk);
     let ra = Readahead::default();
     lock(&ra.counts).fetched = 5 * MIB;
-    let got: Vec<u64> = (0..1025).map(|_| ra.ahead(MIB, a, 100, "x")).collect();
+    let got: Vec<u64> = (0..1025).map(|_| ra.ahead(MIB, 4, a, 100, "x")).collect();
     // halved once past four times the scale
     assert_eq!(ra.fetched(), 5 * MIB / 2);
     assert!(ra.off.load(Ordering::Relaxed));
@@ -197,17 +197,24 @@ fn unused_readahead_backs_off_to_a_probe() {
     assert!(probes.iter().all(|&i| got[i] == chunk));
     // used again: on at once
     lock(&ra.counts).used = MIB;
-    assert_eq!(ra.ahead(MIB, a, 100, "x"), chunk);
+    assert_eq!(ra.ahead(MIB, 4, a, 100, "x"), chunk);
     assert!(!ra.off.load(Ordering::Relaxed));
 }
 
-/// Readahead pays when a quarter of what it fetched was used, exactly.
+/// Readahead pays when the part of what it fetched that has to be used was, exactly.
 #[rstest]
-#[case::a_quarter_used(8 * MIB, 2 * MIB, true)]
-#[case::one_byte_less(8 * MIB, 2 * MIB - 1, false)]
-#[case::below_the_scale(4 * MIB - 1, 0, true)]
-#[case::at_the_scale(4 * MIB, 0, false)]
-fn readahead_pays_from_a_quarter_used(#[case] fetched: u64, #[case] used: u64, #[case] pays: bool) {
+#[case::a_quarter_used(4, 8 * MIB, 2 * MIB, true)]
+#[case::one_byte_less(4, 8 * MIB, 2 * MIB - 1, false)]
+#[case::half_used(2, 8 * MIB, 4 * MIB, true)]
+#[case::one_byte_less_than_half(2, 8 * MIB, 4 * MIB - 1, false)]
+#[case::below_the_scale(4, 4 * MIB - 1, 0, true)]
+#[case::at_the_scale(4, 4 * MIB, 0, false)]
+fn readahead_pays_from_the_part_used(
+    #[case] one_in: u64,
+    #[case] fetched: u64,
+    #[case] used: u64,
+    #[case] pays: bool,
+) {
     let ra = Readahead::default();
     *lock(&ra.counts) = Counts {
         fetched,
@@ -216,8 +223,8 @@ fn readahead_pays_from_a_quarter_used(#[case] fetched: u64, #[case] used: u64, #
     };
     // the first probe of an unpaid readahead is a chunk too: take the second answer
     let a = ahead_of(512 * KIB, 2 * MIB, 0);
-    ra.ahead(4 * MIB, a, 3 * MIB, "x");
-    let second = ra.ahead(4 * MIB, a, 3 * MIB, "x");
+    ra.ahead(4 * MIB, one_in, a, 3 * MIB, "x");
+    let second = ra.ahead(4 * MIB, one_in, a, 3 * MIB, "x");
     assert_eq!(second, if pays { 2 * MIB } else { 0 }, "{fetched} {used}");
 }
 
@@ -241,8 +248,8 @@ fn readahead_pays_when_it_saves_requests(
         ..Counts::default()
     };
     let a = ahead_of(512 * KIB, 2 * MIB, 0);
-    ra.ahead(4 * MIB, a, 3 * MIB, "x");
-    let second = ra.ahead(4 * MIB, a, 3 * MIB, "x");
+    ra.ahead(4 * MIB, 4, a, 3 * MIB, "x");
+    let second = ra.ahead(4 * MIB, 4, a, 3 * MIB, "x");
     assert_eq!(second, if pays { 2 * MIB } else { 0 });
     if prefetches > 4096 {
         assert_eq!(ra.prefetches(), prefetches / 2);
@@ -744,6 +751,38 @@ fn chunks_on_disk_are_waited_for(#[case] on_disk: bool, #[case] prefetches: u64)
         block_on(read(&*f, at..at + 100, Access::Scan)).unwrap();
     }
     assert_eq!(rig.store.stats().prefetches, prefetches);
+}
+
+/// A scan that uses a third of the chunks: with a disk tier, a file read in exact ranges stops reading
+/// ahead once enough was fetched to tell. One read in blocks goes on, and one that uses more of them.
+#[rstest]
+#[case::a_third(ProfileId::ISYNTAX, 128 * KIB / 3, false)]
+#[case::a_third_vms(ProfileId::VMS, 128 * KIB / 3, false)]
+#[case::a_third_in_blocks(ProfileId::GENERIC_TIFF, 128 * KIB / 3, true)]
+#[case::two_thirds(ProfileId::ISYNTAX, 256 * KIB / 3, true)]
+fn half_of_the_chunks_beside_exact_ranges_have_to_be_used(
+    #[case] profile: ProfileId,
+    #[case] size: u64,
+    #[case] goes_on: bool,
+) {
+    let disk = Arc::new(MemDisk::default());
+    let rig = Rig::with_disk(disk.clone());
+    let data = pattern((32 * MIB) as usize);
+    rig.mem.put("f", data.clone());
+    let f = rig.open("f");
+    f.advise(Advice::Profile(profile));
+    // the file is scanned until more than 128 MiB of it were read ahead, each time from the store
+    let mut prefetches = 0;
+    for _ in 0..6 {
+        rig.store.clear();
+        disk.evict();
+        let before = rig.store.stats().prefetches;
+        scan_with_gaps(&f, &data, 2 * MIB, 32 * MIB, 128 * KIB, size);
+        prefetches = rig.store.stats().prefetches - before;
+    }
+    // Not the reads that missed: the cache spreads blocks at random, and a small one (32-bit targets)
+    // may drop some of them before they are read. One read in 512 always reads ahead
+    assert_eq!(prefetches > 1, goes_on, "{prefetches} requests ahead");
 }
 
 /// A file read in exact ranges reads ahead in the chunks of its format with a disk tier as without:

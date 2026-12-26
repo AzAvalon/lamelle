@@ -197,12 +197,18 @@ impl Readahead {
     }
 
     /// How many bytes to prefetch after a sequential read of `len` bytes: twice its length (at
-    /// least `least`, at most `max`) while readahead pays off: a quarter of the bytes it fetched
-    /// were used, and each prefetch request saved at
-    /// least two requests (files whose requests already merge well, like MRXS, gain nothing but
-    /// extra bytes to receive). When it does not, one sequential read in 512 still prefetches a
-    /// chunk, so a change of access pattern is seen.
-    pub(super) fn ahead(&self, judged: u64, a: Ahead, len: u64, location: &str) -> u64 {
+    /// least `least`, at most `max`) while readahead pays off: of the bytes it fetched, one in
+    /// `one_in` was used, and each prefetch request saved at least two requests (files whose requests
+    /// already merge well, like MRXS, gain nothing but extra bytes to receive). When it does not, one
+    /// sequential read in 512 still prefetches a chunk, so a change of access pattern is seen.
+    pub(super) fn ahead(
+        &self,
+        judged: u64,
+        one_in: u64,
+        a: Ahead,
+        len: u64,
+        location: &str,
+    ) -> u64 {
         let chunk = a.chunks.block;
         let full = (2 * len).clamp(a.least.max(chunk), a.max.max(a.least).max(chunk));
         let mut counts = lock(&self.counts);
@@ -222,7 +228,7 @@ impl Readahead {
         }
         drop(counts);
         let saves_requests = p < 64 || h >= 2 * p;
-        let pays = (f < judged || u.saturating_mul(4) >= f) && saves_requests;
+        let pays = (f < judged || u.saturating_mul(one_in) >= f) && saves_requests;
         if self.off.swap(!pays, Ordering::Relaxed) == pays {
             if pays {
                 log::debug!("{location}: readahead back on");

@@ -231,7 +231,15 @@ impl RemoteBlob {
             } else {
                 self.store.blocks.chunk_budget()
             };
-            ra.ahead(judged, a, m.end - m.start, &self.target.key)
+            // chunks beside exact ranges, with the disk tier: half of them has to be used. A long
+            // scan that used a third brought 80 % more bytes
+            let beside = a.chunks != self.blocks();
+            let one_in = if self.target.disk.is_some() && beside {
+                2
+            } else {
+                4
+            };
+            ra.ahead(judged, one_in, a, m.end - m.start, &self.target.key)
         } else {
             0
         };
