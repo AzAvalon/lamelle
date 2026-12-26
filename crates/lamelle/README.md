@@ -60,6 +60,7 @@ AWS-LC, the TLS library, and need a C compiler. Each Cargo feature adds one thin
 | `s3`, `gcs`, `azure`, `http` | opening `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://` URLs (TLS by AWS-LC, C) |
 | `object-store` | `Slide::open_store`, to open slides with an `object_store` client of your own |
 | `deepzoom` | Deep Zoom pyramids (`lamelle::deepzoom`) and `Slide::thumbnail` |
+| `avx512` | AVX-512 kernels in the decoders, for the x86-64 processors that have it (Ice Lake, Zen 4 and later); the others keep AVX2, and the pixels are the same |
 | `tracing` (default) | the library's events sent to the `tracing` crate |
 
 ## Pixels and OpenSlide

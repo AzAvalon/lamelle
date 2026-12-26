@@ -34,6 +34,10 @@ azure = ["object-store", "object_store/azure", "dep:aws-lc-rs"]
 http = ["object-store", "object_store/http", "dep:aws-lc-rs"]
 # Deep Zoom pyramids: geometry, resize, composed levels.
 deepzoom = ["dep:fast_image_resize"]
+# The AVX-512 kernels of the decoders, for the x86-64 processors that have it (Ice Lake, Zen 4 and
+# later). Off by default. It changes no pixel, only the speed, and the processor is still checked
+# at run time: the others keep AVX2.
+avx512 = ["lamelle-jpeg/avx512", "lamelle-j2k/avx512", "lamelle-jxr/avx512"]
 # Events through the `tracing` crate: opens, engine settings, threads and caches started,
 # files skipped, one trace event per store request.
 tracing = ["dep:tracing"]

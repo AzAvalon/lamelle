@@ -46,7 +46,8 @@ pub struct Limits {
     pub decode_pixels: u64,
     /// Most bytes the JPEG 2000 decoder's planes of one codestream take, 4 a sample at full
     /// resolution (default 512 MiB, 3 components of 6688 x 6688; ceiling 2 GiB). Slide tiles and
-    /// frames are 240 to 2048 pixels a side (48 MiB).
+    /// frames are 240 to 2048 pixels a side (48 MiB). With the feature `avx512`, the decoder also
+    /// keeps its code-blocks in memory while they fit; past this limit it decodes again without.
     pub j2k_decoder_bytes: ByteSize,
     /// Most tiles one JPEG 2000 codestream holds (default 4096, ceiling 65536, the decoder's
     /// own bound): slide frames hold one or a few dozen. A few bytes of SIZ can declare 65536

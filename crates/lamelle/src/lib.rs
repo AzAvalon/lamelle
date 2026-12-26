@@ -26,6 +26,8 @@
 //!   URLs.
 //! - `object-store`: open slides with an `object_store` client of yours.
 //! - `deepzoom`: Deep Zoom tiles and thumbnails.
+//! - `avx512`: AVX-512 kernels in the decoders, for the x86-64 processors that have it. The others
+//!   keep AVX2, and the pixels are the same.
 //! - `tracing` (default): send the library's events to the `tracing` crate.
 //!
 //! # WebAssembly
