@@ -204,6 +204,13 @@ fn open_err(name: &str, bytes: &[u8]) -> Error {
 #[case::bad_base64(Hdr { table: Some("A===BBBBCCCCDDDD".into()), ..hdr() }, "base64")]
 #[case::codeblock_over_4_gib(Hdr { entries: vec![Entry { c: [1, 1, 0, 0, 1], offset: 0, size: 1 << 32 }], ..hdr() }, "codeblock of 4294967296 bytes")]
 #[case::no_codeblock_on_the_grid(Hdr { entries: vec![Entry { c: [1 << 30, 1, 0, 0, 1], offset: 0, size: 8 }, Entry { c: [1, 1, 7, 0, 1], offset: 0, size: 8 }, Entry { c: [1, 1, 0, 9, 1], offset: 0, size: 8 }], ..hdr() }, "no codeblocks")]
+#[case::padding_larger_than_the_image(
+    Hdr {
+        ranges: vec!["0 1 9".into(), "0 1 9".into(), "0 1 2".into(), "0 1 3".into()],
+        ..hdr()
+    },
+    "image of 10x10 with 45 pixels of padding a side"
+)]
 fn refused_headers(#[case] h: Hdr, #[case] what: &str) {
     let e = open_err("refused", &h.bytes());
     assert!(matches!(e, Error::Corrupt(_)), "{e}");
@@ -342,41 +349,6 @@ fn bad_codeblocks_fail_cleanly(#[case] base: u64, #[case] data: Vec<u8>, #[case]
     } else {
         assert!(e.ends_with("past the end (2120 bytes)"), "{e}");
     }
-}
-
-/// A header whose padding is larger than its image (10 grid pixels, 4 levels: a padding of 45
-/// each side): levels of one pixel, that read cleanly.
-#[test]
-fn padding_larger_than_the_image() {
-    let h = Hdr {
-        ranges: vec![
-            "0 1 9".into(),
-            "0 1 9".into(),
-            "0 1 2".into(),
-            "0 1 3".into(),
-        ],
-        ..hdr()
-    };
-    let s = open(&h.bytes()).unwrap();
-    let levels: Vec<_> = s.levels().iter().map(|l| (l.width, l.height)).collect();
-    assert_eq!(levels, [(1, 1); 4]);
-    // level 0's codeblock (offset 0: the header's own bytes) does not decode; the levels
-    // without codeblocks are background
-    let e = s
-        .read(crate::ReadRequest::at_level(0, 0, 0, 4, 4))
-        .unwrap_err();
-    assert_eq!(
-        e.to_string(),
-        "Hulsken decode error: Hulsken: bad serialized length"
-    );
-    for i in 1..4 {
-        let img = s.read(crate::ReadRequest::at_level(i, 0, 0, 4, 4)).unwrap();
-        assert!(img.into_bytes().iter().all(|&v| v == 255), "level {i}");
-    }
-    let (gold, _dir) = golden("padding", &h.bytes());
-    let gold = gold.unwrap();
-    let gold_levels: Vec<_> = gold.levels().iter().map(|l| (l.width, l.height)).collect();
-    assert_eq!(gold_levels, levels);
 }
 
 // --- damaged iSyntax files ---

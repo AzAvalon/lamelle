@@ -321,6 +321,12 @@ pub(super) async fn parse(blob: &dyn Blob) -> Result<Header> {
     let max_scale = n_levels - 1;
     let pad = (3i64 << n_levels) - 3;
     let (width, height) = (wip - 2 * pad, hip - 2 * pad);
+    if width < 1 || height < 1 {
+        bail!(
+            Other,
+            "iSyntax: image of {wip}x{hip} with {pad} pixels of padding a side"
+        );
+    }
     let templates: Vec<Node> = attr(wsi, "UFS_IMAGE_BLOCK_HEADER_TEMPLATES")
         .map(|a| objects(a).collect())
         .unwrap_or_default();
@@ -1146,6 +1152,36 @@ mod tests {
         .err()
         .unwrap();
         assert!(e.to_string().contains(what), "{e}");
+    }
+
+    /// An image as wide or as high as its padding (3 pixels a side with one level, 765 with eight)
+    /// has no pixel, and is refused; one pixel more opens.
+    #[rstest]
+    #[case::one_pixel(1, (7, 7), true)]
+    #[case::no_width(1, (6, 262), false)]
+    #[case::no_height(1, (262, 6), false)]
+    #[case::negative(8, (100, 100), false)]
+    fn an_image_of_padding_alone_is_refused(
+        #[case] levels: u32,
+        #[case] size: (i64, i64),
+        #[case] opens: bool,
+    ) {
+        let got = X {
+            levels,
+            size,
+            ..x()
+        }
+        .parse();
+        match got {
+            Ok(h) => {
+                assert!(opens);
+                assert_eq!(h.dims, [(1, 1)]);
+            }
+            Err(e) => {
+                assert!(!opens, "{e}");
+                assert!(e.to_string().contains("of padding a side"), "{e}");
+            }
+        }
     }
 
     /// The codeblock size from the template's first range, which must have its three values.
