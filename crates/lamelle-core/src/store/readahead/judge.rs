@@ -22,14 +22,7 @@ const SPARE_JUDGED_BYTES: u64 = 48 << 20;
 #[derive(Default)]
 pub(in crate::store) struct Readahead {
     pub(super) recent: Mutex<Recent>,
-    /// Bytes prefetched and bytes served from prefetched chunks (decaying): readahead
-    /// evicted before use (scans wider than the cache, strided reads) turns it off.
-    pub(super) fetched: AtomicU64,
-    pub(super) used: AtomicU64,
-    /// Prefetch requests sent, and reads served from chunks instead of the store (decaying):
-    /// readahead must save requests, not only move bytes early.
-    pub(super) prefetches: AtomicU64,
-    pub(super) hits: AtomicU64,
+    pub(super) counts: Mutex<Counts>,
     probes: AtomicU64,
     /// Readahead is backing off on this file (logged on changes only).
     pub(super) off: AtomicBool,
@@ -65,6 +58,19 @@ pub(in crate::store) struct Readahead {
     /// reads of tiles are noted. Past [`MAX_METADATA`] ranges, new ones are not kept (their reads
     /// are then noted, as reads of tiles).
     pub(super) metadata: Mutex<BTreeMap<u64, u64>>,
+}
+
+/// What was read ahead, and what of it served reads (decaying).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    /// Bytes prefetched and bytes served from prefetched chunks: readahead evicted before use
+    /// (scans wider than the cache, strided reads) turns it off.
+    pub fetched: u64,
+    pub used: u64,
+    /// Prefetch requests sent, and reads served from chunks instead of the store: readahead must
+    /// save requests, not only move bytes early.
+    pub prefetches: u64,
+    pub hits: u64,
 }
 
 /// How a file reads ahead: its chunks, the most bytes ahead of a read, and the least.
@@ -120,19 +126,19 @@ impl Readahead {
     /// Prefetch requests sent.
     #[cfg(test)]
     pub(in crate::store) fn prefetches(&self) -> u64 {
-        self.prefetches.load(Ordering::Relaxed)
+        lock(&self.counts).prefetches
     }
 
     /// Reads served from prefetched chunks.
     #[cfg(test)]
     pub(in crate::store) fn hits(&self) -> u64 {
-        self.hits.load(Ordering::Relaxed)
+        lock(&self.counts).hits
     }
 
     /// Bytes prefetched.
     #[cfg(test)]
     pub(in crate::store) fn fetched(&self) -> u64 {
-        self.fetched.load(Ordering::Relaxed)
+        lock(&self.counts).fetched
     }
 
     /// The file read `r` as metadata: `try_get` notes no read inside it.
@@ -178,39 +184,45 @@ impl Readahead {
 
     /// A read was served from prefetched chunks, `bytes` of them useful.
     pub(in crate::store) fn served(&self, bytes: u64) {
-        self.hits.fetch_add(1, Ordering::Relaxed);
-        self.used.fetch_add(bytes, Ordering::Relaxed);
+        let mut c = lock(&self.counts);
+        c.hits = c.hits.saturating_add(1);
+        c.used = c.used.saturating_add(bytes);
+    }
+
+    /// `requests` were sent for `bytes` ahead of the reads.
+    pub(super) fn sent(&self, requests: u64, bytes: u64) {
+        let mut c = lock(&self.counts);
+        c.prefetches = c.prefetches.saturating_add(requests);
+        c.fetched = c.fetched.saturating_add(bytes);
     }
 
     /// How many bytes to prefetch after a sequential read of `len` bytes: twice its length (at
     /// least `least`, at most `max`) while readahead pays off: a quarter of the bytes it fetched
-    /// were used, and each prefetch request saved at least two requests (files whose requests
-    /// already merge well, like MRXS, gain nothing but extra bytes to receive). When it does
-    /// not, one sequential read in 512 still prefetches a chunk, so a change of access pattern
-    /// is seen.
+    /// were used, and each prefetch request saved at
+    /// least two requests (files whose requests already merge well, like MRXS, gain nothing but
+    /// extra bytes to receive). When it does not, one sequential read in 512 still prefetches a
+    /// chunk, so a change of access pattern is seen.
     pub(super) fn ahead(&self, judged: u64, a: Ahead, len: u64, location: &str) -> u64 {
         let chunk = a.chunks.block;
         let full = (2 * len).clamp(a.least.max(chunk), a.max.max(a.least).max(chunk));
-        let (f, u) = (
-            self.fetched.load(Ordering::Relaxed),
-            self.used.load(Ordering::Relaxed),
-        );
+        let mut counts = lock(&self.counts);
+        let Counts {
+            fetched: f,
+            used: u,
+            prefetches: p,
+            hits: h,
+        } = *counts;
         // judged once more than the scale's worth was fetched: before that, a scan has not
         // come back to what it prefetched
         if f > 4 * judged {
-            self.fetched.store(f / 2, Ordering::Relaxed);
-            self.used.store(u / 2, Ordering::Relaxed);
+            (counts.fetched, counts.used) = (f / 2, u / 2);
         }
-        let (p, h) = (
-            self.prefetches.load(Ordering::Relaxed),
-            self.hits.load(Ordering::Relaxed),
-        );
         if p > 4096 {
-            self.prefetches.store(p / 2, Ordering::Relaxed);
-            self.hits.store(h / 2, Ordering::Relaxed);
+            (counts.prefetches, counts.hits) = (p / 2, h / 2);
         }
+        drop(counts);
         let saves_requests = p < 64 || h >= 2 * p;
-        let pays = (f < judged || u * 4 >= f) && saves_requests;
+        let pays = (f < judged || u.saturating_mul(4) >= f) && saves_requests;
         if self.off.swap(!pays, Ordering::Relaxed) == pays {
             if pays {
                 log::debug!("{location}: readahead back on");
