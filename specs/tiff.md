@@ -6,7 +6,7 @@
 | File extensions | `.tif`, `.tiff` (generic); the same container carries `.svs`, `.scn`, `.bif`, `.ndpi`, Philips `.tiff` and the `.vsi` index file |
 | Vendor / scanners | any writer of pyramidal tiled TIFF (converters, pyramid generators, some scanners); any TIFF writer for stripped images |
 | lamelle | flavor `generic-tiff` (`Container::Tiff`, no vendor), reader in [`crates/lamelle-core/src/formats/generic_tiff/`](../crates/lamelle-core/src/formats/generic_tiff/); container parser and tiled image shared by every TIFF-based reader in [`crates/lamelle-core/src/formats/tiff/`](../crates/lamelle-core/src/formats/tiff/) |
-| Support | classic TIFF and BigTIFF, both byte orders; tiled and stripped images; compressions 1, 5, 7, 8, 32773, 32946, 33003, 33005, 34712, 50000; 8-bit unsigned samples (16-bit with the sample codecs, reduced to 8), 1, 3 or 4+ samples per pixel, contiguous planes. Refused at open (`Error::Unsupported`): other compressions, bits per sample other than 8 or 16 (sample codecs; 8 for YCbCr), `BitsPerSample` differing between samples, predictor 3, 0, 2 or more than 64 samples per pixel (sample codecs), `SampleFormat` other than 1, photometric other than 0, 1, 2, 6 (sample codecs and JPEG), generic TIFF `Orientation` other than 1; for YCbCr sample codecs also: samples per pixel other than 3, `YCbCrSubsampling` values other than 1, 2, 4, predictor 2 with subsampling, non-finite `YCbCrCoefficients` (or a green weight that is not positive), non-finite `ReferenceBlackWhite` (or a value beyond ±65535); generic TIFF compressed strips of more than `Limits::decode_pixels` (2²⁷ by default) pixels; `PlanarConfiguration` 2 with more than one sample (OME-TIFF 8-bit RGB reads it) |
+| Support | classic TIFF and BigTIFF, both byte orders; tiled and stripped images; compressions 1, 5, 7, 8, 32773, 32946, 33003, 33005, 34712, 50000; 8-bit unsigned samples (16-bit with the sample codecs, reduced to 8), 1, 3 or 4+ samples per pixel, contiguous planes. Refused at open (`Error::Unsupported`): other compressions, bits per sample other than 8 or 16 (sample codecs; 8 for YCbCr), `BitsPerSample` differing between samples, predictor 3, 0, 2 or more than 64 samples per pixel (sample codecs), `SampleFormat` other than 1, photometric other than 0, 1, 2, 6 (sample codecs and JPEG), generic TIFF `Orientation` other than 1; for YCbCr sample codecs also: samples per pixel other than 3, `YCbCrSubsampling` values other than 1, 2, 4, predictor 2 with subsampling, non-finite `YCbCrCoefficients` (or a green weight that is not positive), non-finite `ReferenceBlackWhite` (or a value beyond ±65535); generic TIFF compressed strips of more than `Limits::decode_pixels` (2²⁷ by default) pixels; `PlanarConfiguration` 2 with more than one sample (OME-TIFF levels, and the associated images of every TIFF format, read 8-bit RGB planes) |
 
 This document has two parts: the container, which every TIFF-based format in `specs/` builds on
 ([Aperio](aperio.md), [Huron](huron.md), [Philips TIFF](philips_tiff.md), [Leica SCN](leica_scn.md),
@@ -56,7 +56,7 @@ Format, among TIFF files, in this order (first match wins):
 10. Anything else -> generic TIFF.
 
 Before trying TIFF, lamelle checks for a directory (DICOM series), `.mrxs`, `.vsi` (by
-extension), the DICOM preamble, a VMS key file, the iSyntax header and the CZI header.
+extension), the DICOM preamble, a VMS key file, the iSyntax header, the CZI header and the KFB header.
 
 A generic TIFF with at least one tiled IFD (`TileWidth` present) reads its tiled IFDs only.
 Without one it reads its stripped IFDs (`StripOffsets` present); with neither the open fails
@@ -168,7 +168,7 @@ bytes holding the high 32 bits of every entry's value/offset field. See [ndpi.md
 | 277 | SamplesPerPixel | SHORT | 1, 3 or 4+ |
 | 278 | RowsPerStrip | SHORT/LONG | strip height; default: the whole image |
 | 282, 283 | XResolution, YResolution | RATIONAL | pixels per resolution unit; mpp |
-| 284 | PlanarConfiguration | SHORT | 1 contiguous (required), 2 separate planes |
+| 284 | PlanarConfiguration | SHORT | 1 contiguous, 2 separate planes (read for 8-bit RGB in OME-TIFF and in associated images) |
 | 286, 287 | XPosition, YPosition | RATIONAL | `tiff.XPosition`, `tiff.YPosition` |
 | 296 | ResolutionUnit | SHORT | 1 none, 2 inch (default), 3 centimetre |
 | 305 | Software | ASCII | `tiff.Software`; Philips detection |
@@ -508,7 +508,7 @@ when asked.
   transform (none, YCbCr -> RGB), over the stream's markers; other photometrics, and a directory
   without one, follow the stream. See [ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)
   and [Codecs](../ARCHITECTURE.md#codecs).
-- **JPEG 2000**: j2k; JP2 vs J2K by signature; 33003 converted with
+- **JPEG 2000**: lamelle-j2k; JP2 vs J2K by signature; 33003 converted with
   the table form of the formula above.
 - **Associated images** of the vendor readers decode the whole directory onto a white RGB canvas;
   absent tiles or strips stay white.
@@ -543,8 +543,8 @@ Differences in behaviour:
 | Level, associated and ICC size properties (`openslide.level[N].*`, `openslide.icc-size`...) | yes | not as properties (API) |
 | `openslide.quickhash-1` | yes | no |
 
-OpenSlide reads the missing-tile table of plane 0 only for PlanarConfiguration 2; lamelle refuses
-separate planes.
+OpenSlide reads the missing-tile table of plane 0 only for PlanarConfiguration 2; lamelle reads
+separate planes only in OME-TIFF and in associated images.
 
 Non-JPEG YCbCr levels match libtiff's `TIFFReadRGBAImage` byte for byte (the files listed in
 [Sample codecs](#sample-codecs-1-5-8-32946-32773-50000)), except for 4x4 subsampling

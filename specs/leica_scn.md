@@ -6,7 +6,7 @@
 | File extensions | `.scn` |
 | Vendor / scanners | Leica Biosystems SCN400 (brightfield), SCN400 F (fluorescence) |
 | lamelle | `Container::Tiff`, `Vendor::Leica`, flavor `leica`; reader in [`crates/lamelle-core/src/formats/leica/`](../crates/lamelle-core/src/formats/leica/); container in [tiff.md](tiff.md) |
-| Support | brightfield main images, z-plane 0, composed on levels spanning the whole collection; the brightfield macro; `leica.*` properties and regions. Refused: main images with different objectives or level counts (`Error::Unsupported`), inconsistent resolutions, several macro images, no brightfield main image (open error) |
+| Support | brightfield main images, z-plane 0, composed on levels spanning the whole collection; the brightfield macro; `leica.*` properties and regions. Refused: main images with different objectives or level counts (`Error::Unsupported`), inconsistent resolutions, no brightfield main image (open error). Several brightfield macros: the slide opens and the reads of `macro` fail |
 
 ## Overview
 
@@ -83,7 +83,8 @@ lamelle does not read are partly omitted):
 
 Integer attributes may carry surrounding whitespace. A missing or non-integer required attribute
 (`collection@sizeX/Y`, `view@*`, `dimension@sizeX/sizeY/ifd`) makes the file invalid; so does an
-image without `view`, an image without dimensions, or a dimension of width 0 or less.
+image with a `view` and no dimension of z-plane 0, or a dimension of width 0 or less. An image
+without `view` is left out; if it is brightfield, `macro` is listed and its reads fail.
 
 ### Directories
 
@@ -97,7 +98,8 @@ Classification of images:
 - **macro**: view offset `(0, 0)` and view size equal to the collection size.
 - **main**: any other image.
 - Only images with `illuminationSource` = `brightfield` are used (fluorescence images are ignored).
-- More than one brightfield macro is an error; no brightfield main image is an error.
+- With more than one brightfield macro the slide opens and the reads of `macro` fail. No brightfield
+  main image is an error.
 
 Per image, keep the dimensions with `z` absent or `0`, sorted by `sizeX` descending, and compute
 for each the nanometres per pixel `nm = view@sizeX / dimension@sizeX`.
@@ -182,7 +184,7 @@ Tag 34675 of the level-0 directory of the first main image, when present.
 - Several main images per slide (several scanned areas), at slightly different resolutions:
   each level uses the finest.
 - Fractional downsamples (3.9999, 15.999): Deep Zoom level selection needs a tolerance
-  ([ARCHITECTURE, Crate layout](../ARCHITECTURE.md#crate-layout)).
+  ([design notes](design-notes.md)).
 - Fluorescence files (channels in `dimension@c`, non-brightfield illumination) have no brightfield
   main image.
 

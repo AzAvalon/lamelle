@@ -289,8 +289,7 @@ A file is consistent when:
    and a stack declaring raw is not checked.
 
 lamelle skips an overview stack that is not consistent; a primary stack that is not fails the
-open. It also refuses a table of more than 2^24 records,
-and one larger than `Limits::tile_table_bytes` (a limit: it fails the open).
+open. It also refuses a table larger than `Limits::tile_table_bytes` (a limit: it fails the open).
 
 Layout on the sample *(sample)*:
 
@@ -326,10 +325,10 @@ From the primary stack's tile records:
 
 - Keep the records whose other-axis slots (2 .. `ndim`−2) are all 0. For a brightfield file that
   is every record. A later record for the same (level, column, row) replaces the earlier.
-- Levels are `0 ..= max(level)`. Per level, the grid is `max(column) + 1` × `max(row) + 1` over
-  the kept records.
-- **Density check**: a non-empty level with `cols × rows > 4 × tiles + 16`, `tiles` counting
-  distinct cells, is refused (corrupt): it guards against files whose coordinates are flags rather than positions.
+- Levels are `0 ..= max(level)`. A level's grid is its size (below) cut into tiles; records outside
+  it are ignored. `max(column) + 1` × `max(row) + 1` serves only to match a stack with its image, and
+  as the size, in tiles, of level 0 of a stack without a match.
+- A sparse grid is accepted: lamelle holds the cells the table lists, not the grid.
 - Trailing empty levels are dropped. An empty level in the middle stays; every read of it is
   background.
 
@@ -376,7 +375,7 @@ recognised from its first bytes:
 
 | Tile | Recognised by | Decoding |
 |---|---|---|
-| JPEG 2000 | `FF 4F FF 51` (codestream) or `00 00 00 0C 'jP  '` (JP2) | j2k; components taken as RGB with no conversion afterwards (the codestream's own multiple-component transform is undone by the codec) |
+| JPEG 2000 | `FF 4F FF 51` (codestream) or `00 00 00 0C 'jP  '` (JP2) | lamelle-j2k; components taken as RGB with no conversion afterwards (the codestream's own multiple-component transform is undone by the codec) |
 | JPEG | `FF D8 FF` | baseline JPEG to RGB; YCbCr or RGB as the stream's markers say (JFIF, Adobe, component IDs): no ETS field overrides it |
 | raw | declared compression 0 and neither of the above | lamelle reads only 8-bit RGB: the first `tile_w × tile_h × 3` bytes, interleaved; a shorter payload is corrupt |
 
@@ -472,12 +471,12 @@ Open ([`open.rs`](../crates/lamelle-core/src/formats/vsi/open.rs)):
    its image (see [From stacks to images](#from-stacks-to-images)). All tables are read at open,
    because the claim order needs every stack's grid.
 4. Take the primary stack; refuse it with `Unsupported` unless it is pixel type 2 with 3
-   channels; build its levels (density check and level sizes as above). The levels of the other
+   channels; build its levels (level sizes as above). The levels of the other
    stacks are never built.
 5. Open the `.vsi` as a TIFF for `macro` (directory 1) and `label` (directory 2); one that does
    not parse is left out.
 
-Read ([`reader.rs`](../crates/lamelle-core/src/formats/vsi/reader.rs)):
+Read ([`cells.rs`](../crates/lamelle-core/src/formats/cells.rs)):
 
 - Every read is planned ([ARCHITECTURE, One read, end to end](../ARCHITECTURE.md#one-read-end-to-end)): one planned tile per
   grid cell present in the table, one byte range each, painted at its cell clipped to the level.
@@ -507,11 +506,11 @@ of file) and the first payload's head, which usually falls in the header block.
   independent reader: the ETS tile table parsed as above, each codestream decoded by Debian's
   libopenjp2 2.5.3 (the CI image's), measured on 1,212 tiles (every tile of levels 3 to 8 and 300
   of each of levels 0 to 2, cropped to the level). lamelle-j2k is not byte-identical to OpenJPEG on the
-  9/7 wavelet: samples are at most 1 apart, where j2k rounds with fused multiply-adds. The golden
-  check of the real slides (`make non-regression-pixels`, `golden-real/pure-rust/vsi.json`) keeps
-  lamelle's pixels from changing. At the right and bottom edges lamelle returns the requested
-  size with the background beyond the level; a reader that clamps the region returns a smaller
-  image there.
+  9/7 wavelet: samples are at most 1 apart, where lamelle-j2k rounds with fused multiply-adds. The golden
+  check of the real slides (`make non-regression-pixels`,
+  `crates/lamelle-testkit/golden-real/pure-rust/vsi.json`) keeps lamelle's pixels from changing. At the
+  right and bottom edges lamelle returns the requested size with the background beyond the level; a
+  reader that clamps the region returns a smaller image there.
 
 ## Open items
 
@@ -524,9 +523,6 @@ of file) and the first payload's head, which usually falls in the header block.
   checked.
 - **Raw ETS tiles**: implemented, not checked on a sample.
 - **Other stacks**: only the primary stack is exposed; the overview and further regions are not.
-- **Density check before claiming**: lamelle applies the density check to the primary stack
-  only, after matching. A non-primary stack that would fail it still claims its image; this only
-  matters for files with several stacks of the same level-0 grid.
 - **A `.vsi` over 256 MiB**: only its first 256 MiB are parsed for the tag tree.
 
 ## References

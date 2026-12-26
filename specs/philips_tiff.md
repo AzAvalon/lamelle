@@ -163,7 +163,7 @@ reads fail with that error. Each read decodes the base64 again.
 | `openslide.objective-power` | lamelle only: from `philips.DICOM_DERIVATION_DESCRIPTION`, see below |
 
 Other attributes with element children (arrays other than the two above) are not properties;
-the label and macro images' attributes are not either. Nesting is followed 8 deep at most.
+the label and macro images' attributes are not either. Nesting is followed as deep as the XML check allows (64 levels).
 
 Objective power (lamelle heuristic): split `DICOM_DERIVATION_DESCRIPTION` on `-`; scan the items
 `key=value` in order; stop (no value) at an item whose key is `sourceFilename`; at key `levels`,

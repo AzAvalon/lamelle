@@ -23,7 +23,7 @@ VMU is the uncompressed variant: the key file names NGR files holding 12-bit RGB
 ## Detection
 
 lamelle tries the formats in this order: DICOM (a directory), MRXS (by path), VSI (by path), DICOM
-(a file), **VMS**, iSyntax, CZI, TIFF. The file passed to `open` is the key file. It is VMS when:
+(a file), **VMS**, iSyntax, CZI, KFB, TIFF. The file passed to `open` is the key file. It is VMS when:
 
 1. The file is at most 64 KiB and at least 4 bytes long.
 2. It does not start with `II` or `MM` (not a TIFF).
@@ -397,8 +397,7 @@ None.
   size, a last-column/row JPEG may not have more tiles than JPEG 0, and every JPEG must have the
   `tiles_across` of its column's row-0 JPEG and the `tiles_down` of its row's column-0 JPEG. The
   macro file, when named and present, is opened and its JPEG header read for its size; a missing
-  one gives no macro, and one over 64 MiB (or `Limits::image_bytes`) or damaged is listed but
-  fails when read.
+  one gives no macro, and one over `Limits::tile_bytes`, or damaged, is listed but fails when read.
 - **`.opt`**: read if the key is non-empty and the file opens (otherwise ignored), only the
   records the JPEGs take (40 bytes per MCU row). Complete
   40-byte records are dealt out in cell order, `tiles_down` per JPEG; a JPEG that gets no record
@@ -441,8 +440,7 @@ Levels, geometry and pixels follow OpenSlide 4.0.1: byte-identical on all 7 leve
 the pixels are those of the local files
 ([ARCHITECTURE, Formats are data](../ARCHITECTURE.md#formats-are-data)). `bench/tests/parity.rs`
 (`make parity`) checks all three, three regions per level. OpenSlide decodes one segment per call
-with libjpeg defaults (accurate integer IDCT, fancy upsampling). lamelle-jpeg, the default, gives the
-same bytes.
+with libjpeg defaults (accurate integer IDCT, fancy upsampling). lamelle-jpeg gives the same bytes.
 
 | Aspect | OpenSlide | lamelle |
 |---|---|---|
@@ -452,7 +450,7 @@ same bytes.
 | Width not a multiple of `mcu_w` | Accepted (misindexed rows) | Rejected at open |
 | Bad `.opt` entry | Read error ("restart marker not found at recorded position") | Same (`Error::Corrupt`) |
 | Truncated `.opt` | Used for the leading JPEGs, dropped after the first JPEG with no record | Same |
-| Macro | Dimensions read at open; a bad macro fails the open | Header read at open for its size; a missing file gives no macro; a damaged or too large one (over 64 MiB) is listed and fails when read |
+| Macro | Dimensions read at open; a bad macro fails the open | Header read at open for its size; a missing file gives no macro; a damaged or too large one (over `Limits::tile_bytes`) is listed and fails when read |
 | Escapes in file names | An invalid escape fails | Kept as the escaped character |
 | `openslide.quickhash-1` | SHA-256 over the whole `.vms` bytes (BOM included) followed by the whole map file, lowercase hex | Not produced |
 | VMU `BitsPerPixel` ≠ 36 or `PixelOrder` ≠ `RGB` | Error set, then a crash (no levels) | Rejected at open |

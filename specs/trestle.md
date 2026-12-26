@@ -41,7 +41,7 @@ Background Color=E6E6E6;White Balance=C0AAA1;Objective Power=10;JPEG Quality=75;
 the list have no overlap. A run of spaces or tabs separates one value (OpenSlide splits on each
 single space, so two spaces in a row shift the later pairs there). CMU-1: 64 x 64 on level 0, 32 x 32 on level 1, 16 x 16 on level 2,
 none below. Tiles are 448 x 352, 416 x 320, 400 x 304, then 256 x 256: the overlap is a seventh
-of the tile width or so, the advance (`tile - overlap`) 384 x 288 on the three first levels.
+of the tile width on level 0 and less below, the advance (`tile - overlap`) 384 x 288 on the three first levels.
 
 Side files (`<name>` = the `.tif` path without its extension):
 
@@ -82,9 +82,9 @@ directory's `ImageWidth`/`ImageLength` in the last tiles are outside the level.
 ## Associated images
 
 `macro`: `<name>.Full`, read through the slide's `Dir` (the same object store for remote slides).
-Absent, not starting with a JPEG SOI, or over 64 MiB or `Limits::image_bytes`: no macro, the
-slide still opens (OpenSlide ignores a `.Full` it cannot read too). A storage failure or an
-exceeded limit while reading it fails the open.
+Absent, or not starting with a JPEG SOI: no macro, the slide still opens (OpenSlide ignores a
+`.Full` it cannot read too). One that is damaged or over `Limits::tile_bytes` is listed, and its reads
+fail. A storage failure or an exceeded limit while looking for it fails the open.
 
 ## Properties
 

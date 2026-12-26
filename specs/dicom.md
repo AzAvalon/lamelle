@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| Format | One series of DICOM Part-10 files; each file is one multi-frame image (a pyramid level, a part of one, or an associated image); frames are tiles, native RGB or encapsulated JPEG / JPEG Lossless / JPEG 2000 |
+| Format | One series of DICOM Part-10 files; each file is one multi-frame image (a pyramid level, a part of one, or an associated image); frames are tiles, native RGB or encapsulated JPEG / JPEG Lossless / JPEG 2000 / RLE Lossless |
 | File extensions | `.dcm` (none required; detection is by content) |
 | Vendor / scanners | Vendor-neutral standard (DICOM Supplement 145); written natively by several scanners and by converters |
 | lamelle | `Container::Dicom` (no vendor), reader in [`crates/lamelle-core/src/formats/dicom/`](../crates/lamelle-core/src/formats/dicom/) |
-| Support | RGB (3 samples) or MONOCHROME2 grey (1 sample, shown as RGB), 8-bit, or 16-bit allocated unsigned reduced to 8 bits (native and JPEG frames); Explicit and Implicit VR Little Endian; native, JPEG Baseline / Extended (8 and 12-bit), JPEG Lossless, JPEG 2000, HTJ2K frames; TILED_FULL and TILED_SPARSE; concatenations; label / overview / thumbnail. `Error::Unsupported`: any other transfer syntax, SamplesPerPixel other than 1 / 3, BitsAllocated other than 8 / 16, signed samples, 16-bit RLE / JPEG 2000 |
+| Support | RGB (3 samples) or MONOCHROME2 grey (1 sample, shown as RGB), 8-bit, or 16-bit allocated unsigned reduced to 8 bits (native and JPEG frames); Explicit and Implicit VR Little Endian; native, JPEG Baseline / Extended (8 and 12-bit), JPEG Lossless, JPEG 2000, HTJ2K, RLE Lossless (8-bit RGB) frames; TILED_FULL and TILED_SPARSE; concatenations; label / overview / thumbnail. `Error::Unsupported`: any other transfer syntax, SamplesPerPixel other than 1 / 3, BitsAllocated other than 8 / 16, signed samples of 16 bits, 16-bit RLE / JPEG 2000 |
 
 ## Overview
 
@@ -30,7 +30,7 @@ lamelle (`crates/lamelle-core/src/formats/registry.rs`), in order:
    an object but is a prefix): open it as a DICOM series.
 2. Otherwise the file is opened. If it is at least 132 bytes long and bytes 128..132 are `DICM`,
    it is DICOM. This check comes after the MRXS and VSI checks (by extension) and **before** the
-   VMS, iSyntax, CZI and TIFF checks, so a dual-personality DICOM/TIFF file (TIFF header in the
+   VMS, iSyntax, CZI, KFB and TIFF checks, so a dual-personality DICOM/TIFF file (TIFF header in the
    preamble) is read as DICOM whatever its extension (unless it is named `.mrxs` or `.vsi`).
 3. The file meta group must carry MediaStorageSOPClassUID (0002,0002) =
    `1.2.840.10008.5.1.4.1.1.77.1.6`. A Part-10 file of another SOP class given as the slide path
@@ -220,7 +220,7 @@ level. It is only needed for sparse files.
 | (0028,0100) | BitsAllocated | US | 8; lamelle also reads 16 (native and JPEG frames) |
 | (0028,0101) | BitsStored | US | 8; with BitsAllocated 16, 1 to 16 (picks the reduction to 8 bits) |
 | (0028,0102) | HighBit | US | 7; taken as BitsStored - 1 (not read) |
-| (0028,0103) | PixelRepresentation | US | 0 (unsigned); 1 is refused with BitsAllocated 16 |
+| (0028,0103) | PixelRepresentation | US | 0 (unsigned); 1 is refused with BitsAllocated 16, and ignored with 8: the samples are read as unsigned |
 | (0028,2110) | LossyImageCompression | CS | not used |
 
 ### Optical path (PS3.3 C.8.12.5)
@@ -328,7 +328,7 @@ from the header actually read.
 | JPEG 2000 `.4.90` | YBR_RCT, RGB | same; ICT is irreversible, so YBR_ICT is not valid for a lossless-only syntax |
 | HTJ2K `.4.201-.203` | as JPEG 2000 | same |
 
-Not supported: MONOCHROME1, MONOCHROME2 with RLE or JPEG 2000, PALETTE COLOR, YBR_FULL with native data, YBR_PARTIAL_420.
+Not supported: MONOCHROME1, MONOCHROME2 with RLE or JPEG 2000, PALETTE COLOR, YBR_FULL and YBR_PARTIAL_420 with native or RLE data.
 
 **JPEG**: the colour transform must come from PhotometricInterpretation, not from the stream.
 Without a JFIF or Adobe APP14 marker, a JPEG decoder guesses YCbCr for 3 components, so an RGB
@@ -467,12 +467,14 @@ API exposes only the slide profile.
     bytes are not checked.
   - Implicit VR: a built-in VR table for the decoded tags only (SQ: OpticalPathSequence,
     PixelMeasuresSequence, PlanePositionSlideSequence, Shared/PerFrame groups; US: SamplesPerPixel,
-    Rows, Columns, BitsAllocated, BitsStored, PixelRepresentation, InConcatenationNumber; UL:
+    Rows, Columns, BitsAllocated, BitsStored, PixelRepresentation, InConcatenationNumber,
+    InConcatenationTotalNumber; UL:
     TotalPixelMatrix*, ConcatenationFrameOffsetNumber, TotalPixelMatrixFocalPlanes; SL:
-    Column/RowPosition; IS: NumberOfFrames; OB: ICCProfile); every other tag is UN and skipped by length (private tags included). Integers of
+    Column/RowPosition; IS: NumberOfFrames; OB: ICCProfile); every other tag is UN, kept as bytes (private tags included). Integers of
     unknown VR are read by length (2 bytes u16, 4 bytes u32).
-  - A sequence is VR SQ, or undefined length with VR UN or in implicit VR. UN sequences are parsed
-    as implicit VR. Undefined length on anything else is an error.
+  - A sequence is VR SQ, or undefined length with VR UN or in implicit VR, or VR UN on one of the
+    sequence tags above, whatever its length. UN sequences are parsed as implicit VR. Undefined length
+    on anything else is an error.
   - Values over 64 KiB are not read: their offset and length are kept. Nesting deeper than 16
     levels is an error, and so is a dataset of more than 2^20 elements and items.
   - Top-level parsing stops at the first tag >= (7FE0,0001); it does not stop at (0048,0200).
@@ -508,8 +510,8 @@ API exposes only the slide profile.
   of this file could have given it). A
   frame over `Limits::tile_bytes` (`Limits::image_bytes` for an associated image) is an error.
 - **Sparse map**, built on the first read and kept in the slide's metadata cache: the per-frame
-  sequence is loaded whole and parsed an item at a time (one of more than 2^20 elements is an
-  error); item `i` is frame `i`; positions from
+  sequence is loaded whole and parsed an item at a time (more than `32 × frames + 65,536` elements
+  and items in all, or 2^20 in one item, is an error); item `i` is frame `i`; positions from
   `PlanePositionSlideSequence[0]`; negative, non-aligned or out-of-matrix positions are skipped;
   for a tile listed twice the first frame wins (so the first focal plane / optical path in frame
   order). Hash map from tile index to frame.
@@ -564,7 +566,7 @@ Observable behaviour of OpenSlide 4.0.x on the same files, and where lamelle dif
   readers; lamelle reads any file with the DICM prefix as DICOM. Neither checks the extension
   otherwise.
 - **Transfer syntaxes**: OpenSlide reads only `.1.2.1`, `.4.50`, `.4.90`, `.4.91`. lamelle also
-  reads Implicit VR LE, JPEG Extended (8 and 12-bit), JPEG Lossless and HTJ2K.
+  reads Implicit VR LE, JPEG Extended (8 and 12-bit), JPEG Lossless, HTJ2K and RLE Lossless (8-bit RGB).
 - **Photometric**: OpenSlide accepts native RGB; JPEG YBR_FULL_422 / RGB; `.4.91` YBR_ICT /
   YBR_RCT / RGB; `.4.90` YBR_RCT / RGB; anything else fails the open. lamelle requires MONOCHROME2 with one sample
   (any syntax) and, for uncompressed and RLE data with three samples, `RGB` or none; JPEG: `RGB`,
@@ -625,7 +627,8 @@ Observable behaviour of OpenSlide 4.0.x on the same files, and where lamelle dif
 - More than 8 bits: no real whole-slide file with JPEG Lossless, 12-bit JPEG or 16-bit native
   frames was found; the paths are checked on synthetic files and on pydicom / pylibjpeg-data
   single-frame images rewritten as WSI (lossless and native identical to pydicom + pylibjpeg,
-  12-bit DCT within 1). Not done: lossless YCbCr streams (refused), signed samples, MONOCHROME1,
+  12-bit DCT within 1). Not done: lossless YCbCr streams (refused), signed samples (refused with 16
+  bits, read as unsigned with 8), MONOCHROME1,
   16-bit RLE / JPEG 2000, a window other than the full BitsStored range (fluorescence channels
   using a fraction of it come out dark).
 - A sibling with an unsupported syntax is skipped with a debug log only; if it was the only file of a level, the
