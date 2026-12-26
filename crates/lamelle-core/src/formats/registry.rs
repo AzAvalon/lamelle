@@ -18,7 +18,7 @@ use crate::core::source::Container;
 use crate::core::{
     error::{CorruptKind, Error, ErrorKind, Limit, Result, corrupt, exceeded},
     io::{
-        Access, Advice, Blob, BoxFut, Dir, Entry, ProfileId, ToFetch, Version,
+        Access, Advice, Blob, BoxFut, Dir, Entry, MaybeSend, ProfileId, ToFetch, Version,
         path::{jail, join, parent},
         read, read_many,
     },
@@ -219,6 +219,10 @@ impl Blob for Counted {
 
     fn advise(&self, advice: Advice) {
         self.inner.advise(advice);
+    }
+
+    fn fetch_ahead(&self, ranges: Vec<Range<u64>>) -> Option<Box<dyn MaybeSend>> {
+        self.inner.fetch_ahead(ranges)
     }
 }
 

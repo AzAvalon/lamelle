@@ -215,6 +215,67 @@ async fn first_tile() -> lamelle::Result<Vec<u8>> {
 
 The futures run on any executor: lamelle does not need tokio to be running.
 
+## Many windows known in advance
+
+When the list of windows is known, as in inference or training, `Slide::read_stream` reads them all
+and gives the images one by one. It chooses how many windows to read at once, so there is no number
+of tasks to tune, and one loop takes the images:
+
+```rust no_run
+use lamelle::{Order, ReadRequest, Slide};
+
+async fn patches(slide: &Slide) -> lamelle::Result<()> {
+    let patch = ReadRequest::builder().level(0).size(224, 224);
+    let list = (0..1000).map(|n| patch.clone().location(n % 40 * 224, n / 40 * 224).build());
+    let mut reads = slide.read_stream(list, Order::Unordered);
+    while let Some(read) = reads.next().await {
+        let (index, image) = (read.index, read.image?);
+        println!("{index}: {} x {}", image.width(), image.height());
+    }
+    Ok(())
+}
+```
+
+Each request gives exactly one image, or its own error, and the others go on. The blocking `Slide`
+has the same call, which gives an iterator. Python has
+`slide.read_stream(requests, order="unordered")` and JavaScript
+`slide.readStream(requests, { order })`.
+
+Dropping the stream cancels what is left: no new request is sent to a store, unless another read waits
+for one of its tiles. A failed request is not tried again. Of the requests already sent, those of 4 MiB
+at most whose bytes the store keeps have one second to end, so that their connections serve the next
+reads. The others are cut. The same goes for any read that is dropped.
+
+If your loop is slow, the stream waits for it. The windows already started end, no other one starts
+until you ask for an image, and memory stops growing. Beside the tile cache, one stream holds about:
+
+| What | At most, about | With the default cache |
+| --- | --- | --- |
+| Images read and not given | A quarter of the tile cache | 64 MiB |
+| Images of a few large windows | The whole tile cache | 256 MiB |
+| Tiles under the windows being read | The whole tile cache | 256 MiB |
+
+This does not count the compressed bytes on their way or being decoded, nor what a format decodes
+beside its tiles (iSyntax units). On object storage, the store's block cache
+(`StoreOptions::block_cache_bytes`, 1 GiB by default) comes on top. It is shared by all the slides and
+streams of the engine.
+
+One window is always read, whatever it takes. An engine with a cache under 16 MiB counts as one of
+16 MiB. Each stream has these amounts for itself, so several streams at once add up. The whole list is
+taken at the call: it must have an end.
+
+A stream takes most of the engine. A scan of another slide on the same engine runs at about half its
+speed meanwhile: give it an engine of its own if it must not slow down.
+
+`Order::Unordered` gives the images as they are ready. It also reads the windows over the same tiles
+together, so a random list may come out as neighbouring images. Training code that needs the random
+order must ask for `Order::Ordered`. JavaScript starts the windows in the list's order: put those over
+the same tiles next to each other.
+
+Most of the gain is on object storage. The stream hands every image to one task, which is slower for
+a scan of a local file already in memory: there, tasks that each read and drop their own images can be
+up to twice as fast.
+
 ## Object storage
 
 With the feature `s3` (or `gcs`, `azure`, `http`), a URL opens a slide in a store. Without

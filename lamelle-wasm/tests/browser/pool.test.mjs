@@ -52,7 +52,10 @@ class FakeWorker {
       if (!this.slides.has(m.slide)) {
         return reply({ id: m.id, error: { name: "LamelleError", kind: "InvalidArgument", message: `no slide ${m.slide} open in worker ${this.n}` } });
       }
-      const answer = () => reply({ id: m.id, result: { worker: this.n, msg: m } });
+      const answer = () => {
+        setTimeout(() => FakeWorker.answered++, 0);
+        reply({ id: m.id, result: { worker: this.n, msg: m, close: () => FakeWorker.closed++ } });
+      };
       if (FakeWorker.holdReads) this.hold.set(m.id, answer);
       else answer();
     } else if (m.type === "clear") {
@@ -1273,6 +1276,177 @@ test("bytes reach the workers as one Blob they share", async () => {
   assert.equal(sent[1].blob, sent[0].blob);
   assert.equal(sent[0].name, "s.svs");
   assert.deepEqual([...new Uint8Array(await sent[0].blob.arrayBuffer())], [1, 2, 3]);
+  engine.dispose();
+});
+
+/** A slide on 2 workers of 2 reads each, whose streams hold 8 windows at most. */
+async function streamed(memoryMiB) {
+  made = [];
+  FakeWorker.openDelay = 5;
+  FakeWorker.holdReads = false;
+  FakeWorker.closed = 0;
+  FakeWorker.answered = 0;
+  const engine = await createEngine({ workers: 2, inFlight: 2, memoryMiB, workerUrl: "x" });
+  const slide = await engine.open({ url: "u" });
+  const windows = (n, size = 8) => Array.from({ length: n }, (_, i) => ({ level: 0, location: [(i % 16) * 256, (i >> 4) * 256], size }));
+  return { engine, slide, windows };
+}
+const held = () => made.reduce((n, w) => n + w.hold.size, 0);
+const sent = () => made.reduce((n, w) => n + w.reads, 0);
+const answered = () => FakeWorker.answered;
+
+/** Waits until `count()` is `n`, on a machine as slow as it may be, and sees that it stays there. */
+async function settles(count, n, what) {
+  for (const end = Date.now() + 10000; count() !== n && Date.now() < end; ) await sleep(1);
+  await sleep(20);
+  assert.equal(count(), n, what);
+}
+
+for (const order of [undefined, null, "unordered", "ordered"]) {
+  test(`readStream gives each request once (order: ${order})`, async () => {
+    const { engine, slide, windows } = await streamed();
+    const list = windows(50);
+    list[7] = { level: 0, location: [0, 0], size: -1 };
+    list[20] = { ...list[20], as: "rgb" };
+    list[30] = null;
+    list[31] = 5;
+    list[40] = { ...list[40], as: undefined, signal: undefined };
+    const got = [];
+    for await (const read of slide.readStream(list, { order, as: "rgba" })) got.push(read);
+    const places = got.map((read) => read.index);
+    if (order === "ordered") assert.deepEqual(places, list.map((_, i) => i));
+    assert.deepEqual([...places].sort((a, b) => a - b), list.map((_, i) => i));
+    for (const { index, request, image, error } of got) {
+      assert.equal(request, list[index]);
+      if ([7, 20, 30, 31].includes(index)) {
+        assert.deepEqual([image, error.kind], [undefined, "InvalidArgument"], `${index}`);
+      } else {
+        assert.equal(error, undefined);
+        assert.deepEqual([image.msg.x, image.msg.y, image.msg.as], [...request.location, "rgba"]);
+      }
+    }
+    engine.dispose();
+  });
+}
+
+test("readStream starts at the first next, reads a few at once, and stops when nobody asks", async () => {
+  const { engine, slide, windows } = await streamed();
+  const reads = slide.readStream(windows(100), { order: "ordered" });
+  await sleep(20);
+  assert.equal(sent(), 0);
+  assert.equal((await reads.next()).value.index, 0);
+  await settles(sent, 8, "the windows held, and no more");
+  assert.equal((await reads.next()).value.index, 1);
+  await settles(sent, 9);
+  // images too large for the memory of a stream: one at a time
+  const large = slide.readStream(windows(100, 60000));
+  void large.next();
+  await settles(sent, 9 + 1);
+  await large.return();
+  // what an image counts for does not follow a request that the caller changes
+  const list = [...windows(3, 60000), ...windows(97)];
+  const before = sent();
+  const changed = slide.readStream(list, { order: "ordered" });
+  const first = changed.next();
+  for (let i = 0; i < 3; i++) list[i].size = 8;
+  await first;
+  for (let i = 0; i < 3; i++) await changed.next();
+  await settles(() => sent() - before, 3 + 8);
+  await changed.return();
+  engine.dispose();
+});
+
+// one window more than there are workers while they fit in the 256 MiB of the engine, others in a quarter
+for (const [size, expected] of [[4000, 3], [3000, 3], [2000, 4], [1000, 8], [7000, 1]]) {
+  test(`readStream holds ${expected} images of ${size} x ${size} pixels`, async () => {
+    const { engine, slide, windows } = await streamed(256);
+    const reads = slide.readStream(windows(100, size), { order: "ordered" });
+    void reads.next();
+    await settles(sent, expected);
+    await reads.return();
+    engine.dispose();
+  });
+}
+
+test("the loop over a stream may read the same slide", async () => {
+  const { engine, slide, windows } = await streamed();
+  let n = 0;
+  for await (const { index, request } of slide.readStream(windows(20), { as: "rgba" })) {
+    const { msg } = await slide.read({ ...request, as: "rgba" });
+    assert.equal(msg.x, (index % 16) * 256);
+    n++;
+  }
+  assert.equal(n, 20);
+  engine.dispose();
+});
+
+test("return cancels a stream: a waiting next ends, its reads are cancelled, its images closed", async () => {
+  const { engine, slide, windows } = await streamed();
+  FakeWorker.holdReads = true;
+  const reads = slide.readStream(windows(100));
+  const waiting = [reads.next(), reads.next()];
+  await settles(held, 4);
+  assert.deepEqual(await reads.return("v"), { done: true, value: "v" });
+  for (const next of [...waiting, reads.next()]) assert.deepEqual(await next, { done: true, value: undefined });
+  await settles(held, 0, "the workers were told");
+  FakeWorker.holdReads = false;
+  assert.ok((await within(slide.read(windows(1)[0]), 200)).ok, "every place is free again");
+  // an image read and not given is closed; the one given is the caller's
+  const known = answered();
+  const ordered = slide.readStream(windows(100), { order: "ordered" });
+  assert.equal((await ordered.next()).value.index, 0);
+  await settles(() => answered() - known, 8);
+  assert.equal(FakeWorker.closed, 0);
+  await ordered.return();
+  assert.equal(FakeWorker.closed, 7);
+  // leaving a loop does it
+  const before = sent();
+  for await (const read of slide.readStream(windows(100))) if (read) break;
+  await settles(() => Math.max(sent() - before, 8), 8);
+  engine.dispose();
+});
+
+test("a stream cancelled with its signal rejects with its reason", async () => {
+  const { engine, slide, windows } = await streamed();
+  FakeWorker.holdReads = true;
+  const abort = new AbortController();
+  const reads = slide.readStream(windows(20), { signal: abort.signal });
+  const waiting = reads.next();
+  const why = new Error("enough");
+  abort.abort(why);
+  assert.equal((await within(waiting, 200)).err, why);
+  assert.equal((await within(reads.next(), 200)).err, why);
+  await settles(held, 0);
+  const late = slide.readStream(windows(1), { signal: abort.signal });
+  assert.equal((await within(late.next(), 200)).err, why);
+  engine.dispose();
+});
+
+test("a stream that ended stays at its end when its signal aborts later", async () => {
+  const { engine, slide, windows } = await streamed();
+  const abort = new AbortController();
+  const ended = slide.readStream(windows(2), { signal: abort.signal });
+  for await (const read of ended) assert.equal(read.error, undefined);
+  const returned = slide.readStream(windows(20), { signal: abort.signal });
+  await returned.next();
+  await returned.return();
+  abort.abort(new Error("late"));
+  for (const reads of [ended, returned]) assert.deepEqual(await reads.next(), { done: true, value: undefined });
+  engine.dispose();
+});
+
+test("readStream refuses bad options, and an empty list ends at once", async () => {
+  const { engine, slide } = await streamed();
+  for (const call of [
+    () => slide.readStream([], { order: "sorted" }),
+    () => slide.readStream([], { orders: "ordered" }),
+    () => slide.readStream([], { as: "png" }),
+    () => slide.readStream(undefined),
+    () => slide.readStream({ level: 0 }),
+  ]) {
+    assert.throws(call, { kind: "InvalidArgument" });
+  }
+  assert.deepEqual(await slide.readStream([]).next(), { done: true, value: undefined });
   engine.dispose();
 });
 

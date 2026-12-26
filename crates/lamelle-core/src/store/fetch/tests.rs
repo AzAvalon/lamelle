@@ -561,7 +561,7 @@ fn a_miss_with_nothing_ahead_to_fetch_is_no_prefetch() {
     f.advise(Advice::Sequential);
     let r = (4 << 20) + 10..(5 << 20) - 50_000;
     // the blocks after the read's, cached
-    f.prefetch(&[5 << 20..14 << 20]);
+    f.start(f.prefetch(&[5 << 20..14 << 20]));
     let (before, p0) = (rig.mem.gets(), f.ra.prefetches());
     let got = fetch(&f, std::slice::from_ref(&r));
     assert_eq!(&got[0][..], &cut(&data, &r)[..]);
@@ -1140,8 +1140,8 @@ fn reads_at_once_share_their_requests(
     }
 }
 
-/// A read given up while its request is in the air drops the request and frees its slot;
-/// the next read of the same bytes sends its own.
+/// A read of a back-end handed in, given up while its request is in the air, drops the request and
+/// frees its slot; the next read of the same bytes sends its own.
 #[test]
 fn a_read_given_up_frees_its_slot() {
     let data = pattern(saturating_usize(4 * BLOCK));
@@ -1167,6 +1167,42 @@ fn a_read_given_up_frees_its_slot() {
         assert_eq!(&fetch(&f, &r)[0][..], &cut(&data, &r[0])[..]);
         assert_eq!(rig.mem.gets(), 2);
     }
+}
+
+/// A read given up while its request waits for a slot sends nothing, nor the readahead it started.
+#[test]
+fn a_read_given_up_sends_nothing_more() {
+    let opts = StoreOptions {
+        max_requests: 1,
+        ..StoreOptions::default()
+    };
+    let parked = Arc::new(Parked::default());
+    let rig = Rig::with(opts, Limits::default(), parked.clone());
+    for name in ["f", "g"] {
+        rig.mem.put(name, pattern(saturating_usize(16 * BLOCK)));
+    }
+    let (f, g) = (rig.open("f"), rig.open("g"));
+    f.advise(Advice::Profile(ProfileId::ISYNTAX));
+    fetch(&f, &[2 * BLOCK..2 * BLOCK + 1000]);
+    parked.run();
+    rig.mem.hold();
+    let mut cx = Context::from_waker(Waker::noop());
+    let other = [8 * BLOCK..8 * BLOCK + 10];
+    let mut other = g.get(&other, Access::Tiles);
+    assert!(other.as_mut().poll(&mut cx).is_pending());
+    let gets = rig.mem.gets();
+    let next = [2 * BLOCK + 1000..2 * BLOCK + 2000];
+    let mut gone = f.get(&next, Access::Tiles);
+    assert!(gone.as_mut().poll(&mut cx).is_pending());
+    let mut ahead = parked.take();
+    assert_eq!(ahead.len(), 1, "it reads ahead");
+    assert!(ahead[0].as_mut().poll(&mut cx).is_pending());
+    drop(gone);
+    rig.mem.release();
+    assert!(block_on(other).is_ok());
+    ahead.into_iter().for_each(block_on);
+    parked.run();
+    assert_eq!(rig.mem.gets(), gets);
 }
 
 /// A read of bytes that are on disk and not in memory sends no request. A file whose tiles are many

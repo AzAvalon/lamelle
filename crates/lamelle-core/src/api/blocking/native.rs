@@ -11,7 +11,7 @@ mod calls {
     use crate::deepzoom::DeepZoom;
 
     use crate::{
-        api::{Engine, Image, Location, OpenOptions, ReadRequest, Slide},
+        api::{Engine, Image, Location, OpenOptions, ReadRequest, ReadStream, Slide, StreamedRead},
         core::{
             error::Result,
             exec::{Mode, Sink},
@@ -157,6 +157,13 @@ mod calls {
         #[cfg(feature = "deepzoom")]
         pub fn thumbnail(&self, max_width: u32, max_height: u32) -> Result<Image> {
             block_on(self.thumbnail_in(max_width, max_height, Mode::Caller))
+        }
+    }
+
+    impl ReadStream {
+        /// [`ReadStream::next`] on the calling thread, which waits.
+        pub fn next_blocking(&mut self) -> Option<StreamedRead> {
+            block_on(self.next())
         }
     }
 

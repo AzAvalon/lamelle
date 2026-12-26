@@ -29,6 +29,7 @@ mod request;
 ))]
 mod same_pixels;
 mod slide;
+mod stream;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod tiles;
@@ -39,5 +40,6 @@ pub use self::{
     options::OpenOptions,
     request::{Image, ReadRequest},
     slide::{AssociatedInfo, ImageInfo, Level, Slide},
+    stream::{Order, ReadStream, StreamedRead},
     tiles::TileGrid,
 };

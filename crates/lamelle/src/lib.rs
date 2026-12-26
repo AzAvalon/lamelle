@@ -42,8 +42,10 @@ mod asynchronous;
 mod engine;
 mod options;
 mod request;
+mod stream;
 pub use options::OpenOptions;
 pub use request::ReadRequest;
+pub use stream::{Order, ReadStream, StreamedRead};
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(feature = "deepzoom")]

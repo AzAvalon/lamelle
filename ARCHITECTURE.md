@@ -282,13 +282,49 @@ what is still under way then ends if they did not wait enough. Reads that find e
 cache are not followed after 4,096 in a row. Slides in a store are prepared unless
 `StoreOptions::readahead` is 0. A browser prepares nothing.
 
+### Dropped reads of a store
+
+A read of a store that is dropped stops waiting for its requests: those for its tiles, for the tables
+that say where these are, and those sent ahead for its later bands or by readahead. The requests that
+have no slot yet leave the queue. The read goes on only when another read waits for one of its chunks.
+
+A request on its way of at most 4 MiB, whose bytes the store keeps (in the block cache or on disk), is
+left to end: to cut it closes its connection, and a new one costs more than the bytes that are left
+(`landing`, `store/flights.rs`). It has one second, and is not sent again when it fails or is slow: the
+requests of a stalled store give their slots back to the next reads. A read that waits for one that did
+not end sends its own. Any other request is cut: a longer one, one for an exact range without the disk
+tier (iSyntax, VSI), whose bytes nothing would keep, and all of them once the slide is dropped. In a
+browser they are all cut: `fetch` keeps the connection.
+
+A large read whose caller has not come back for its next band is not counted as a read in progress.
+
+### Streams of reads
+
+`Slide::read_stream` (`api/stream.rs`) reads a list of windows known in advance. Each window is read as
+`Slide::read_async` reads it: the predictor, the ledger and the executor know nothing of streams, and a
+slide without one does no work for them. The only difference is for a local slide: its windows are
+always read whole on a local-I/O lane, those in the cache too, since the one task that takes the images
+would otherwise paint them all, one after the other.
+
+The stream only chooses how many windows are read at once and in which order. The images not given yet
+take a quarter of the tile cache's budget at most, and the distinct tiles under the windows being read
+the whole of it, beside the cache. A window over more than 256 tiles counts for those of one band. The
+images of the first windows, one more than the engine has threads, may take the whole budget too, so
+that large windows keep every thread busy. One window is read whatever it takes. Within these, 8 windows
+are read at once for each request slot of a store, or 16 for each thread for a local slide: their
+requests go out together, and the store merges those that wait.
+
+When no order is asked for and a window in eight shares a tile with the next one, the list is read along
+the rows of tiles, so that a tile is decoded once. Reads start only while the caller polls the stream.
+In order, the first image not given is always started before the others, so it never waits for them.
+
 ### Bands and the canvas
 
 A large read is cut into bands: runs of whole chunk rows whose decoded bytes fit
 `Tuning::band_bytes` (half the tile cache, between 16 and 128 MiB; at 128 MiB, two 37 MB strips
 of a 6,000 px wide image are one band, so they decode at once). The read produces one band,
 paints it, and drops its chunks, so it never holds much more than one band. Later bands are
-announced with `Advice::WillNeed` so a store fetches ahead.
+announced with `Blob::fetch_ahead`, so that a store fetches them while the read is there.
 
 The canvas (`core/exec/canvas.rs`) paints in plan order; a later paint is on top. Each output
 byte is written once, by the paint on top or by the background, and nothing is zeroed first. A

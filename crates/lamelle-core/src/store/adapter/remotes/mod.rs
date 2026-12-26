@@ -20,10 +20,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use object_store::{ObjectStore, path::Path as ObjPath};
 
+pub(super) use self::backend::LATE;
 use self::{
     backend::{NO_KEY, ObjectBackend, object_path},
     clients::{build, built},
@@ -235,8 +237,20 @@ impl Remotes {
     /// Uses `store` for the URLs of `key` (`scheme://bucket`), for the tests.
     #[cfg(test)]
     pub(crate) fn with_client(&self, key: &str, store: Arc<dyn ObjectStore>) -> Result<()> {
+        self.with_late_client(key, store, LATE)
+    }
+
+    /// [`with_client`](Self::with_client), whose requests have `late` to end once their readers are
+    /// gone.
+    #[cfg(test)]
+    pub(crate) fn with_late_client(
+        &self,
+        key: &str,
+        store: Arc<dyn ObjectStore>,
+        late: Duration,
+    ) -> Result<()> {
         let live = self.live()?;
-        let backend = live.backend(store, key.to_string());
+        let backend = live.backend(store, key.to_string(), late);
         lock(&live.clients).insert(key.to_string(), backend);
         Ok(())
     }
@@ -262,7 +276,7 @@ impl Live {
         let backend = match callers.get(&address) {
             Some(c) if Arc::ptr_eq(&c.client, &store) => Arc::clone(&c.backend),
             _ => {
-                let backend = self.backend(Arc::clone(&store), shown);
+                let backend = self.backend(Arc::clone(&store), shown, LATE);
                 callers.insert(
                     address,
                     Caller {
@@ -294,7 +308,7 @@ impl Live {
         }
         // built without the lock: a client reads the environment and credentials files
         let store = build(&u.scheme, &key, url, &self.opts, self.store.meter())?;
-        let backend = self.backend(store, redact(&key).into_owned());
+        let backend = self.backend(store, redact(&key).into_owned(), LATE);
         let mut clients = lock(&self.clients);
         if clients.len() >= self.opts.max_clients {
             // the clients no open slide holds go
@@ -306,8 +320,14 @@ impl Live {
 
 impl Live {
     /// A back-end over the client `store`, named `name` in errors: its requests run on the
-    /// engine's runtime, hedged when the settings say so.
-    fn backend(&self, store: Arc<dyn ObjectStore>, name: String) -> Arc<ObjectBackend> {
+    /// engine's runtime, hedged when the settings say so, and have `late` to end once their readers
+    /// are gone.
+    fn backend(
+        &self,
+        store: Arc<dyn ObjectStore>,
+        name: String,
+        late: Duration,
+    ) -> Arc<ObjectBackend> {
         let slots = Arc::new(FreeSlots::new(self.store.downgrade()));
         let hedge = self
             .opts
@@ -321,6 +341,7 @@ impl Live {
             hedge,
             slots: Arc::clone(&slots),
             on_the_way: Arc::clone(&self.on_the_way),
+            late,
         });
         slots.set_own(self.store.backend_slots(&Remote::Client(backend.clone())));
         backend

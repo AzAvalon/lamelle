@@ -14,5 +14,6 @@ mod requests;
 mod s3;
 #[cfg(any(feature = "http", feature = "s3"))]
 mod server;
+mod stream;
 mod telemetry;
 mod traces;

@@ -33,7 +33,7 @@ pub use crate::formats::slide_path;
 pub use crate::{
     api::{
         AssociatedInfo, Engine, EngineBuilder, Image, ImageInfo, Level, Location, OpenOptions,
-        ReadRequest, Slide, Stats, TileGrid,
+        Order, ReadRequest, ReadStream, Slide, Stats, StreamedRead, TileGrid,
     },
     core::{
         cache::CacheStats,

@@ -30,6 +30,8 @@ testing = ["lamelle-core/testing"]
 
 [dependencies]
 bon = { version = "3.10", default-features = false }
+# the `Stream` trait `ReadStream` implements
+futures-core = { version = "0.3", default-features = false }
 lamelle-core = { path = "../lamelle-core", version = "=0.3.0", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

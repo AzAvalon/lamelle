@@ -16,10 +16,13 @@ use std::{
     task::Poll,
 };
 
+use futures_util::future::{Either, select};
+
 use super::{
+    chan::Chan,
     level::{LevelView, cell_rect, level_src, open_level},
     meter::{Hold, Meter, charge_piece, held},
-    need::ask,
+    need::bring,
     paint::{Got, band_paints, chunk_from_buf, format_of},
     part::{PartBoxes, part_boxes, part_worth},
     pool::{ActiveRead, DecodeJob},
@@ -63,6 +66,9 @@ pub(super) struct Read<'a> {
     pub(super) depth: Depth,
     /// Set when the caller is gone: the read then makes only the chunks others wait for.
     pub(super) cancel: &'a AtomicBool,
+    /// Closed when the caller is gone: a producer that waits for a store then stops waiting, unless
+    /// others wait for its chunks.
+    pub(super) gone: Option<&'a Chan<()>>,
     /// Nothing is claimed before it is decoded ([`Flight::claim_late`]).
     pub(super) claims_late: bool,
 }
@@ -73,7 +79,7 @@ pub(super) struct Work {
     /// Those this read makes.
     pub(super) steps: Vec<Step>,
     /// Those other reads make.
-    waiting: VecDeque<Step>,
+    pub(super) waiting: VecDeque<Step>,
     /// Every step of `waiting` is located and counted ([`Read::hold_awaited`]).
     counted: bool,
     /// Those done.
@@ -178,6 +184,7 @@ impl<'a> Read<'a> {
             meter,
             depth,
             cancel,
+            gone: None,
             claims_late: false,
         }
     }
@@ -412,6 +419,8 @@ impl<'a> Read<'a> {
     pub(super) async fn run(&self, work: &mut Work) -> Result<()> {
         loop {
             if self.cancel.load(Ordering::Acquire) {
+                // nothing is waited for any more: two reads given up could wait for each other
+                work.waiting.clear();
                 work.steps.retain(|step| step.flight().listeners() > 0);
                 if work.steps.is_empty() {
                     break;
@@ -429,19 +438,24 @@ impl<'a> Read<'a> {
                 // a read that waits for a store leaves its core to the windows prepared ahead
                 let leaves = !slide.blocking_io && slide.ahead.prepares();
                 let _parked = self.sched.active.filter(|_| leaves).map(ActiveRead::parked);
-                self.fetch(&mut work.steps, &mut work.out.hold).await?
+                self.fetch(&mut work.steps, &mut work.waiting, &mut work.out.hold)
+                    .await?
             };
             if fetched {
                 // bytes of a store that are on disk are read by this core
                 let least = if slide.blocking_io { 0 } else { STORE_NS };
                 work.lost.waited(from, least);
             }
+            // nothing is decoded for a caller that left meanwhile
+            if fetched && self.cancel.load(Ordering::Acquire) {
+                continue;
+            }
             progress |= fetched;
             progress |= self.decode(&mut work.steps).await?;
             progress |= self.compose(&mut work.steps, 0..usize::MAX).await?;
             // Nested reads last: one may wait for another read, and every piece whose inputs are
             // complete is published by then (invariant I3).
-            progress |= self.fill(&mut work.steps).await?;
+            progress |= self.fill(work).await?;
             work.harvest();
             if progress {
                 continue;
@@ -449,10 +463,17 @@ impl<'a> Read<'a> {
             // Nothing this read makes can move. The inputs of its own pieces first: others may
             // wait for those pieces.
             if let Some(place) = waiting_input(&mut work.steps) {
-                if let Some(stored) = stored_at(&mut work.steps, place)
-                    && let Some(waiter) = stored.flight.take_waiter()
-                {
-                    let outcome = self.sched.wait(waiter).await;
+                let waiter = stored_at(&mut work.steps, place)
+                    .and_then(|stored| stored.flight.take_waiter());
+                if let Some(waiter) = waiter {
+                    let wait = self.sched.wait(waiter);
+                    let outcome = self
+                        .unless_gone(&mut work.steps, &mut work.waiting, wait)
+                        .await;
+                    let outcome = outcome.ok_or(Error::Cancelled)?;
+                    let Some(stored) = stored_at(&mut work.steps, place) else {
+                        continue;
+                    };
                     if let Err(e) = stored.flight.settle(self.core, outcome) {
                         return Err(self.fail(&mut work.steps[place.step], e));
                     }
@@ -474,7 +495,11 @@ impl<'a> Read<'a> {
             };
             if let Some(waiter) = step.flight_mut().take_waiter() {
                 let from = work.lost.now();
-                let outcome = self.sched.wait(waiter).await;
+                let wait = self.sched.wait(waiter);
+                let outcome = self
+                    .unless_gone(&mut work.steps, &mut work.waiting, wait)
+                    .await;
+                let outcome = outcome.ok_or(Error::Cancelled)?;
                 work.lost.waited(from, 0);
                 step.flight_mut().settle(self.core, outcome)?;
                 if step.flight().done().is_some() {
@@ -490,6 +515,50 @@ impl<'a> Read<'a> {
             .into());
         }
         Ok(())
+    }
+
+    /// Waits for `wait`; `None` once the caller is gone and no other read waits for a chunk this one
+    /// makes. Its own waits for chunks of others end first, but for those of a piece another read
+    /// waits for: two reads given up could else keep each other going.
+    pub(super) async fn unless_gone<F: Future>(
+        &self,
+        steps: &mut [Step],
+        waiting: &mut VecDeque<Step>,
+        wait: F,
+    ) -> Option<F::Output> {
+        let Some(gone) = self.gone else {
+            return Some(wait.await);
+        };
+        let mut wait = pin!(wait);
+        // the caller first, here and below: a slot that another dropped read gave back would else
+        // send a request for nobody
+        if let Either::Right((got, _)) = select(pin!(gone.closed()), wait.as_mut()).await {
+            return Some(got);
+        }
+        waiting.clear();
+        for step in &mut *steps {
+            if step.flight().listeners() == 0 {
+                for input in step.inputs_mut() {
+                    if let PieceInput::Stored(stored) = input {
+                        stored.flight.take_waiter();
+                    }
+                }
+            }
+        }
+        poll_fn(|cx| {
+            let awaited = |input: &PieceInput| {
+                matches!(input, PieceInput::Stored(s) if s.flight.awaited(cx.waker()))
+            };
+            let on = |step: &Step| {
+                step.flight().awaited(cx.waker()) || step.inputs().iter().any(awaited)
+            };
+            if steps.iter().any(on) {
+                wait.as_mut().poll(cx).map(Some)
+            } else {
+                Poll::Ready(None)
+            }
+        })
+        .await
     }
 
     /// Counts the chunks other reads make as held, before this read decodes its own: past its
@@ -558,6 +627,27 @@ impl<'a> Read<'a> {
         step.flight_mut().fail(err)
     }
 
+    /// The answer of `question`, as [`need::ask`](super::need::ask) gives it, but the tables are read
+    /// only while somebody waits for `work`.
+    async fn ask<T>(
+        &self,
+        work: &mut Work,
+        mut question: impl FnMut(&mut Work, &Tables<'_>) -> std::result::Result<T, PlanError>,
+    ) -> Result<T> {
+        let _claims = self.tables.need_loop();
+        loop {
+            match question(work, &self.tables) {
+                Ok(answer) => return Ok(answer),
+                Err(missing) => {
+                    let brought = bring(self.blobs(), &self.tables, missing);
+                    self.unless_gone(&mut work.steps, &mut work.waiting, brought)
+                        .await
+                        .ok_or(Error::Cancelled)??;
+                }
+            }
+        }
+    }
+
     /// Lists the inputs of the pieces, and claims those stored.
     pub(super) async fn expand(&self, work: &mut Work) -> Result<bool> {
         let listed = |step: &Step| match &step.make {
@@ -567,9 +657,8 @@ impl<'a> Read<'a> {
         if work.steps.iter().all(listed) {
             return Ok(false);
         }
-        let hold = &mut work.out.hold;
-        let steps = &mut work.steps;
-        ask(self.blobs(), &self.tables, |tables| {
+        self.ask(work, |work, tables| {
+            let (steps, hold) = (&mut work.steps, &mut work.out.hold);
             // Every piece is asked before anything is fetched: the table bytes all of them miss
             // are one round, not one round per piece.
             let mut need: Option<plan::Need> = None;
@@ -689,41 +778,54 @@ impl<'a> Read<'a> {
         }
     }
 
-    /// Where chunks `chunks` of the read's level are, not checked yet.
-    pub(super) async fn find(&self, chunks: &[u64]) -> Result<Vec<Option<Loc>>> {
-        let Some(src) = self.src else {
-            return Err(corrupt(
-                CorruptKind::Inconsistent,
-                "an extra level has no stored chunk",
-            ));
-        };
-        ask(self.blobs(), &self.tables, |t| plan::locate(src, chunks, t)).await
-    }
-
     /// Finds the stored chunks not found yet, all in one call: those the read makes, and those it
     /// waits for, whose size it counts and which it may have to make in the end. A chunk whose
     /// size is known without that ([`plan::sized`]) is found only when another read gave one up:
     /// all those still waited for then, not one call for each.
     pub(super) async fn locate(&self, work: &mut Work) -> Result<bool> {
-        let mut unknown: Vec<&mut Stored> = work.steps.iter_mut().filter_map(not_found).collect();
-        let given_up = work.counted && !unknown.is_empty();
+        let mut chunks = Vec::new();
+        let mut unknown = Vec::new();
+        for (i, step) in work.steps.iter_mut().enumerate() {
+            if let Some(stored) = not_found(step) {
+                chunks.push(stored.index);
+                unknown.push(i);
+            }
+        }
+        let own = unknown.len();
+        let given_up = work.counted && own > 0;
         if given_up || !work.counted {
-            for step in &mut work.waiting {
+            for (i, step) in work.waiting.iter_mut().enumerate() {
                 #[cfg(test)]
                 AWAITED_VISITS.set(AWAITED_VISITS.get() + 1);
                 if let Some(stored) = not_found(step)
                     && (given_up || self.sized(stored).is_none())
                 {
-                    unknown.push(stored);
+                    chunks.push(stored.index);
+                    unknown.push(i);
                 }
             }
         }
-        let mut progress = !unknown.is_empty();
+        let mut progress = !chunks.is_empty();
         if progress {
-            let chunks: Vec<u64> = unknown.iter().map(|stored| stored.index).collect();
-            let found = self.find(&chunks).await?;
-            for (stored, loc) in unknown.into_iter().zip(found) {
-                self.place(stored, loc)?;
+            let Some(src) = self.src else {
+                return Err(corrupt(
+                    CorruptKind::Inconsistent,
+                    "an extra level has no stored chunk",
+                ));
+            };
+            let found = self
+                .ask(work, |_, tables| plan::locate(src, &chunks, tables))
+                .await?;
+            for (k, (i, loc)) in unknown.into_iter().zip(found).enumerate() {
+                let step = if k < own {
+                    work.steps.get_mut(i)
+                } else {
+                    // none is waited for any more once the caller is gone
+                    work.waiting.get_mut(i)
+                };
+                if let Some(stored) = step.and_then(not_found) {
+                    self.place(stored, loc)?;
+                }
             }
         }
         for step in &mut work.steps {
@@ -958,7 +1060,8 @@ impl<'a> Read<'a> {
     /// quadratic in its pieces). The piece a nested read completes is composed and published
     /// before the next one starts, as that one may wait for another read (invariant I3). The
     /// inputs of a piece are read in order, so a fallback sees the input before it done.
-    async fn fill(&self, steps: &mut [Step]) -> Result<bool> {
+    async fn fill(&self, work: &mut Work) -> Result<bool> {
+        let Work { steps, waiting, .. } = work;
         let mut todo: Vec<Place> = Vec::new();
         for (step, one) in steps.iter().enumerate() {
             for (i, input) in one.inputs().iter().enumerate() {
@@ -982,7 +1085,16 @@ impl<'a> Read<'a> {
             }
             ran = true;
             let i = input.unwrap_or(0);
-            let got = match self.nested(steps[step].inputs(), i).await {
+            let got = match window_of(steps[step].inputs(), i) {
+                Some(window) => {
+                    let read = self.nested(window);
+                    let read = self.unless_gone(steps, waiting, read).await;
+                    // given up, not failed: a read that came for the piece just now makes it
+                    read.ok_or(Error::Cancelled)?
+                }
+                None => Ok(NestedGot::Skipped(Arc::new(Chunk::Absent))),
+            };
+            let got = match got {
                 Ok(got) => got,
                 Err(e) => return Err(self.fail(&mut steps[step], e)),
             };
@@ -994,27 +1106,9 @@ impl<'a> Read<'a> {
         Ok(ran)
     }
 
-    /// Input `i` of a piece, a read of another level into a window of its own. With `alpha`, an
-    /// RGB8 level is read as RGBA: alpha 0 (and colour 0) where the level has no data, 255
-    /// elsewhere.
-    async fn nested(&self, inputs: &[PieceInput], i: usize) -> Result<NestedGot> {
-        let absent = || Arc::new(Chunk::Absent);
-        let Some(PieceInput::Nested(nested)) = inputs.get(i) else {
-            return Ok(NestedGot::Skipped(absent()));
-        };
-        // a fallback is read only after a refused reduced read; else it stands for nothing
-        let refused = |input: &PieceInput| {
-            matches!(
-                input,
-                PieceInput::Nested(Nested {
-                    got: NestedGot::Refused(_),
-                    ..
-                })
-            )
-        };
-        if nested.fallback && !i.checked_sub(1).is_some_and(|b| refused(&inputs[b])) {
-            return Ok(NestedGot::Skipped(absent()));
-        }
+    /// `window`, a read of another level into a window of its own. With `alpha`, an RGB8 level is
+    /// read as RGBA: alpha 0 (and colour 0) where the level has no data, 255 elsewhere.
+    async fn nested(&self, nested: NestedWindow) -> Result<NestedGot> {
         self.meter.work(nested.rect.size().pixels())?;
         let job = ReadJob {
             level: nested.level,
@@ -1027,7 +1121,9 @@ impl<'a> Read<'a> {
                 let hold = Hold::of(&self.meter, chunk.size().map_or(0, |size| size.pixels()))?;
                 Ok(NestedGot::Done(Arc::new(chunk), hold))
             }
-            Err(e) if nested.reduce > 0 && refuses_reduce(&e) => Ok(NestedGot::Refused(absent())),
+            Err(e) if nested.reduce > 0 && refuses_reduce(&e) => {
+                Ok(NestedGot::Refused(Arc::new(Chunk::Absent)))
+            }
             Err(e) => Err(e),
         }
     }
@@ -1083,6 +1179,40 @@ impl<'a> Read<'a> {
         }
         chunk_from_buf(job.rect.size(), window.finish(&planned.background)?, layout)
     }
+}
+
+/// What a nested input reads.
+struct NestedWindow {
+    level: u16,
+    rect: Rect,
+    alpha: bool,
+    reduce: u8,
+}
+
+/// The window that input `i` of a piece reads; `None` for a fallback nothing asks for.
+fn window_of(inputs: &[PieceInput], i: usize) -> Option<NestedWindow> {
+    let PieceInput::Nested(nested) = inputs.get(i)? else {
+        return None;
+    };
+    // a fallback is read only after a refused reduced read; else it stands for nothing
+    let refused = |input: &PieceInput| {
+        matches!(
+            input,
+            PieceInput::Nested(Nested {
+                got: NestedGot::Refused(_),
+                ..
+            })
+        )
+    };
+    if nested.fallback && !i.checked_sub(1).is_some_and(|b| refused(&inputs[b])) {
+        return None;
+    }
+    Some(NestedWindow {
+        level: nested.level,
+        rect: nested.rect,
+        alpha: nested.alpha,
+        reduce: nested.reduce,
+    })
 }
 
 /// The stored chunk of `step`, when its place in the file is not known.

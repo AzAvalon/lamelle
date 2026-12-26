@@ -13,6 +13,7 @@ mod logs;
 mod native;
 mod pixels;
 mod slide;
+mod stream;
 mod wait;
 
 use pyo3::prelude::*;
@@ -30,6 +31,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(wait::after_fork, m)?)?;
     m.add_class::<slide::Slide>()?;
+    m.add_class::<stream::ReadRequest>()?;
+    m.add_class::<stream::ReadStream>()?;
+    m.add_class::<stream::StreamedRead>()?;
     m.add_class::<slide::Level>()?;
     m.add_class::<slide::Info>()?;
     m.add_class::<deepzoom::DeepZoom>()?;

@@ -265,6 +265,7 @@ impl RemoteDir {
                 disk,
                 seen: Some(Arc::new(seen)),
                 reserved: None,
+                lands: None,
             },
             len: meta.len,
             id,
@@ -293,7 +294,7 @@ impl RemoteDir {
             for r in &ranges {
                 blob.ra.read_as_metadata(r);
             }
-            blob.prefetch(&ranges);
+            blob.start(blob.prefetch(&ranges));
         }
         Ok(blob)
     }

@@ -12,7 +12,7 @@ use futures_util::future::{FutureExt, WeakShared};
 
 use crate::core::{
     error::{CorruptKind, Error, Result, corrupt},
-    io::{Access, Advice, Blob, BoxFut, Dir, ProfileId, ToFetch, Version, read_many},
+    io::{Access, Advice, Blob, BoxFut, Dir, MaybeSend, ProfileId, ToFetch, Version, read_many},
     sync::lock,
 };
 
@@ -212,6 +212,10 @@ impl Blob for LazyBlob {
         if let Some(b) = self.open.get() {
             b.advise(advice);
         }
+    }
+
+    fn fetch_ahead(&self, ranges: Vec<Range<u64>>) -> Option<Box<dyn MaybeSend>> {
+        self.open.get()?.fetch_ahead(ranges)
     }
 }
 

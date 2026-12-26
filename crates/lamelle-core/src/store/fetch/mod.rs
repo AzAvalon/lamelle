@@ -129,7 +129,9 @@ impl RemoteBlob {
 
     /// [`Self::fetch_ranges`] of checked ranges, by the sources of its plan ([`Self::plan`]).
     async fn fetch_batch(&self, ranges: &[Range<u64>], why: Access) -> Result<Vec<Bytes>> {
-        let got = try_join_all(self.plan(ranges, why).into_iter().map(|q| async move {
+        let (requests, prefetches) = self.plan(ranges, why);
+        let read = self.start_for_read(prefetches);
+        let got = try_join_all(requests.into_iter().map(|q| async move {
             // The short ranges of a metadata read merged over several blocks (the 64 KiB windows of
             // a scan piece): each cut from its own blocks, not from a copy of the whole request.
             // Tiles keep the one copy: their ranges overlap (a shared header), which a cut per
@@ -152,6 +154,9 @@ impl RemoteBlob {
             Ok::<_, Error>((q.members, each))
         }))
         .await?;
+        if let Some(read) = read {
+            read.done();
+        }
         let mut out = vec![Bytes::new(); ranges.len()];
         for (members, each) in got {
             for (i, b) in members.into_iter().zip(each) {

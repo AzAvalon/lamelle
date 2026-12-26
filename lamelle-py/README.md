@@ -75,6 +75,30 @@ be imported from `lamelle`.
 
 NumPy arrays export DLPack, so `torch.from_dlpack(a)` takes a window without a copy.
 
+## Many windows
+
+`s.read_stream(requests)` reads a list of windows known in advance and gives the images one by one. It
+reads several at once, so one loop is enough: no pool of threads.
+
+```python
+requests = [lamelle.ReadRequest(level=0, location=(x, y), size=224) for x, y in patches]
+for read in s.read_stream(requests):
+    batch[read.index] = read.image
+```
+
+A `ReadRequest` has the arguments of `read` but `out`. Each request gives exactly one item, with its
+`index` in the list and its `request`. When a window cannot be read, `read.error` is the exception and
+`read.image` raises it; the others go on. `close()` cancels what is left.
+
+If your loop is slow, the stream waits for it: no new window starts, and memory stops growing. Each
+stream has memory of its own beside the tile cache, about 320 MiB at most with the default cache, and
+more for windows of several thousand pixels. On object storage the store's block cache, up to 1 GiB by
+default, comes on top. The whole list is taken at the call, so it must have an end.
+
+The images come as they are ready. Windows over the same tiles are read together, so a random list may
+come out as neighbouring images. Training code that needs the random order must ask for
+`order="ordered"`.
+
 ## Deep Zoom
 
 ```python

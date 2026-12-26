@@ -539,6 +539,130 @@ export class DeepZoom {
   }
 }
 
+/** The orders of `slide.readStream`, the first the default. */
+const ORDERS = ["unordered", "ordered"];
+
+/** The names `as` takes: an ImageBitmap, and the pixel formats of the module. */
+const IMAGES = ["bitmap", "rgba", "rgb", "bgra", "gray", "gray16", "rgb16"];
+
+/**
+ * The images of a list of windows (`slide.readStream`): an async iterator. Windows are read while
+ * the caller asks for images, within `limits` (`streamLimits` of the pool).
+ */
+class ReadStream {
+  #requests;
+  #ordered;
+  #read;
+  #limits;
+  /** Requests started, and images given. */
+  #started = 0;
+  #given = 0;
+  /** Bytes of the images started and not given. */
+  #bytes = 0;
+  /** Images read and not given, `{ value, bytes }` by place in the list. */
+  #ready = new Map();
+  /** The calls of `next` waiting for an image. */
+  #waiting = [];
+  /** The end was given, or `return` called: every later `next` gives the end. */
+  #done = false;
+  /** Cancels the reads still running. */
+  #reads = new AbortController();
+  #signal;
+  #onAbort;
+
+  constructor(requests, { ordered, signal, limits, read }) {
+    this.#requests = requests;
+    this.#ordered = ordered;
+    this.#limits = limits;
+    this.#read = read;
+    this.#signal = signal;
+    this.#onAbort = () => this.#stop();
+    signal?.addEventListener("abort", this.#onAbort, { once: true });
+    if (signal?.aborted) this.#stop();
+  }
+
+  [Symbol.asyncIterator]() {
+    return this;
+  }
+
+  /** The next image, `{ done: true }` after the last one. */
+  next() {
+    return new Promise((resolve, reject) => {
+      this.#waiting.push({ resolve, reject });
+      this.#turn();
+    });
+  }
+
+  /** Cancels what is left: the calls of `next` that wait, and later ones, end the iteration. */
+  async return(value) {
+    this.#done = true;
+    this.#stop();
+    return { done: true, value };
+  }
+
+  #start() {
+    const { few, room, most, share } = this.#limits;
+    while (this.#started < this.#requests.length) {
+      const index = this.#started;
+      const request = this.#requests[index];
+      const bytes = imageBytes(request);
+      const open = index - this.#given;
+      if (open > 0 && (open >= most || this.#bytes + bytes > (open < few ? room : share))) return;
+      this.#started++;
+      this.#bytes += bytes;
+      const end = (read) => {
+        if (this.#reads.signal.aborted) {
+          read.image?.close?.();
+          return;
+        }
+        this.#ready.set(index, { value: { index, request, ...read }, bytes });
+        this.#turn();
+      };
+      this.#read(request, this.#reads.signal).then((image) => end({ image }), (error) => end({ error }));
+    }
+  }
+
+  /** Answers the calls of `next` that can be. */
+  #turn() {
+    while (this.#waiting.length > 0) {
+      if (!this.#done && this.#signal?.aborted) {
+        this.#waiting.shift().reject(this.#signal.reason);
+        continue;
+      }
+      if (this.#done || this.#given === this.#requests.length) {
+        this.#done = true;
+        this.#signal?.removeEventListener("abort", this.#onAbort);
+        this.#waiting.shift().resolve({ done: true, value: undefined });
+        continue;
+      }
+      this.#start();
+      // a Map keeps its insertion order: the first image read
+      const index = this.#ordered ? this.#given : this.#ready.keys().next().value;
+      const read = this.#ready.get(index);
+      if (read === undefined) return;
+      this.#ready.delete(index);
+      this.#given++;
+      this.#bytes -= read.bytes;
+      this.#waiting.shift().resolve({ done: false, value: read.value });
+    }
+  }
+
+  #stop() {
+    this.#signal?.removeEventListener("abort", this.#onAbort);
+    this.#reads.abort();
+    for (const { value } of this.#ready.values()) value.image?.close?.();
+    this.#ready.clear();
+    this.#turn();
+  }
+}
+
+/** The bytes of the image a request asks for, 0 for a `size` that `read` refuses. */
+function imageBytes(request) {
+  const size = request?.size;
+  const [width, height] = Array.isArray(size) ? size : [size, size];
+  return dimension(width) && dimension(height) ? 4 * width * height : 0;
+}
+
 /** An open slide. */
 export class Slide {
   #pool;
@@ -676,6 +800,42 @@ export class Slide {
       throw new LamelleError({ kind: "InvalidArgument", message: `an ImageBitmap of ${w.width}x${w.height} pixels: read with as: "rgba"` });
     }
     return this.#request({ type: "read", ...w, as }, signal, this.#routeOf(w));
+  }
+
+  /**
+   * Reads every window of `requests`, a list known in advance, and gives the images one by one:
+   * an async iterator of `{ index, request, image }`, or `{ index, request, error }` for a window
+   * that cannot be read (the others go on). `index` is the place in the list. A request has
+   * `read`'s arguments but `as` and `signal`, which are the stream's. `order`: `"unordered"` (as
+   * they are ready, the default, also for `null`) or `"ordered"` (as in the list). Nothing is read
+   * before the first `next()`, several windows are read at once, and none starts while nobody asks
+   * for an image. The whole list is taken at the call. `return()`, which leaving a `for await` loop
+   * calls, cancels what is left and closes the ImageBitmaps not given yet: call it on an iterator
+   * driven by hand that is not taken to its end. `signal` cancels it too, and `next()` then rejects
+   * with its reason.
+   */
+  readStream(requests, { order, as, signal, ...rest } = {}) {
+    refuseUnknown(rest);
+    order ??= ORDERS[0];
+    if (!ORDERS.includes(order)) {
+      throw invalid(`order must be one of ${ORDERS.map((o) => JSON.stringify(o)).join(", ")}, not ${JSON.stringify(order)}`);
+    }
+    as = imageAs(as);
+    if (!IMAGES.includes(as)) {
+      throw invalid(`as must be one of ${IMAGES.map((a) => JSON.stringify(a)).join(", ")}, not ${JSON.stringify(as)}`);
+    }
+    if (typeof requests?.[Symbol.iterator] !== "function") throw invalid("requests must be a list of windows");
+    return new ReadStream([...requests], {
+      ordered: order === "ordered",
+      signal,
+      limits: this.#pool.streamLimits(),
+      read: async (request, cancel) => {
+        for (const key of ["as", "signal"]) {
+          if (request?.[key] !== undefined) throw invalid(`${key} is an option of readStream, not of a request`);
+        }
+        return this.read({ ...request, as, signal: cancel });
+      },
+    });
   }
 
   /** Whether the window of a `read` with these arguments (but `as`) meets a region holding

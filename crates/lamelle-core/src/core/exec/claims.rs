@@ -81,6 +81,20 @@ pub(super) struct Ctl {
     pub(super) panics: AtomicUsize,
     chaos: AtomicUsize,
     pub(super) gets: AtomicUsize,
+    /// Run when a fetch that waits is dropped.
+    given_up: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// A fetch that waits for the gates of its blob.
+struct Waits<'a>(&'a Ctl);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        let given_up = self.0.given_up.lock().unwrap().take();
+        if let Some(given_up) = given_up {
+            given_up();
+        }
+    }
 }
 
 impl Ctl {
@@ -93,6 +107,7 @@ impl Ctl {
             panics: AtomicUsize::new(0),
             chaos: AtomicUsize::new(0),
             gets: AtomicUsize::new(0),
+            given_up: Mutex::new(None),
         })
     }
 
@@ -134,6 +149,7 @@ impl Blob for Ctl {
         }
         self.entered.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
+            let waits = Waits(self);
             poll_fn(|cx| {
                 let gated = self.gated.lock().unwrap();
                 if ranges.iter().any(|r| gated.contains(&r.start)) {
@@ -144,6 +160,7 @@ impl Blob for Ctl {
                 }
             })
             .await;
+            std::mem::forget(waits);
             let n = self.gets.fetch_add(1, Ordering::SeqCst);
             let chaos = self.chaos.load(Ordering::SeqCst);
             let armed = self
@@ -1123,7 +1140,15 @@ fn an_input_of_no_bytes_shared_by_two_pieces_is_decoded_once() {
 /// Four tiles of 4 x 4 pixels, whose streams may each declare 32 pixels, under a level of two
 /// pieces of 4 x 4 made by `synth`.
 fn over_tiles(synth: Arc<dyn Synthesize>) -> Arc<SlideState> {
+    over_tiles_of(None, synth)
+}
+
+/// [`over_tiles`], the tiles in `blob` when there is one.
+fn over_tiles_of(blob: Option<Arc<Ctl>>, synth: Arc<dyn Synthesize>) -> Arc<SlideState> {
     let (mut desc, _) = grid_slide(4, 1, 4);
+    if let Some(blob) = blob {
+        desc.blobs = vec![blob];
+    }
     desc.images[0].levels[0].codecs = smallvec::smallvec![Codec::J2k {
         color: J2kColor::Rgb,
         frame: FrameRule::Within(Size { w: 4, h: 8 }),
@@ -1160,6 +1185,182 @@ impl Synthesize for Listed {
     fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
         SharedBare.compose(piece, got, cx)
     }
+}
+
+/// The pieces of a level, each a copy of the tile of level 0 that `tile` names for its cell. The
+/// first is listed once byte 8 of the file is read.
+struct Late {
+    tile: fn(u64) -> u64,
+}
+
+impl Synthesize for Late {
+    fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
+        SharedBare.pieces(rect, out);
+    }
+
+    fn key(&self, piece: Rect) -> DerivedKey {
+        SharedBare.key(piece)
+    }
+
+    fn inputs(
+        &self,
+        piece: Rect,
+        tables: &Tables<'_>,
+    ) -> std::result::Result<Vec<Input>, PlanError> {
+        let cell = u64::try_from(piece.x / 4).unwrap();
+        if cell == 0 {
+            tables.bytes(BlobId(0), 8..9)?;
+        }
+        let index = (self.tile)(cell);
+        let mut loc = no_bytes();
+        loc.ranges.push(index..index + 1);
+        Ok(vec![Input::Stored {
+            level: 0,
+            kind: ChunkKind::Pixels { reduce: 0 },
+            index,
+            loc,
+        }])
+    }
+
+    fn compose(&self, piece: Rect, got: &[Arc<Chunk>], cx: &DecodeCx<'_>) -> Result<Chunk> {
+        SharedBare.compose(piece, got, cx)
+    }
+}
+
+/// A detached read, and its producer.
+type Begun<'a> = (BoxFut<'a, Result<Option<Vec<u8>>>>, BoxFut<'static, ()>);
+
+/// A detached read of `rect` of `level`, and its producer, polled once.
+fn begun<'a>(
+    core: &'a Core,
+    queue: &Queue,
+    slide: &'a Arc<SlideState>,
+    level: u16,
+    rect: Rect,
+) -> Begun<'a> {
+    let mut cx = Context::from_waker(Waker::noop());
+    let job = job(slide, level, rect);
+    let mut reading: BoxFut<'a, _> = Box::pin(read::read_within(
+        core,
+        job,
+        PixelFormat::Rgb8,
+        Mode::Pool,
+        holding(u64::MAX),
+    ));
+    assert!(reading.as_mut().poll(&mut cx).is_pending());
+    let mut producer = queue.take();
+    assert!(producer.as_mut().poll(&mut cx).is_pending());
+    (reading, producer)
+}
+
+/// The first read makes a piece from a tile that the second one makes, and the second waits for that
+/// piece. Dropped together while the tile does not come, both end: neither waits for the other.
+#[test]
+fn two_dropped_reads_do_not_wait_for_each_other() {
+    let blob = Ctl::new(16);
+    blob.gate(0);
+    blob.gate(8);
+    let slide = over_tiles_of(Some(Arc::clone(&blob)), Arc::new(Late { tile: |_| 0 }));
+    let queue = Queue::new();
+    let core = core(Dec::new(), queue.clone(), 2);
+    let (one, mut first) = begun(&core, &queue, &slide, 1, Rect::new(0, 0, 4, 4));
+    let (two, mut second) = begun(&core, &queue, &slide, 1, Rect::new(0, 0, 8, 4));
+    // the first piece can be listed now
+    blob.open(8);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    let chunks = core.cache(CacheClass::Chunks);
+    assert_eq!(
+        (chunks.listeners(&piece(0)), chunks.listeners(&pixels(0))),
+        (1, 1),
+        "each waits for the other"
+    );
+    drop((one, two));
+    let mut ended = [false; 2];
+    for _ in 0..4 {
+        for (end, producer) in ended.iter_mut().zip([&mut first, &mut second]) {
+            *end = *end || producer.as_mut().poll(&mut cx).is_ready();
+        }
+    }
+    assert_eq!(ended, [true; 2]);
+    no_claims(&core);
+}
+
+/// A dropped read does not wait for the bytes of a read nested in it.
+#[test]
+fn a_dropped_read_ends_while_its_nested_read_waits() {
+    let blob = Ctl::new(16);
+    blob.gate(0);
+    let slide = slide(1, blob, Some(Nest::new()));
+    let queue = Queue::new();
+    let core = core(Dec::new(), queue.clone(), 2);
+    let (reading, mut producer) = begun(&core, &queue, &slide, 1, Rect::new(0, 0, 4, 4));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(producer.as_mut().poll(&mut cx).is_pending());
+    drop(reading);
+    assert!(producer.as_mut().poll(&mut cx).is_ready());
+    no_claims(&core);
+}
+
+/// A read that comes for the piece of a dropped read, as this one gives it up, is told to make the
+/// piece itself, not that it failed.
+#[test]
+fn a_piece_given_up_with_its_nested_read_did_not_fail() {
+    let blob = Ctl::new(16);
+    blob.gate(0);
+    let slide = over_tiles_of(
+        Some(Arc::clone(&blob)),
+        Arc::new(Listed(|x| vec![window(x)])),
+    );
+    let queue = Queue::new();
+    let core = core(Dec::new(), queue.clone(), 2);
+    let (reading, mut producer) = begun(&core, &queue, &slide, 1, Rect::new(0, 0, 4, 4));
+    let (told, waiter) = mpsc::channel();
+    let comes = core.clone();
+    *blob.given_up.lock().unwrap() = Some(Box::new(move || {
+        let claimed = comes.cache(CacheClass::Chunks).claim(piece(0));
+        told.send(claimed).unwrap();
+    }));
+    drop(reading);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(producer.as_mut().poll(&mut cx).is_ready());
+    let Ok(Claimed::Theirs(waiter)) = waiter.try_recv() else {
+        panic!("the dropped read had the piece");
+    };
+    assert!(matches!(block_on(waiter), Outcome::Abandoned));
+    no_claims(&core);
+}
+
+/// A dropped read goes on for the piece another read waits for. It does not hold the read that makes
+/// the tile of its other piece, which nobody needs.
+#[test]
+fn a_dropped_read_waits_for_what_is_still_needed_alone() {
+    let blob = Ctl::new(16);
+    blob.gate(1);
+    let slide = over_tiles_of(
+        Some(Arc::clone(&blob)),
+        Arc::new(Late { tile: |cell| cell }),
+    );
+    let queue = Queue::new();
+    let core = core(Dec::new(), queue.clone(), 2);
+    let tile_0 = claim_of(&core, pixels(0));
+    let (other, mut makes_tile_1) = begun(&core, &queue, &slide, 0, Rect::new(4, 0, 4, 4));
+    let (both, mut makes_pieces) = begun(&core, &queue, &slide, 1, Rect::new(0, 0, 8, 4));
+    let needed = read_on_thread(&core, &slide, 1, Rect::new(0, 0, 4, 4), Mode::Caller);
+    wait_listener(&core, CacheClass::Chunks, &piece(0));
+    drop((both, other));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(makes_pieces.as_mut().poll(&mut cx).is_pending());
+    assert!(makes_tile_1.as_mut().poll(&mut cx).is_ready());
+    tile_0.publish(Ok(tile(0))).expect("a chunk of its size");
+    let end = Instant::now() + DEADLINE;
+    while makes_pieces.as_mut().poll(&mut cx).is_pending() {
+        assert!(Instant::now() < end, "the piece is not made");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let got = ended(&needed).expect("no panic").expect("the read");
+    assert!(is_tile(&got, 0));
+    no_claims(&core);
 }
 
 /// Tile `index` of level 0, as the input of a piece.

@@ -16,7 +16,7 @@ use std::{
 use futures_util::FutureExt;
 
 use super::{
-    band::{advise_rest, split_bands},
+    band::{fetch_rest, split_bands},
     canvas::{Append, Sink},
     chan::{Chan, CloseOnDrop, StopOnDrop},
     extra::{SlideState, extra_depth},
@@ -533,11 +533,10 @@ async fn read_with(
         return target.finish(bg);
     }
     let src = level_src(&job, job.level);
-    if let Some(src) = src
-        && planned.bands.len() > 1
-    {
-        advise_rest(core, &job, src, &planned);
-    }
+    // ends with this read
+    let _rest = src
+        .filter(|_| planned.bands.len() > 1)
+        .map(|src| fetch_rest(core, &job, src, &planned));
     if mode == Mode::Pool {
         // A read whose every chunk is cached has nothing to produce: no producer is started
         // (invariant I9, both modes).
@@ -578,11 +577,12 @@ async fn read_with(
 }
 
 /// A producer making bands on the spawner's lane, as the read sees it. Dropped, it stops the
-/// producer: the producer sees the flag, and an ack it waits for never comes.
+/// producer: the producer sees the flag, and an ack it waits for never comes. The flag first: the
+/// producer looks at it once the acks are closed.
 pub(super) struct Producer {
     bands: Chan<Result<Got>>,
-    acks: CloseOnDrop<()>,
     _stop: StopOnDrop,
+    acks: CloseOnDrop<()>,
 }
 
 impl Producer {
@@ -616,8 +616,8 @@ pub(super) fn launch(
     let cancel = Arc::new(AtomicBool::new(false));
     let producer = Producer {
         bands: Chan::new(),
-        acks: CloseOnDrop(Chan::new()),
         _stop: StopOnDrop(Arc::clone(&cancel)),
+        acks: CloseOnDrop(Chan::new()),
     };
     let send = CloseOnDrop(producer.bands.clone());
     let acks = producer.acks.0.clone();
@@ -639,22 +639,25 @@ pub(super) fn launch(
                 reduce,
                 cache,
             };
-            let active = core_b.pool().begin_read();
-            let _reading = slide.ahead.begin_read();
-            let sched = Sched {
-                core: &core_b,
-                mode: Mode::Pool,
-                active: Some(&active),
-            };
             let src = level_src(&job, level);
-            let read = Read::new(&core_b, job, src, sched, meter, depth, &cancel);
             for band in bands.clone() {
+                // the caller may take its time: meanwhile this is no read in progress
                 if band > bands.start && acks.recv().await.is_none() {
                     break;
                 }
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
+                let active = core_b.pool().begin_read();
+                let _reading = slide.ahead.begin_read();
+                let sched = Sched {
+                    core: &core_b,
+                    mode: Mode::Pool,
+                    active: Some(&active),
+                };
+                let meter = Arc::clone(&meter);
+                let mut read = Read::new(&core_b, job, src, sched, meter, depth, &cancel);
+                read.gone = Some(&acks);
                 // a panic dropped the claims it unwound through; the read gets it as an error
                 let got = AssertUnwindSafe(read.make(&planned, band))
                     .catch_unwind()

@@ -1,17 +1,23 @@
 //! Fetches in the air: the bytes of an object version that a request is bringing in, shared by
 //! every read that waits for them. A flight is polled by whoever waits for it; the table holds
-//! it weakly, so a flight that nobody waits for any more is dropped, and with it its request
-//! and its request slot.
+//! it weakly, so a flight that nobody waits for any more is dropped. Its request is then never sent,
+//! or ends by itself when it is short and quick ([`landing`]), or is cut.
 
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{Arc, Mutex, MutexGuard},
+    pin::Pin,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
 };
 
 use bytes::Bytes;
-use futures_util::future::{FutureExt, Shared, WeakShared};
+use futures_util::future::{Either, FutureExt, Shared, WeakShared, select};
 
+use super::backend::FillBlocks;
 use crate::core::{
     cursor::saturating_usize,
     error::{Error, StorageError},
@@ -119,6 +125,13 @@ impl InAir {
         self.next
     }
 
+    /// Records `flight`, which goes on without its first readers, unless another one brings `key`.
+    pub(super) fn again(&mut self, key: FlightKey, serial: u64, flight: &Flight) {
+        if self.get(&key).is_none() {
+            self.insert(key, serial, flight);
+        }
+    }
+
     /// Records `flight` as bringing `key`, for the request `serial`. The caller keeps the
     /// flight: the table does not.
     pub(super) fn insert(&mut self, key: FlightKey, serial: u64, flight: &Flight) {
@@ -142,6 +155,98 @@ pub(super) fn flight(
 ) -> Flight {
     let boxed: BoxFut<'static, Result<Bytes, Missed>> = Box::pin(fut);
     boxed.shared()
+}
+
+/// Most bytes of a request that ends without its readers. To cut a request closes its connection, and
+/// a new one costs 20 to 30 ms on a near store, the time of 2 to 3 MiB on the old one. A request of
+/// this length is given up half way on average, and has as much left.
+const LANDS_BYTES: u64 = 4 << 20;
+
+/// What a flight and its request say to each other: whether the request is sent and short enough to
+/// end without its readers, and whether they are gone.
+#[derive(Clone, Default)]
+pub(crate) struct Lands(Arc<Landed>);
+
+#[derive(Default)]
+struct Landed {
+    /// The client the request was sent to, when it may end without its readers.
+    by: Mutex<Option<Arc<dyn FillBlocks>>>,
+    given_up: AtomicBool,
+}
+
+impl Lands {
+    /// The request is sent to `client`, for `bytes` bytes.
+    pub(super) fn sent(&self, client: &Arc<dyn FillBlocks>, bytes: u64) {
+        *lock(&self.0.by) = (bytes <= LANDS_BYTES).then(|| Arc::clone(client));
+    }
+
+    /// A flight whose readers are gone.
+    #[cfg(test)]
+    pub(crate) fn alone() -> Lands {
+        let lands = Lands::default();
+        lands.0.given_up.store(true, Ordering::Release);
+        lands
+    }
+
+    /// The readers are gone: the request may end, and nothing more is sent.
+    pub(crate) fn given_up(&self) -> bool {
+        self.0.given_up.load(Ordering::Acquire)
+    }
+}
+
+/// The request of a flight, and what it brings.
+type Work<T> = BoxFut<'static, Result<T, Missed>>;
+
+/// `work`, the request of a flight. Dropped before it ends, when nobody waits for it any more, it is
+/// given to `keep` if `lands` says so. It then has [`FillBlocks::late`] to end. A reader that joins
+/// it meanwhile gets its bytes, or [`Missed::Absent`] when it is late or fails: that reader sends a
+/// request of its own.
+pub(super) fn landing<T: MaybeSend + 'static>(
+    work: Work<T>,
+    lands: Lands,
+    keep: impl FnOnce(Work<T>) + MaybeSend + Unpin + 'static,
+) -> Work<T> {
+    Box::pin(Landing {
+        work: Some((work, keep)),
+        lands,
+    })
+}
+
+struct Landing<T: MaybeSend + 'static, K: FnOnce(Work<T>)> {
+    /// Until it ends.
+    work: Option<(Work<T>, K)>,
+    lands: Lands,
+}
+
+impl<T: MaybeSend + 'static, K: FnOnce(Work<T>) + Unpin> Future for Landing<T, K> {
+    type Output = Result<T, Missed>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let Some((work, _)) = &mut self.work else {
+            return Poll::Pending;
+        };
+        let got = work.as_mut().poll(cx);
+        if got.is_ready() {
+            self.work = None;
+        }
+        got
+    }
+}
+
+impl<T: MaybeSend + 'static, K: FnOnce(Work<T>)> Drop for Landing<T, K> {
+    fn drop(&mut self) {
+        let client = lock(&self.lands.0.by).take();
+        if let (Some((work, keep)), Some(client)) = (self.work.take(), client) {
+            self.lands.0.given_up.store(true, Ordering::Release);
+            let late = client.late();
+            keep(Box::pin(async move {
+                match select(work, late).await {
+                    Either::Left((Ok(got), _)) => Ok(got),
+                    Either::Left((Err(_), _)) | Either::Right(_) => Err(Missed::Absent),
+                }
+            }));
+        }
+    }
 }
 
 /// The bytes of `r` from its chunks of `chunk` bytes. Chunks that do not hold all of `r` are
