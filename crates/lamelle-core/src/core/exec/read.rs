@@ -542,6 +542,7 @@ async fn read_with(
         // A read whose every chunk is cached has nothing to produce: no producer is started
         // (invariant I9, both modes).
         if let Some(chunks) = planned.all_cached(core, &job) {
+            let _painting = core.pool().begin_paint();
             planned.count_hits(core, chunks.steps());
             follow(core, &job, Found::Ready);
             target.band(&planned.plan, &chunks, bg)?;

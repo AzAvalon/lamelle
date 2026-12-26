@@ -264,10 +264,7 @@ async fn bring(window: &Read<'_>, run: &Going, work: &mut Work) -> Result<()> {
     }
     let ahead = &slide.ahead;
     if slide.blocking_io {
-        let need = ToFetch {
-            bytes: asked.bytes,
-            on_disk: false,
-        };
+        let need = ToFetch { bytes: asked.bytes };
         while !ahead.may_fetch(window.core, run.id, need, asked)? {
             run.admitted.opened().await;
             if run.stop.load(Ordering::Acquire) {
@@ -293,7 +290,6 @@ async fn bring(window: &Read<'_>, run: &Going, work: &mut Work) -> Result<()> {
             if let Some(blob) = blob_of(*blob) {
                 let of = blob.to_fetch(ranges);
                 need.bytes = need.bytes.saturating_add(of.bytes);
-                need.on_disk |= of.on_disk;
             }
         }
         need

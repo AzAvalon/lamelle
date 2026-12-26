@@ -206,6 +206,11 @@ impl Blob for LazyBlob {
             .map_or_else(ToFetch::default, |blob| blob.to_fetch(ranges))
     }
 
+    /// Opening the file is none: it is asked for once, also when all its bytes are on this machine.
+    fn store_waits(&self) -> u64 {
+        self.open.get().map_or(0, |blob| blob.store_waits())
+    }
+
     fn advise(&self, advice: Advice) {
         // before the open, a hint for bytes of a file not opened yet is dropped; the profile is
         // given at the open
@@ -325,6 +330,7 @@ mod tests {
         block_on(blob.get(&[0..1], Access::Tiles)).unwrap();
         assert_eq!(dir.opens.load(Ordering::SeqCst), 1);
         assert_eq!(blob.len(), 100);
+        assert_eq!(blob.store_waits(), 0, "for its bytes");
         assert_eq!(blob.try_get(5..6).unwrap(), vec![5u8]);
     }
 
