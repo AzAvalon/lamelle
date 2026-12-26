@@ -402,7 +402,8 @@ None.
   pieces of every level, properties. `crates/lamelle-core/src/formats/mrxs/reader.rs`: the index of the
   stored images, paint order, data regions.
   `crates/lamelle-core/src/codecs/png.rs`, `bmp.rs`: PNG and BMP.
-- Pieces are computed at open (charged against `Limits::tile_table_bytes`), deduplicated by
+- Pieces are computed at open (charged against `Limits::tile_table_bytes`, as are the records of
+  `Index.dat` before they are read), deduplicated by
   `(col, row)` (last wins), sorted by `(row, col)` and held as placed items in the core's
   spatial index (512 px buckets). A read paints the pieces meeting the region in that order;
   later pieces are on top, so bottom/right wins. Each level reports the groups of touching

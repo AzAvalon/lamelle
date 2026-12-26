@@ -2114,6 +2114,26 @@ fn the_tiles_of_one_record_are_charged_to_the_table_budget() {
     assert_eq!(e.kind(), ErrorKind::BadInput);
 }
 
+/// The records of a page are charged before they are read: 2^16 records of one image, which place
+/// one tile, are refused under 1 MiB. At the default the slide opens.
+#[rstest]
+#[case::tight(Some(1 << 20), true)]
+#[case::default(None, false)]
+fn the_records_of_a_page_are_charged_to_the_table_budget(
+    #[case] max: Option<u64>,
+    #[case] refused: bool,
+) {
+    let mut b = build(&Opts::default());
+    b.index = index_of(&b, &[vec![0; 1 << 16], vec![0]]);
+    match open_within(&b, max) {
+        Err(e) => {
+            assert!(refused, "{e}");
+            assert!(over_the_table_budget(&e), "{e}");
+        }
+        Ok(_) => assert!(!refused, "opened"),
+    }
+}
+
 /// The budget is one for all levels. 64 x 64 camera images, one record
 /// a level covering them all (level-0 factor 6, an overlap): each level places 4,096 tiles
 /// (about 1.3 MB charged), both together 2.6 MB. Under 2 MB the first level opens and the
@@ -2139,8 +2159,8 @@ fn the_tiles_of_all_levels_share_the_table_budget(#[case] max: Option<u64>, #[ca
 
 /// The level's items and their spatial index are charged too. 64 x 64
 /// camera images of 3,500 x 3,500 pixels, one record each: 4,096 tiles, each in 49 to 64 of
-/// the index's 512-pixel buckets (about 46 MB of index for some 1.2 MB of positions, steps and
-/// tiles). Under 16 MB the open is refused; before the index was charged it opened. At the
+/// the index's 512-pixel buckets (about 46 MB of index for some 1.7 MB of positions, records,
+/// steps and tiles). Under 16 MB the open is refused; before the index was charged it opened. At the
 /// default the slide opens.
 #[rstest]
 #[case::tight(Some(16 << 20), true)]
@@ -2227,11 +2247,11 @@ fn each_level_charges_its_items_then_its_index() {
 /// 128 x 128 camera images without positions; level 0 places image 0 only; levels 1 and 2
 /// (concat 2 and 4) hold a record for every image they can, and each record checks every
 /// camera image it covers for one level 0 placed: 16,384 steps a level, 16 bytes each, on
-/// 278,528 bytes of positions. Under 750,000 bytes level 1 opens (about 606,000 charged) and
-/// level 2 is refused (about 885,000); a budget of each level alone, or steps not charged,
-/// would pass. At the default the slide opens.
+/// 278,528 bytes of positions and 655,000 of records. Under 1,250,000 bytes level 1 opens (about
+/// 1,130,000 charged) and level 2 is refused (about 1,540,000); a budget of each level alone, or
+/// steps not charged, would pass. At the default the slide opens.
 #[rstest]
-#[case::tight(Some(750_000), true)]
+#[case::tight(Some(1_250_000), true)]
 #[case::default(None, false)]
 fn the_steps_of_all_levels_share_the_table_budget(#[case] max: Option<u64>, #[case] refused: bool) {
     let n = 128i32;
