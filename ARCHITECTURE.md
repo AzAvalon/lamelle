@@ -159,9 +159,9 @@ which OpenSlide does not read, comes before the TIFF formats):
 8. KFB;
 9. TIFF: NDPI, Trestle, Leica SCN, Aperio, Huron, BIF, Philips, ARGOS, OME-TIFF, generic TIFF.
 
-Each driver first probes (`Driver::probe`) what the registry already read: the path, the first
+Each driver first probes (`Format::probe`) what the registry already read: the path, the first
 64 KiB, and the TIFF directories, parsed once and shared by every TIFF driver. The first hit
-opens the slide (`Driver::open`) through an `OpenCtx`. The context opens companion files inside
+opens the slide (`Format::open`) through an `OpenCtx`. The context opens companion files inside
 the slide's directory only, counts every awaited read against `Limits::open_requests`, and hands
 out `BlobId` values. Before the open reads further, every blob is advised the driver's fetch
 profile.
@@ -195,9 +195,9 @@ when many reads miss the same chunk, one decodes it and the others wait for it.
 
 A `Claim` always resolves. It is published with a chunk, published with an error, or reported
 `Abandoned` when it is dropped, including when a decode panics or a read is dropped half way. A
-waiter that sees a failure or an abandon claims the key again, at most twice, then returns the
-error as `Error::Shared`. Errors are not cached. Because every claim resolves and every store
-request has a deadline, a wait needs no timeout.
+waiter that sees a failure claims the key again, at most twice, then returns the error as
+`Error::Shared`. A waiter that sees an abandon claims it again, without counting. Errors are not
+cached. Because every claim resolves and every store request has a deadline, a wait needs no timeout.
 
 A read never waits while it holds a claim it could publish. It first runs every step it can
 (expand derived pieces, locate, fetch, decode, compose) and only then awaits other reads.
@@ -240,7 +240,7 @@ never evicts stored tiles), and the metadata cache for parsed tables (`MetaCache
 | Mode | Who produces | Used by |
 | --- | --- | --- |
 | `Mode::Caller` | The read future itself, on the calling thread. No hand-off. | The blocking API. |
-| `Mode::Pool` | A detached producer task that owns the claims. The read only awaits. | The async API on a store, and the browser. |
+| `Mode::Pool` | A detached producer task that owns the claims. The read only awaits. | The async API on a store, and the browser. On any slide, the async calls that read into a buffer, or that give an associated image, a Deep Zoom tile or a thumbnail. |
 | `Mode::Lane` | The whole read, as one task on a local-I/O lane. It decodes as `Caller` does and waits for other reads' claims by awaiting. | The async API on a local file. |
 | `Mode::Here` | As `Lane`, but on the caller's executor; a decode never waits for a slot and never fans out. | The async API on a local file, for a small window of small uncompressed chunks of a mapped file. |
 
@@ -280,7 +280,7 @@ their time: scans go on being prepared where the readers meet on the same large 
 each decodes its own. A scan that was prepared before is judged again over the next 256 reads, and
 what is still under way then ends if they did not wait enough. Reads that find everything in the
 cache are not followed after 4,096 in a row. Slides in a store are prepared unless
-`StoreOptions::readahead` is 0. A browser prepares nothing.
+`StoreOptions::readahead` is 0 or fewer than 2 requests may be in flight. A browser prepares nothing.
 
 ### Bands and the canvas
 
@@ -400,9 +400,10 @@ cached chunks and two different files never do. A local file is named by its dev
 ### Settings
 
 `EngineBuilder` has `tile_cache`, `metadata_cache`, `deepzoom_cache`, `threads`, `limits`,
-`local` and `store`. `StoreOptions` and `DiskCache` hold the store settings. A setting
-that bounds what a server or a file can make the library do (listing size, clients kept,
-deadlines, retries) can be lowered, never raised: `build` refuses it. `Engine::stats` returns
+`local` and `store`. `StoreOptions` and `DiskCache` hold the store settings. The listing size and
+the clients kept can be lowered, never raised past their defaults. Deadlines and retries can be
+raised up to a fixed bound (120 s a request, 10 retries, 240 s of retries). `build` refuses a
+value outside its bounds. `Engine::stats` returns
 one `Stats` for every cache, the pool and the store; `Engine::clear` empties every cache.
 `core::tuning::Tuning` holds the switches benchmarks need (fan-out, where a read decodes, band
 size, buffer recycling); it is hidden (`#[doc(hidden)]`, outside semver).

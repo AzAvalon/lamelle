@@ -5,7 +5,7 @@
 //! deadline of its own: a claim left open fails the test instead of hanging it.
 //!
 //! Also here: the pool runs the oldest read's jobs first, which holds only while each read
-//! passes its number to `submit_for` (7.5).
+//! passes its number to `submit_for`.
 
 use std::{
     collections::{BTreeSet, HashSet},

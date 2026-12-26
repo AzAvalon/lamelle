@@ -1,7 +1,7 @@
 //! Setups the external benches cannot build.
 //!
-//! [`Blob`](crate::core::io::Blob) is crate-private, and a slide owns blobs, so `plan` and a
-//! warm read are prepared here. The benches call one function per iteration.
+//! A slide owns its blobs, so `plan` and a warm read are prepared here. The benches call one
+//! function per iteration.
 
 use std::{collections::BTreeMap, sync::Arc, thread};
 

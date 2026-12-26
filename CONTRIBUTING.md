@@ -21,8 +21,10 @@ On your own machine:
   tests are built from source; `clang` for `make asan`.
 - [cargo-nextest](https://nexte.st) for the tests: `cargo install cargo-nextest --locked`.
 - [uv](https://docs.astral.sh/uv/) for the Python bindings, the browser check and the commit hooks.
-- For `make parity` and the benchmark: OpenSlide 4.0.1, found by pkg-config; for the benchmark's
-  comparison, fastslide too (its C API under `FASTSLIDE_PREFIX`, default `/usr`).
+- For `make lint`, `make parity` and the benchmark: OpenSlide 4.0.1, found by pkg-config. For
+  `make lint` and the benchmark's comparison, fastslide too (its C API under `FASTSLIDE_PREFIX`,
+  default `/usr`). `make lint` also needs `rustup target add wasm32-unknown-unknown`. If you do not
+  have these, run it in the CI image.
 
 ## Build and test
 
@@ -42,7 +44,8 @@ pull request.
 
 Some tests read real slides, one per format and vendor. They are ignored by default and live in
 the slide bucket (Cloudflare R2, read with an access key), in the layout of `tests/data` (the
-keys of `bench/slides.toml`):
+keys of `bench/slides.toml`). The bucket is not public. Without a key, open the pull request: CI runs
+these tests once a maintainer has reviewed it. With a key:
 
 ```sh
 export AWS_ENDPOINT_URL=https://<account>.r2.cloudflarestorage.com
@@ -58,9 +61,8 @@ make parity                  # pixels against OpenSlide 4.0.1
 with its size: `make check-slides` checks a download against it. R2 bills every GET past a free
 tier: `make pull-slides` leaves `codecs/` out and downloads in 128 MB ranges (`SLIDES_CHUNK`),
 about 240 GETs instead of 4,200. CI compares every real slide with its golden file on each pull
-request (`.github/workflows/slides.yml`). It reads the bucket with the repository variables
-`R2_BUCKET_LAMELLE` and `R2_ENDPOINT_LAMELLE` and the secrets `R2_ACCESS_KEY_ID_LAMELLE` and
-`R2_SECRET_ACCESS_KEY_LAMELLE` (a read-only token). Dependabot's pull requests read Dependabot secrets, so the two secrets are set there too.
+request (`.github/workflows/slides.yml`). The names of its variables and secrets are at the top of
+that file.
 
 A slide that lamelle reads wrongly is the most useful bug report. If you can share it, say where
 it can be downloaded; if you cannot, the format, the vendor and scanner, and the output of

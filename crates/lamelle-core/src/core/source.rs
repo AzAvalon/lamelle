@@ -1,8 +1,8 @@
 //! What a driver returns: the description of a slide.
 //!
-//! So far [`Container`], which errors name, the codec interface ([`Codec`], [`Decoders`]), and
-//! [`Synthesize::compose`], the pure CPU step a decode job runs. The rest of the description
-//! arrives with the planner.
+//! Its format ([`Container`]), the codec interface ([`Codec`], [`Decoders`]), the levels
+//! ([`LevelSource`], [`Layout`]) and their indexes, the derived levels ([`Synthesize`]) and the
+//! data regions ([`DataRegions`]).
 
 use std::{
     collections::{BTreeMap, HashMap},

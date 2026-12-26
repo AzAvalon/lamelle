@@ -79,7 +79,7 @@ the part's last row: that data is not checked, so a corrupt NDPI or VMS block ca
 part where its whole decode fails (the block's marker count is still checked before either).
 
 What each codec stream decodes to is recorded in the test kit's codec table (`streams.rs`,
-`golden/codecs/pure-rust.json`); `LAMELLE_GOLDEN_UPDATE=1` records it again. lamelle-j2k is at most 1
+`crates/lamelle-testkit/golden/codecs/pure-rust.json`); `LAMELLE_GOLDEN_UPDATE=1` records it again. lamelle-j2k is at most 1
 level from OpenJPEG, where its 9/7 wavelet rounds with fused multiply-adds.
 
 Format-owned decoders stay with their format: the iSyntax Hulsken decoder and wavelet synthesis
