@@ -30,8 +30,9 @@ pub(super) async fn body(r: GetResult, max: u64, block: usize) -> object_store::
     collect(r.into_stream(), max, block).await
 }
 
-/// The chunks of `s` in blocks of `block` bytes, an error past `max` bytes. A chunk that is
-/// all of the body, and one block, is not copied.
+/// The chunks of `s` in blocks of `block` bytes, an error past `max` bytes. Every block is a
+/// buffer of its own, that of a body of one small chunk too: a chunk is a part of the
+/// connection's read buffer, which is larger, and a block that is kept would keep all of it.
 pub(super) async fn collect(
     mut s: impl Stream<Item = object_store::Result<Bytes>> + Unpin,
     max: u64,
@@ -45,11 +46,6 @@ pub(super) async fn collect(
         let len = chunk.len() as u64;
         if len > left {
             return Err(too_long(max));
-        }
-        if len == max && chunk.len() <= block && !chunk.is_empty() {
-            blocks.push(chunk);
-            left = 0;
-            continue;
         }
         while !chunk.is_empty() {
             if filling.capacity() == 0 {

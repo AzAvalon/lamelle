@@ -196,8 +196,8 @@ fn bodies_fill_blocks(
     assert!(e.to_string().contains("a body longer than 999 bytes"));
 }
 
-/// A body without a byte has no block, one without an end is cut, and a chunk that is
-/// all of the body is handed on as it is, not copied.
+/// A body without a byte has no block, one without an end is cut, and one of a single chunk,
+/// a part of a larger buffer, is copied out of it.
 #[test]
 fn bodies_of_no_chunk_one_chunk_and_no_end() {
     use futures_util::stream::{empty, iter, repeat_with};
@@ -205,9 +205,15 @@ fn bodies_of_no_chunk_one_chunk_and_no_end() {
     assert!(block_on(collect(empty(), 0, 10)).unwrap().is_empty());
     let endless = repeat_with(|| Ok(Bytes::from(vec![0; 1 << 16])));
     assert!(block_on(collect(endless, 1 << 20, usize::MAX)).is_err());
-    let chunk = Bytes::from(vec![3u8; 4096]);
-    let got = block_on(collect(iter([Ok(chunk.clone())]), 4096, 4096)).unwrap();
-    assert_eq!(got[0].as_ptr(), chunk.as_ptr());
+    let read = Bytes::from(pattern(400 << 10));
+    for block in [4096, WHOLE] {
+        let got = block_on(collect(iter([Ok(read.slice(..4096))]), 4096, block)).unwrap();
+        assert_eq!(got, [read.slice(..4096)]);
+        assert!(!read.as_ptr_range().contains(&got[0].as_ptr()), "a copy");
+        // the only owner gets the buffer itself back, with the room it has
+        let kept = got.into_iter().next().unwrap();
+        assert_eq!(Vec::from(kept).capacity(), 4096, "no larger than the body");
+    }
 }
 
 /// A failure in the middle of a body is the body's error, not a short body.
