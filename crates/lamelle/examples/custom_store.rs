@@ -4,8 +4,10 @@
 //! `GoogleCloudStorageBuilder` or `MicrosoftAzureBuilder` store is used the same way.
 //!
 //! ```text
-//! cargo run --release -p lamelle --features object-store --example custom_store -- tests/data slides/a0.svs
+//! cargo run --release -p lamelle --features object-store --example custom_store -- tests/data/aperio-j2k JP2K-33003-1.svs
 //! ```
+//!
+//! Every file of the directory is loaded in memory: give it a small one.
 //!
 //! Multi-file formats (MRXS, VMS, VMU, VSI, DICOM series) find their other files in the store.
 

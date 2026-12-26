@@ -53,7 +53,10 @@ In Python, use threads:
 ```python
 from concurrent.futures import ThreadPoolExecutor
 
+import lamelle
+
 slide = lamelle.open("s3://bucket/slide.svs")
+places = [(x, 0) for x in range(0, 22400, 224)]  # the places of your patches
 with ThreadPoolExecutor(16) as pool:
     read = lambda place: slide.read(level=0, size=(224, 224), location=place)
     for image in pool.map(read, places):
@@ -73,6 +76,8 @@ somewhere else.
 Set the largest block to 64 KiB and the readahead to 0:
 
 ```python
+import lamelle
+
 engine = lamelle.Engine(store=lamelle.StoreOptions(max_block="64KiB", readahead=0))
 slide = engine.open("s3://bucket/slide.svs")  # lamelle.open would use the default engine
 ```
@@ -87,7 +92,7 @@ let slide = engine.open("s3://bucket/slide.svs").await?; // Slide::open would us
 
 ```js
 const engine = await createEngine({ store: { maxBlockKiB: 64, readaheadMiB: 0 } });
-const slide = await engine.open("https://example.org/slide.svs");
+const slide = await engine.open({ url: "https://example.org/slide.svs" });
 ```
 
 | Link | Random tiles | Viewer | Data fetched for each tile | Requests for each tile |
@@ -144,6 +149,8 @@ network. It is off by default in Rust and Python. In a browser it is on, with 1 
 servers.
 
 ```python
+import lamelle
+
 engine = lamelle.Engine(store=lamelle.StoreOptions(
     disk_cache=lamelle.DiskCache(
         directory="/var/cache/lamelle", max_size="50GiB", keep=True, whole_object_size=0,

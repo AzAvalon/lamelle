@@ -300,9 +300,9 @@ a negative origin that is not a multiple of the downsample now starts one pixel 
 
 ### `lamelle.torch.PatchDataset`
 
-Each process keeps at most `max_open` slides open, 32 by default; 0.2 kept every slide it read. Pass
-a larger `max_open` to keep more. `engine=` takes a function that makes an engine: it is called once
-per dataset in each process that reads.
+In each process, a dataset keeps at most `max_open` slides open, 32 by default; 0.2 kept every slide
+it read. Pass a larger `max_open` to keep more. `engine=` takes a function that makes an engine: it is
+called once per dataset in each process that reads.
 
 ### Errors for bad arguments
 
@@ -398,8 +398,8 @@ await createEngine({ store: { diskCacheMiB: 2048, maxRequests: 32, blockCacheMiB
   `{ url, headers }`, is an `InvalidArgument` error. The entries of `manifest` and `files` follow
   the same rule. 0.2 ignored such keys.
 - `as: null` means the default (`"bitmap"`), as `undefined` does; 0.2 returned RGBA pixels.
-- `store.maxRetries` must be 0 to 3, and now defaults to 3, as in Rust and Python. 0.2 defaulted
-  to 2 and quietly lowered larger values to 10.
+- `store.maxRetries` must be 0 to 3 (0 to 10 after 0.3.0), and now defaults to 3, as in Rust and
+  Python. 0.2 defaulted to 2 and quietly lowered larger values to 10.
 - `store.requestTimeoutMs` must be more than 0 and at most 120000. 0.2 took any value.
 - A `read` of size 0 returns empty pixels with a sample format (`as: "rgba"`, ...), as in Rust
   and Python. With `as: "bitmap"` it throws, because an `ImageBitmap` can't be empty.
@@ -549,6 +549,9 @@ store = lamelle.StoreOptions(retries=3, retry_timeout=30)
 ```
 
 In JavaScript, `store.maxRetries` also goes up to 10.
+
+**The largest file a disk cache downloads whole is a setting:** `DiskCache::whole_object_bytes` in Rust,
+`DiskCache(whole_object_size=...)` in Python. It is 64 MiB by default, as before, and 0 for none.
 
 **Python: the engine of `lamelle.torch.PatchDataset` in a `DataLoader` worker.** In 0.3.0 each
 worker read on `lamelle.default_engine()`, with the whole default caches and threads. A worker now

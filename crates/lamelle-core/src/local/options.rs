@@ -4,8 +4,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LocalOptions {
-    /// Map each file read-only, so `try_get` answers every range without a copy. On by default
-    /// on 64-bit targets, where the address space is not a limit.
+    /// Map each file read-only, so reads do not copy its bytes first. On by default on 64-bit
+    /// targets, where the address space is not a limit.
     ///
     /// Turn it off for files that may change while they are open: if another process truncates a
     /// mapped file, a read of the part that is gone ends the whole process (`SIGBUS` on Unix).
