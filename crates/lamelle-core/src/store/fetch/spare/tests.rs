@@ -641,11 +641,13 @@ fn a_led_file_does_not_read_ahead() {
         (true, false, false, true),
         (false, true, true, true),
     ] {
-        let rig = Rig::new();
-        rig.mem.put("f", pattern(16 << 20));
-        if on_disk {
-            rig.store.set_disk(Arc::new(MemDisk::default()));
-        }
+        let rig = if on_disk {
+            Rig::with_disk(Arc::new(MemDisk::default()))
+        } else {
+            Rig::new()
+        };
+        // too large to be fetched whole onto the disk
+        rig.mem.put("f", pattern(65 << 20));
         let f = rig.open("f");
         f.advise(Advice::Profile(ProfileId::APERIO));
         f.advise(Advice::Led { on, alone });

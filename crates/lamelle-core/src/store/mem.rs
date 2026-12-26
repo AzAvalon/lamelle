@@ -22,7 +22,7 @@ use super::{
     blob::RemoteBlob,
     dir::RemoteDir,
     disk::{Claimed, DiskObject, DiskStats, DiskTier, OnDisk},
-    options::StoreOptions,
+    options::{DiskCache, StoreOptions},
     state::Store,
     version::object_version,
 };
@@ -106,6 +106,14 @@ impl Rig {
         let mem = Arc::new(MemBackend::default());
         let store = Store::new(opts, limits, spawner).unwrap();
         Rig::on(mem, store)
+    }
+
+    /// With a disk tier, and the fetch policies that go with it.
+    pub(crate) fn with_disk(disk: Arc<dyn DiskTier>) -> Rig {
+        let opts = StoreOptions::default().disk_cache(Some(DiskCache::new("not used")));
+        let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
+        rig.store.set_disk(disk);
+        rig
     }
 
     /// The store `store` over the back-end `mem`.

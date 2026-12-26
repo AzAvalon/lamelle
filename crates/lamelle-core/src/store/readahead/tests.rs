@@ -740,6 +740,25 @@ fn chunks_on_disk_are_waited_for(#[case] on_disk: bool, #[case] prefetches: u64)
     assert_eq!(rig.store.stats().prefetches, prefetches);
 }
 
+/// A file read in exact ranges reads ahead in the chunks of its format with a disk tier as without:
+/// larger ones overlap the reads on their way.
+#[test]
+fn chunks_of_exact_ranges_do_not_grow_with_a_disk() {
+    let ahead = |on_disk: bool| {
+        let rig = Rig::new();
+        if on_disk {
+            rig.store.set_disk(Arc::new(MemDisk::default()));
+        }
+        rig.mem.put("f", pattern((4 * MIB) as usize));
+        let f = rig.open("f");
+        f.advise(Advice::Profile(ProfileId::VSI));
+        let a = f.ahead_of(f.blocks()).expect("readahead on");
+        (a.chunks.block, a.least, a.max)
+    };
+    assert_eq!(ahead(true), (512 * KIB, 512 * KIB, 2 * MIB));
+    assert_eq!(ahead(true), ahead(false));
+}
+
 /// A prefetch that waits on the disk tier (its spans held by an eviction's file I/O) holds
 /// the table of flights meanwhile in no case: every fetch of the store takes it.
 /// `try_get` starts its prefetches here too.

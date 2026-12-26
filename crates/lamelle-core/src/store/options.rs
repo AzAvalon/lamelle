@@ -97,7 +97,7 @@ pub struct StoreOptions {
     /// Until such a walk is recognised, a read that continues one of the last reads of its file
     /// fetches up to 8 MiB of the next bytes of the file in the background, or this many if that is
     /// less, and the reads after it wait for those instead of sending their own. Less than a block of
-    /// the file (1 MiB or less, 2 MiB with a disk cache) is none.
+    /// the file (1 MiB or less, 2 MiB for a VMS slide with a disk cache) is none.
     ///
     /// Random reads and the reads of a viewer start neither, unless its window is 12 tiles wide or more
     /// and read tile by tile in rows: that is such a walk. Both back off when the bytes they fetched go

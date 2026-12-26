@@ -9,11 +9,6 @@ use crate::core::size::ByteSize;
 pub(crate) struct StoreTuning {
     /// With the disk tier: small objects fetched whole onto disk when opened.
     pub whole: WholePrefetch,
-    /// With the disk tier: the least readahead chunk and lookahead (2 MiB and 8 MiB). Chunks
-    /// prefetched that leave memory before use are read from disk instead of being fetched
-    /// again, so the small chunks a format needs without the disk tier only multiply requests.
-    pub disk_chunk_bytes: u64,
-    pub disk_ahead_bytes: u64,
 }
 
 /// Small objects fetched whole onto disk in the background as soon as they are opened, in
@@ -43,8 +38,6 @@ impl StoreTuning {
                 chunk_bytes: 2 << 20,
                 parallel: 8,
             },
-            disk_chunk_bytes: 2 << 20,
-            disk_ahead_bytes: 8 << 20,
         }
     }
 }

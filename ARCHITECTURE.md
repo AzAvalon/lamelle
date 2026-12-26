@@ -358,7 +358,7 @@ Every read looks, in order, in the memory tier (the block cache), the disk tier,
 already in the air, and only then sends a request. A file's fetch profile (`store/policy.rs`,
 one row per format profile) says how it is read: whole aligned blocks kept in the block cache
 (most formats), or exact ranges (iSyntax and VSI, whose decoded chunks are cached instead, and
-MIRAX and VMS when the disk tier is on).
+VMS when the disk tier is on).
 Metadata reads up to 64 KiB always go through blocks.
 
 `dir/` opens and lists the objects of a slide, `blob.rs` is one of them, and `fetch/` answers its
