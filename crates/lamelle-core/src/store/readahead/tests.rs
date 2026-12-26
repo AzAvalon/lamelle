@@ -284,6 +284,19 @@ fn readahead_stays_inside_the_file() {
     assert_eq!(e.ra.fetched.load(Ordering::Relaxed), 0);
 }
 
+/// The bytes of a scan whose reads all have to find what was read ahead of them: with the chunks after
+/// it, less than one shard of the block cache holds (8 MiB). A longer one may lose a chunk before its
+/// read, when the hash, which differs from run to run, gives one shard more chunks than it holds. In
+/// steps of 16 KiB it makes 320 reads. With blocks of 1 MiB, the first 64 are of the block the first one
+/// fetched, and the four blocks after it are read ahead.
+const SCANNED: Range<u64> = 2 * MIB..7 * MIB;
+
+/// What was read ahead of [`SCANNED`] stayed in the cache.
+fn assert_kept(f: &RemoteBlob) {
+    let fetched = f.ra.fetched();
+    assert!(fetched < 8 * MIB, "{fetched} bytes read ahead");
+}
+
 /// A scan the way the executor reads: `try_get` first, `get` for what memory lacks.
 /// Returns the reads `try_get` did not answer.
 fn scan(f: &RemoteBlob, data: &[u8], from: u64, to: u64, step: u64) -> u64 {
@@ -325,14 +338,15 @@ fn a_scan_answered_by_try_get_keeps_reading_ahead(#[case] profile: ProfileId) {
     rig.mem.put("f", data.clone());
     let f = rig.open("f");
     f.advise(Advice::Profile(profile));
-    let missed = scan(&f, &data, 2 * MIB, 22 * MIB, 64 * KIB);
+    let missed = scan(&f, &data, SCANNED.start, SCANNED.end, 16 * KIB);
+    assert_kept(&f);
     assert!(missed <= 2, "{missed} reads waited for a request");
     assert!(
-        f.ra.hits() > 300,
+        f.ra.hits() > 250,
         "{} reads served by readahead",
         f.ra.hits()
     );
-    assert!(f.ra.prefetches() >= 5, "{} prefetches", f.ra.prefetches());
+    assert!(f.ra.prefetches() >= 4, "{} prefetches", f.ra.prefetches());
     // the store's count holds readahead's requests
     assert_eq!(rig.store.stats().prefetches, f.ra.prefetches());
 }
@@ -351,14 +365,15 @@ fn a_scan_with_gaps_answered_by_try_get_keeps_reading_ahead(#[case] profile: Pro
     rig.mem.put("f", data.clone());
     let f = rig.open("f");
     f.advise(Advice::Profile(profile));
-    let missed = scan_with_gaps(&f, &data, 2 * MIB, 22 * MIB, 64 * KIB, 40 * KIB);
+    let missed = scan_with_gaps(&f, &data, SCANNED.start, SCANNED.end, 16 * KIB, 10 * KIB);
+    assert_kept(&f);
     assert!(missed <= 2, "{missed} reads waited for a request");
     assert!(
-        f.ra.hits() > 300,
+        f.ra.hits() > 250,
         "{} reads served by readahead",
         f.ra.hits()
     );
-    assert!(f.ra.prefetches() >= 5, "{} prefetches", f.ra.prefetches());
+    assert!(f.ra.prefetches() >= 4, "{} prefetches", f.ra.prefetches());
 }
 
 /// Reads `try_get` answers before readahead started (an open's headers and tables) are
