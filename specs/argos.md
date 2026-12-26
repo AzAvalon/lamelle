@@ -86,7 +86,7 @@ Tag 34675 of the level-0 directory (none in the samples).
 ## How lamelle reads it
 
 Detection reads tag 65000 only when directory 0 is tiled and has it. The XML is untrusted: it is
-bounded by the TIFF tag limit (`Limits::tag_bytes`, 64 MiB by default), cut at its first NUL, checked for nesting (16 levels at
+bounded by the TIFF tag limit (`Limits::tag_bytes`, 64 MiB by default), cut at its first NUL, checked for nesting (64 levels at
 most, counted from the markup, quoted values, comments and CDATA skipped, as every reader's XML)
 before roxmltree,
 which parses recursively and overflows the stack on deep documents, and parsed with a node limit

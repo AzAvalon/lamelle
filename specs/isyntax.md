@@ -43,7 +43,7 @@ Conventions used below:
 ## Detection
 
 lamelle tries the readers in this order: a directory (DICOM series), MIRAX by its `.mrxs`, VSI by
-its name, DICOM by its preamble, VMS, then iSyntax, then CZI, then the TIFF family.
+its name, DICOM by its preamble, VMS, then iSyntax, then CZI, then KFB, then the TIFF family.
 
 iSyntax: the first 256 bytes, decoded as (lossy) UTF-8, contain the string
 `<DataObject ObjectType="DPUfsImport"`. The extension is not checked.
@@ -928,7 +928,7 @@ pipeline, and lamelle does not expose it.
   4 MiB windows up to the first `0x04` (one window at a time from a local file or bytes already held, four at a time
   from other blobs such as object stores; error if the header exceeds 256 MiB or the file ends first), trims trailing CR/LF/NUL, checks
   the nesting (64 levels at most, the samples nest 11 deep; roxmltree parses recursively), parses
-  the XML as UTF-8 into a DOM (no DTD, at most 2²² nodes; the samples have none and 1 790), and
+  the XML as UTF-8 into a DOM (no DTD, at most 2²⁰ nodes; the samples have none and 1 790), and
   finds the first image of type `WSI` (error if none). Version: major of
   `PIM_DP_UFS_INTERFACE_VERSION` (5 if absent). Rejects: general header with fewer than 4 ranges,
   level count outside `1..=16`, image sides outside `1..=2³¹` or offsets past ±2³¹ grid pixels,

@@ -182,7 +182,7 @@ None known.
   land before the index fails the open: a wrong offset is never used.
 - Levels (P): each level is the extent of its tiles; level 0's must equal the head's size. A
   level the same size as the one before it is left out. lamelle also refuses a level larger
-  than the one before it, and more than 40 magnifications (safety limits).
+  than the one before it, and more than 64 levels (safety limits).
 - Cells (P): the size of the level's largest tile. When every tile starts on a cell, the level
   is a `Layout::Grid` with clipped edges and a cell stated twice shows its last entry. Else
   it is a `Layout::Placed` level of its tiles where they say, later entries on top, charged

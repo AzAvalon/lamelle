@@ -261,10 +261,8 @@ for each scanned area, in XML order:
   joints all say no overlap.
 - `Pos-X` of `LEFT` slides (DP 200) counts from the edge of the glass, not of the scan (it put
   a 25,165 px blank margin on `Ventana-1.bif`): the leftmost area starts at x 0 and the others
-  keep their distance to it. Measured on a DP 200 slide of two areas (40x, 36864 x 133120 px):
-  `Pos-X`/`Pos-Y` differ by 3072 and 101376 px, exactly as the two `AoiOrigin` do, and each
-  area matches the macro image (correlation 0.97 and 0.95) 36 and 1196 macro px apart, which are
-  3,060 and 101,780 px at its scale. OpenSlide refuses `LEFT` slides.
+  keep their distance to it. On a slide of two areas, `Pos-X`/`Pos-Y` differ exactly as the two
+  `AoiOrigin` do, and each area then matches the macro image. OpenSlide refuses `LEFT` slides.
 - Overlaps apply at every level: reduced levels use the level-0 lattice divided by `ds`, not
   their own TIFF tile grid.
 
@@ -487,7 +485,7 @@ for each 4096 x 4096 chunk of the region:
   the median of its boundary, but for the 2 wrong ones of `OS-2.bif`. On a slide whose steps really
   vary along a boundary, a seam would be off by as much as its step differs from the median.
 - DP 200 / DP 600 files other than `Ventana-1.bif`: tile sizes, `LEFT` joints and the mask
-  directory are from vendor documentation, not validated on scans.
+  directory are from vendor documentation, not validated on public scans.
 - `DOWN` joints: unknown semantics, refused.
 - Duplicate `(col, row)` in two areas: OpenSlide keeps the last area's tile; lamelle paints both
   (the one placed lower, then further right, on top). Not seen in files.

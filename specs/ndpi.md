@@ -25,7 +25,7 @@ each segment; without them the strip must be scanned for restart markers.
 ## Detection
 
 lamelle tries the formats in this order: DICOM series (a directory), MRXS (by path), VSI (by
-path), DICOM, VMS key file, iSyntax, CZI, then TIFF. Inside the TIFF probe, NDPI is decided
+path), DICOM, VMS key file, iSyntax, CZI, KFB, then TIFF. Inside the TIFF probe, NDPI is decided
 first, by content (the extension is never looked at):
 
 1. Bytes 0-1 are `II` (little-endian) and bytes 2-3 are 42. Big-endian files are never NDPI.
@@ -73,9 +73,10 @@ chain.
 Let `value_len = type_size × count` (RATIONAL/SRATIONAL: 8 bytes per value), `low4` the 4 classic
 value bytes, `ext` the entry's high word.
 
-1. **Inline** iff `value_len <= 4` **and the type is not ASCII**. In NDPI mode an ASCII value is
-   always out of line, even when it is 4 bytes or shorter; a standard TIFF parser would read short
-   strings inline.
+1. **Inline** iff `value_len <= 4` **and the type is not ASCII**. For an ASCII value of 4 bytes or
+   less, writers disagree: the field is an offset, or the text itself. In NDPI mode lamelle reads the
+   bytes at the offset, keeps them when they are printable text ending in NUL, and else takes the
+   field's own bytes. A standard TIFF parser would read short strings inline.
 2. The 8-byte field is `low4 || ext` (low word first), decoded as one u64: `low32 | ext << 32`.
 3. Inline value with `ext != 0`: a LONG is promoted to LONG8 and an SLONG to SLONG8, the value
    being the full 64-bit `low32 | ext << 32`. Any other inline type with a non-zero `ext` is an
@@ -320,7 +321,7 @@ None.
 - **64-bit fields in a classic TIFF**: the header high word, 8-byte next pointers and the `ext`
   block apply only in NDPI mode. A file whose first directory is damaged in the trial parse is read
   as a classic TIFF with 32-bit offsets; a failure of the storage in the trial fails the open.
-- **Short ASCII values are out of line** in NDPI mode (entry rule 1).
+- **Short ASCII values** are out of line in some files and inline in others (entry rule 1).
 - **SOF dimensions** are 0 or wrong on levels above 65535 pixels a side.
 - **McuStarts may be absent, short, or wrong**; the format has no checksum. Scanning is always
   possible because restart markers are self-delimiting (`FF` in entropy data is stuffed as

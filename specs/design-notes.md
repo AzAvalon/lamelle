@@ -158,7 +158,7 @@ reads: ×2-9 throughput and ÷8-14 bytes per read
 
 **Cap requests in flight.** Stores answer overload with errors (HTTP 500 from a test server at 64
 concurrent readers, 503 SlowDown on AWS), and more requests do not add throughput. One cap for
-the process (64).
+each engine (64 by default).
 
 **Small reads through a block cache.** Headers, directories, tile tables and codeblocks come in
 bursts of neighbours; aligned blocks (1 MiB, 256 KiB for formats of many small tiles) let one GET
