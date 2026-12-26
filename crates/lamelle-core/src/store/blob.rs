@@ -45,7 +45,7 @@ pub(super) struct RemoteBlob {
     pub(super) early: Mutex<Vec<u64>>,
     /// What its last reads were, and whether reading ahead of them pays.
     pub(super) ra: Readahead,
-    /// The ranges its open awaits, while its open traces them.
+    /// The ranges its open reads, while its open traces them.
     pub(super) trace: Recorder,
     /// [`Blob::store_waits`].
     pub(super) waits: AtomicU64,
@@ -188,12 +188,15 @@ impl Blob for RemoteBlob {
 
     /// The bytes of `range` when every block holding them is cached, or every readahead chunk:
     /// a slice of the block when they are in one, no copy. Readahead notes what it answers once
-    /// it has started on the file, and may start fetching ahead of it; nothing here waits.
+    /// it has started on the file, and may start fetching ahead of it; nothing here waits. While
+    /// the file's open is traced, what it finds here is part of its trace: another open may have
+    /// brought it, and the next one may find nothing in memory.
     fn try_get(&self, range: Range<u64>) -> Option<Bytes> {
         let at = self.blocks();
         let blocks = &self.store.blocks;
         if let Some(b) = blocks.range(at.id, at.block, self.len, &range) {
             self.store.limiter.meter().asked(wide(b.len()));
+            self.trace.note_held(&range);
             if self.ra.started()
                 && let Some(a) = self.ahead_of(at)
             {
@@ -277,7 +280,7 @@ impl Blob for RemoteBlob {
     fn advise(&self, advice: Advice) {
         match advice {
             Advice::Profile(id) => self.set_policy(self.store.policy.get(id)),
-            // what an open says it will need is part of its trace, as what it awaits
+            // what an open says it will need is part of its trace, as what it reads
             Advice::WillNeed(ranges) => {
                 self.trace.note(&ranges, u64::MAX);
                 self.prefetch(&ranges);
