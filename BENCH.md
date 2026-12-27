@@ -95,7 +95,7 @@ Throughput of lamelle 0.4.0 on local files against each library, over every cell
 | fastslide | 188 | 188 | 0 | 3.27× |
 | OpenSlide, warm, 4 threads | 80 | 80 | 0 | 11.35× |
 | fastslide, warm, 4 threads | 47 | 47 | 0 | 3.08× |
-| OpenSlide, cold, 4 threads | 80 | 78 | 2 | 9.18× |
+| OpenSlide, cold, 4 threads | 80 | 78 | 2 | 9.19× |
 | fastslide, cold, 4 threads | 47 | 47 | 0 | 3.56× |
 
 The same ratios for 0.3.0 and 0.4.0, measured in the same run against the same numbers of OpenSlide and fastslide:
@@ -107,7 +107,7 @@ The same ratios for 0.3.0 and 0.4.0, measured in the same run against the same n
 | fastslide | 3.07× | 3.27× | 188 of 188 | 188 of 188 |
 | OpenSlide, warm, 4 threads | 10.85× | 11.35× | 80 of 80 | 80 of 80 |
 | fastslide, warm, 4 threads | 2.85× | 3.08× | 47 of 47 | 47 of 47 |
-| OpenSlide, cold, 4 threads | 8.67× | 9.18× | 78 of 80 | 78 of 80 |
+| OpenSlide, cold, 4 threads | 8.67× | 9.19× | 78 of 80 | 78 of 80 |
 | fastslide, cold, 4 threads | 3.29× | 3.56× | 47 of 47 | 47 of 47 |
 
 lamelle 0.4.0 reading the slide from S3 with the async API, against the blocking reads of the local file (geometric mean of tiles/s, S3 ÷ local file, over every slide, scenario and thread count). `random` and the scans make 32 reads at once from S3, more than on the local file, which helps S3:
@@ -141,8 +141,8 @@ tiles/s of 0.4.0 ÷ 0.3.0, geometric mean over the slides, 1 and 4 threads, cold
 | local file | random | 1.03 | 1.01 | 1.05 |
 | local file | scan224@0.5 | 1.08 | 1.02 | 1.09 |
 | local file | scan512@4 | 1.03 | 1.02 | 1.05 |
-| **local file** | **all** | **1.04** | **1.01** | **1.06** |
-| S3 | viewer | 1.07 | 1.02 | 1.08 |
+| **local file** | **all** | **1.04** | **1.02** | **1.06** |
+| S3 | viewer | 1.06 | 1.02 | 1.08 |
 | S3 | random | 1.06 | 1.01 | 1.07 |
 | S3 | scan224@0.5 | 1.14 | 1.01 | 1.16 |
 | S3 | scan512@4 | 1.02 | 1.02 | 1.04 |
@@ -182,7 +182,7 @@ By slide, over every scenario, thread count and pass:
 | trestle-cmu3 | 1.02 | 1.10 | 1.08 | 1.00 | 1.00 | 1.00 |
 | vms | 1.03 | 1.04 | 1.03 | 1.01 | 1.01 | 1.01 |
 | vmu | 1.01 | 1.05 | 0.94 | 1.00 | 1.00 | 0.98 |
-| vmu-fract | 1.01 | 1.28 | 1.11 | 1.00 | 1.02 | 1.05 |
+| vmu-fract | 1.01 | 1.28 | 1.10 | 1.01 | 1.02 | 1.04 |
 | vmu-odd | 1.05 | 1.03 | 0.93 | 1.00 | 0.97 | 0.98 |
 | vsi | 1.05 | 1.01 | 1.07 | 1.05 | 1.04 | 1.04 |
 <!-- tables.py: end -->
@@ -203,11 +203,11 @@ Of 1344 cells, 49 read fewer than 0.97 times as many tiles per second with 0.4.0
 |---|---|---|--:|---|--:|--:|--:|
 | vmu | S3 + disk cache | scan512@4 | 4 | cold | 0.50 [0.13 to 0.94] | 0.38 | 1.32 |
 | vmu-odd | S3 + disk cache | scan512@4 | 4 | warm | 0.52 [0.47 to 0.70] | 0.70 | 0.74 |
-| vmu-fract | S3 + disk cache | scan512@4 | 1 | warm | 0.58 [0.45 to 0.81] | 0.58 | 0.99 |
+| vmu-fract | S3 + disk cache | scan512@4 | 1 | warm | 0.55 [0.44 to 0.74] | 0.63 | 0.87 |
 | vmu-odd | S3 + disk cache | scan512@4 | 1 | warm | 0.68 [0.51 to 0.94] | 0.71 | 0.96 |
-| vmu | S3 + disk cache | scan512@4 | 4 | warm | 0.84 [0.70 to 0.95] | 0.88 | 0.96 |
+| vmu | S3 + disk cache | scan512@4 | 4 | warm | 0.84 [0.69 to 0.96] | 0.88 | 0.96 |
+| ndpi | S3 + disk cache | scan512@4 | 4 | warm | 0.92 [0.90 to 0.96] | 0.94 | 0.98 |
 | svs | S3 + disk cache | scan224@0.5 | 1 | cold | 0.92 [0.90 to 0.94] | 0.92 | 0.99 |
-| ndpi | S3 + disk cache | scan512@4 | 4 | warm | 0.92 [0.90 to 0.95] | 0.93 | 0.98 |
 | huron-raw | S3 + disk cache | random | 1 | warm | 0.92 [0.90 to 0.95] | 0.94 | 0.98 |
 | svs | S3 | scan224@0.5 | 1 | cold | 0.95 [0.93 to 0.99] | 0.95 | 1.00 |
 | tiff-strips | S3 + disk cache | scan224@0.5 | 4 | warm | 0.95 [0.94 to 0.97] | 0.94 | 1.01 |
@@ -218,20 +218,20 @@ Scans of VMU, strip TIFF and raw Huron with a disk cache that are below 0.97, bu
 
 | slide | storage | scenario | threads | pass | 0.4.0 ÷ 0.3.0 [95 % interval] | lamelle itself | new decoders |
 |---|---|---|--:|---|--:|--:|--:|
-| vmu | S3 + disk cache | scan512@4 | 1 | cold | 0.74 [0.28 to 4.28] | 1.19 | 0.62 |
-| tiff-strips | S3 + disk cache | scan512@4 | 1 | cold | 0.75 [0.63 to 1.21] | 0.90 | 0.83 |
+| vmu | S3 + disk cache | scan512@4 | 1 | cold | 0.74 [0.30 to 5.13] | 1.19 | 0.62 |
+| tiff-strips | S3 + disk cache | scan512@4 | 1 | cold | 0.75 [0.62 to 1.18] | 0.90 | 0.83 |
 | huron-raw | S3 + disk cache | scan512@4 | 4 | warm | 0.79 [0.68 to 1.04] | 0.74 | 1.07 |
-| vmu-fract | S3 + disk cache | scan224@0.5 | 4 | cold | 0.88 [0.69 to 1.19] | 0.92 | 0.96 |
+| vmu-fract | S3 + disk cache | scan224@0.5 | 4 | cold | 0.89 [0.71 to 1.12] | 0.98 | 0.91 |
 | vmu-odd | S3 + disk cache | scan224@0.5 | 1 | warm | 0.89 [0.76 to 1.05] | 0.97 | 0.92 |
 | tiff-strips | S3 + disk cache | scan512@4 | 1 | warm | 0.90 [0.82 to 1.04] | 0.99 | 0.91 |
-| vmu | S3 + disk cache | scan224@0.5 | 4 | cold | 0.92 [0.81 to 1.16] | 1.02 | 0.90 |
-| vmu-odd | S3 + disk cache | scan512@4 | 4 | cold | 0.92 [0.88 to 1.01] | 0.92 | 1.00 |
+| vmu | S3 + disk cache | scan224@0.5 | 4 | cold | 0.92 [0.81 to 1.21] | 1.02 | 0.90 |
+| vmu-odd | S3 + disk cache | scan512@4 | 4 | cold | 0.92 [0.87 to 1.01] | 0.92 | 1.00 |
+| vmu-fract | S3 + disk cache | scan224@0.5 | 1 | warm | 0.93 [0.76 to 1.11] | 1.02 | 0.91 |
 | vmu | S3 + disk cache | scan224@0.5 | 1 | warm | 0.95 [0.88 to 1.01] | 0.98 | 0.96 |
-| vmu-fract | S3 + disk cache | scan224@0.5 | 1 | warm | 0.96 [0.73 to 1.13] | 1.02 | 0.94 |
 | huron-raw | S3 + disk cache | scan224@0.5 | 4 | warm | 0.96 [0.94 to 1.01] | 0.96 | 1.00 |
 | vmu | S3 + disk cache | scan224@0.5 | 4 | warm | 0.96 [0.90 to 1.01] | 1.02 | 0.95 |
 
-19 more cells are at 0.97 or above and still have their whole interval below 1, 12 of them on local files. The other cells are in the [gain file](bench/results/aws/a781fe5c2f4f638006603f5253c1795c4317bd95.gain.tsv).
+21 more cells are at 0.97 or above and still have their whole interval below 1, 12 of them on local files. The other cells are in the [gain file](bench/results/aws/a781fe5c2f4f638006603f5253c1795c4317bd95.gain.tsv).
 <!-- tables.py: end -->
 
 ## Network: AWS and GitHub's runners
@@ -346,11 +346,11 @@ config:
 ---
 xychart-beta horizontal
     title "ndpi: read_region, tiles/s, 4 threads, warm"
-    x-axis ["viewer lamelle 6273", "viewer lamelle S3 2335", "viewer lamelle S3 + disk cache 5985", "viewer OpenSlide 1468", "viewer fastslide 1538", "random lamelle 5583", "random lamelle S3 1510", "random lamelle S3 + disk cache 5173", "random OpenSlide 1021", "random fastslide 994", "scan224@0.5 lamelle 21190", "scan224@0.5 lamelle S3 9243", "scan224@0.5 lamelle S3 + disk cache 17760", "scan224@0.5 OpenSlide 7049", "scan224@0.5 fastslide 7804", "scan512@4 lamelle 6356", "scan512@4 lamelle S3 3186", "scan512@4 lamelle S3 + disk cache 4575", "scan512@4 OpenSlide 899", "scan512@4 fastslide 1485"]
+    x-axis ["viewer lamelle 6273", "viewer lamelle S3 2335", "viewer lamelle S3 + disk cache 5985", "viewer OpenSlide 1468", "viewer fastslide 1538", "random lamelle 5583", "random lamelle S3 1510", "random lamelle S3 + disk cache 5188", "random OpenSlide 1021", "random fastslide 994", "scan224@0.5 lamelle 21190", "scan224@0.5 lamelle S3 9248", "scan224@0.5 lamelle S3 + disk cache 17720", "scan224@0.5 OpenSlide 7049", "scan224@0.5 fastslide 7804", "scan512@4 lamelle 6356", "scan512@4 lamelle S3 3186", "scan512@4 lamelle S3 + disk cache 4577", "scan512@4 OpenSlide 899", "scan512@4 fastslide 1485"]
     y-axis "tiles/s, linear scale" 0 --> 30000
     bar [6273, 0, 0, 0, 0, 5583, 0, 0, 0, 0, 21190, 0, 0, 0, 0, 6356, 0, 0, 0, 0]
-    bar [0, 2335, 0, 0, 0, 0, 1510, 0, 0, 0, 0, 9243, 0, 0, 0, 0, 3186, 0, 0, 0]
-    bar [0, 0, 5985, 0, 0, 0, 0, 5173, 0, 0, 0, 0, 17760, 0, 0, 0, 0, 4575, 0, 0]
+    bar [0, 2335, 0, 0, 0, 0, 1510, 0, 0, 0, 0, 9248, 0, 0, 0, 0, 3186, 0, 0, 0]
+    bar [0, 0, 5985, 0, 0, 0, 0, 5188, 0, 0, 0, 0, 17720, 0, 0, 0, 0, 4577, 0, 0]
     bar [0, 0, 0, 1468, 0, 0, 0, 0, 1021, 0, 0, 0, 0, 7049, 0, 0, 0, 0, 899, 0]
     bar [0, 0, 0, 0, 1538, 0, 0, 0, 0, 994, 0, 0, 0, 0, 7804, 0, 0, 0, 0, 1485]
 ```
@@ -370,8 +370,8 @@ xychart-beta horizontal
 | slide | library | warm tiles/s | p95 ms | p99 ms | cold tiles/s | p95 ms | p99 ms | warm peak MiB |
 |---|---|--:|--:|--:|--:|--:|--:|--:|
 | ndpi | **lamelle, local file** | 5583 | 6.59 | 8.54 | 899 | 100 | 179 | 1029 |
-| ndpi | lamelle, S3 | 1510 | 96.8 | 156 | 1409 | 95.9 | 160 | 1377 |
-| ndpi | lamelle, S3 + disk cache | 5173 | 14.7 | 17.9 | 1341 | 99.4 | 155 | 1268 |
+| ndpi | lamelle, S3 | 1510 | 95.6 | 150 | 1402 | 95.9 | 150 | 1367 |
+| ndpi | lamelle, S3 + disk cache | 5188 | 14.6 | 17.9 | 1335 | 99.4 | 157 | 1268 |
 | ndpi | OpenSlide | 1021 | 38.1 | 58.5 | 42.9 | 947 | 1764 | 1313 |
 | ndpi | fastslide | 994 | 20.9 | 24.8 | 199 | 129 | 141 | 1137 |
 
@@ -380,8 +380,8 @@ xychart-beta horizontal
 | slide | library | warm tiles/s | p95 ms | p99 ms | cold tiles/s | p95 ms | p99 ms | warm peak MiB |
 |---|---|--:|--:|--:|--:|--:|--:|--:|
 | ndpi | **lamelle, local file** | 21190 | 1.36 | 1.50 | 16660 | 1.43 | 2.85 | 269 |
-| ndpi | lamelle, S3 | 9243 | 14.5 | 63.4 | 7432 | 15.9 | 77.2 | 343 |
-| ndpi | lamelle, S3 + disk cache | 17760 | 12.1 | 16.0 | 7247 | 16.5 | 80.5 | 339 |
+| ndpi | lamelle, S3 | 9248 | 14.5 | 63.2 | 7431 | 15.8 | 77.7 | 343 |
+| ndpi | lamelle, S3 + disk cache | 17720 | 12.2 | 16.1 | 7225 | 17.0 | 80.4 | 338 |
 | ndpi | OpenSlide | 7049 | 3.86 | 4.30 | 795 | 4.81 | 146 | 271 |
 | ndpi | fastslide | 7804 | 3.12 | 3.44 | 1973 | 21.6 | 23.6 | 227 |
 
@@ -390,8 +390,8 @@ xychart-beta horizontal
 | slide | library | warm tiles/s | p95 ms | p99 ms | cold tiles/s | p95 ms | p99 ms | warm peak MiB |
 |---|---|--:|--:|--:|--:|--:|--:|--:|
 | ndpi | **lamelle, local file** | 6356 | 0.92 | 1.01 | 5556 | 1.55 | 2.12 | 231 |
-| ndpi | lamelle, S3 | 3186 | 33.5 | 40.0 | 2228 | 47.9 | 59.4 | 254 |
-| ndpi | lamelle, S3 + disk cache | 4575 | 10.9 | 12.6 | 2236 | 49.4 | 53.0 | 256 |
+| ndpi | lamelle, S3 | 3186 | 33.2 | 39.7 | 2238 | 47.9 | 58.1 | 254 |
+| ndpi | lamelle, S3 + disk cache | 4577 | 11.0 | 12.6 | 2233 | 49.4 | 53.2 | 256 |
 | ndpi | OpenSlide | 899 | 5.33 | 7.76 | 183 | 244 | 332 | 255 |
 | ndpi | fastslide | 1485 | 3.61 | 4.29 | 493 | 34.0 | 80.4 | 222 |
 
@@ -438,9 +438,9 @@ xychart-beta horizontal
 | vmu-odd | lamelle, S3 | 950 | 33.4 | 33.5 | 766 | 41.2 | 41.7 | 49.2 |
 | vmu-odd | lamelle, S3 + disk cache | 18420 | 1.59 | 1.62 | 904 | 35.0 | 35.0 | 53.0 |
 | vmu-odd | OpenSlide | 8435 | 3.38 | 3.95 | 802 | 39.9 | 40.5 | 128 |
-| vmu-fract | **lamelle, local file** | 13790 | 4.00 | 5.09 | 3522 | 28.8 | 30.6 | 267 |
-| vmu-fract | lamelle, S3 | 1835 | 42.8 | 43.2 | 1336 | 58.7 | 59.5 | 107 |
-| vmu-fract | lamelle, S3 + disk cache | 14110 | 4.89 | 5.22 | 2068 | 37.3 | 38.2 | 105 |
+| vmu-fract | **lamelle, local file** | 13780 | 4.01 | 5.10 | 3537 | 28.8 | 30.6 | 268 |
+| vmu-fract | lamelle, S3 | 1849 | 42.3 | 42.9 | 1327 | 58.7 | 59.6 | 107 |
+| vmu-fract | lamelle, S3 + disk cache | 14150 | 4.85 | 5.20 | 2049 | 37.6 | 38.5 | 107 |
 | vmu-fract | OpenSlide | 4376 | 12.7 | 16.3 | 712 | 108 | 116 | 293 |
 
 **read_region, random**, 4 threads
@@ -460,8 +460,8 @@ xychart-beta horizontal
 | vmu-odd | lamelle, S3 + disk cache | 88010 | 0.14 | 11.0 | 21920 | 0.28 | 44.8 | 58.8 |
 | vmu-odd | OpenSlide | 17520 | 0.96 | 22.4 | 10630 | 1.10 | 42.2 | 98.5 |
 | vmu-fract | **lamelle, local file** | 64300 | 0.18 | 7.20 | 54390 | 0.21 | 8.94 | 167 |
-| vmu-fract | lamelle, S3 | 16290 | 19.0 | 49.0 | 13940 | 20.4 | 57.0 | 116 |
-| vmu-fract | lamelle, S3 + disk cache | 59700 | 0.19 | 16.0 | 23760 | 10.2 | 29.8 | 118 |
+| vmu-fract | lamelle, S3 | 16300 | 18.7 | 48.2 | 13760 | 20.5 | 57.9 | 116 |
+| vmu-fract | lamelle, S3 + disk cache | 60040 | 0.19 | 15.9 | 23580 | 10.3 | 29.6 | 119 |
 | vmu-fract | OpenSlide | 11170 | 1.32 | 30.4 | 7832 | 10.9 | 41.1 | 161 |
 
 **read_region, scan224@0.5**, 4 threads
@@ -480,9 +480,9 @@ xychart-beta horizontal
 | vmu-odd | lamelle, S3 | 186 | 32.1 | 32.1 | 160 | 37.5 | 37.5 | 47.9 |
 | vmu-odd | lamelle, S3 + disk cache | 4816 | 1.17 | 1.17 | 155 | 38.4 | 38.4 | 50.1 |
 | vmu-odd | OpenSlide | 3858 | 1.29 | 1.60 | 188 | 32.2 | 33.0 | 28.2 |
-| vmu-fract | **lamelle, local file** | 16150 | 0.50 | 0.81 | 699 | 10.2 | 12.6 | 65.3 |
-| vmu-fract | lamelle, S3 | 486 | 41.1 | 41.1 | 368 | 53.8 | 53.8 | 89.9 |
-| vmu-fract | lamelle, S3 + disk cache | 6836 | 2.77 | 2.77 | 603 | 32.9 | 32.9 | 94.0 |
+| vmu-fract | **lamelle, local file** | 16070 | 0.50 | 0.83 | 703 | 10.2 | 12.5 | 65.2 |
+| vmu-fract | lamelle, S3 | 487 | 40.9 | 40.9 | 365 | 54.3 | 54.3 | 89.7 |
+| vmu-fract | lamelle, S3 + disk cache | 7015 | 2.73 | 2.73 | 602 | 32.9 | 32.9 | 94.0 |
 | vmu-fract | OpenSlide | 4390 | 1.32 | 1.49 | 255 | 22.5 | 23.0 | 41.0 |
 
 **read_region, scan512@4**, 4 threads
@@ -501,9 +501,9 @@ xychart-beta horizontal
 | vmu-odd | lamelle, S3 | 3602 | 0.21 | 0.21 | 2228 | 0.38 | 0.38 | 32.9 |
 | vmu-odd | lamelle, S3 + disk cache | 1810 | 0.43 | 0.43 | 2247 | 0.31 | 0.31 | 38.0 |
 | vmu-odd | OpenSlide | 8792 | 0.10 | 0.13 | 4463 | 0.22 | 0.40 | 21.2 |
-| vmu-fract | **lamelle, local file** | 4093 | 0.23 | 0.69 | 426 | 2.69 | 3.27 | 29.2 |
-| vmu-fract | lamelle, S3 | 32.6 | 30.6 | 30.6 | 31.0 | 32.1 | 32.1 | 41.4 |
-| vmu-fract | lamelle, S3 + disk cache | 884 | 1.07 | 1.07 | 418 | 2.31 | 2.31 | 61.8 |
+| vmu-fract | **lamelle, local file** | 4122 | 0.23 | 0.69 | 426 | 2.69 | 3.27 | 29.3 |
+| vmu-fract | lamelle, S3 | 33.2 | 30.1 | 30.1 | 31.4 | 31.8 | 31.8 | 41.6 |
+| vmu-fract | lamelle, S3 + disk cache | 799 | 1.17 | 1.17 | 432 | 2.23 | 2.23 | 61.6 |
 | vmu-fract | OpenSlide | 590 | 1.87 | 2.08 | 502 | 2.16 | 2.71 | 27.2 |
 
 ## Philips TIFF
@@ -1289,8 +1289,8 @@ xychart-beta horizontal
 | czi | lamelle, S3 + disk cache | 3129 | 58.4 | 76.3 | 1158 | 170 | 278 | 1064 |
 | czi | OpenSlide | 177 | 241 | 272 | 174 | 241 | 270 | 1721 |
 | czi-zstd0 | **lamelle, local file** | 47370 | 0.09 | 12.5 | 42810 | 0.09 | 15.2 | 96.3 |
-| czi-zstd0 | lamelle, S3 | 45280 | 0.20 | 21.8 | 35230 | 0.22 | 27.9 | 55.4 |
-| czi-zstd0 | lamelle, S3 + disk cache | 43310 | 0.23 | 22.8 | 35780 | 0.21 | 27.4 | 55.9 |
+| czi-zstd0 | lamelle, S3 | 45150 | 0.20 | 21.9 | 35290 | 0.23 | 27.9 | 55.4 |
+| czi-zstd0 | lamelle, S3 + disk cache | 42910 | 0.23 | 23.0 | 35680 | 0.22 | 27.5 | 55.6 |
 | czi-zstd0 | OpenSlide | 384 | 71.6 | 89.5 | 382 | 71.5 | 97.2 | 175 |
 | czi-zstd1 | **lamelle, local file** | 47800 | 0.09 | 12.7 | 42850 | 0.09 | 13.5 | 106 |
 | czi-zstd1 | lamelle, S3 | 44100 | 0.17 | 22.4 | 36510 | 0.20 | 26.9 | 61.5 |
@@ -1309,8 +1309,8 @@ xychart-beta horizontal
 | czi | lamelle, S3 + disk cache | 60920 | 2.37 | 3.04 | 3057 | 46.5 | 57.8 | 238 |
 | czi | OpenSlide | 5376 | 1.87 | 3.54 | 1567 | 15.2 | 17.2 | 235 |
 | czi-zstd0 | **lamelle, local file** | 4429 | 3.92 | 4.12 | 2847 | 6.31 | 8.03 | 47.5 |
-| czi-zstd0 | lamelle, S3 | 4285 | 4.11 | 4.11 | 2145 | 8.26 | 8.26 | 45.0 |
-| czi-zstd0 | lamelle, S3 + disk cache | 3589 | 4.92 | 4.92 | 2100 | 8.41 | 8.41 | 45.5 |
+| czi-zstd0 | lamelle, S3 | 4276 | 4.12 | 4.12 | 2143 | 8.27 | 8.27 | 45.0 |
+| czi-zstd0 | lamelle, S3 + disk cache | 3590 | 4.92 | 4.92 | 2102 | 8.41 | 8.41 | 45.6 |
 | czi-zstd0 | OpenSlide | 1176 | 11.3 | 15.1 | 877 | 18.6 | 20.1 | 62.1 |
 | czi-zstd1 | **lamelle, local file** | 5583 | 3.10 | 4.09 | 3140 | 5.51 | 9.05 | 67.5 |
 | czi-zstd1 | lamelle, S3 | 3442 | 5.13 | 5.13 | 2169 | 8.15 | 8.15 | 51.4 |
@@ -1329,8 +1329,8 @@ xychart-beta horizontal
 | czi | lamelle, S3 + disk cache | 6432 | 2.06 | 2.06 | 333 | 41.5 | 41.5 | 57.9 |
 | czi | OpenSlide | 601 | 16.2 | 17.4 | 391 | 23.5 | 25.4 | 53.4 |
 | czi-zstd0 | **lamelle, local file** | 1467 | 4.17 | 5.91 | 949 | 7.13 | 9.15 | 49.5 |
-| czi-zstd0 | lamelle, S3 | 1380 | 4.27 | 4.27 | 687 | 8.65 | 8.65 | 46.6 |
-| czi-zstd0 | lamelle, S3 + disk cache | 1152 | 5.14 | 5.14 | 688 | 8.65 | 8.65 | 47.8 |
+| czi-zstd0 | lamelle, S3 | 1367 | 4.33 | 4.33 | 688 | 8.64 | 8.64 | 46.5 |
+| czi-zstd0 | lamelle, S3 + disk cache | 1152 | 5.14 | 5.14 | 687 | 8.64 | 8.64 | 47.9 |
 | czi-zstd0 | OpenSlide | 384 | 14.6 | 22.0 | 287 | 22.1 | 23.7 | 65.7 |
 | czi-zstd1 | **lamelle, local file** | 1906 | 3.44 | 5.24 | 1041 | 8.72 | 9.52 | 69.4 |
 | czi-zstd1 | lamelle, S3 | 1098 | 5.36 | 5.36 | 699 | 8.45 | 8.45 | 53.3 |
