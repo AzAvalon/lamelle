@@ -541,7 +541,7 @@ plain sentence with the values in its message, without fields. `debug` events sa
 open, an engine or a store did once. `trace` events name each request sent to a store.
 Problems with the disk cache are `warn` events. Nothing is logged per tile.
 
-## Migrating from 0.2
+## Migrating from an earlier version
 
 [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists every change, with
 examples, for Rust, Python and JavaScript.

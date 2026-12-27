@@ -82,7 +82,7 @@ cancelled with a signal rejects with the signal's `reason`: an `AbortError` by d
 `"InvalidArgument"`, as every later call. [examples/wasm](../examples/wasm/README.md) is a slide viewer built on this API.
 
 [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists what changed since
-0.2.
+0.2 and 0.3.
 
 ## Install
 
