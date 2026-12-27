@@ -4,6 +4,7 @@ use std::{path::PathBuf, time::Duration};
 
 use lamelle::{
     ByteSize, DiskCache, Histogram, Limits, LocalOptions, Location, OpenOptions, StoreOptions,
+    UnknownZarrCodec, ZarrCodec,
 };
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -33,6 +34,7 @@ pub(crate) struct Engine {
 struct Settings {
     local: LocalOptions,
     store: StoreOptions,
+    zarr_codecs: Vec<(String, ZarrCodec)>,
 }
 
 /// A size in bytes: an integer, or a string such as `"512MiB"`, `"1GiB"`, `"2GB"`. A negative
@@ -296,6 +298,7 @@ impl Engine {
         threads = None,
         local = None, store = None,
         limits = None,
+        zarr_codecs = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -307,6 +310,7 @@ impl Engine {
         local: Option<&PyLocal>,
         store: Option<&PyStore>,
         limits: Option<Bound<'_, PyMapping>>,
+        zarr_codecs: Option<Bound<'_, PyMapping>>,
     ) -> PyResult<Engine> {
         crate::logs::refresh(py);
         let mut b = lamelle::Engine::builder();
@@ -331,12 +335,23 @@ impl Engine {
             None => Limits::DEFAULT,
         };
         b = b.limits(limits);
+        let zarr_codecs = match zarr_codecs {
+            Some(names) => zarr_codecs_of(&names)?,
+            None => Vec::new(),
+        };
+        for (name, codec) in &zarr_codecs {
+            b = b.zarr_codec(name.as_str(), *codec);
+        }
         let inner = py.detach(|| b.build()).or_raise(py)?;
         let born = Born::here();
         Ok(Engine {
             inner: Native::new(inner, born),
             born,
-            settings: Settings { local, store },
+            settings: Settings {
+                local,
+                store,
+                zarr_codecs,
+            },
         })
     }
 
@@ -355,7 +370,11 @@ impl Engine {
         Ok(Engine {
             inner: Native::new(inner, born),
             born,
-            settings: Settings { local, store },
+            settings: Settings {
+                local,
+                store,
+                zarr_codecs: Vec::new(),
+            },
         })
     }
 
@@ -496,6 +515,11 @@ impl Engine {
         let whole = dc.map(|c| c.whole_object_bytes.as_bytes());
         d.set_item("disk_cache_whole_object", whole)?;
         d.set_item("open_traces_dir", st.open_traces.clone())?;
+        let zarr_codecs = PyDict::new(py);
+        for (name, codec) in &self.settings.zarr_codecs {
+            zarr_codecs.set_item(name, codec.name())?;
+        }
+        d.set_item("zarr_codecs", zarr_codecs)?;
         let limits = PyDict::new(py);
         for (name, v) in [
             ("read_bytes", l.read_bytes.as_bytes()),
@@ -590,6 +614,19 @@ fn histogram<'py>(py: Python<'py>, h: &Histogram, unit: Unit) -> PyResult<Bound<
         }
     }
     Ok(d)
+}
+
+/// The codecs of `zarr_codecs`, by the name they stand for.
+fn zarr_codecs_of(d: &Bound<'_, PyMapping>) -> PyResult<Vec<(String, ZarrCodec)>> {
+    let mut names = Vec::new();
+    for item in d.items()? {
+        let (name, codec): (String, String) = item.extract()?;
+        let codec = codec.parse().map_err(|e: UnknownZarrCodec| {
+            PyValueError::new_err(format!("zarr_codecs: {codec:?} is {e}"))
+        })?;
+        names.push((name, codec));
+    }
+    Ok(names)
 }
 
 /// The engine's limits: the defaults, each key of `d` (a field of the library's `Limits`, such

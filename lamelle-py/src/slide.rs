@@ -70,7 +70,8 @@ impl Level {
 #[pyclass(frozen, eq, get_all, module = "lamelle")]
 #[derive(PartialEq)]
 pub(crate) struct Info {
-    /// `"TIFF"`, `"DICOM"`, `"MIRAX"`, `"VSI"`, `"CZI"`, `"iSyntax"`, `"VMS"` or `"KFB"`.
+    /// `"TIFF"`, `"DICOM"`, `"MIRAX"`, `"VSI"`, `"CZI"`, `"iSyntax"`, `"VMS"`, `"KFB"`
+    /// or `"Zarr"`.
     container: String,
     /// `"aperio"`, `"hamamatsu"`, ... or `None`.
     vendor: Option<String>,
