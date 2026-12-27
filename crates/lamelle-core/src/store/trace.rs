@@ -42,8 +42,10 @@ use crate::core::{
 /// block runs, it was slower than its own reads.
 pub(super) const MAX_TRACE_BYTES: u64 = 32 << 20;
 
-/// Traces kept in memory: the last ones saved.
+/// Traces kept in memory: the last ones saved, and their bytes with those of their keys. A trace
+/// is a few KiB for most slides, and may be 1 MiB for one of thousands of objects.
 const MEMORY_KEPT: usize = 4096;
+const MEMORY_BYTES: usize = 16 << 20;
 
 /// Objects a slide trace opens at most: as many as a slide's directory may list.
 const MAX_STEPS: usize = 10_000;
@@ -56,8 +58,34 @@ pub(crate) trait TraceFiles: Send + Sync {
     fn save(&self, key: &[&str], body: &str);
 }
 
-/// key -> trace body; and the order they were saved in.
-type Memory = (HashMap<String, Arc<str>>, VecDeque<String>);
+/// The traces in memory.
+#[derive(Default)]
+struct Memory {
+    of: HashMap<String, Arc<str>>,
+    /// Their keys, in the order they were saved in.
+    order: VecDeque<String>,
+    /// Their bytes.
+    bytes: usize,
+}
+
+impl Memory {
+    /// Keeps `body` under `key`; the oldest leave until they are all within the limits.
+    fn keep(&mut self, key: String, body: &str) {
+        self.bytes += key.len() + body.len();
+        match self.of.insert(key.clone(), body.into()) {
+            Some(old) => self.bytes -= key.len() + old.len(),
+            None => self.order.push_back(key),
+        }
+        while self.order.len() > MEMORY_KEPT || self.bytes > MEMORY_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.of.remove(&oldest) {
+                self.bytes -= oldest.len() + old.len();
+            }
+        }
+    }
+}
 
 /// The traces of one store.
 pub(super) struct Traces {
@@ -100,7 +128,7 @@ impl Traces {
 
     /// The lines of the trace of `key`: from memory, else from the directory.
     fn load(&self, key: &[&str]) -> Option<Vec<String>> {
-        if let Some(body) = lock(&self.memory).0.get(&memory_key(key)) {
+        if let Some(body) = lock(&self.memory).of.get(&memory_key(key)) {
             return Some(body.lines().map(String::from).collect());
         }
         self.files.as_ref()?.load(key)
@@ -108,19 +136,7 @@ impl Traces {
 
     /// Saves the trace of `key`: in memory, and in the directory when there is one.
     fn save(&self, key: &[&str], body: String) {
-        let k = memory_key(key);
-        {
-            let mut m = lock(&self.memory);
-            let (map, order) = &mut *m;
-            if map.insert(k.clone(), body.as_str().into()).is_none() {
-                order.push_back(k);
-                while order.len() > MEMORY_KEPT {
-                    if let Some(old) = order.pop_front() {
-                        map.remove(&old);
-                    }
-                }
-            }
-        }
+        lock(&self.memory).keep(memory_key(key), &body);
         if let Some(files) = &self.files {
             files.save(key, &body);
         }
@@ -128,7 +144,7 @@ impl Traces {
 
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
-        lock(&self.memory).0.len()
+        lock(&self.memory).of.len()
     }
 }
 
@@ -576,6 +592,30 @@ mod tests {
             t.load(&["k", &(MEMORY_KEPT + 9).to_string()]),
             Some(vec![(MEMORY_KEPT + 9).to_string()])
         );
+    }
+
+    /// However long they are, the traces in memory hold no more than `MEMORY_BYTES`: the last ones
+    /// stay, and one saved again counts once.
+    #[test]
+    fn memory_keeps_a_bounded_number_of_bytes() {
+        let t = Traces::new(None);
+        let body = "x".repeat(MEMORY_BYTES / 4);
+        let key = |i: u32| i.to_string();
+        for i in 0..3 {
+            t.save(&[&key(i)], "short".into());
+            t.save(&[&key(i)], body.clone());
+        }
+        assert_eq!(t.kept(), 3);
+        for i in 3..10 {
+            t.save(&[&key(i)], body.clone());
+            assert_eq!(t.kept(), 3);
+            assert!(t.load(&[&key(i)]).is_some());
+            let memory = lock(&t.memory);
+            let bytes: usize = memory.of.iter().map(|(k, b)| k.len() + b.len()).sum();
+            assert_eq!(memory.bytes, bytes);
+        }
+        t.save(&["long"], "x".repeat(MEMORY_BYTES));
+        assert_eq!((t.kept(), lock(&t.memory).bytes), (0, 0));
     }
 
     /// A slide of several objects: the next open opens them all at once at its first open, and
