@@ -36,7 +36,7 @@
   <div id="charts"></div>
 
   <script type="module">
-    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, short, idOf, tagOf, timeline, MACHINES, SCALES, axisOf, shown, showSetup, el } from "./bench.js";
+    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, short, idOf, tagOf, isRelease, timeline, MACHINES, SCALES, axisOf, shown, showSetup, el } from "./bench.js";
 
     const form = document.getElementById("filters");
     const status = document.getElementById("status");
@@ -133,7 +133,7 @@
                   label: (c) => `${c.dataset.label}: ${fmt(c.raw)}${scale === "values" ? "" : "×"}`,
                   title: (items) => {
                     const e = entries[items[0].dataIndex];
-                    return [`${tagOf(e) ? `Release ${tagOf(e)}, ` : ""}${short(e.sha)} ${e.date?.slice(0, 10) ?? ""}`, e.message ?? ""];
+                    return [`${tagOf(e) ? `${isRelease(e) ? "Release " : ""}${tagOf(e)}, ` : ""}${short(e.sha)} ${e.date?.slice(0, 10) ?? ""}`, e.message ?? ""];
                   },
                 },
               },
@@ -144,7 +144,7 @@
           },
         }));
       }
-      status.textContent = `${entries.length} commits, ${entries.filter(tagOf).length} of them releases, ${charts.length} slides`;
+      status.textContent = `${entries.length} commits, ${entries.filter(isRelease).length} of them releases, ${charts.length} slides`;
       const without = slides.filter((s) => !drawn.includes(s));
       if (without.length) status.textContent += `. No numbers of OpenSlide for ${without.join(", ")}`;
     }
@@ -152,7 +152,7 @@
     // a dashed line and the name of each release, behind its points
     const releases = (entries) => ({
       id: "releases",
-      beforeDatasetsDraw({ ctx, chartArea, scales }) {
+      beforeDatasetsDraw({ ctx, chartArea, scales, width }) {
         const css = getComputedStyle(document.body);
         ctx.save();
         ctx.strokeStyle = ctx.fillStyle = css.getPropertyValue("--text-secondary").trim();
@@ -166,7 +166,9 @@
           ctx.moveTo(x, chartArea.top);
           ctx.lineTo(x, chartArea.bottom);
           ctx.stroke();
-          ctx.fillText(tagOf(e), x, chartArea.top - 5);
+          // the name of the last run stays inside the canvas
+          const half = ctx.measureText(tagOf(e)).width / 2;
+          ctx.fillText(tagOf(e), Math.min(x, width - half), chartArea.top - 5);
         });
         ctx.restore();
       },

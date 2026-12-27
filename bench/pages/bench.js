@@ -60,20 +60,25 @@ const SETUP = {
     ["S3", "The bucket is on Cloudflare R2, reached over the internet: the link counts as much as lamelle. Releases only."],
     ["Reads at once, local files", "viewer 48 (8 users, 6 each), random 16, scans as many as threads."],
     ["Reads at once, S3", "viewer 48, random and scans 32. Releases up to 0.3.0: random 16, scans as many as threads. Do not compare the two."],
+    ["Numbers", "The median of 3 repetitions, each in its own process."],
   ],
   aws: [
     ["Machine", "EC2 m6a.2xlarge: AMD EPYC 7R13, 4 cores (8 vCPU), 32 GiB of memory (26 GiB for the benchmark), used by one benchmark at a time. Each slide is read by every library on the same machine."],
-    ["Disk", "EBS gp3 volume with 6,000 IOPS and 500 MB/s. It holds the slides and lamelle's disk cache. The machine itself sustains 312.5 MB/s with EBS, and more only in bursts."],
+    ["Disk", "EBS gp3 volume of 90 GiB with 6,000 IOPS and 500 MB/s. It holds the slides and lamelle's disk cache. The machine itself sustains 312.5 MB/s with EBS, and more only in bursts."],
     ["S3", "The bucket is in the same AWS region as the machine. The network of the machine: 3.125 Gbit/s, up to 12.5 in bursts."],
     ["Reads at once, local files", "viewer 48 (8 users, 6 each), random 16, scans as many as threads."],
     ["Reads at once, S3", "viewer 48, random and scans 32, for every version."],
+    ["Slides", "28: the OpenSlide test slides of each format, synthetic slides for VMU (no public sample exists), and public or synthetic slides for the formats OpenSlide does not read."],
+    ["Versions", "OpenSlide 4.0.1. fastslide 0.8.7, built from its release tag, for 0.3.0 and 0.4.0; 0.8.6 for the other runs. \"0.4.0\" is commit a781fe5, before the last small fixes of the release."],
+    ["Numbers", "0.3.0 and 0.4.0: the median of 6 rounds or more, each in its own process. 0.1.0, 0.2.0 and 195372f: the median of 3 repetitions."],
+    ["Comparing versions", "0.3.0 and 0.4.0 were measured in one run, on the same machines, with functions and branches aligned in the build. 0.1.0, 0.2.0 and 195372f were measured before, with 3 repetitions and without the alignment flag: small differences between them and the two others say little."],
+    ["BIF", "0.4.0 places the slide's image tiles differently (a fix for the seams between them), so pixels differ from 0.3.0 and levels are a few pixels narrower or taller. In the viewer, random and 512 px scans, some reads on the right or bottom edge therefore have another size, most by less than 50 pixels and a few by up to 187 (under 0.25 % of all pixels read). The 224 px scan makes identical reads."],
   ],
 };
 const SAME = [
   ["Libraries", "The same tile cache (1 GiB) and the same number of threads for each. 1 thread runs on 1 core, 4 threads on 4 cores. OpenSlide and fastslide read local files only."],
-  ["Cold", "Local files: the slide is dropped from the system's page cache, so every byte comes from the disk. S3: the first pass, with an empty disk cache."],
+  ["Cold", "Local files: the slide is dropped from the system's page cache, so nearly every byte comes from the disk. S3: the first pass, with an empty disk cache."],
   ["Warm", "Local files: the slide is in the page cache, so the disk is not read. S3: the second pass; with the disk cache, it finds there what the first pass fetched, and those files are still in the page cache, so the disk is not read. The tile caches are emptied before each pass."],
-  ["Numbers", "The median of 3 repetitions, each in its own process."],
 ];
 
 /** Shows the conditions of the runs of `machine` in `box`. */
@@ -96,6 +101,9 @@ export function timeline(index, machine) {
 
 /** The tag of a run of a release, "" for another commit. */
 export const tagOf = (entry) => (entry.ref === "develop" ? "" : entry.ref);
+
+/** Whether the run is of a release: a name that starts with "pre-" is of a commit before one. */
+export const isRelease = (entry) => tagOf(entry) !== "" && !tagOf(entry).startsWith("pre-");
 
 /** The stored runs, oldest first: {sha, ref, date, message, run, file, machine}. */
 export const loadIndex = () => getJSON(`${DATA}index.json`);

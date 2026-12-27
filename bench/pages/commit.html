@@ -46,7 +46,7 @@
   <div id="apart"></div>
 
   <script type="module">
-    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, advantage, short, idOf, tagOf, timeline, MACHINES, SCALES, axisOf, shown, showSetup, el } from "./bench.js";
+    import { METRICS, SERIES, seriesOf, colour, legend, loadIndex, loadRun, distinct, text, setOptions, fmt, advantage, short, idOf, tagOf, isRelease, timeline, MACHINES, SCALES, axisOf, shown, showSetup, el } from "./bench.js";
     const form = document.getElementById("filters");
     const about = document.getElementById("about");
     const params = new URLSearchParams(location.search);
@@ -90,7 +90,7 @@
       const meta = run.meta?.fs ?? run.meta?.bucket ?? {};
       about.replaceChildren(
         el("a", { href: run.commit.url }, short(run.commit.sha)), ` ${run.commit.message ?? ""} · `,
-        `${MACHINES[machine]} · ${tagOf(entry) ? `release ${tagOf(entry)}` : "develop"} · ${run.commit.date?.slice(0, 10) ?? ""} · `,
+        `${MACHINES[machine]} · ${isRelease(entry) ? `release ${tagOf(entry)}` : tagOf(entry) || "develop"} · ${run.commit.date?.slice(0, 10) ?? ""} · `,
         el("a", { href: run.run.url }, run.run.label ?? "workflow run"),
         ` · ${meta.cpu ?? ""}, ${meta.reps ?? "?"} repetitions`,
       );
@@ -248,8 +248,8 @@
         const kept = form.elements.sha.value;
         const option = (e) => el("option", { value: idOf(e) }, `${tagOf(e) || short(e.sha)} · ${e.date?.slice(0, 10) ?? ""} · ${e.message ?? ""}`);
         form.elements.sha.replaceChildren(
-          el("optgroup", { label: "Commits" }, ...index.filter((e) => !tagOf(e)).map(option)),
-          el("optgroup", { label: "Releases" }, ...index.filter(tagOf).map(option)));
+          el("optgroup", { label: "Commits" }, ...index.filter((e) => !isRelease(e)).map(option)),
+          el("optgroup", { label: "Releases" }, ...index.filter(isRelease).map(option)));
         // the same commit on the other machine, or the last one
         const same = index.find((e) => e.sha === kept.slice(0, 40));
         form.elements.sha.value = idOf(same ?? index[0]);
