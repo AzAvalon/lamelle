@@ -68,6 +68,10 @@ speed several times over, above all for slides in object storage:
   faster and scans 1.5 times faster. lamelle cannot do this for you.
 - **On a slow link, change two settings for random reads or a viewer.** Random reads were 2.4 to 3.7 times
   faster. Do not keep these settings for scans: they can make them slower.
+- **For scans of MIRAX, iSyntax or OME-TIFF slides on S3 in the same region, set `readahead` to 16 MiB**
+  ([how much it gains](TUNING.md#readahead)).
+- **If you read the same remote slides again, use [a disk cache](TUNING.md#a-disk-cache).**
+- **If memory is short, lower the [two memory caches](TUNING.md#memory):** 256 MiB and 1 GiB by default.
 
 On local files, keep the default settings.
 

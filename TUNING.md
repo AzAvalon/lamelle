@@ -165,6 +165,8 @@ time. One process at a time can use a directory: give each process its own.
 `whole_object_size=0` fetches only what you read. By default, a file of 64 MiB or less is downloaded
 whole when it is opened. That suits a fast link, not a slow or a paid one.
 
+A disk cache also uses memory: see [Memory](#memory).
+
 ## Memory
 
 These are the defaults on a 64-bit machine. In a browser, both caches are shares of `memoryMiB`.
@@ -174,7 +176,13 @@ These are the defaults on a 64-bit machine. In a browser, both caches are shares
 | Tile cache | 256 MiB | Raise it when many users look at the same places. Lower it when memory is short |
 | Block cache | 1 GiB | Lower it when memory is short. For scans, keep at least 4 times `readahead` for each slide scanned at once: all slides share a quarter of this cache for the readahead. The default is enough for 32 slides |
 
-The other settings on this page hardly change the memory lamelle uses.
+A disk cache does not replace the block cache: for most formats, the blocks fetched from the store are kept
+in memory too. With a disk cache and the default settings, reading random tiles or a viewer of a large MIRAX
+slide takes about 1.2 to 1.3 GiB at its peak.
+
+The block cache keeps its blocks after a slide is closed, up to its size. To use less memory, lower it
+(`block_cache_bytes` in Rust, `block_cache` in Python, `store.blockCacheMiB` in JavaScript), or call
+`clear()` on the engine to empty the caches.
 
 ## The settings in each language
 
@@ -201,7 +209,7 @@ places each time, and use a new engine for each try, so that no cache helps the 
 
 ## How these figures were measured
 
-- lamelle after 0.3.0, on an AWS machine with an AMD EPYC processor. Each run had a new process and empty
+- A build between 0.3.0 and 0.4.0, on an AWS machine with an AMD EPYC processor. Each run had a new process and empty
   caches, and 4 cores unless the text says one.
 - On S3 in the same region: SVS, NDPI, MIRAX, BIF, DICOM, Philips TIFF, iSyntax, OME-TIFF and CZI
   (JPEG XR), 3 to 6 runs of each.
