@@ -68,6 +68,10 @@ const IDLE: u64 = 4096;
 const LATE: u64 = 256;
 const ROUNDS: u64 = 4;
 
+/// Slides looked at for those two at each ask, about: every read asks, and there may be hundreds of
+/// slides.
+const LOOKED_AT: u64 = 8;
+
 /// What the slides of an engine hold ahead of their reads.
 #[derive(Debug)]
 pub struct AheadBudget {
@@ -86,10 +90,53 @@ struct Shares {
     now: u64,
     next: u64,
     of: HashMap<u64, Share>,
+    /// What they hold together: kept up to date rather than added up.
+    sums: Sums,
+    /// When all of them are looked at next ([`Shares::sweep`]).
+    sweep_at: u64,
+}
+
+/// What the slides of an engine hold together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sums {
+    /// Bytes fetched from stores, and from this machine.
+    stores: u64,
+    local: u64,
+    /// The slides read lately, and the bytes they hold decoded.
+    slides: u64,
+    decoded: u64,
+}
+
+impl Sums {
+    fn add(&mut self, share: &Share) {
+        let fetched = if share.local {
+            &mut self.local
+        } else {
+            &mut self.stores
+        };
+        *fetched = fetched.saturating_add(share.fetched);
+        if share.is_read {
+            self.slides += 1;
+            self.decoded = self.decoded.saturating_add(share.decoded);
+        }
+    }
+
+    fn remove(&mut self, share: &Share) {
+        let fetched = if share.local {
+            &mut self.local
+        } else {
+            &mut self.stores
+        };
+        *fetched = fetched.saturating_sub(share.fetched);
+        if share.is_read {
+            self.slides = self.slides.saturating_sub(1);
+            self.decoded = self.decoded.saturating_sub(share.decoded);
+        }
+    }
 }
 
 /// What the other slides of the engine hold.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Others {
     /// Bytes fetched from where the slide is: on this machine, or in stores.
     fetched: u64,
@@ -109,6 +156,8 @@ struct Share {
     decoded: u64,
     /// When it last asked.
     at: u64,
+    /// That was lately.
+    is_read: bool,
     /// The runs that hold them.
     runs: Vec<Weak<Going>>,
 }
@@ -129,32 +178,71 @@ impl AheadBudget {
 
 impl Shares {
     /// What the slides but `slide`, which asks now and is on this machine (`local`) or in a store,
-    /// hold. The runs of a slide that nobody reads any more stop, and it holds nothing.
+    /// hold.
     fn others(&mut self, slide: u64, local: bool) -> Others {
         self.now = self.now.saturating_add(1);
+        if self.now >= self.sweep_at {
+            self.sweep(slide);
+            self.sweep_at = self.now.saturating_add((self.slides() / LOOKED_AT).max(1));
+        }
+        let mut others = self.sums;
+        if let Some(own) = self.of.get(&slide) {
+            others.remove(own);
+        }
+        Others {
+            fetched: if local { others.local } else { others.stores },
+            slides: others.slides,
+            decoded: others.decoded,
+        }
+    }
+
+    /// Looks at the slides but `slide` for those that did not ask for a while. The runs of a slide that
+    /// nobody reads any more stop, and it holds nothing. The tiles of one that is late do not count.
+    fn sweep(&mut self, slide: u64) {
         let now = self.now;
         self.of.retain(|id, share| {
-            let is_read = *id == slide || now.saturating_sub(share.at) < IDLE;
-            if !is_read {
+            let is_kept = *id == slide || now.saturating_sub(share.at) < IDLE;
+            if !is_kept {
                 for run in share.runs.iter().filter_map(Weak::upgrade) {
                     run.end();
                 }
+                self.sums.remove(share);
             }
-            is_read
+            is_kept
         });
-        let slides = u64::try_from(self.of.len()).unwrap_or(u64::MAX);
-        let late = LATE.max(slides.saturating_mul(ROUNDS));
-        let mut others = Others::default();
-        for (_, share) in self.of.iter().filter(|(id, _)| **id != slide) {
-            if share.local == local {
-                others.fetched = others.fetched.saturating_add(share.fetched);
-            }
-            if now.saturating_sub(share.at) < late {
-                others.slides += 1;
-                others.decoded = others.decoded.saturating_add(share.decoded);
+        let late = LATE.max(self.slides().saturating_mul(ROUNDS));
+        for (id, share) in &mut self.of {
+            let is_read = now.saturating_sub(share.at) < late;
+            if *id != slide && share.is_read != is_read {
+                self.sums.remove(share);
+                share.is_read = is_read;
+                self.sums.add(share);
             }
         }
-        others
+    }
+
+    fn slides(&self) -> u64 {
+        u64::try_from(self.of.len()).unwrap_or(u64::MAX)
+    }
+
+    /// Slide `slide`, which asks now, holds `fetched` and `decoded` bytes from now on.
+    fn hold(&mut self, slide: u64, local: bool, fetched: u64, decoded: u64) -> &mut Share {
+        let share = self.of.entry(slide).or_default();
+        self.sums.remove(share);
+        share.local = local;
+        share.fetched = fetched;
+        share.decoded = decoded;
+        share.at = self.now;
+        share.is_read = true;
+        self.sums.add(share);
+        share
+    }
+
+    /// Slide `slide` is closed.
+    fn forget(&mut self, slide: u64) {
+        if let Some(share) = self.of.remove(&slide) {
+            self.sums.remove(&share);
+        }
     }
 }
 
@@ -413,7 +501,7 @@ impl State {
 impl Drop for Ahead {
     fn drop(&mut self) {
         if let Some((budget, slide)) = &self.budget {
-            lock(&budget.shares).of.remove(slide);
+            lock(&budget.shares).forget(*slide);
         }
     }
 }
@@ -627,12 +715,8 @@ impl Ahead {
             shared: self.shared_room().saturating_sub(state.others.fetched),
         };
         let got = ask(state, room);
-        let now = shares.now;
-        let share = shares.of.entry(*slide).or_default();
-        share.local = self.local;
-        share.at = now;
-        share.fetched = state.predictor.ledger.held();
-        share.decoded = state.predictor.ledger.decoded();
+        let ledger = &state.predictor.ledger;
+        let share = shares.hold(*slide, self.local, ledger.held(), ledger.decoded());
         // a slide that was not read for long was forgotten
         if !state.are_shared || share.runs.is_empty() {
             state.are_shared = true;
@@ -963,6 +1047,7 @@ mod tests {
         pixel::{PixelFormat, SampleLayout, SampleType},
         source::Missing,
         task::block_on,
+        test_rng::Rng,
     };
 
     const COLS: u32 = 4;
@@ -1816,6 +1901,56 @@ mod tests {
         assert!(!lock(&last.state).going.values().any(stopped));
         drop(slides);
         assert_eq!(held(), 0);
+    }
+
+    /// What the slides of an engine hold together is kept up to date whatever they do: with few slides
+    /// it is at each ask what adding them up gives. With many, an ask looks at a few of them on
+    /// average, and whether each is still read is known a little later.
+    #[rstest]
+    #[case::few(8)]
+    #[case::many(600)]
+    fn what_the_slides_hold_is_kept_up_to_date(#[case] most: u64) {
+        let mut rng = Rng::new(most);
+        let mut shares = Shares::default();
+        let mut sweeps = 0;
+        const ASKS: u64 = 40_000;
+        for ask in 0..ASKS {
+            // some of the slides are read for a while, then others
+            let slide = (ask / 10_000 * 3 + rng.below(most / 2)) % most;
+            let local = slide.is_multiple_of(3);
+            let swept = shares.sweep_at;
+            let got = shares.others(slide, local);
+            let is_swept = shares.sweep_at != swept;
+            sweeps += u64::from(is_swept);
+            let mut want = Others::default();
+            let late = LATE.max(shares.slides() * ROUNDS);
+            for (_, share) in shares.of.iter().filter(|(id, _)| **id != slide) {
+                want.fetched += if share.local == local {
+                    share.fetched
+                } else {
+                    0
+                };
+                if shares.now - share.at < late {
+                    want.slides += 1;
+                    want.decoded += share.decoded;
+                }
+            }
+            assert_eq!(got.fetched, want.fetched);
+            assert!(is_swept || most > LOOKED_AT);
+            if is_swept {
+                assert_eq!(got, want);
+            }
+            let held = [(); 2].map(|()| rng.below(1 << 20));
+            shares.hold(slide, local, held[0], held[1]);
+            if rng.below(100) == 0 {
+                shares.forget(rng.below(most));
+            }
+        }
+        assert!(sweeps * most <= ASKS * LOOKED_AT * 4, "{sweeps} sweeps");
+        while let Some(&slide) = shares.of.keys().next() {
+            shares.forget(slide);
+        }
+        assert_eq!(shares.sums, Sums::default());
     }
 
     /// Bytes read from the disk cache are held as those of the store are: they count in what the
