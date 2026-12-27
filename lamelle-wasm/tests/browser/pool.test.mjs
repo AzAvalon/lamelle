@@ -633,6 +633,40 @@ test("the kept pieces stay within the budget, the least recently used out first"
   p.dispose();
 });
 
+test("a file is forgotten once nothing of it is kept, being fetched or waited for", async () => {
+  made = [];
+  const p = new Pool({ workers: 2, workerUrl: "x", memoryMiB: 10 }); // 1 MiB of pieces
+  await p.ready();
+  const [a, b] = made;
+  const known = () => [...p.files.keys()];
+  const ask = (w, req, file) => w.say({ type: "bytes-ask", req, file, start: 0, end: 100 });
+  const release = (w, file) => w.say({ type: "bytes-release", file, start: 0, end: 100 });
+  // released, with another worker waiting for the range, which then fetches it
+  ask(a, 1, "x");
+  ask(b, 1, "x");
+  release(a, "x");
+  assert.deepEqual(known(), ["x"], "b fetches it");
+  release(b, "x");
+  assert.deepEqual(known(), []);
+  // cancelled, and a late cancel of a file nobody asked for
+  ask(a, 2, "x");
+  a.say({ type: "bytes-cancel", req: 2, file: "x" });
+  a.say({ type: "bytes-cancel", req: 9, file: "none" });
+  assert.deepEqual(known(), []);
+  // its last piece left for another file's
+  const size = 600 * 1024;
+  for (const file of ["x", "y"]) a.say({ type: "bytes-give", file, start: 0, end: size, bytes: new Uint8Array(size) });
+  assert.deepEqual(known(), ["y"]);
+  // emptied, but for a file being fetched
+  ask(a, 3, "z");
+  await p.clear();
+  assert.deepEqual(known(), ["z"]);
+  // its worker trapped
+  a.trap();
+  assert.deepEqual(known(), []);
+  p.dispose();
+});
+
 test("a cancel drops only its worker's ask: another worker's ask of the same number is answered", async () => {
   const p = await pool(2);
   const [a, b] = made;
