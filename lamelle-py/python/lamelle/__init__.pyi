@@ -3,7 +3,7 @@ Fast, thread-safe whole-slide image reader, for local files and object storage.
 
 Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche BIF,
 Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI, Philips
-iSyntax and KFBio KFB, from a path or an ``s3://``, ``gs://``, ``az://``, ``abfs(s)://`` or ``http(s)://``
+iSyntax, KFBio KFB and OME-Zarr 0.5, from a path or an ``s3://``, ``gs://``, ``az://``, ``abfs(s)://`` or ``http(s)://``
 URL.
 
 Quick start
@@ -58,7 +58,7 @@ fragment is refused: a presigned URL cannot be read. Both raise :class:`InvalidL
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Generic, Literal, Self, SupportsIndex, TypedDict, TypeVar, final, overload
+from typing import Generic, Literal, Self, SupportsIndex, TypeAlias, TypedDict, TypeVar, final, overload
 
 from ._types import (
     Bytes as Bytes,
@@ -311,6 +311,8 @@ class _Limits(TypedDict):
     derive_depth: int
     open_requests: int
 
+_ZarrCodec: TypeAlias = Literal["jpeg", "png", "webp", "zstd", "gzip", "crc32c"]
+
 class _Config(TypedDict):
     tile_cache: int
     metadata_cache: int
@@ -332,6 +334,7 @@ class _Config(TypedDict):
     disk_cache_keep: bool | None
     disk_cache_whole_object: int | None
     open_traces_dir: Path | None
+    zarr_codecs: dict[str, _ZarrCodec]
     limits: _Limits
 
 @final
@@ -349,6 +352,7 @@ class Engine:
         local: LocalOptions | None = None,
         store: StoreOptions | None = None,
         limits: Mapping[str, Bytes] | _Limits | None = None,
+        zarr_codecs: Mapping[str, _ZarrCodec] | None = None,
     ) -> Self:
         """``tile_cache``: most memory the decoded tiles may take (256 MiB). ``metadata_cache``:
         the same for the parsed tile tables and headers of the slides, kept for their next
@@ -357,7 +361,10 @@ class Engine:
         is one per core). ``limits``: the library's ``Limits`` fields (``read_bytes``,
         ``tile_bytes``, ``image_bytes``, ``decode_pixels``, ``planned_tiles``...); the others
         keep their defaults. ``local``: a
-        :class:`LocalOptions`. ``store``: a :class:`StoreOptions`."""
+        :class:`LocalOptions`. ``store``: a :class:`StoreOptions`. ``zarr_codecs``: the codec that
+        decodes the Zarr chunks stored under a name of your own, such as
+        ``{"example.webp": "webp"}``. A name that already has a meaning in Zarr raises
+        ``ValueError``."""
 
     @staticmethod
     def _one_of(engines: int) -> Engine: ...
@@ -406,7 +413,8 @@ class Info:
 
     @property
     def container(self) -> str:
-        """``"TIFF"``, ``"DICOM"``, ``"MIRAX"``, ``"VSI"``, ``"CZI"``, ``"iSyntax"``, ``"VMS"`` or ``"KFB"``."""
+        """``"TIFF"``, ``"DICOM"``, ``"MIRAX"``, ``"VSI"``, ``"CZI"``, ``"iSyntax"``, ``"VMS"``,
+        ``"KFB"`` or ``"Zarr"``."""
     @property
     def vendor(self) -> str | None:
         """The scanner's vendor in lower case, ``"aperio"``, ``"3dhistech"``..., when known."""
