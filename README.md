@@ -104,8 +104,7 @@ The default build reads local files. Each Cargo feature adds one thing:
   [docs.rs](https://docs.rs/lamelle).
 - [TUNING.md](TUNING.md): the settings and the number of reads that suit your slides, your link and your way
   of reading, with measured gains and costs.
-- [MIGRATION.md](MIGRATION.md): upgrading from 0.2 to 0.3, and what changes after 0.3.0, for Rust,
-  Python and JavaScript.
+- [MIGRATION.md](MIGRATION.md): upgrading from 0.2 or 0.3 to 0.4, for Rust, Python and JavaScript.
 - [ARCHITECTURE.md](ARCHITECTURE.md): how lamelle works inside.
   [specs/design-notes.md](specs/design-notes.md): why it is built this way.
 - [specs/](specs/README.md): one file per slide format.

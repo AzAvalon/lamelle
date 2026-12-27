@@ -1,17 +1,19 @@
-# Migrating from 0.2 to 0.3
+# Migrating to 0.4
+
+If you use 0.3, read only [From 0.3 to 0.4](#from-03-to-04). If you use 0.2, read the whole page.
 
 0.3 changes how reads are described in all three APIs. Each read now names its level, its size
 and exactly one origin (`location` in the level's pixels, or `location_level0` in level-0
 pixels). Deep Zoom needs an explicit tile size. Settings are grouped. This page lists every
 change that breaks 0.2 code, by API, with the replacement.
 
+- [From 0.3 to 0.4](#from-03-to-04)
 - [Rust (`lamelle`)](#rust-lamelle)
 - [Python (`lamelle` on PyPI)](#python-lamelle-on-pypi)
 - [JavaScript (`lamelle` on npm)](#javascript-lamelle-on-npm)
 - [Behaviour change: a level-0 origin with `reduce`](#behaviour-change-a-level-0-origin-with-reduce-rust)
 - [Behaviour changes in every API: which slides open, and Deep Zoom edges](#behaviour-changes-in-every-api-which-slides-open-and-deep-zoom-edges)
 - [New in 0.3](#new-in-03)
-- [After 0.3.0](#after-030)
 
 ## Rust (`lamelle`)
 
@@ -398,7 +400,7 @@ await createEngine({ store: { diskCacheMiB: 2048, maxRequests: 32, blockCacheMiB
   `{ url, headers }`, is an `InvalidArgument` error. The entries of `manifest` and `files` follow
   the same rule. 0.2 ignored such keys.
 - `as: null` means the default (`"bitmap"`), as `undefined` does; 0.2 returned RGBA pixels.
-- `store.maxRetries` must be 0 to 3 (0 to 10 after 0.3.0), and now defaults to 3, as in Rust and
+- `store.maxRetries` must be 0 to 3 (0 to 10 since 0.4), and now defaults to 3, as in Rust and
   Python. 0.2 defaulted to 2 and quietly lowered larger values to 10.
 - `store.requestTimeoutMs` must be more than 0 and at most 120000. 0.2 took any value.
 - A `read` of size 0 returns empty pixels with a sample format (`as: "rgba"`, ...), as in Rust
@@ -512,7 +514,7 @@ You don't need these to migrate, but they are now available:
 | Byte sizes | `ByteSize` | — (ints or `"1GiB"`) | — (`*MiB` numbers) |
 | `Debug` on handles and builders | yes | — | — |
 
-## After 0.3.0
+## From 0.3 to 0.4
 
 **JavaScript: `store.maxRequests` is the total of the workers.** In 0.2 and 0.3.0 it was the number
 of requests each worker sends at once: with the default 64 and 4 workers, an engine could send 256.
@@ -521,16 +523,16 @@ by the number of workers to keep exactly what you had. If you do not, an engine 
 worker with more than 8 workers.
 
 ```js
-// 0.3.0: 16 requests for each of the 4 workers
+// 0.3: 16 requests for each of the 4 workers
 await createEngine({ workers: 4, store: { maxRequests: 16 } });
-// now
+// 0.4
 await createEngine({ workers: 4, store: { maxRequests: 64 } });
 ```
 
 **A request without an answer is tried again for longer.** These defaults and bounds of the storage
 settings changed, in Rust (`StoreOptions`) and Python (`lamelle.StoreOptions`):
 
-| | 0.3.0 | now |
+| | 0.3 | 0.4 |
 |---|---|---|
 | `retry_timeout`, default | 30 seconds | twice `request_timeout`, at least 30 seconds: 60 seconds by default |
 | `retry_timeout`, at most | 120 seconds | 240 seconds |
@@ -563,7 +565,7 @@ the number of workers (the caches by 8 at most). Outside a worker, a dataset sti
 **`readahead` of a store is an amount.** It was a switch. It is now the most bytes one slide asks for ahead
 of its reads, 8 MiB by default.
 
-| | 0.3 | Now |
+| | 0.3 | 0.4 |
 |---|---|---|
 | Rust | `StoreOptions::default().readahead(false)` | `.readahead(ByteSize::ZERO)` |
 | Rust | `StoreOptions::default().readahead(true)` | leave it out, or `.readahead(ByteSize::mib(8))` |
@@ -591,7 +593,38 @@ above. Tiles are now placed so that they meet. On such a slide:
   from the slide; do not keep the values of an earlier version.
 - Deep Zoom tiles, thumbnails and caches made from these slides are out of date.
 
-Slides whose offsets all agree are the same as before: `Ventana-1.bif` (DP 200) does not change by a
-pixel. No other format changes. Only these two slides were checked: each column and each row of tiles
-is now placed as a whole, so on a slide whose true offsets vary along one row or one column, tiles
-would be off by that variation.
+On a slide whose offsets all agree, such as `Ventana-1.bif` (DP 200), no tile moves. The pixels of other
+formats do not change.
+
+Each column and each row of tiles is placed as a whole. On a slide whose true offsets vary along one row
+or one column, tiles are off by that variation.
+
+The padding of the tiles at the right and bottom edges, which could show, mostly at the lower levels, is
+now background. This can change any BIF slide, even one whose offsets all agree.
+
+**More memory with a disk cache.** With a disk cache, MIRAX slides now keep the blocks they fetch in the
+block cache, as most other formats do. Reading random tiles or a viewer of a large slide takes about 1.2 to
+1.3 GiB at its peak with the default settings, and the blocks stay in memory after the slide is closed.
+[Lower the block cache](TUNING.md#memory) if memory is short.
+
+**Rust: the default `retry_timeout` reads as 0.** `StoreOptions::default().retry_timeout` is now
+`Duration::ZERO`, which means twice `request_timeout`, at least 30 seconds. Call `retry_window()` for the
+time in use.
+
+**Rust: a new Cargo feature, `avx512`.** It is off by default, and is not in the Python wheels or the npm
+package. It does not change the pixels.
+
+**Limits count more.** `tile_table_bytes`, `tag_bytes` and `open_requests` now cover more of what an open
+builds and asks for. If you lowered them, a slide that opened before can now be refused. A property whose
+name is longer than 1024 bytes is left out. A slide with a piece of metadata of more than 256 MiB is
+refused, whatever the settings: in Rust, the error has a new value, `Limit::MetadataBytes`.
+
+**Which slides open.** An iSyntax slide whose image is not larger than its padding is refused. An NDPI slide
+whose macro image has a damaged table of strips now opens, and so does a Leica slide that does not say which
+image is its macro: only the read of the macro fails.
+
+**Damaged JPEG tiles.** A read that needs a small part of a large JPEG tile (a quarter or less of a tile of
+one megapixel or more) can now decode only that part, and checks less than a read of the whole tile. When
+the tile is damaged, it can return wrong pixels where 0.3 returned an error.
+
+**Local files are read ahead too**, on engines of two threads or more, except in a browser.

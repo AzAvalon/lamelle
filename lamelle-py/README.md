@@ -232,7 +232,7 @@ s = OpenSlide("CMU-1.svs")
 tile = s.read_region((1000, 2000), 1, (512, 512))   # PIL image, RGBA, level-0 origin
 ```
 
-## Migrating from 0.2
+## Migrating from an earlier version
 
 [MIGRATION.md](https://github.com/AzAvalon/lamelle/blob/main/MIGRATION.md) lists every change, with
 examples, for Rust, Python and JavaScript.
