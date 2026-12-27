@@ -118,12 +118,22 @@ mod lanes {
         thread: Option<thread::JoinHandle<()>>,
         /// Futures given to the thread that have not ended.
         load: Arc<AtomicUsize>,
+        /// Those of them that have not begun, and the one that runs now: the others wait for
+        /// something, and do not hold up the thread.
+        busy: Arc<AtomicUsize>,
     }
 
-    /// Takes one off a thread's load when its future ends, panic or not.
-    struct Unload(Arc<AtomicUsize>);
+    /// One future more in a count of its thread, until it is dropped, panic or not.
+    struct Counted(Arc<AtomicUsize>);
 
-    impl Drop for Unload {
+    impl Counted {
+        fn one(count: &Arc<AtomicUsize>) -> Counted {
+            count.fetch_add(1, Ordering::Relaxed);
+            Counted(Arc::clone(count))
+        }
+    }
+
+    impl Drop for Counted {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Ordering::Relaxed);
         }
@@ -137,7 +147,8 @@ mod lanes {
             Ok(Worker {
                 queue,
                 thread: Some(thread),
-                load: Arc::new(AtomicUsize::new(0)),
+                load: Arc::default(),
+                busy: Arc::default(),
             })
         }
     }
@@ -180,10 +191,12 @@ mod lanes {
         }
 
         /// One more local-I/O thread started while fewer than the maximum run; then the
-        /// thread with the fewest futures that have not ended, the ties taken round robin. A
-        /// future that blocks its thread (a whole read of a local slide decodes there) then
-        /// holds up no other future while a thread is free. A thread that cannot start leaves
-        /// the future to those that run, or to the helper when none does.
+        /// thread with the fewest futures that run or have not begun, and of those the one with the
+        /// fewest that have not ended, the ties taken round robin. A future that blocks its thread
+        /// (a whole read of a local slide decodes there) then holds up no other future while a
+        /// thread is free, and those that wait (windows prepared ahead whose reads are not near yet)
+        /// do not make theirs look busy. A thread that cannot start leaves the future to those that
+        /// run, or to the helper when none does.
         fn spawn_blocking(&self, fut: BoxFut<'static, ()>) {
             let i = self.next.fetch_add(1, Ordering::Relaxed) % self.local_max;
             let picked = {
@@ -196,19 +209,27 @@ mod lanes {
                 let n = local.len();
                 (0..n)
                     .map(|k| (i + k) % n)
-                    .min_by_key(|&k| local[k].load.load(Ordering::Relaxed))
-                    .map(|k| {
+                    .map(|k| &local[k])
+                    .min_by_key(|w| {
+                        let [busy, load] = [&w.busy, &w.load].map(|n| n.load(Ordering::Relaxed));
+                        (busy, load)
+                    })
+                    .map(|w| {
                         // counted under the lock: two spawns at once do not pick one idle thread
-                        local[k].load.fetch_add(1, Ordering::Relaxed);
-                        (Arc::clone(&local[k].queue), Arc::clone(&local[k].load))
+                        let given = [&w.load, &w.busy].map(Counted::one);
+                        (Arc::clone(&w.queue), Arc::clone(&w.busy), given)
                     })
             };
             match picked {
-                Some((q, load)) => {
-                    let unload = Unload(load);
+                Some((q, busy, [load, given])) => {
+                    let (mut fut, mut given) = (fut, Some(given));
                     q.push(Box::pin(async move {
-                        let _unload = unload;
-                        fut.await;
+                        let _load = load;
+                        poll_fn(|cx| {
+                            let _busy = given.take().unwrap_or_else(|| Counted::one(&busy));
+                            fut.as_mut().poll(cx)
+                        })
+                        .await;
                     }));
                 }
                 None => self.helper.queue.push(fut),
@@ -231,13 +252,14 @@ mod lanes {
     #[cfg(test)]
     mod tests {
         use std::{
+            future::pending,
             sync::{Arc, Mutex, atomic::Ordering, mpsc},
             thread,
             time::Duration,
         };
 
         use super::{Lanes, default_lanes};
-        use crate::core::{io::BoxFut, task::Spawn};
+        use crate::core::{io::BoxFut, sync::lock, task::Spawn};
 
         fn send_name(tx: mpsc::Sender<String>) -> BoxFut<'static, ()> {
             Box::pin(async move {
@@ -306,6 +328,35 @@ mod lanes {
                 assert_eq!(rx.recv().unwrap(), "lamelle-local-1");
             }
             hold_tx.send(());
+        }
+
+        /// A future goes to the thread that can run it, however many futures wait there, not to one
+        /// that a single future blocks.
+        #[test]
+        fn futures_that_wait_are_no_load() {
+            let lanes = Lanes::new(2).unwrap();
+            let (hold, held) = mpsc::channel::<()>();
+            let (began, begins) = mpsc::channel();
+            let waits = || lanes.spawn_blocking(Box::pin(pending()));
+            // on threads 0, 1 and 0
+            waits();
+            lanes.spawn_blocking(Box::pin(async move {
+                began.send(()).unwrap();
+                let _ = held.recv();
+            }));
+            begins.recv().unwrap();
+            waits();
+            for _ in 0..1000 {
+                if lock(&lanes.local)[0].busy.load(Ordering::Relaxed) == 0 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            let (tx, rx) = mpsc::channel();
+            lanes.spawn_blocking(send_name(tx));
+            let name = rx.recv_timeout(Duration::from_secs(10));
+            drop(hold);
+            assert_eq!(name.unwrap(), "lamelle-local-0");
         }
 
         /// Waits until `left` futures given to the local-I/O threads of `lanes` are left.
