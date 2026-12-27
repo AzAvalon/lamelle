@@ -540,7 +540,8 @@ impl Ahead {
         self.local || reads.saturating_mul(4) <= slots.saturating_mul(3)
     }
 
-    /// Nobody reads the slide any more: what is being prepared stops.
+    /// Nobody reads the slide any more: nothing more is prepared. Bytes a run has asked for still come,
+    /// and are dropped then.
     pub(crate) fn close(&self) {
         let mut state = lock(&self.state);
         state.closed = true;

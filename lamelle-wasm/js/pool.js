@@ -200,7 +200,7 @@ export class Pool {
   }
 
   /**
-   * Parsed state a worker built (`shared-give`, internal/shared.rs): kept, the newest
+   * Parsed state a worker built (`shared-give`, src/binding/shared.rs): kept, the newest
    * `MAX_SHARED`, and given to every other worker, which uses it instead of building it.
    */
   #shared(w, msg) {

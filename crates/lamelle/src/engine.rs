@@ -81,7 +81,8 @@ impl EngineBuilder {
         Self(self.0.threads(n))
     }
 
-    /// Most memory the decoded tiles may take. Default 256 MiB (128 MiB on 32-bit targets).
+    /// Most memory the decoded tiles may take. Default 256 MiB (128 MiB on 32-bit targets). A large
+    /// read is decoded a part at a time: half of this at once, 16 MiB at least and 128 MiB at most.
     pub fn tile_cache(self, size: ByteSize) -> Self {
         Self(self.0.tile_cache(size.as_bytes()))
     }

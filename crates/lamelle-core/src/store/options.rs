@@ -109,7 +109,8 @@ pub struct StoreOptions {
     ///
     /// While the reads in progress in the engine are more than three quarters of
     /// [`StoreOptions::max_requests`], or of [`StoreOptions::max_requests_per_backend`] when it is set,
-    /// nothing more is prepared: these reads need the requests.
+    /// nothing more is prepared: these reads need the requests. With a single request at once nothing is
+    /// prepared at all, and only the next bytes of a file are fetched ahead.
     ///
     /// The windows that walks read next are prepared for local files too, whatever this is, with two
     /// threads or more. All the local files of an engine hold 32 MiB together ahead of their reads, or

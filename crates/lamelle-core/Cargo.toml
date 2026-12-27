@@ -22,7 +22,7 @@ include = [
 
 # docs.rs: the API with every optional part. Not `fuzzing` or `testing` (not part of the API).
 [package.metadata.docs.rs]
-features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "tracing"]
+features = ["object-store", "s3", "gcs", "azure", "http", "deepzoom", "avx512", "tracing"]
 
 [features]
 # The object-store back-end of the store: object_store, tokio, the disk tier, hedging.

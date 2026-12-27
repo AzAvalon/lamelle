@@ -66,7 +66,10 @@ export interface StoreOptions {
   diskCacheMiB?: number | null;
   /** Longest wait for one request, ms: more than 0, at most 120000 (default 30000). */
   requestTimeoutMs?: number | null;
-  /** Tries again of a request that got no answer, 429 or 5xx (default 3, at most 10). */
+  /** Tries again of a request that got no answer, 429 or 5xx (default 3, at most 10). No time limit
+   *  covers the tries together: a server that does not answer fails after 4 tries of
+   *  `requestTimeoutMs` by default, about 120 s, and after 11 with 10, about 370 s with the pauses.
+   *  A worker may first wait up to `requestTimeoutMs` for a range another worker is fetching. */
   maxRetries?: number | null;
   /** Requests in flight at once, every worker's and slide's together (default 64, or 8 per
    *  worker with more than 8 workers). Each worker sends an equal part of them, 1 at least. */
