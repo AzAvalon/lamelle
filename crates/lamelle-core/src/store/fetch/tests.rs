@@ -610,17 +610,26 @@ fn metadata_reads_do_not_read_ahead() {
     assert_eq!(f.ra.fetched(), 0);
 }
 
-/// Ranges of one batch merge exactly up to the gap: one GET, or two one byte further.
+/// Ranges of one batch merge exactly up to the gap of their format: one GET, or two one byte
+/// further.
 #[rstest]
-#[case::at_the_gap(32 * KIB, 1)]
-#[case::past_the_gap(32 * KIB + 1, 2)]
-#[case::adjacent(0, 1)]
-fn fetch_ranges_merge_up_to_the_gap(#[case] apart: u64, #[case] gets: u64) {
+#[case::at_the_gap(ProfileId::DEFAULT, 32 * KIB, 1)]
+#[case::past_the_gap(ProfileId::DEFAULT, 32 * KIB + 1, 2)]
+#[case::adjacent(ProfileId::DEFAULT, 0, 1)]
+#[case::isyntax_at_the_gap(ProfileId::ISYNTAX, 64 * KIB, 1)]
+#[case::isyntax_past_the_gap(ProfileId::ISYNTAX, 64 * KIB + 1, 2)]
+#[case::vsi_past_the_gap(ProfileId::VSI, 32 * KIB + 1, 2)]
+fn fetch_ranges_merge_up_to_the_gap(
+    #[case] profile: ProfileId,
+    #[case] apart: u64,
+    #[case] gets: u64,
+) {
     let len = 3 * MIB;
     let data = pattern(saturating_usize(len));
     let rig = Rig::new();
     rig.mem.put("g", data.clone());
     let f = rig.open("g");
+    f.advise(Advice::Profile(profile));
     let before = rig.mem.gets();
     let a = len - 200 * KIB..len - 200 * KIB + 10;
     let b = a.end + apart..len;
@@ -1202,6 +1211,8 @@ fn reads_from_disk_keep_the_blocks_of_small_tiles(#[case] profile: ProfileId, #[
 #[case::a_byte_more(ProfileId::NDPI, (4 << 10) + 1, 2)]
 #[case::another_format(ProfileId::APERIO, 32 << 10, 1)]
 #[case::another_format_a_byte_more(ProfileId::APERIO, (32 << 10) + 1, 2)]
+#[case::isyntax(ProfileId::ISYNTAX, 64 << 10, 1)]
+#[case::isyntax_a_byte_more(ProfileId::ISYNTAX, (64 << 10) + 1, 2)]
 fn near_ranges_on_disk_are_read_together(
     #[case] profile: ProfileId,
     #[case] gap: u64,

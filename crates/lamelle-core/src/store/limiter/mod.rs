@@ -3,9 +3,9 @@
 //! stores answer overload with errors, and more requests do not add throughput. When every
 //! slot is taken, requests queue anyway: a request that waits records its range here, and the
 //! first request of an object to get a slot takes along the queued requests for nearby bytes of
-//! the same object (the merge rule of a batch), sends one GET for all of them, and hands each
-//! its slice. No timer and no added latency: only requests that would have waited are merged,
-//! and none waits longer than for its own slot.
+//! the same object (the merge rule of a batch, with a gap of 32 KiB for every format, iSyntax
+//! too), sends one GET for all of them, and hands each its slice. No timer and no added latency:
+//! only requests that would have waited are merged, and none waits longer than for its own slot.
 
 use std::{
     collections::HashMap,

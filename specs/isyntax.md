@@ -971,8 +971,10 @@ pipeline, and lamelle does not expose it.
   size), in the shared tile cache with single flight
   ([ARCHITECTURE, Claims and the chunk cache](../ARCHITECTURE.md#claims-and-the-chunk-cache)).
   Every codeblock decode is handed to the decode pool. On object stores, the missing codeblocks
-  of a read are fetched in one batch of merged requests. Codeblocks larger than 64 MiB (or than
-  the `tile_bytes` limit) are refused (damaged index).
+  of a read are fetched in one batch of merged requests: codeblocks at most 64 KiB apart share one,
+  and so do codeblocks further apart when the request already holds at least as many useful bytes as
+  the gap (up to 1 MiB). Codeblocks larger than 64 MiB (or than the `tile_bytes` limit) are refused
+  (damaged index).
 - **Codecs**: Hulsken in [`hulsken.rs`](../crates/lamelle-core/src/formats/isyntax/hulsken.rs) (12-bit fast Huffman
   table plus a search of longer codes, code lengths up to 32 accepted); 5/3 in
   [`wavelet.rs`](../crates/lamelle-core/src/formats/isyntax/wavelet.rs) (i32 arithmetic, i16 storage). A damaged

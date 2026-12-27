@@ -151,9 +151,9 @@ Every principle below follows from that ([ARCHITECTURE, I/O](../ARCHITECTURE.md#
   BIF 274 → 210 at 20 ms per request.
 
 **Plan before fetching.** A reader that lists every byte range of a region before sending
-anything can sort them, merge neighbours (gap ≤ 32 KiB, or wasted bytes below the useful ones;
-merged requests under 8 MiB) and send the merged requests concurrently. Against tile-by-tile
-reads: ×2-9 throughput and ÷8-14 bytes per read
+anything can sort them, merge neighbours (gap ≤ 32 KiB, 64 KiB for iSyntax, or wasted bytes below
+the useful ones; merged requests under 8 MiB) and send the merged requests concurrently. Against
+tile-by-tile reads: ×2-9 throughput and ÷8-14 bytes per read
 ([ARCHITECTURE, The store](../ARCHITECTURE.md#the-store)).
 
 **Cap requests in flight.** Stores answer overload with errors (HTTP 500 from a test server at 64

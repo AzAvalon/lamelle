@@ -5,6 +5,10 @@ use crate::core::io::ProfileId;
 /// Ranges of one batch at most this far apart share a request.
 pub(super) const MERGE_GAP: u64 = 32 << 10;
 
+/// The same for iSyntax. A tile is made of many small codeblocks with others between them: random
+/// tiles are faster with fewer requests, and the bytes between them cost less than that.
+const ISYNTAX_MERGE_GAP: u64 = 64 << 10;
+
 /// How a file is fetched from a store: the size of a readahead chunk, the most bytes fetched
 /// ahead of a sequential request, whether reads fetch whole blocks, and their size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +33,7 @@ pub(super) struct Policy {
     /// blocks holding them, kept in the block cache (default false: their exact ranges). For
     /// files whose tiles are many small ranges that the next tiles read again (NDPI).
     pub disk_blocks: bool,
-    /// Ranges of one batch at most this far apart share a request (default 32 KiB).
+    /// Ranges of one batch at most this far apart share a request (default 32 KiB; iSyntax 64 KiB).
     pub merge_gap: u64,
 }
 
@@ -62,6 +66,12 @@ impl Policy {
     /// This policy, reading bytes on disk as blocks or not (`disk_blocks`).
     pub(super) const fn with_disk_blocks(mut self, on: bool) -> Policy {
         self.disk_blocks = on;
+        self
+    }
+
+    /// This policy, with ranges at most `bytes` apart sharing a request (`merge_gap`).
+    pub(super) const fn with_merge_gap(mut self, bytes: u64) -> Policy {
+        self.merge_gap = bytes;
         self
     }
 }
@@ -104,7 +114,10 @@ impl PolicyTable {
         );
         set(ProfileId::BIF, blocks(2 * mib, 8 * mib));
         set(ProfileId::PHILIPS_TIFF, blocks(mib, 4 * mib));
-        set(ProfileId::ISYNTAX, Policy::new(mib, 4 * mib));
+        set(
+            ProfileId::ISYNTAX,
+            Policy::new(mib, 4 * mib).with_merge_gap(ISYNTAX_MERGE_GAP),
+        );
         set(
             ProfileId::MRXS,
             blocks(2 * mib, 8 * mib).with_block_bytes(256 * kib),
@@ -210,7 +223,12 @@ mod tests {
                 Policy::new(chunk, max)
                     .with_block_reads(!matches!(want, "vsi" | "isyntax"))
                     .with_block_bytes(block)
-                    .with_disk_blocks(want == "ndpi"),
+                    .with_disk_blocks(want == "ndpi")
+                    .with_merge_gap(if want == "isyntax" {
+                        64 * kib
+                    } else {
+                        32 * kib
+                    }),
                 "{name}"
             );
         }
