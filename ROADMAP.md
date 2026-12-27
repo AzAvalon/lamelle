@@ -1,22 +1,19 @@
 # Roadmap
 
-On local slides, lamelle 0.1.0 read on average 8.59 times as fast as OpenSlide (geometric mean over
-320 compared cells) and 2.43 times as fast as fastslide (188 cells). It was slower in 4 of those
-cells, all against OpenSlide. Later versions use other decoders: the
-[benchmark site](https://azavalon.github.io/lamelle/) has their numbers. This page lists the work
-planned to close those gaps and the other cases where lamelle is slower than it could be. Numbers
-are tiles per second from [BENCH.md](BENCH.md): "t1" and "t4" are 1 and 4 threads, "cold" and "warm"
-are an empty and a full page cache. Nothing here changes pixels.
+On local slides, lamelle 0.4.0 (measured at commit a781fe5, before its last small fixes) read on
+average 11.40 times as fast as OpenSlide (geometric mean over 320 compared cells) and 3.27 times as
+fast as fastslide (188 cells). It was slower in 4 of those cells, all against OpenSlide. This page
+lists the work planned to close those gaps and the other cases where lamelle is slower than it could
+be. Numbers are tiles per second from [BENCH.md](BENCH.md): "t1" and "t4" are 1 and 4 threads, "cold"
+and "warm" are an empty and a full page cache. Nothing here changes pixels.
 
 ## Performance (local files)
 
 ### Cold scans of Hamamatsu VMU slides (4 cells slower than OpenSlide)
 
-Cold 512-pixel scans (`scan512@4`) of VMU and VMU-fract are at 0.76 to 0.88 of OpenSlide.
-Worst: VMU t1, 470 vs 616. Warm scans of the same slides are 5.0 to 7.1 times as fast as
-OpenSlide, so the loss is in reading from disk. Scans of local files are now read ahead on engines
-of two threads or more, which these numbers do not include: the figures for 4 threads may be better now.
-With one thread, nothing is read ahead.
+Cold 512-pixel scans (`scan512@4`) of VMU and VMU-fract are at 0.78 to 0.96 of OpenSlide.
+Worst: VMU-fract t1, 424 vs 545. Warm scans of the same slides are 4.8 to 6.9 times as fast as
+OpenSlide, so the loss is in reading from disk.
 
 ### Copy-free reads of uncompressed tiles
 
@@ -45,14 +42,12 @@ as a plain read.
 
 ## Performance (S3 / HTTP)
 
-### Disk cache misses in the warm pass
+### MIRAX from S3 with a full disk cache
 
-With the disk cache, the warm pass should find on disk what it reads. In 0.1.0, it did for most
-formats: they fetched at most 3 % as many bytes from S3 as in the cold pass. VSI still fetched 65 %
-as many, iSyntax 33 to 36 %, Philips TIFF 36 % and MIRAX 11 %. On MIRAX, warm reads from S3 with
-the disk cache reached 0.26 of the local file's speed, where 16 of the 28 slides reached 0.9 or more
-(geometric mean over scenarios and thread counts).
-Idea: trace the fetches of one warm pass and find the ranges that miss the disk cache.
+With the disk cache, the warm pass finds on disk what it reads. MIRAX still reaches only 0.51 of the
+local file's speed there, where 17 of the 28 slides reach 0.9 or more (geometric mean over scenarios
+and thread counts).
+Idea: profile one warm pass.
 
 ## Performance (browser)
 
