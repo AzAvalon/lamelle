@@ -92,7 +92,7 @@ The default build reads local files. Each Cargo feature adds one thing:
 | `s3`, `gcs`, `azure`, `http` | opening `s3://`, `gs://`, `az://`, `abfs(s)://` and `http(s)://` URLs |
 | `object-store` | `Slide::open_store`, to open slides with an `object_store` client of your own |
 | `deepzoom` | Deep Zoom tiles (`lamelle::deepzoom`) and `Slide::thumbnail` |
-| `avx512` | AVX-512 kernels in the decoders, for the x86-64 processors that have it (Ice Lake, Zen 4 and later); the others keep AVX2, and the pixels are the same |
+| `avx512` | AVX-512 kernels in the decoders, for the x86-64 processors that have it (Ice Lake, Zen 4 and later); the others keep AVX2, and the pixels are the same. Off by default, and not in the Python wheels or the npm package |
 | `tracing` (default) | the library's events sent to the `tracing` crate |
 
 ## Support

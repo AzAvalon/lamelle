@@ -357,8 +357,8 @@ uses the same code. A `Backend` sends the requests to one bucket or host; the st
 Every read looks, in order, in the memory tier (the block cache), the disk tier, the flights
 already in the air, and only then sends a request. A file's fetch profile (`store/policy.rs`,
 one row per format profile) says how it is read: whole aligned blocks kept in the block cache
-(most formats), or exact ranges (iSyntax and VSI, whose decoded chunks are cached instead, and
-VMS when the disk tier is on).
+(most formats), or exact ranges (iSyntax, VSI and CZI, whose decoded chunks are cached instead,
+and VMS when the disk tier is on).
 Metadata reads up to 64 KiB always go through blocks.
 
 `dir/` opens and lists the objects of a slide, `blob.rs` is one of them, and `fetch/` answers its
@@ -398,8 +398,10 @@ unless the application sizes them.
 No static holds state, except the default engine behind `Slide::open` (`Engine::global()`: a
 static on native targets, one per thread in a browser). Per-thread decode scratch buffers and
 constant tables are the only other statics, listed in an allow-list. The library reads no
-environment variable itself; the object-store clients read their credentials and endpoints
-from the usual ones (`AWS_*`, `GOOGLE_*`, `AZURE_*`).
+environment variable itself. The object-store clients read their credentials and endpoints
+from the usual ones (`AWS_*`, `GOOGLE_*`, `AZURE_*`), and the decoders read `LAMELLE_JPEG_SIMD`,
+`LAMELLE_J2K_SIMD`, `LAMELLE_JXR_SIMD` and `LAMELLE_ZSTD_SIMD`, which limit the instruction sets
+they use.
 
 Each slide's content gets a small `SlideId` (`api/ids.rs`). The engine maps the full identity
 (the place, the driver, and the version of every blob) to an id, so two opens of one file share

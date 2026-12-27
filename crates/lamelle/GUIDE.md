@@ -63,9 +63,10 @@ pixels differ when the origin is not a multiple of the downsample.
 `location` are then in those reduced pixels: to read the same area with `reduce(1)`, halve both. A
 `location_level0` origin stays in level-0 pixels.
 
-`reduce` works on levels whose tiles are JPEG or JPEG 2000, for n up to 3, when the sides of the
-tiles are multiples of 2^n. On any other level the read fails with `InvalidRequest::Reduce`: read it
-without `reduce`, and resize the image.
+`reduce` works on levels whose tiles are 8-bit JPEG or JPEG 2000, for n up to 3, when the sides of the
+tiles are multiples of 2^n. It does not work on NDPI, VMS and VSI slides, nor on slides whose tiles are
+placed one by one: MIRAX, CZI, Trestle and stitched BIF. On any other level the read fails with
+`InvalidRequest::Reduce`: read it without `reduce`, and resize the image.
 
 Every format gives one image of 8-bit RGB today, which converts to RGBA and BGRA. The grey and
 16-bit values of `PixelFormat`, and the `image` of a request, are there for formats to come.

@@ -95,14 +95,9 @@ job summary and an artifact.
 - **The slide bucket** shows what lamelle can do, so each scenario has the setup that
   [TUNING.md](../TUNING.md) advises for 4 cores, at every thread count. More reads at once give more tiles
   per second, and each read takes longer: read the two together.
-- The other settings are lamelle's defaults, but for the tile cache: 1 GiB, as for every library. The trials
-  below were made in the same region as the bucket, with a readahead of 16 MiB instead of the default 8. We
-  tried 8, 16 and 64 reads at once, and with 32 reads at once: 128 requests at once, blocks of 256 KiB, and
-  blocks of 64 KiB without readahead, each with 1 and 4 threads. On average over 9 formats, none was more
-  than 5 % faster than this setup for `random` and the scans, with one exception: at 1 thread, blocks of 64
-  KiB without readahead made `random` 10 % faster, for 1.8 times the requests, but slower on DICOM and NDPI.
-  For `viewer`, 8 reads at once for each user were 7 % faster at 4 threads, which is less than the
-  difference between runs, and the same at 1 thread.
+- The other settings are lamelle's defaults, but for the tile cache: 1 GiB, as for every library. In the same
+  region as the bucket, other settings gave at most 5 % more on average for `random` and the scans, except at
+  1 thread.
 - The `README.md` of a bucket run states its setup at the top, and each record has it (`conc`, `os`). The A/B
   report `ab.md` does not.
 
@@ -113,8 +108,7 @@ make bench-compare BENCH_BUCKET=1 BENCH_BUCKET_OPTS="--scenario-opts 'random=--c
 ```
 
 This replaces the whole setup: a scenario you do not name goes back to its setup on local files.
-An empty `BENCH_BUCKET_OPTS=` gives 16 random reads at once, and as many reads of a scan as threads, as before
-this setup.
+An empty `BENCH_BUCKET_OPTS=` gives 16 random reads at once, and as many reads of a scan as threads.
 
 ## A run on AWS for the site
 

@@ -57,7 +57,9 @@ impl ReadRequest {
         /// times `2^reduce`.
         ///
         /// Only some levels can: their tiles are JPEG or JPEG 2000, `reduce` is at most 3, and
-        /// the sides of a tile are multiples of `2^reduce`. Any other read fails with
+        /// the sides of a tile are multiples of `2^reduce`. NDPI, VMS and VSI levels cannot, nor
+        /// those whose tiles are placed one by one (MIRAX, CZI, Trestle, stitched BIF). Any
+        /// other read fails with
         /// [`InvalidRequest::Reduce`](crate::error::InvalidRequest::Reduce): read the level
         /// without `reduce` then, and resize the image.
         #[builder(default)]
