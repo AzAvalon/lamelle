@@ -11,7 +11,7 @@ use super::errors::wrong;
 use crate::{
     core::{
         cursor::{saturating_usize, wide},
-        error::Result,
+        error::{Result, StorageClass, StorageError},
     },
     store::{backend::in_blocks, request::MAX_REQUEST_BYTES},
 };
@@ -87,6 +87,27 @@ fn too_long(max: u64) -> object_store::Error {
     object_store::Error::Generic {
         store: "lamelle",
         source: format!("a body longer than {max} bytes").into(),
+    }
+}
+
+/// A server that ignores `If-Match` answers another version: a reply whose entity tag is not the
+/// one `asked` fails, never mixed with the version read before. A reply without a tag says nothing.
+/// The quotes and the weak mark (`W/`) are left out: some servers write one tag with them or
+/// without from one reply to the next.
+pub(super) fn check_tag(location: &str, asked: Option<&str>, answered: Option<&str>) -> Result<()> {
+    let value = |tag: &str| {
+        let tag = tag.trim();
+        tag.strip_prefix("W/")
+            .unwrap_or(tag)
+            .trim_matches('"')
+            .to_owned()
+    };
+    match (asked.map(value), answered.map(value)) {
+        (Some(want), Some(got)) if !got.is_empty() && got != want => {
+            let e = StorageError::of(StorageClass::Changed, location);
+            Err(e.with_source("a reply with another ETag").into())
+        }
+        _ => Ok(()),
     }
 }
 

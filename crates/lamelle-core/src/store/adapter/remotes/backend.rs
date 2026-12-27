@@ -11,7 +11,7 @@ use object_store::{GetOptions, GetResult, ObjectStore, ObjectStoreExt, path::Pat
 use super::attempts::Attempts;
 use super::{
     errors::{store_err, wrong},
-    reply::{body, check_first, check_len, check_range, fill},
+    reply::{body, check_first, check_len, check_range, check_tag, fill},
 };
 use crate::{
     core::{
@@ -110,7 +110,8 @@ struct Asked {
 }
 
 impl Asked {
-    /// The answer to one ranged GET of `range`: of that range, its body not read yet.
+    /// The answer to one ranged GET of `range`: of that range and of the version required, its body
+    /// not read yet.
     async fn answer(&self, range: &Range<u64>) -> Result<GetResult> {
         #[cfg_attr(
             not(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http")),
@@ -128,6 +129,8 @@ impl Asked {
             .get_opts(&self.path, opts)
             .await
             .map_err(store_err(&self.location))?;
+        let tag = got.meta.e_tag.as_deref();
+        check_tag(&self.location, self.if_match.as_deref(), tag)?;
         check_range(&self.location, range, &got.range)?;
         Ok(got)
     }

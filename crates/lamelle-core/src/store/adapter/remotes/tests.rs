@@ -229,6 +229,40 @@ fn a_failed_chunk_fails_the_body() {
     assert!(e.to_string().contains("cut"), "{e}");
 }
 
+/// A store that ignores `If-Match` answers whatever it holds: a reply with another ETag than the
+/// open's is `Changed`. The same tag written otherwise, or no tag, is not.
+#[rstest::rstest]
+#[case::same(Some("\"v1\""), false)]
+#[case::weak(Some("W/\"v1\""), false)]
+#[case::without_quotes(Some("v1"), false)]
+#[case::none(None, false)]
+#[case::empty(Some(""), false)]
+#[case::another(Some("\"v2\""), true)]
+#[case::another_and_weak(Some("W/\"v2\""), true)]
+fn a_store_that_ignores_if_match_mixes_no_versions(
+    #[case] answered: Option<&str>,
+    #[case] changed: bool,
+) {
+    let rt = IoRuntime::new(4).unwrap();
+    let store = Faulty::new();
+    let b = over(&rt, &store);
+    store.set_etag(Some("\"v1\""));
+    let v = block_on(b.head("a/x.bin")).unwrap().version;
+    assert!(v.is_some());
+    store.set_etag(answered);
+    match block_on(b.get_ranges("a/x.bin", v.as_ref(), &[1..11])) {
+        Ok(got) => {
+            assert!(!changed);
+            assert_eq!(got[0], pattern(1000)[1..11]);
+        }
+        Err(Error::Storage(e)) => {
+            assert!(changed, "{e}");
+            assert_eq!(e.class, StorageClass::Changed);
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
 /// A store's errors: a missing object is `NotFound`, any other failure `Storage`, a
 /// failed precondition `Changed`, all with the location redacted.
 #[rstest::rstest]

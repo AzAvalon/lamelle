@@ -297,9 +297,9 @@ pub enum StorageClass {
     NotFound,
     /// Credentials or permissions refused.
     Denied,
-    /// The object changed since it was opened (HTTP 412 on `If-Match`). The open slide stays on
-    /// the version it was opened with, so its reads go on failing: open the slide again to read
-    /// the new object.
+    /// The object changed since it was opened (HTTP 412 on `If-Match`, or a reply with another
+    /// ETag). The open slide stays on the version it was opened with, so its reads go on failing:
+    /// open the slide again to read the new object.
     Changed,
     /// An answer shorter than the range asked.
     ShortRead,
