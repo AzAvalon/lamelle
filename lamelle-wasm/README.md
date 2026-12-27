@@ -13,6 +13,7 @@ import { createEngine } from "lamelle";
 const engine = await createEngine({ workers: 4, memoryMiB: 512 });   // both optional
 const slide = await engine.open({ url: "https://bucket.example.org/slide.svs?X-Amz-Signature=..." });
 // or { files: input.files }, { files: [{ file, path }] } (a dropped folder),
+//    { url: "https://example.org/slide.zarr" } (the folder of an OME-Zarr image),
 //    { manifest: { "s.mrxs": url, "s/Index.dat": url, ... }, path: "s.mrxs" },
 //    { blob, name }, { name, bytes }
 slide.info.flavor;        // "aperio"
@@ -145,6 +146,7 @@ Group storage settings under `store`, e.g. `createEngine({ workers: 2, store: { 
 | `store.maxBlockKiB` | 0: each format's own (1024 for most) | the largest block a read fetches, 4 to 65536, rounded down to a power of two; smaller blocks fetch less on a slow link, in more requests |
 | `store.readaheadMiB` | 8 | the most bytes asked for ahead of a slide's reads, once they continue each other; 0 for none, at most 256; more than 8 changes nothing |
 | `logLevel` | `"warn"` | lamelle's records on the console: `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"` |
+| `zarrCodecs` | none | the codec that decodes the Zarr chunks stored under a name of your own: `{ "example.webp": "webp" }`; a name that already has a meaning in Zarr is refused |
 | `tileCacheMiB`, `metadataCacheMiB`, `store.blockCacheMiB`, `deepZoomCacheMiB` | shares of `memoryMiB` | one worker's cache budgets, set by hand |
 
 [TUNING.md](https://github.com/AzAvalon/lamelle/blob/main/TUNING.md) says which settings suit a slow link.
@@ -215,8 +217,17 @@ The [guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.m
 - The server must answer `Range` requests with `206`. For a page on another origin, its CORS
   rules must allow `GET` and `HEAD`, the request headers `Range`, `If-Match` and
   `If-None-Match`, and expose `Content-Range`, `Content-Length` and `ETag`.
-- Slides of several files (MRXS, VMS, VSI, a DICOM series) need a `manifest`: each path of the
-  slide and its URL, since a server cannot list a directory.
+- Slides of several files (MRXS, VMS, VSI, a DICOM series) need a `manifest`: each path of the slide
+  and its URL, since a server cannot list a directory.
+- An OME-Zarr image needs one URL, that of its folder or of the `zarr.json` in it:
+  `engine.open({ url: "https://example.org/slide.zarr/zarr.json" })`. Its documents name all its files.
+  The URL of the folder costs a request more, or a few when the server gives that request no CORS
+  headers. The query string of your URL is added to every request, so a signature that covers the
+  whole folder works (a CloudFront signed URL with a wildcard policy, an Azure SAS token of the container).
+  A presigned S3 URL does not: it signs one file. For those, give a `manifest` with every `zarr.json`
+  and every file of chunks, each with its own signature. A chunk whose file is not in the manifest, or
+  that the server answers with 404, reads as background. A 403 is an error: let S3 answer 404 for a
+  missing file, which takes the right to list the bucket (`s3:ListBucket`).
 - Serve slides over HTTP/2 or later. Over HTTP/1.1 a browser opens at most 6 connections to one
   server for the whole page, whatever the number of workers, and a range request costs 1 to 3
   ms even on the same machine. A slide the user has on disk reads faster opened as `{ files }`

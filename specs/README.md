@@ -31,4 +31,5 @@ choices common to all formats are in
 | [`vsi.md`](vsi.md) | Olympus cellSens VSI | `crates/lamelle-core/src/formats/vsi/` |
 | [`czi.md`](czi.md) | Zeiss CZI | `crates/lamelle-core/src/formats/czi/` |
 | [`kfb.md`](kfb.md) | KFBio KFB | `crates/lamelle-core/src/formats/kfb/` |
+| [`zarr.md`](zarr.md) | OME-Zarr 0.5 on Zarr version 3, 8-bit RGB | `crates/lamelle-core/src/formats/zarr/` |
 | [`design-notes.md`](design-notes.md) | not a format: design principles for a WSI reader (I/O, caching, concurrency, decoding, geometry, parity testing) | |
