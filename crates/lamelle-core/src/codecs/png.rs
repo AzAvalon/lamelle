@@ -12,8 +12,16 @@ use super::{
     expand::{drop_extra_samples, gray_pixels},
 };
 
-/// A PNG of `width` x `height` pixels (refused before decoding when its header says otherwise).
-pub(super) fn decode_png(env: Env<'_>, data: &[u8], width: u32, height: u32) -> Result<Tile> {
+/// A PNG of `width` x `height` pixels (refused before decoding when its header says otherwise), as
+/// RGB. With `only`, an image of another number of colours (3 or 1), with transparency or of 16
+/// bits is refused too; without, it is converted.
+pub(super) fn decode_png(
+    env: Env<'_>,
+    data: &[u8],
+    width: u32,
+    height: u32,
+    only: Option<u8>,
+) -> Result<Tile> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(data));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut r = dec.read_info().map_err(|e| decode_err(CodecName::Png, e))?;
@@ -29,6 +37,23 @@ pub(super) fn decode_png(env: Env<'_>, data: &[u8], width: u32, height: u32) -> 
         .output_buffer_size()
         .ok_or_else(|| decode_err(CodecName::Png, "too large"))?;
     let (color_type, _) = r.output_color_type();
+    if let Some(colors) = only {
+        let is_same = match color_type {
+            png::ColorType::Rgb => colors == 3,
+            png::ColorType::Grayscale => colors == 1,
+            _ => false,
+        };
+        let (stored, depth) = (r.info().color_type, r.info().bit_depth);
+        if !is_same || depth == png::BitDepth::Sixteen {
+            return Err(decode_err(
+                CodecName::Png,
+                format!(
+                    "{stored:?} samples of {} bits, in a chunk of {colors} colours of 8",
+                    depth as u8
+                ),
+            ));
+        }
+    }
     let buf = if r.info().interlaced {
         // the passes are combined in the buffer: it starts zeroed
         let mut buf = vec![0; n];
@@ -78,7 +103,7 @@ mod tests {
     /// The decode with the codec tests' arguments, on buffers and limits of its own.
     fn decode_png(data: &[u8], width: u32, height: u32) -> Result<TestTile> {
         let t = TestEnv::new();
-        super::decode_png(t.env(), data, width, height).map(TestTile::from)
+        super::decode_png(t.env(), data, width, height, None).map(TestTile::from)
     }
 
     /// A `w` x `h` RGB PNG.
@@ -138,6 +163,33 @@ mod tests {
         let t = decode_png(&png_of(color, depth, &samples), 2, 2).unwrap();
         assert_eq!((t.width, t.height), (2, 2));
         assert_eq!(&t.data[..], &rgb[..]);
+    }
+
+    /// A chunk that holds 8 bits of `colors` colours takes no image of others.
+    #[rstest]
+    #[case::rgb(Rgb, Eight, 12, 3, true)]
+    #[case::palette(Indexed, Eight, 4, 3, true)]
+    #[case::grey(Grayscale, Eight, 4, 1, true)]
+    #[case::rgb_of_16_bits(Rgb, Sixteen, 24, 3, false)]
+    #[case::grey_of_16_bits(Grayscale, Sixteen, 8, 1, false)]
+    #[case::grey_for_rgb(Grayscale, Eight, 4, 3, false)]
+    #[case::rgb_for_grey(Rgb, Eight, 12, 1, false)]
+    #[case::rgba(Rgba, Eight, 16, 3, false)]
+    #[case::grey_alpha(GrayscaleAlpha, Eight, 8, 1, false)]
+    fn only_the_samples_of_the_chunk(
+        #[case] color: png::ColorType,
+        #[case] depth: png::BitDepth,
+        #[case] bytes: usize,
+        #[case] colors: u8,
+        #[case] is_read: bool,
+    ) {
+        let data = png_of(color, depth, &vec![1; bytes]);
+        let t = TestEnv::new();
+        let got = super::decode_png(t.env(), &data, 2, 2, Some(colors));
+        assert_eq!(got.is_ok(), is_read);
+        if let Err(e) = got {
+            assert!(e.to_string().contains("in a chunk of"), "{e}");
+        }
     }
 
     #[rstest]

@@ -78,6 +78,10 @@ lamelle-j2k = "0.2.1"
 lamelle-jxr = "0.2.1"
 # Zstandard TIFF samples (compression 50000) and CZI subblocks: libzstd's bytes
 lamelle-zstd = "0.1.1"
+# WebP chunks of OME-Zarr: pure Rust, lossless and lossy
+image-webp = { version = "0.2.5", default-features = false }
+# the metadata of OME-Zarr, in JSON
+serde_json = { version = "1", default-features = false, features = ["std"] }
 # iSyntax: the base64 tables and images of the header
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 # iSyntax: the XML header

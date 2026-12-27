@@ -18,7 +18,10 @@ Rust; there is one per codec, so no setting or Cargo feature changes the pixels.
 | `png.rs`, `bmp.rs` | MIRAX PNG and 24-bit BMP images | png; Rust | the size must be the level's |
 | `rle.rs` | DICOM RLE Lossless | Rust | |
 | `raw.rs` | uncompressed DICOM frames; CZI subblocks, uncompressed or Zstandard (v0, v1, HiLo) | Rust | |
-| `zstandard.rs` | Zstandard frames into a buffer of known size (TIFF 50000, CZI) | lamelle-zstd | libzstd's bytes; one decoder a thread |
+| `zstandard.rs` | Zstandard frames into a buffer of known size (TIFF 50000, CZI), or of the size they state up to a limit (Zarr) | lamelle-zstd | libzstd's bytes; one decoder a thread |
+| `webp.rs` | WebP images, lossless and lossy (Zarr) | image-webp | the size must be the chunk's |
+| `packed.rs` | byte codecs around another codec: Zstandard, gzip, CRC-32C (`Codec::Packed`: Zarr) | as the codec, and flate2 | each step's output is bounded |
+| `crc32c.rs` | the CRC-32C behind Zarr bytes and shard indexes | Rust | |
 | `sniff.rs` | Olympus VSI tiles: JPEG 2000, JPEG or raw RGB by their first bytes | as JPEG and JPEG 2000 | |
 | `set.rs` | `CodecSet`, the `Decoders` implementation; what each codec can do is one table in the core (`core/ability.rs`) | | the frame size rules each format asks for (`FrameRule`); the planes of `Codec::Planes`, JPEG ones decoded as grey samples, interleaved |
 | `check.rs`, `env.rs`, `fields.rs` | size checks before allocation, what one decode works with, header field readers | | |

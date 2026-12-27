@@ -19,12 +19,13 @@ use super::{
     check::check_size,
     env::{Env, Grey, Tile},
     fields::{le_i32, le_u16, le_u32},
-    j2k, jpeg, jpegxr,
+    j2k, jpeg, jpegxr, packed,
     png::decode_png,
     raw::{decode_raw, decode_zstd},
     rle::rle,
     samples::decode_tiff_samples,
     sniff,
+    webp::{self, decode_webp},
     ycbcr::Tables,
 };
 
@@ -147,13 +148,35 @@ impl CodecSet {
             Codec::Zstd { czi_header, layout } => {
                 decode_zstd(env, *czi_header, *layout, data, w, h)?
             }
-            Codec::Png => decode_png(env, data, w, h)?,
+            Codec::Png => decode_png(env, data, w, h, None)?,
             Codec::Bmp => decode_bmp(env, data, w, h)?,
             Codec::Raw(layout) => decode_raw(env, *layout, data, w, h)?,
             Codec::Sniff { raw } => sniff::decode(env, data, expect, *raw)?,
             Codec::Custom(_) => unreachable!("decoded by its own decoder"),
             Codec::Planes(inner) => self.decode_planes(inner, parts, req, env)?,
             Codec::Items(_) => unreachable!("decoded as its inner codec"),
+            Codec::Webp => decode_webp(env, data, w, h)?,
+            Codec::Packed(packed) => {
+                if data.is_empty() {
+                    check_size(name, u64::from(w), u64::from(h), env.limits)?;
+                    // within `decode_pixels`
+                    let n = w as usize * h as usize * 3;
+                    Tile::new(w, h, env.bufs.filled(n, &[packed.fill; 3]))
+                } else if packed.plain_samples() == Some(3) {
+                    Tile::new(w, h, packed::samples(env, packed, data, expect, 3)?)
+                } else {
+                    let stream = packed::stream(env, packed, data, expect)?;
+                    match &packed.inner {
+                        Codec::Png => decode_png(env, &stream, w, h, Some(packed.colors))?,
+                        inner => {
+                            if matches!(inner, Codec::Jpeg { .. }) {
+                                packed::check_jpeg(packed, &stream)?;
+                            }
+                            self.decode_tile(inner, &stream, &[], req, env)?
+                        }
+                    }
+                }
+            }
         };
         Ok(t)
     }
@@ -220,6 +243,17 @@ impl CodecSet {
             if let Some(plane) = plane.as_mut().filter(|_| *invert) {
                 plane.data.iter_mut().for_each(|v| *v = 255 - *v);
             }
+        }
+        if let Codec::Packed(packed) = inner
+            && packed.plain_samples() == Some(1)
+            && !data.is_empty()
+        {
+            let size = (req.expect.w, req.expect.h);
+            plane = Some(Grey {
+                width: size.0,
+                height: size.1,
+                data: packed::samples(env, packed, data, size, 1)?,
+            });
         }
         let plane = match plane {
             Some(plane) => plane,
@@ -416,6 +450,11 @@ impl Decoders for CodecSet {
                     CodecName::Bmp,
                 )
             }
+            Codec::Webp => {
+                let (w, h) = webp::size(data)?;
+                info(w.into(), h.into(), CodecName::Webp)
+            }
+            Codec::Packed(packed) if packed.steps.is_empty() => self.probe(&packed.inner, parts),
             _ => Err(decode_err(
                 name,
                 "no frame header: the container gives the size",
