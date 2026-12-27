@@ -4,6 +4,8 @@
 * big.tif: 8192 x 8192 and 2048 x 2048, the same tiles over again (16 MiB);
 * vms/: a Hamamatsu VMS, two JPEG images side by side (restart markers) and a map, with
   manifest.json (its files by path, URLs relative to it);
+* s.zarr/: an OME-Zarr image of lossless WebP chunks, their codec under a name of its own, with
+  manifest.json; one chunk is not stored;
 * not-a-slide.bin; flaky.tif, endless.tif and noetag.tif (slide.tif) and hedge.tif (big.tif),
   for the request tests;
 * q/a.tif and q/b.tif: two uncompressed TIFFs of one size and modification time (one ETag from
@@ -113,6 +115,46 @@ def vms(out):
         json.dump({"path": "s.vms", "files": {n: n for n in names}}, f)
 
 
+def zarr(out):
+    w, h, t = 600, 500, 256
+    img = picture(w, h, 3)
+    space = [{"name": n, "type": "space", "unit": "micrometer"} for n in "yx"]
+    axes = [*space, {"name": "c", "type": "channel"}]
+    scale = [{"type": "scale", "scale": [0.25, 0.25, 1.0]}]
+    image = {"axes": axes, "datasets": [{"path": "0", "coordinateTransformations": scale}]}
+    documents = {
+        "zarr.json": {
+            "zarr_format": 3,
+            "node_type": "group",
+            "attributes": {"ome": {"version": "0.5", "multiscales": [image]}},
+        },
+        "0/zarr.json": {
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [h, w, 3],
+            "data_type": "uint8",
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [t, t, 3]}},
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": 7,
+            "codecs": [{"name": "example.webp"}],
+        },
+    }
+    files = {name: json.dumps(d).encode() for name, d in documents.items()}
+    for r in range(math.ceil(h / t)):
+        for c in range(math.ceil(w / t)):
+            if (r, c) != (1, 2):
+                b = io.BytesIO()
+                img.crop((c * t, r * t, c * t + t, r * t + t)).save(b, "WEBP", lossless=True)
+                files[f"0/c/{r}/{c}/0"] = b.getvalue()
+    for name, data in files.items():
+        os.makedirs(os.path.dirname(f"{out}/{name}"), exist_ok=True)
+        with open(f"{out}/{name}", "wb") as f:
+            f.write(data)
+    with open(f"{out}/manifest.json", "w") as f:
+        json.dump(sorted(files), f)
+    img.save(f"{out}/whole.png")
+
+
 def main(out):
     os.makedirs(out, exist_ok=True)
     base = picture(4096, 3072, 0)
@@ -125,6 +167,7 @@ def main(out):
     with open(f"{out}/big.tif", "wb") as f:
         f.write(tiff([big, small], 256, "lamelle test slide, big"))
     vms(f"{out}/vms")
+    zarr(f"{out}/s.zarr")
     with open(f"{out}/not-a-slide.bin", "wb") as f:
         f.write(b"hello, not a slide" * 100)
     # request tests: the server answers these late (hedging) or refuses them once (retries)

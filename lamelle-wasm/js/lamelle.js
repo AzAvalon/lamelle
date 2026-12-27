@@ -54,6 +54,10 @@ const WHOLE_NUMBER = { says: "a non-negative integer", takes: (v) => Number.isSa
 const POSITIVE_NUMBER = { says: "a positive number", takes: (v) => typeof v === "number" && Number.isFinite(v) && v > 0 };
 const BOOLEAN = { says: "true or false", takes: (v) => typeof v === "boolean" };
 const STRING = { says: "a string", takes: (v) => typeof v === "string" };
+const NAMES = {
+  says: "an object of strings",
+  takes: (v) => typeof v === "object" && !Array.isArray(v) && Object.values(v).every((s) => typeof s === "string"),
+};
 // an object: a `URL`, or a `TrustedScriptURL` on a page that requires them
 const SCRIPT_URL = { says: "a string or a URL", takes: (v) => typeof v === "string" || typeof v === "object" };
 
@@ -64,6 +68,7 @@ const ENGINE_OPTIONS = {
   inFlight: POSITIVE_INTEGER,
   workerUrl: SCRIPT_URL,
   logLevel: STRING,
+  zarrCodecs: NAMES,
   maxRegionMiB: WHOLE_NUMBER,
   tileCacheMiB: WHOLE_NUMBER,
   metadataCacheMiB: WHOLE_NUMBER,
@@ -96,7 +101,8 @@ const STORE_OPTIONS = {
  * (the largest read, default 1024); `store.maxBlockKiB` (the largest block a read fetches, 4 to 65536, rounded down to a power of two,
  * default each format's own, 1 MiB for most); `store.readaheadMiB` (the most bytes asked for ahead of a
  * slide's reads, 0 to 256, default 8); `logLevel` (lamelle's records on the console: "off", "error", "warn"
- * (default), "info", "debug"). An unknown setting, or one of a wrong type or out of range, rejects
+ * (default), "info", "debug"); `zarrCodecs` (the codec that decodes the Zarr chunks stored under a
+ * name of yours, such as `{ "example.webp": "webp" }`). An unknown setting, or one of a wrong type or out of range, rejects
  * with an `InvalidArgument` `LamelleError`, and no worker is left running.
  */
 export async function createEngine({ store, ...options } = {}) {
@@ -267,7 +273,7 @@ export class Engine {
 
   /**
    * Opens a slide: `{ url }` (a file on an HTTP server answering ranges: a public bucket, a
-   * presigned S3 / R2 URL), `{ manifest, path }` (the URLs of a slide's files,
+   * presigned S3 / R2 URL; or the folder of an OME-Zarr image, or its `zarr.json`), `{ manifest, path }` (the URLs of a slide's files,
    * `{ "s.mrxs": url, ... }`), `{ files, path }` (the user's `File`s, or `{ file, path }`),
    * `{ blob, name }` or `{ name, bytes }`; URLs relative to the page. `path`: the slide among
    * the files, guessed when absent. A key the form does not have rejects with an

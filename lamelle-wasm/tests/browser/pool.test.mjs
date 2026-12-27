@@ -1098,6 +1098,7 @@ test("createEngine refuses values of a wrong type, naming the option, before sta
     ...wholeStore.flatMap((key) => notWhole.map((v) => [{ store: { [key]: v } }, `store.${key} must be a non-negative integer`])),
     ...["no", 0, 1, {}].map((hedge) => [{ store: { hedge } }, "store.hedge must be true or false"]),
     [{ logLevel: 3 }, "logLevel must be a string"],
+    ...["webp", 3, ["webp"], { "example.webp": 3 }].map((zarrCodecs) => [{ zarrCodecs }, "zarrCodecs must be an object of strings"]),
     [{ workerUrl: 3 }, "workerUrl must be a string or a URL"],
     [{ store: 5 }, "store must be an object"],
     [{ store: { toString: 1 } }, "unknown store option: toString"],
@@ -1110,7 +1111,8 @@ test("createEngine refuses values of a wrong type, naming the option, before sta
   }
   made = [];
   const store = { diskCacheMiB: 0, blockCacheMiB: 1, requestTimeoutMs: 1, maxRetries: 0, maxRequests: 1, maxBlockKiB: 0, readaheadMiB: 0, hedge: true };
-  const engine = await createEngine({ workers: 1, workerUrl: new URL("http://h/w.js"), logLevel: "off", tileCacheMiB: 0, store });
+  const engine = await createEngine({ workers: 1, workerUrl: new URL("http://h/w.js"), logLevel: "off", tileCacheMiB: 0, zarrCodecs: { "example.webp": "webp" }, store });
+  assert.deepEqual(made[0].options.zarrCodecs, { "example.webp": "webp" });
   for (const [key, value] of Object.entries(store)) assert.equal(made[0].options[key], value);
   engine.dispose();
 });

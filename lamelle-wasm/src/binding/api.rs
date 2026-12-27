@@ -6,11 +6,13 @@ use std::{rc::Rc, sync::Arc};
 use bytes::Bytes;
 
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
-use lamelle::{Engine, Histogram, Level, Location, ReadRequest, Slide, TileGrid};
+use lamelle::{
+    Engine, Histogram, Level, Location, ReadRequest, Slide, TileGrid, UnknownZarrCodec, ZarrCodec,
+};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use tracing_web::MakeWebConsoleWriter;
-use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::future_to_promise;
 use web_sys::AbortSignal;
 
@@ -32,6 +34,23 @@ use super::{
 /// MiB as bytes, for the cache budgets the page gives.
 fn mib(options: &JsValue, k: &str) -> Result<Option<u64>, JsValue> {
     Ok(num_field(options, k)?.map(|m| m.saturating_mul(1 << 20)))
+}
+
+/// The codecs of Zarr chunks by the caller's names, from `zarrCodecs`.
+fn zarr_codecs(options: &JsValue) -> Result<Vec<(String, ZarrCodec)>, JsValue> {
+    let names = Reflect::get(options, &"zarrCodecs".into()).unwrap_or(JsValue::UNDEFINED);
+    let Some(names) = names.dyn_ref::<Object>() else {
+        return Ok(Vec::new());
+    };
+    let mut codecs = Vec::new();
+    for name in Object::keys(names).iter().filter_map(|k| k.as_string()) {
+        let codec = super::convert::string_field(names, &name).unwrap_or_default();
+        let codec = codec
+            .parse()
+            .map_err(|e: UnknownZarrCodec| invalid(&format!("zarrCodecs: {codec:?} is {e}")))?;
+        codecs.push((name, codec));
+    }
+    Ok(codecs)
 }
 
 /// lamelle's events on the console from `logLevel` (`"off"`, `"error"`, `"warn"` (the
@@ -93,7 +112,8 @@ impl JsEngine {
     /// `maxRegionMiB` (the largest read, default 1024), `maxBlockKiB` (the largest block a
     /// read fetches, 4 to 65536, rounded down to a power of two; absent or 0: each format's
     /// own, 1 MiB for most), `readaheadMiB` (the most bytes asked for ahead of a slide's reads,
-    /// 0 to 256, default 8); `shareBytes`: ranges of URLs are asked of the page's other workers
+    /// 0 to 256, default 8); `zarrCodecs` (the codec that decodes the Zarr chunks stored under a
+    /// name of the caller's, by that name); `shareBytes`: ranges of URLs are asked of the page's other workers
     /// before they are fetched (a pool of several workers).
     #[wasm_bindgen(constructor)]
     pub fn new(options: JsValue) -> Result<JsEngine, JsValue> {
@@ -142,6 +162,9 @@ impl JsEngine {
             limits.read_bytes = lamelle::ByteSize::bytes(n);
             b = b.limits(limits);
         }
+        for (name, codec) in zarr_codecs(&options)? {
+            b = b.zarr_codec(name, codec);
+        }
         logger(&options)?;
         let share = Reflect::get(&options, &"shareBytes".into()).is_ok_and(|v| v.is_truthy());
         let disk = Disk::new(mib(&options, "diskCacheMiB")?.unwrap_or(0)).map(Rc::new);
@@ -172,7 +195,7 @@ impl JsEngine {
         let seed_bytes = self.seed_bytes;
         future_to_promise(async move {
             let signal = signal_of(&options);
-            let (files, path) = sources::of(&source)?;
+            let (files, path, folder) = sources::of(&source)?;
             let path = match path {
                 Some(p) => p,
                 None => paths::slide_path(files.iter().map(|(p, _)| p.as_str()))
@@ -182,7 +205,7 @@ impl JsEngine {
                 clippy::arc_with_non_send_sync,
                 reason = "a browser engine runs on one thread"
             )]
-            let src = Arc::new(Sources::new(files, share, disk, how));
+            let src = Arc::new(Sources::new(files, folder, share, disk, how));
             let planted = Reflect::get(&options, &"seed".into()).unwrap_or(JsValue::UNDEFINED);
             if planted.is_object() {
                 src.plant(seed::from_js(&planted)?);

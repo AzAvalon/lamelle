@@ -1,8 +1,8 @@
-//! A slide's files as the store's back-end: URLs (one, or a manifest of a slide's files), the
-//! user's `File`s and `Blob`s. Their requests, and the seed: what one worker's open
+//! A slide's files as the store's back-end: URLs (one, with the files of its folder, or a manifest
+//! of a slide's files), the user's `File`s and `Blob`s. Their requests, and the seed: what one worker's open
 //! fetched, handed to the other workers so that their opens of the same slide send no request.
 
-use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use bytes::Bytes;
 use futures_util::future::{join_all, try_join_all};
@@ -14,10 +14,12 @@ use super::{
     fetch::{self, Requests},
     http::blob_slice,
     page_bytes,
+    paths::Folder,
     rules::failure,
 };
 
 /// Where one file's bytes come from.
+#[derive(Clone)]
 pub(crate) enum Origin {
     /// A file on an HTTP server answering ranges.
     Url(String),
@@ -53,6 +55,8 @@ struct Seed {
 /// The files of one slide, by path.
 pub(crate) struct Sources {
     files: BTreeMap<String, Origin>,
+    /// The folder of a slide given by one URL: its other files are asked for by name.
+    folder: Option<Folder>,
     seed: RefCell<Seed>,
     /// Ranges of URLs asked of the page's other workers first (a pool of several).
     share: bool,
@@ -63,17 +67,19 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    /// The files of one slide; `share`: ranges of URLs are shared with the page's other
+    /// The files of one slide, and those of `folder`; `share`: ranges of URLs are shared with the page's other
     /// workers (`page_bytes.rs`); `disk`: ranges of URLs with a strong entity tag are read from
     /// and kept in the browser's disk cache; `how`: the deadline and tries of a request.
     pub(crate) fn new(
         files: impl IntoIterator<Item = (String, Origin)>,
+        folder: Option<Folder>,
         share: bool,
         disk: Option<Rc<Disk>>,
         how: Requests,
     ) -> Sources {
         Sources {
             files: files.into_iter().collect(),
+            folder,
             seed: RefCell::default(),
             share,
             disk,
@@ -260,8 +266,19 @@ impl Sources {
         self.seed.borrow_mut().recorded.take().unwrap_or_default()
     }
 
-    fn origin(&self, key: &str) -> Result<&Origin, Error> {
-        self.files.get(key).ok_or_else(|| Error::not_found(key))
+    fn origin(&self, key: &str) -> Result<Cow<'_, Origin>, Error> {
+        if let Some(o) = self.files.get(key) {
+            return Ok(Cow::Borrowed(o));
+        }
+        let url = self.folder.as_ref().and_then(|f| f.url(key));
+        url.map(|url| Cow::Owned(Origin::Url(url)))
+            .ok_or_else(|| Error::not_found(key))
+    }
+
+    /// Whether `key` is a folder by what another worker's open fetched: the document of an OME-Zarr
+    /// image in it.
+    fn is_planted_folder(&self, key: &str) -> bool {
+        self.folder.is_some() && self.planted_meta(&format!("{key}/zarr.json")).is_some()
     }
 
     /// The planted size and version of `key`.
@@ -333,7 +350,7 @@ impl Backend for Sources {
             if let Some(meta) = self.planted_meta(key) {
                 return Ok(meta);
             }
-            let meta = match self.origin(key)? {
+            let meta = match self.origin(key)?.as_ref() {
                 Origin::Url(url) => fetch::head(url, &self.how).await?,
                 o => Sources::local_meta(o),
             };
@@ -358,7 +375,11 @@ impl Backend for Sources {
                 }
                 return Ok(Opened::Fresh { meta, first: bytes });
             }
-            let opened = match self.origin(key)? {
+            // the open that fetched the seed asked for the folder itself, which is no file
+            if self.is_planted_folder(key) {
+                return Err(Error::not_found(key));
+            }
+            let opened = match self.origin(key)?.as_ref() {
                 Origin::Url(url) => self.url_first(url, first, unless).await?,
                 o => {
                     let meta = Sources::local_meta(o);
@@ -392,7 +413,7 @@ impl Backend for Sources {
             if missing.is_empty() {
                 return Ok(out.into_iter().flatten().collect());
             }
-            let fetched = match (o, version) {
+            let fetched = match (o.as_ref(), version) {
                 (Origin::Url(url), Some(Version::Object { etag, len })) if self.disk.is_some() => {
                     let kept = Kept {
                         place: place(url),
@@ -445,15 +466,23 @@ impl Backend for Sources {
     /// A file's URL as the page gave it, without its fragment: the place its parsed tables are
     /// shared under. The page's files and blobs have none: they have no version either.
     fn place(&self, key: &str) -> Option<String> {
-        match self.files.get(key)? {
+        match self.origin(key).ok()?.as_ref() {
             Origin::Url(url) => Some(place(url).to_string()),
             Origin::Blob(_) => None,
         }
     }
 
-    /// The files and directories directly under `prefix`, from the paths the page gave.
+    /// The files and directories directly under `prefix`, from the paths the page gave. A server is
+    /// not asked what a folder holds: that listing is refused.
     fn list<'a>(&'a self, prefix: &'a str, max: usize) -> BoxFut<'a, Result<Vec<Entry>, Error>> {
-        Box::pin(async move { Ok(listing(self.files.keys(), prefix, max)) })
+        Box::pin(async move {
+            let listed = listing(self.files.keys(), prefix, max);
+            if listed.is_empty() && self.folder.is_some() {
+                let why = "a folder on a server is not listed";
+                return Err(failure(prefix, StorageClass::Client, why));
+            }
+            Ok(listed)
+        })
     }
 }
 
