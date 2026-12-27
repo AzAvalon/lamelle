@@ -6,6 +6,7 @@
 //!   pixel pattern they hold, temporary directories, and where the real slides are.
 //! * [`dicom`]: DICOM WSI instances, uncompressed or RLE Lossless.
 //! * [`kfb`]: KFBio KFB files.
+//! * [`zarr`]: OME-Zarr images.
 //! * [`damage`]: tiles damaged on purpose, and an exact check of a window's pixels.
 //! * [`restart`]: grey baseline JPEGs with restart markers (NDPI strips, VMS grids).
 //! * [`bundle`]: several files of a slide packed in one input, as the fuzz target reads them.
@@ -31,3 +32,4 @@ pub mod probe;
 pub mod restart;
 pub mod slides;
 pub mod tiff;
+pub mod zarr;

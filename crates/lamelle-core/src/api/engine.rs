@@ -25,7 +25,7 @@ use crate::{
         task::Spawn,
         tuning::Tuning,
     },
-    formats::{self, LazyFiles},
+    formats::{self, FormatOptions, LazyFiles, ZarrCodec},
     local::{LocalOptions, slide_dir},
     store::{Backend, Remotes, Session, StoreOptions, StoreStats},
 };
@@ -79,6 +79,7 @@ pub struct Engine {
 struct Inner {
     core: Core,
     local: LocalOptions,
+    formats: FormatOptions,
     /// The object stores, built on the first URL.
     remotes: Remotes,
     /// [`StoreOptions::readahead`], and what the scans of all the slides may hold of the block cache.
@@ -98,6 +99,7 @@ pub struct EngineBuilder {
     limits: Limits,
     local: LocalOptions,
     store: StoreOptions,
+    formats: FormatOptions,
     /// A binding's spawner; the engine's own lanes when `None`.
     spawner: Option<Arc<dyn Spawn>>,
     /// A binding's connection to other engines' parsed tables.
@@ -134,6 +136,7 @@ impl Default for EngineBuilder {
             limits: Limits::default(),
             local: LocalOptions::default(),
             store: StoreOptions::default(),
+            formats: FormatOptions::default(),
             spawner: None,
             shared: None,
             tuning: None,
@@ -151,6 +154,7 @@ impl std::fmt::Debug for EngineBuilder {
             .field("limits", &self.limits)
             .field("local", &self.local)
             .field("store", &self.store)
+            .field("formats", &self.formats)
             .field("spawner", &self.spawner.is_some())
             .field("shared", &self.shared.is_some())
             .field("tuning", &self.tuning)
@@ -236,6 +240,19 @@ impl EngineBuilder {
         self
     }
 
+    /// Reads the chunks of Zarr arrays whose codec is called `name` as `codec`. Some writers store
+    /// ordinary images or bytes under a name of their own: without this, a slide with a codec
+    /// lamelle does not know is refused, and the error names the codec. Call it once for each
+    /// name. A name that lamelle knows, or that the specification of Zarr has, keeps its meaning:
+    /// `build` refuses it. Of the codec's configuration, only the settings of JPEG that Zarr's `jpeg`
+    /// or imagecodecs define are read, such as `encoded_color_space`: they say what the samples of an
+    /// image are. A setting lamelle does not know is ignored.
+    #[must_use]
+    pub fn zarr_codec(mut self, name: impl Into<String>, codec: ZarrCodec) -> EngineBuilder {
+        self.formats.zarr_codecs.add(name.into(), codec);
+        self
+    }
+
     /// Where the engine runs the futures nobody awaits: a browser binding's event loop. Not for
     /// applications: by default the engine has threads of its own.
     #[doc(hidden)]
@@ -267,11 +284,12 @@ impl EngineBuilder {
     ///
     /// # Errors
     ///
-    /// The limits are 0 or past their ceilings, the store settings cannot run, or the engine's
-    /// threads cannot start.
+    /// The limits are 0 or past their ceilings, the store settings cannot run, a name given with
+    /// `zarr_codec` is empty or already has a meaning, or the engine's threads cannot start.
     pub fn build(self) -> Result<Engine> {
         log::debug!("engine settings: {self:?}");
         self.store.check()?;
+        self.formats.zarr_codecs.check()?;
         let threads = self.thread_count();
         let spawner: Arc<dyn Spawn> = match self.spawner {
             Some(s) => s,
@@ -312,6 +330,7 @@ impl EngineBuilder {
             inner: Arc::new(Inner {
                 core,
                 local: self.local,
+                formats: self.formats,
                 remotes,
                 room,
                 ahead,
@@ -463,6 +482,7 @@ impl Engine {
             lazy_companions(&place),
             &place.path,
             &limits,
+            &self.inner.formats,
         )
         .await;
         // the store keeps what this open read, for the next opens of the slide
@@ -501,6 +521,7 @@ impl Engine {
             lazy_companions(&place),
             &place.path,
             self.core().limits(),
+            &self.inner.formats,
         )
         .await;
         if let Some(trace) = &place.trace {
@@ -663,6 +684,7 @@ impl Engine {
             lazy,
             path,
             self.core().limits(),
+            &self.inner.formats,
         )
         .await?;
         self.adopt(desc, true, Ahead::default(), false, None)

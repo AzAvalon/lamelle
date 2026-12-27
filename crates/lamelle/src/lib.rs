@@ -101,9 +101,11 @@ pub mod metadata {
     };
 }
 
-/// Engine limits, local file access and remote storage configuration.
+/// Engine limits, local file access, remote storage and format configuration.
 pub mod config {
-    pub use lamelle_core::{DiskCache, Limits, LocalOptions, StoreOptions};
+    pub use lamelle_core::{
+        DiskCache, Limits, LocalOptions, StoreOptions, UnknownZarrCodec, ZarrCodec,
+    };
 }
 
 /// Engine resource snapshots.

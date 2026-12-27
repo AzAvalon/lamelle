@@ -55,6 +55,7 @@ pub(crate) struct Faulty {
     /// GETs of any kind but HEAD: ranged or whole.
     all_gets: AtomicU64,
     heads: AtomicU64,
+    lists: AtomicU64,
     hanging: AtomicU64,
     /// GETs conditional on a version (`If-None-Match`), and those answered "not modified".
     conditional: AtomicU64,
@@ -64,6 +65,8 @@ pub(crate) struct Faulty {
     etag: Mutex<Option<Option<String>>>,
     /// The ranges asked for, in order.
     ranges: Mutex<Vec<Range<u64>>>,
+    /// The end of the path whose every request is refused, and the HTTP status that says so.
+    refused: Mutex<Option<(String, u16)>>,
     /// Faults go to ranged GETs of at least this many bytes only.
     min_len: AtomicU64,
     /// A GET of the same range as one that took a fault fails (a hedge, a retry).
@@ -106,12 +109,14 @@ impl Faulty {
             gets: AtomicU64::new(0),
             all_gets: AtomicU64::new(0),
             heads: AtomicU64::new(0),
+            lists: AtomicU64::new(0),
             hanging: AtomicU64::new(0),
             conditional: AtomicU64::new(0),
             not_modified: AtomicU64::new(0),
             released: AtomicBool::new(false),
             etag: Mutex::new(None),
             ranges: Mutex::new(Vec::new()),
+            refused: Mutex::new(None),
             min_len: AtomicU64::new(0),
             fail_repeats: AtomicBool::new(false),
             faulted: Mutex::new(Vec::new()),
@@ -156,6 +161,12 @@ impl Faulty {
         self.fail_repeats.store(on, Ordering::SeqCst);
     }
 
+    /// Every request of the object whose path ends with `path` is refused with the HTTP `status`
+    /// (`None`: no more).
+    pub(crate) fn refuse(&self, refused: Option<(&str, u16)>) {
+        *self.refused.lock().unwrap() = refused.map(|(path, status)| (path.to_string(), status));
+    }
+
     /// No more faults.
     pub(crate) fn disarm(&self) {
         self.armed.lock().unwrap().clear();
@@ -185,6 +196,11 @@ impl Faulty {
 
     pub(crate) fn gets(&self) -> u64 {
         self.gets.load(Ordering::SeqCst)
+    }
+
+    /// Listings asked for.
+    pub(crate) fn lists(&self) -> u64 {
+        self.lists.load(Ordering::SeqCst)
     }
 
     pub(crate) fn heads(&self) -> u64 {
@@ -239,7 +255,28 @@ impl Faulty {
         meta
     }
 
+    fn check_refused(&self, l: &Path) -> Result<()> {
+        match &*self.refused.lock().unwrap() {
+            Some((path, status)) if l.as_ref().ends_with(path) => {
+                let source =
+                    format!("Server returned non-2xx status code: {status} refused: ").into();
+                Err(match status {
+                    403 => object_store::Error::PermissionDenied {
+                        path: l.to_string(),
+                        source,
+                    },
+                    _ => object_store::Error::Generic {
+                        store: "Faulty",
+                        source,
+                    },
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn get(&self, l: &Path, mut o: GetOptions) -> Result<GetResult> {
+        self.check_refused(l)?;
         let own_etag = self.etag.lock().unwrap().is_some();
         if own_etag {
             // the ETag given is not the inner store's: its conditions cannot be checked
@@ -401,6 +438,10 @@ impl ObjectStore for Faulty {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
+        if let Some(Err(e)) = prefix.map(|prefix| self.check_refused(prefix)) {
+            return futures_util::stream::once(async { Err(e) }).boxed();
+        }
         let listed = self.inner.list(prefix);
         if !self.reversed.load(Ordering::SeqCst) {
             return listed;

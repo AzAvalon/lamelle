@@ -114,11 +114,31 @@ impl EngineBuilder {
         Self(self.0.store(options))
     }
 
+    /// Reads the chunks of Zarr arrays whose codec is called `name` as `codec`. Some writers store
+    /// ordinary images or bytes under a name of their own: without this, a slide with a codec
+    /// lamelle does not know is refused, and the error names the codec. Call it once for each
+    /// name. A name that lamelle knows, or that the specification of Zarr has, keeps its meaning:
+    /// `build` refuses it. Of the codec's configuration, only the settings of JPEG that Zarr's `jpeg`
+    /// or imagecodecs define are read, such as `encoded_color_space`: they say what the samples of an
+    /// image are. A setting lamelle does not know is ignored.
+    ///
+    /// ```
+    /// use lamelle::{Engine, config::ZarrCodec};
+    ///
+    /// # fn main() -> lamelle::Result<()> {
+    /// let engine = Engine::builder().zarr_codec("example.webp", ZarrCodec::Webp).build()?;
+    /// # Ok(()) }
+    /// ```
+    pub fn zarr_codec(self, name: impl Into<String>, codec: crate::config::ZarrCodec) -> Self {
+        Self(self.0.zarr_codec(name, codec))
+    }
+
     /// Starts the engine.
     ///
     /// # Errors
     ///
-    /// A setting is out of range, or the threads cannot start. The disk cache starts later, when
+    /// A setting is out of range, a name given with `zarr_codec` is empty or already has a meaning,
+    /// or the threads cannot start. The disk cache starts later, when
     /// the engine opens its first URL: a directory it cannot use leaves the cache off, with a
     /// warning in the logs, and no call fails.
     pub fn build(self) -> Result<Engine> {

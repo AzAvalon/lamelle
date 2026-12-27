@@ -1,5 +1,5 @@
 //! Format detection and the drivers: the TIFF container and its vendors, DICOM, MIRAX, CZI,
-//! VSI, VMS, iSyntax and KFB.
+//! VSI, VMS, iSyntax, KFB and OME-Zarr.
 //!
 //! A driver implements [`Format`]: it probes what the registry has read of a slide and, on a hit,
 //! turns the slide into [`SlideParts`], pure data plus a few pure functions. [`open`] tries the drivers in the order
@@ -118,10 +118,11 @@ mod vsi;
 #[cfg(test)]
 mod watched;
 mod xml;
+mod zarr;
 
 pub(crate) use check::{MAX_LEVEL_SIDE, MAX_METADATA, check_level_count, level_side};
 pub use format::Sample;
-pub(crate) use format::{Format, FormatInfo, Paths, SlideParts};
+pub(crate) use format::{Format, FormatInfo, FormatOptions, Paths, SlideParts};
 pub use paths::slide_path;
 #[cfg(any(all(test, unix), feature = "fuzzing"))]
 pub(crate) use registry::Driver;
@@ -137,3 +138,4 @@ pub(crate) use registry::{
 pub(crate) use registry::{open, test_cx};
 #[cfg(feature = "fuzzing")]
 pub(crate) use xml::parse_xml;
+pub use zarr::{UnknownZarrCodec, ZarrCodec};

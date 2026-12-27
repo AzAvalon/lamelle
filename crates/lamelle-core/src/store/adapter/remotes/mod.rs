@@ -150,7 +150,8 @@ impl Remotes {
     /// The directory of the object at `url`, and its name in it. The text after the bucket
     /// is the object's key as it is, whatever characters it holds; only the path of an
     /// HTTP(S) URL is percent-decoded, once, here: the keys of the store are never encoded,
-    /// and the client encodes them in its requests.
+    /// and the client encodes them in its requests. One `/` at the end is left out: the address of
+    /// a directory is often written with it.
     ///
     /// # Errors
     ///
@@ -172,16 +173,17 @@ impl Remotes {
             )
             .into());
         }
-        if parent_and_name(u.key).1.is_empty() {
+        let key = u.key.strip_suffix('/').unwrap_or(u.key);
+        if parent_and_name(key).1.is_empty() {
             return Err(InvalidRequest::location(url, "no object name").into());
         }
         let path = if !web {
-            object_path(u.key)
-        } else if u.key.starts_with('/') || u.key.to_ascii_lowercase().contains("%2f") {
+            object_path(key)
+        } else if key.starts_with('/') || key.to_ascii_lowercase().contains("%2f") {
             // an empty segment, or a slash inside a name: decoded, another object's path
             None
         } else {
-            ObjPath::from_url_path(u.key).ok()
+            ObjPath::from_url_path(key).ok()
         };
         let Some(path) = path else {
             return Err(InvalidRequest::location(url, NO_KEY).into());

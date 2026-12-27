@@ -39,6 +39,16 @@ pub(crate) enum Paths {
     Single(&'static [&'static str]),
     /// Of the files of a slide opened by its directory.
     Directory(&'static [&'static str]),
+    /// The name of the file a slide of many is opened with, the one nearest to the top. Its
+    /// directory opens the slide too.
+    Named(&'static str),
+}
+
+/// What a caller says of the formats, for every slide of an engine.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FormatOptions {
+    /// The codecs of Zarr arrays under names of the caller's.
+    pub zarr_codecs: super::zarr::CodecNames,
 }
 
 /// A slide in memory, whose bytes a fuzz target or a seed (`fuzz/seeds/<target>/`) gives: the

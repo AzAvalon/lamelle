@@ -227,7 +227,8 @@ fn http_retries_throttling_and_errors_are_counted() {
         (s.retries, s.throttled, s.server_errors, s.transport_errors),
         (3, 2, 1, 0)
     );
-    assert_eq!((s.failed, s.in_flight, s.service.count()), (1, 0, 0));
+    // the slide, then the document of an OME-Zarr image at its path: the server lists nothing
+    assert_eq!((s.failed, s.in_flight, s.service.count()), (2, 0, 0));
 }
 
 /// A long metadata read (exact, not kept in the block cache) keeps to the request deadline as

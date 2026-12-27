@@ -336,7 +336,8 @@ impl RemoteDir {
 
     /// Whether some object lies below `path`: the first entry of its listing only. An entry
     /// outside `path` is a wrong reply, as in [`Self::list_dir`]: it does not make `path` a
-    /// directory.
+    /// directory. An HTTP server that lists nothing may be one that has no listings, whose answer is
+    /// that nothing is there: a refusal.
     async fn has_below(&self, path: &str) -> Result<bool> {
         let key = self.key(path)?;
         let listed = {
@@ -347,6 +348,12 @@ impl RemoteDir {
             if self.relative(&e.path).is_none() {
                 return Err(wrong_reply(&key, "a listing with a key outside its prefix"));
             }
+        }
+        if listed.is_empty() && self.name.as_ref().is_some_and(|n| n.starts_with("http")) {
+            return Err(Error::Storage(
+                StorageError::of(StorageClass::Client, &key)
+                    .with_source("the server lists nothing"),
+            ));
         }
         Ok(!listed.is_empty())
     }

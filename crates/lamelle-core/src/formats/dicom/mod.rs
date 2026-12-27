@@ -10,4 +10,4 @@ mod shared;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use open::{Dicom, DicomSeries};
+pub(crate) use open::{Dicom, DicomSeries, HEAD as DICOM_HEAD, is_dicom};
