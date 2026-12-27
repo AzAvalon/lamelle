@@ -46,6 +46,8 @@ pub enum Container {
     Vms,
     /// KFBio KFB.
     Kfb,
+    /// OME-Zarr: images in Zarr arrays.
+    Zarr,
 }
 
 impl fmt::Display for Container {
@@ -59,6 +61,7 @@ impl fmt::Display for Container {
             Container::Isyntax => "iSyntax",
             Container::Vms => "VMS",
             Container::Kfb => "KFB",
+            Container::Zarr => "Zarr",
         })
     }
 }
@@ -126,6 +129,52 @@ pub enum Codec {
     /// of the length it gives) whose values, joined, are a stream of the inner codec. A frame
     /// located by an offset table is a range of items whose bounds the table does not give.
     Items(Arc<Codec>),
+    /// A still WebP image of exactly the expected size, without an alpha channel.
+    Webp,
+    /// Zarr: samples or an image behind byte codecs.
+    Packed(Arc<Packed>),
+}
+
+/// A chunk of Zarr: what [`Codec::Packed`] decodes. Each step gives the bytes of a chunk of the
+/// expected size and a little more at most.
+#[derive(Clone)]
+pub struct Packed {
+    /// The byte codecs, in the order they are undone.
+    pub steps: SmallVec<[ByteStep; 2]>,
+    /// What the bytes then are.
+    pub inner: Codec,
+    /// The colours of the chunk, 3 or 1: an image of others, or of more than 8 bits, is an error.
+    pub colors: u8,
+    /// The value of every sample of a chunk of no bytes: a colour plane that is not stored, while
+    /// others of its pixels are.
+    pub fill: u8,
+}
+
+/// A byte codec of [`Packed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByteStep {
+    /// Zstandard frames.
+    Zstd,
+    /// Gzip members.
+    Gzip,
+    /// A CRC-32C behind the bytes, checked.
+    Crc32c,
+}
+
+impl Packed {
+    /// The bytes a pixel of samples that are stored as the decoded tile holds them, 3 (red, green,
+    /// blue) or 1 (one plane): undoing the steps decodes them.
+    pub(crate) fn plain_samples(&self) -> Option<u8> {
+        match self.inner {
+            Codec::Raw(RawLayout::Dicom {
+                components,
+                allocated: 8,
+                planar: false,
+                ..
+            }) => Some(components),
+            _ => None,
+        }
+    }
 }
 
 impl Codec {
@@ -152,6 +201,9 @@ pub enum JpegColor {
     Rgb,
     /// Y, Cb, Cr whatever the stream's markers say (DICOM YBR_FULL_422).
     YCbCr,
+    /// As the stream's JFIF and Adobe markers say; R, G, B when it has neither (the codec `jpeg` of
+    /// Zarr arrays, stored as RGB).
+    RgbUnlessMarked,
 }
 
 /// How the components of a JPEG 2000 codestream are turned into RGB.

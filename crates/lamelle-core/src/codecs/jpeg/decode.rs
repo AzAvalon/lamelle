@@ -730,7 +730,7 @@ mod decode_tests {
 
     /// What the container says the components are decides, whatever the stream's markers say:
     /// whole, reduced, as a region, as a stream of any precision and with shared tables. Without
-    /// it ([`Coding::Auto`]) the markers decide.
+    /// it ([`Coding::Auto`]), and for what is RGB unless they say otherwise, the markers decide.
     #[rstest::rstest]
     #[case::rgb_no_marker(Coding::Rgb, &[], 0)]
     #[case::rgb_jfif(Coding::Rgb, JFIF, 0)]
@@ -741,6 +741,10 @@ mod decode_tests {
     #[case::auto_jfif(Coding::Auto, JFIF, 1)]
     #[case::auto_adobe_rgb(Coding::Auto, &adobe(0), 0)]
     #[case::auto_adobe_ycbcr(Coding::Auto, &adobe(1), 1)]
+    #[case::rgb_unless_marked(Coding::RgbUnlessMarked, &[], 0)]
+    #[case::rgb_unless_jfif(Coding::RgbUnlessMarked, JFIF, 1)]
+    #[case::rgb_unless_adobe_ycbcr(Coding::RgbUnlessMarked, &adobe(1), 1)]
+    #[case::rgb_unless_adobe_rgb(Coding::RgbUnlessMarked, &adobe(0), 0)]
     fn the_coding_decides_over_the_markers(
         #[case] coding: Coding,
         #[case] marker: &[u8],

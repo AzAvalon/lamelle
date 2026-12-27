@@ -25,6 +25,33 @@ pub(crate) fn exact(data: &[u8], n: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The content of `data`, `cap` bytes at most.
+pub(crate) fn at_most(data: &[u8], cap: usize) -> Result<Vec<u8>> {
+    DECODER
+        .with_borrow_mut(|d| {
+            d.set_options(lamelle_zstd::DecodeOptions::new());
+            d.decode_to_vec(data, cap)
+        })
+        .map_err(|e| decode_err(CodecName::Zstd, e))
+}
+
+/// The content of `data`, exactly the bytes of `out`.
+pub(crate) fn fill(data: &[u8], out: &mut [u8]) -> Result<()> {
+    let n = DECODER
+        .with_borrow_mut(|d| {
+            d.set_options(lamelle_zstd::DecodeOptions::new());
+            d.decode_into(data, out)
+        })
+        .map_err(|e| decode_err(CodecName::Zstd, e))?;
+    if n != out.len() {
+        return Err(decode_err(
+            CodecName::Zstd,
+            format!("{n} bytes decompressed, {} expected", out.len()),
+        ));
+    }
+    Ok(())
+}
+
 /// The window log a stream cut at `cap` bytes may declare: ceil(log2(cap)) + 1, within zstd's
 /// window logs (2^10 at least, 2^27 its default limit). A larger window would be allocated by a
 /// streaming decoder.

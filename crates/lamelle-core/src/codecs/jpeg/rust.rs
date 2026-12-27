@@ -53,12 +53,14 @@ fn header(
 }
 
 /// The options of a decode into `format`: the image's own limits (checked by [`header`]
-/// already), and the components taken as `color` says, over the stream's markers.
-fn options(env: Env<'_>, format: PixelFormat, color: JpegColor) -> DecodeOptions {
+/// already), and the components taken as `color` says of the stream of header `h`.
+fn options(env: Env<'_>, h: &Header, format: PixelFormat, color: JpegColor) -> DecodeOptions {
     let transform = match color {
         JpegColor::Auto => ColorTransform::Auto,
         JpegColor::Rgb => ColorTransform::None,
         JpegColor::YCbCr => ColorTransform::YCbCr,
+        JpegColor::RgbUnlessMarked if h.jfif || h.adobe_transform.is_some() => ColorTransform::Auto,
+        JpegColor::RgbUnlessMarked => ColorTransform::None,
     };
     DecodeOptions::new(format)
         .with_color_transform(transform)
@@ -83,7 +85,7 @@ pub(crate) fn decode_scaled(
                 env,
                 d,
                 stream,
-                &options(env, PixelFormat::Rgb, color),
+                &options(env, &h, PixelFormat::Rgb, color),
                 w,
                 ht,
                 3,
@@ -93,7 +95,7 @@ pub(crate) fn decode_scaled(
         // 8 / denom eighths: 8, 4, 2, 1
         let eighths = u8::try_from(8 / denom.clamp(1, 8)).unwrap_or(8);
         let (w, ht) = h.scaled_size(eighths);
-        let opts = options(env, PixelFormat::Rgb, color).with_scale(eighths);
+        let opts = options(env, &h, PixelFormat::Rgb, color).with_scale(eighths);
         let out = decode8(env, d, stream, &opts, w, ht, 3)?;
         Ok(Tile::new(w, ht, out))
     })
@@ -132,7 +134,7 @@ pub(super) fn decode_scaled_region(
         if r.y != y || r.height != ch || r.x > x || r.x + r.width != x1 {
             return Ok(None);
         }
-        let opts = options(env, PixelFormat::Rgb, color)
+        let opts = options(env, &hd, PixelFormat::Rgb, color)
             .with_scale(eighths)
             .with_crop(r.x, r.y, r.width, r.height);
         let mut out = decode8(env, d, stream, &opts, r.width, r.height, 3)?;
@@ -166,7 +168,7 @@ pub(super) fn decode_grey(
         if h.color != ColorCoding::Gray || h.is_wide() {
             return Ok(None);
         }
-        let opts = options(env, PixelFormat::Gray, JpegColor::Auto);
+        let opts = options(env, &h, PixelFormat::Gray, JpegColor::Auto);
         let data = decode8(env, d, stream, &opts, h.width, h.height, 1)?;
         Ok(Some(Grey {
             width: h.width,
@@ -214,7 +216,7 @@ pub(super) fn decode_deep(
         } else {
             (PixelFormat::Rgb, 3)
         };
-        let opts = options(env, fmt, color);
+        let opts = options(env, &h, fmt, color);
         let n = w as usize * ht as usize;
         if !h.is_wide() {
             let px = decode8(env, d, stream, &opts, w, ht, channels)?;

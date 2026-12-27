@@ -513,6 +513,8 @@ pub enum CodecName {
     Png,
     /// Windows bitmap.
     Bmp,
+    /// WebP.
+    Webp,
     /// Philips iSyntax codeblocks.
     Hulsken,
     /// Uncompressed samples.
@@ -532,6 +534,7 @@ impl fmt::Display for CodecName {
             CodecName::Rle => "RLE",
             CodecName::Png => "PNG",
             CodecName::Bmp => "BMP",
+            CodecName::Webp => "WebP",
             CodecName::Hulsken => "Hulsken",
             CodecName::Raw => "uncompressed",
         })

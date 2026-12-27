@@ -4,7 +4,7 @@ use super::{
     error::CodecName,
     geom::Size,
     limits::Limits,
-    source::{Codec, FrameRule, RawLayout, RegionWorth},
+    source::{ByteStep, Codec, FrameRule, Packed, RawLayout, RegionWorth},
 };
 
 /// What a codec can do with a chunk, and what the chunk costs.
@@ -91,6 +91,33 @@ pub(crate) const fn compression_name(compression: u16) -> CodecName {
     }
 }
 
+impl Packed {
+    /// The inner codec's, its chunks as costly as the bytes before it make them.
+    fn ability(&self) -> Ability {
+        let inner = self.inner.ability();
+        let named = |step| match step {
+            ByteStep::Zstd => Some(CodecName::Zstd),
+            ByteStep::Gzip => Some(CodecName::Deflate),
+            ByteStep::Crc32c => None,
+        };
+        let packing = self.steps.iter().copied().find_map(named);
+        let name = match inner.name {
+            CodecName::Raw => packing.unwrap_or(CodecName::Raw),
+            name => name,
+        };
+        let slow = matches!(name, CodecName::Png | CodecName::Deflate);
+        Ability {
+            name,
+            heavy_pixels: if slow {
+                Ability::HEAVY_SLOW
+            } else {
+                inner.heavy_pixels
+            },
+            ..inner
+        }
+    }
+}
+
 impl Codec {
     /// What this codec can do. [`Codec::Custom`] asks the format's decoder.
     pub fn ability(&self) -> Ability {
@@ -172,6 +199,11 @@ impl Codec {
                 ..inner.ability()
             },
             Codec::Items(inner) => inner.ability(),
+            Codec::Webp => Ability {
+                heavy_pixels: Ability::HEAVY_SLOW,
+                ..Ability::whole(CodecName::Webp)
+            },
+            Codec::Packed(packed) => packed.ability(),
         }
     }
 }

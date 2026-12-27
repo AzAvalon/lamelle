@@ -22,6 +22,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("formats/isyntax/pyramid.rs", "SCRATCH"),
     ("formats/isyntax/pyramid.rs", "PLANES"),
     // constant tables
+    ("codecs/crc32c.rs", "TABLES"),
     ("formats/isyntax/hulsken.rs", "BYTE"),
     ("formats/registry.rs", "DEFAULT"),
     ("formats/registry.rs", "TWO"),
