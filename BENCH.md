@@ -5,14 +5,15 @@ How fast lamelle 0.4.0 reads slides, against [OpenSlide](https://openslide.org/)
 lamelle 0.3.0. lamelle reads each slide from a local file and from S3; OpenSlide and fastslide read
 local files only.
 
-On this page, "0.4.0" is commit [a781fe5](https://github.com/AzAvalon/lamelle/commit/a781fe5): the code
-of 0.4.0 before its last small fixes, which were not measured. Every measured cell is in
-[bench/results/aws/a781fe5c2f4f638006603f5253c1795c4317bd95.json](bench/results/aws/a781fe5c2f4f638006603f5253c1795c4317bd95.json), and for 0.3.0, measured
-in the same run, in [03dea2c.json](bench/results/aws/03dea2cb06aeca6d19a563ebda2a95303320875a.json). These numbers come from
-one run on dedicated AWS x86 machines: GitHub's shared runners, where the benchmark runs on every
-change ([How we benchmark](#how-we-benchmark)), are noisier and are never compared with them.
-The tables and charts of this page are written from those files by
-[bench/ci/tables.py](bench/ci/tables.py).
+On this page, "0.4.0" is commit [a781fe5](https://github.com/AzAvalon/lamelle/commit/a781fe5): the code of
+0.4.0 before its last changes, which were not measured. iSyntax slides read from S3 were measured before a
+later change to how they are read: their S3 numbers here do not include it. Every measured cell is in
+[bench/results/aws/a781fe5c2f4f638006603f5253c1795c4317bd95.json](bench/results/aws/a781fe5c2f4f638006603f5253c1795c4317bd95.json),
+and for 0.3.0, measured in the same run, in
+[03dea2c.json](bench/results/aws/03dea2cb06aeca6d19a563ebda2a95303320875a.json). These numbers come from one
+run on dedicated AWS x86 machines: GitHub's shared runners, where the benchmark runs on every change ([How
+we benchmark](#how-we-benchmark)), are noisier and are never compared with them. The tables and charts of
+this page are written from those files by [bench/ci/tables.py](bench/ci/tables.py).
 
 ## How we measured
 
@@ -576,7 +577,9 @@ xychart-beta horizontal
 
 ## Philips iSyntax
 
-Version 1 and version 2 files. OpenSlide does not read iSyntax.
+Version 1 and version 2 files. OpenSlide does not read iSyntax. The S3 numbers here, with and without the
+disk cache, were measured before a later change to how iSyntax slides are read from S3, and do not include
+it.
 
 ```mermaid
 ---

@@ -1,10 +1,10 @@
 # Roadmap
 
-On local slides, lamelle 0.4.0 (measured at commit a781fe5, before its last small fixes) read on
-average 11.40 times as fast as OpenSlide (geometric mean over 320 compared cells) and 3.27 times as
-fast as fastslide (188 cells). It was slower in 4 of those cells, all against OpenSlide. This page
-lists the work planned to close those gaps and the other cases where lamelle is slower than it could
-be. Numbers are tiles per second from [BENCH.md](BENCH.md): "t1" and "t4" are 1 and 4 threads, "cold"
+On local slides, lamelle 0.4.0 (measured at commit a781fe5, before its last changes) read on average
+11.40 times as fast as OpenSlide (geometric mean over 320 compared cells) and 3.27 times as fast as
+fastslide (188 cells). It was slower in 4 of those cells, all against OpenSlide. This page lists the
+work planned to close those gaps and the other cases where lamelle is slower than it could be.
+Numbers are tiles per second from [BENCH.md](BENCH.md): "t1" and "t4" are 1 and 4 threads, "cold"
 and "warm" are an empty and a full page cache. Nothing here changes pixels.
 
 ## Performance (local files)
@@ -12,7 +12,7 @@ and "warm" are an empty and a full page cache. Nothing here changes pixels.
 ### Cold scans of Hamamatsu VMU slides (4 cells slower than OpenSlide)
 
 Cold 512-pixel scans (`scan512@4`) of VMU and VMU-fract are at 0.78 to 0.96 of OpenSlide.
-Worst: VMU-fract t1, 424 vs 545. Warm scans of the same slides are 4.8 to 6.9 times as fast as
+Worst: VMU-fract t1, 424 vs 545. Warm scans of the same slides are 4.8 to 7.0 times as fast as
 OpenSlide, so the loss is in reading from disk.
 
 ### Copy-free reads of uncompressed tiles
