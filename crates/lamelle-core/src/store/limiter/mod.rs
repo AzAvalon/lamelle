@@ -517,12 +517,15 @@ impl Limiter {
             .chain([(&r, block)])
             .all(|(x, b)| b == block && at_blocks(&m, x, block));
         let size = if fills { block } else { WHOLE };
+        // the disk tier holds what it is handed until it is written: a part of the reply alone
+        let is_kept = t.disk.is_some();
         match self.send(t, m.clone(), size).await {
             Ok(reply) => {
                 for w in along {
-                    let _ = w.tx.send(Ok(split(&reply, size, &m, &w.range, w.block)));
+                    let _ =
+                        w.tx.send(Ok(split(&reply, size, &m, &w.range, w.block, is_kept)));
                 }
-                Ok(split(&reply, size, &m, &r, block))
+                Ok(split(&reply, size, &m, &r, block, is_kept))
             }
             Err(e) => {
                 let e = Arc::new(e);
@@ -543,8 +546,16 @@ fn at_blocks(m: &Range<u64>, r: &Range<u64>, block: usize) -> bool {
 
 /// The bytes `r` in blocks of `block` bytes, from the reply to a GET of `m` in blocks of `size`:
 /// blocks of the reply when it was cut as `r` is, else copies, so that a block kept does not keep a
-/// reply of many. A request for one buffer ([`WHOLE`]) gets a slice: nothing keeps it.
-fn split(reply: &[Bytes], size: usize, m: &Range<u64>, r: &Range<u64>, block: usize) -> Vec<Bytes> {
+/// reply of many. A request for one buffer ([`WHOLE`]) gets a slice, unless something keeps it
+/// (`is_kept`).
+fn split(
+    reply: &[Bytes],
+    size: usize,
+    m: &Range<u64>,
+    r: &Range<u64>,
+    block: usize,
+    is_kept: bool,
+) -> Vec<Bytes> {
     // the reply is all of `m`, which holds `r`; checked against what is there all the same
     let at = |p: u64| saturating_usize(p - m.start);
     if size == block && at_blocks(m, r, block) {
@@ -555,7 +566,12 @@ fn split(reply: &[Bytes], size: usize, m: &Range<u64>, r: &Range<u64>, block: us
         b.slice(at(r.start).min(b.len())..at(r.end).min(b.len()))
     });
     if block == WHOLE {
-        return vec![part];
+        let is_all = r == m;
+        return vec![if is_kept && !is_all {
+            Bytes::copy_from_slice(&part)
+        } else {
+            part
+        }];
     }
     part.chunks(block).map(Bytes::copy_from_slice).collect()
 }

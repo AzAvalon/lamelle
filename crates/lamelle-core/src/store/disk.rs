@@ -259,6 +259,8 @@ mod tests {
         task::{Context, Waker},
     };
 
+    use rstest::rstest;
+
     use super::*;
     use crate::{
         core::{limits::Limits, sync::lock, task::block_on},
@@ -330,11 +332,11 @@ mod tests {
         fn write(&self, _: u64, _: &Bytes) {}
     }
 
-    /// Blocks that other requests were to bring to disk, and that it does not have, are fetched in
-    /// buffers of their own, also when one GET serves two requests: a cached block keeps no more
-    /// than its bytes.
-    #[test]
-    fn blocks_the_disk_lost_keep_no_shared_reply() {
+    /// Bytes that other requests were to bring to disk, and that it does not have, are fetched in
+    /// buffers of their own, also when one GET serves two requests: a cached block, or bytes that the
+    /// disk is to write, keep no more than themselves.
+    #[rstest]
+    fn bytes_the_disk_lost_keep_no_shared_reply(#[values(1_000, WHOLE)] block: usize) {
         let data = pattern(10_000);
         let opts = StoreOptions::default().max_requests(1);
         let rig = Rig::with(opts, Limits::default(), Arc::new(Inline));
@@ -351,8 +353,8 @@ mod tests {
             data: data.clone().into(),
             ..Lossy::default()
         }));
-        let mut a = Box::pin(store.fetch_blocks(&lost, 1_000..1_500, 1_000));
-        let mut b = Box::pin(store.fetch_blocks(&lost, 2_000..2_700, 1_000));
+        let mut a = Box::pin(store.fetch_blocks(&lost, 1_000..1_500, block));
+        let mut b = Box::pin(store.fetch_blocks(&lost, 2_000..2_700, block));
         assert!(a.as_mut().poll(&mut cx).is_pending());
         assert!(b.as_mut().poll(&mut cx).is_pending());
         rig.mem.release();
