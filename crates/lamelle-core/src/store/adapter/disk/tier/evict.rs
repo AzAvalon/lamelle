@@ -1,12 +1,13 @@
 //! The byte budget of a tier: what goes when it is passed, or when the disk is full.
 
 use std::{
+    fs::File,
     io,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
-use super::{Disk, debug, warn};
+use super::{Disk, debug, open_cache_file, options, warn};
 use crate::core::sync::lock;
 
 /// How long the budget stays at what a full disk held: whatever else filled it may be gone then.
@@ -79,21 +80,16 @@ impl Disk {
             return;
         }
         let target = budget / 10 * 9;
-        {
-            let mut kept = lock(&self.kept);
-            let mut by_age: Vec<(u64, String)> =
-                kept.iter().map(|(k, v)| (v.used, k.clone())).collect();
-            by_age.sort_unstable();
-            for (_, key) in by_age {
-                if self.total.load(Ordering::Relaxed) <= target {
-                    break;
-                }
-                if let Some(k) = kept.remove(&key) {
-                    let _ = std::fs::remove_file(k.file.with_extension("spans"));
-                    let _ = std::fs::remove_file(&k.file);
-                    self.total.fetch_sub(k.spans.bytes(), Ordering::Relaxed);
-                }
+        let kept = lock(&self.kept);
+        let mut by_age: Vec<(u64, String)> =
+            kept.iter().map(|(k, v)| (v.used, k.clone())).collect();
+        drop(kept);
+        by_age.sort_unstable();
+        for (used, key) in by_age {
+            if self.total.load(Ordering::Relaxed) <= target {
+                break;
             }
+            drop(self.remove_kept(&key, used));
         }
         let mut by_age = self.open_objects();
         by_age.sort_by_key(|m| m.used.load(Ordering::Relaxed));
@@ -103,5 +99,21 @@ impl Disk {
             }
             m.clear();
         }
+    }
+
+    /// Removes the object kept under `key`, unless it was `used` since. Its file loses its name here
+    /// and its bytes once the handle returned is dropped: that takes long for a large file, and an
+    /// object that is opened waits for the lock held here.
+    pub(super) fn remove_kept(&self, key: &str, used: u64) -> Option<File> {
+        let mut kept = lock(&self.kept);
+        if kept.get(key)?.used != used {
+            return None;
+        }
+        let k = kept.remove(key)?;
+        let file = open_cache_file(&options(), &k.file).ok();
+        let _ = std::fs::remove_file(k.file.with_extension("spans"));
+        let _ = std::fs::remove_file(&k.file);
+        self.total.fetch_sub(k.spans.bytes(), Ordering::Relaxed);
+        file
     }
 }
