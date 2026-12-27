@@ -15,7 +15,7 @@ are an empty and a full page cache. Nothing here changes pixels.
 Cold 512-pixel scans (`scan512@4`) of VMU and VMU-fract are at 0.76 to 0.88 of OpenSlide.
 Worst: VMU t1, 470 vs 616. Warm scans of the same slides are 5.0 to 7.1 times as fast as
 OpenSlide, so the loss is in reading from disk. Scans of local files are now read ahead on engines
-of two threads or more, which these numbers do not include: measure VMU again first with 4 threads.
+of two threads or more, which these numbers do not include: the figures for 4 threads may be better now.
 With one thread, nothing is read ahead.
 
 ### Copy-free reads of uncompressed tiles
@@ -47,10 +47,10 @@ as a plain read.
 
 ### Disk cache misses in the warm pass
 
-With the disk cache, the warm pass should find on disk what it reads. It does for most formats:
-they fetch at most 3 % as many bytes from S3 as in the cold pass. VSI still fetches 65 % as
-many, iSyntax 33 to 36 %, Philips TIFF 36 % and MIRAX 11 %. On MIRAX, warm reads from S3 with
-the disk cache reach 0.26 of the local file's speed, where 16 of the 28 slides reach 0.9 or more
+With the disk cache, the warm pass should find on disk what it reads. In 0.1.0, it did for most
+formats: they fetched at most 3 % as many bytes from S3 as in the cold pass. VSI still fetched 65 %
+as many, iSyntax 33 to 36 %, Philips TIFF 36 % and MIRAX 11 %. On MIRAX, warm reads from S3 with
+the disk cache reached 0.26 of the local file's speed, where 16 of the 28 slides reached 0.9 or more
 (geometric mean over scenarios and thread counts).
 Idea: trace the fetches of one warm pass and find the ranges that miss the disk cache.
 

@@ -40,6 +40,10 @@ make pre-commit    # the commit hooks on the whole tree
 These need no slides: the tests write the small slides they read. Run them before you open a
 pull request.
 
+`make test` runs the decoders on AVX2 at most, whatever your processor has. If you change the feature
+`avx512` or update a decoder, also run `make test-avx512` on a processor with AVX-512 (Ice Lake, Zen 4 or
+later). CI does not run it.
+
 ## Real slides
 
 Some tests read real slides, one per format and vendor. They are ignored by default and live in

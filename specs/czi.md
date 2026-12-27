@@ -183,10 +183,7 @@ None read (the metadata may describe one; no sample has it).
 - **JPEG XR decoder**: lamelle-jxr (MIT/Apache-2.0, from the jxr 0.5.3 crates), jxrlib's pixels
   at full size; `unsafe` only in its SIMD kernels. Its headers are read first (`read_header`):
   size, channel count and sample type must be the subblock's, and the decode's pixel limit is the
-  subblock's size. One decoder a thread keeps its working memory between tiles. Rejected: `jpegxr`
-  (jxrlib in C through bindgen; its `ImageDecode::copy` fails on CZI tiles, as it never sets
-  jxrlib's region of interest), `jpegxr-pure-rs` (a machine translation of jxrlib, hundreds of
-  `unsafe` blocks).
+  subblock's size. One decoder a thread keeps its working memory between tiles.
 - **Robustness**: subblock sizes are checked against the decode limit at open; a read meeting
   subblocks piled far deeper than overlapping camera fields is refused (`Limits::decode_pixels`); zstd output is
   capped at the subblock's pixel bytes; JPEG XR as above; a damaged file is an error, never a

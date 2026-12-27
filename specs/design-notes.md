@@ -307,7 +307,8 @@ setting that changes pixels ([ARCHITECTURE, Codecs](../ARCHITECTURE.md#codecs)).
 
 **Compiler flags change pixels.** With FMA contraction allowed, the 9/7 wavelet inverse and the
 colour transform of JPEG 2000 round differently from a baseline build: about 3 bytes in 100,000
-off by 1. The golden corpus is therefore recorded per CPU level.
+off by 1. The golden corpus is therefore recorded for one CPU level, x86-64-v3, and no other native
+build is compared with it.
 
 **Colour conversions by table.** YCbCr to RGB through 256-entry tables, chroma terms once per
 pixel pair, nearly doubled 4:2:2 JPEG 2000 throughput against a per-pixel floating-point loop.

@@ -19,7 +19,7 @@ pip install lamelle
 
 Wheels exist for Linux (x86-64 and aarch64), macOS (Apple silicon) and Windows (x86-64), for
 CPython 3.11 and later. The only dependency is NumPy. The x86-64 wheels need an x86-64-v3 CPU
-(AVX2: Intel Haswell from 2013, AMD Zen, every x86 cloud instance); on an older one,
+(AVX2: Intel Haswell from 2013, AMD Zen, every x86 cloud instance) and use AVX2 at most; on an older one,
 `import lamelle` raises `ImportError`, and `pip install --no-binary lamelle lamelle` builds
 lamelle for it from source (it needs Rust 1.99 or later and a C compiler). There is no wheel for the
 free-threaded builds of CPython (`3.13t`, `3.14t`): use the standard build.
@@ -89,7 +89,7 @@ thumb = s.thumbnail(512, 512)
 ```
 
 The pyramid reads the slide it is given: keep the slide open while you use it. Once the slide is
-closed, its files are closed and every call of the pyramid raises `ValueError`.
+closed, its files are closed and every call of the pyramid but `slide` raises `ValueError`.
 
 `composed_levels=True` makes the overview levels from the next finer level, in bounded memory
 whatever the slide. Turn it on for slides without small levels: without it, their overview tiles and
@@ -143,8 +143,8 @@ more cores than you have unless you set `threads`.
 - `lamelle.torch.PatchDataset` is a dataset of patches for PyTorch's `DataLoader`. It holds
   locations and opens the slides in each worker. In each worker, each dataset keeps the last
   `max_open` slides it read open (32 by default). A worker has an engine of its own, with the default
-  caches and threads divided by the number of workers. `engine=` takes a function that makes an engine,
-  called once per dataset in each worker.
+  caches and threads divided by the number of workers (the caches by 8 at most). `engine=` takes a
+  function that makes an engine, called once per dataset in each worker.
 
 ## Object storage
 
