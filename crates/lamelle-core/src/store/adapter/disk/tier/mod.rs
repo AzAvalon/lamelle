@@ -64,7 +64,7 @@ pub(crate) struct DiskOptions {
     /// the directory any more: another tier may have it.
     pub(crate) dir: PathBuf,
     /// Byte budget: past it, the least recently used objects are dropped whole. On a disk that
-    /// gets full before that, the budget becomes what the tier holds then.
+    /// gets full before that, the budget becomes what the tier holds then, for a minute.
     pub(crate) max_bytes: u64,
     /// Keep the cache across processes: next to each object's file, the spans it holds are
     /// recorded (at most every 2 seconds while it is open, once their bytes are on disk; then
@@ -115,8 +115,12 @@ impl DiskOptions {
 /// (`preadv2` with `RWF_NOWAIT` on Linux: bytes in the page cache), and bytes only on disk are
 /// read on a thread that may block ([`Mirror::read_nowait`]).
 pub(crate) struct Disk {
-    /// [`DiskOptions::max_bytes`], or less once the disk was full ([`Disk::write_failed`]).
+    /// [`DiskOptions::max_bytes`], or less after the disk was full ([`Disk::write_failed`]).
     pub(super) budget: AtomicU64,
+    /// [`DiskOptions::max_bytes`].
+    max_bytes: u64,
+    /// Until when the budget stays lower, after the disk was full.
+    full_until: Mutex<Option<Instant>>,
     /// A write to the disk failed: warned of once.
     write_warned: AtomicBool,
     keep: bool,
@@ -198,6 +202,8 @@ impl Disk {
     fn off(opts: &DiskOptions) -> Disk {
         Disk {
             budget: AtomicU64::new(opts.max_bytes),
+            max_bytes: opts.max_bytes,
+            full_until: Mutex::new(None),
             write_warned: AtomicBool::new(false),
             keep: opts.keep,
             max_unwritten: opts.max_unwritten,
