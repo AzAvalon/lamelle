@@ -144,13 +144,18 @@ impl Inner {
             drop(guard);
             return Ok(got);
         }
-        let fetched = try_join_all(gaps.iter().map(|g| self.limiter.get(t, g.clone())));
-        let (got, _) = join(fetched, join_all(waits)).await;
+        // the claim ends once its own bytes are here: those who wait for them do not wait for what
+        // this request waits for as well
+        let own = async {
+            let got = try_join_all(gaps.iter().map(|g| self.limiter.get(t, g.clone()))).await;
+            for (g, b) in gaps.iter().zip(got.iter().flatten()) {
+                d.write(g.start, b);
+            }
+            drop(guard);
+            got
+        };
+        let (got, _) = join(own, join_all(waits)).await;
         let got = got?;
-        for (g, b) in gaps.iter().zip(&got) {
-            d.write(g.start, b);
-        }
-        drop(guard);
         if gaps.is_empty() {
             // The other requests brought it all. In blocks of its own if it is fetched all the same:
             // a slice of a reply shared with other requests would keep all of it in memory
@@ -248,14 +253,15 @@ async fn read_parts(d: &dyn DiskObject, parts: &[Range<u64>]) -> Option<Vec<Byte
 #[cfg(test)]
 mod tests {
     use std::{
+        future::pending,
         pin::pin,
-        sync::Arc,
+        sync::{Arc, Mutex, Weak},
         task::{Context, Waker},
     };
 
     use super::*;
     use crate::{
-        core::{limits::Limits, task::block_on},
+        core::{limits::Limits, sync::lock, task::block_on},
         store::{
             StoreOptions,
             mem::{Inline, MemDisk, Rig, pattern},
@@ -263,11 +269,15 @@ mod tests {
     };
 
     /// A disk copy that holds `held` and keeps nothing more. A request fetches `gaps`, and other
-    /// requests were to bring the rest.
+    /// requests were to bring the rest: they never do when it is `stuck`.
+    #[derive(Default)]
     struct Lossy {
         data: Bytes,
         held: Vec<Range<u64>>,
         gaps: Vec<Range<u64>>,
+        stuck: bool,
+        /// The last claim, while it is held.
+        claim: Mutex<Weak<()>>,
     }
 
     impl DiskObject for Lossy {
@@ -303,10 +313,17 @@ mod tests {
         }
 
         fn claim(&self, _: &Range<u64>, _: u64) -> Claimed {
+            let claim = Arc::new(());
+            *lock(&self.claim) = Arc::downgrade(&claim);
+            let waits: Vec<BoxFut<'static, ()>> = if self.stuck {
+                vec![Box::pin(pending())]
+            } else {
+                Vec::new()
+            };
             Claimed {
                 gaps: self.gaps.clone(),
-                guard: None,
-                waits: Vec::new(),
+                guard: Some(Box::new(claim)),
+                waits,
             }
         }
 
@@ -332,8 +349,7 @@ mod tests {
         let mut lost = t.clone();
         lost.disk = Some(Arc::new(Lossy {
             data: data.clone().into(),
-            held: Vec::new(),
-            gaps: Vec::new(),
+            ..Lossy::default()
         }));
         let mut a = Box::pin(store.fetch_blocks(&lost, 1_000..1_500, 1_000));
         let mut b = Box::pin(store.fetch_blocks(&lost, 2_000..2_700, 1_000));
@@ -365,12 +381,40 @@ mod tests {
             data: data.clone().into(),
             held: vec![100..200],
             gaps: vec![0..100, 200..300, 400..500],
+            ..Lossy::default()
         }));
         let got = block_on(rig.store.inner().fetch_blocks(&t, 0..500, 200)).unwrap();
         assert_eq!(got, data[..500].chunks(200).collect::<Vec<_>>());
         let mut asked: Vec<_> = rig.mem.asked().into_iter().map(|(_, r)| r).collect();
         asked.sort_unstable_by_key(|r| r.start);
         assert_eq!(asked, [0..100, 200..300, 300..400, 400..500]);
+    }
+
+    /// A request gives up its claim once it has fetched its own bytes, whatever it still waits for:
+    /// those who wait for these bytes go on.
+    #[test]
+    fn a_claim_ends_with_its_own_bytes() {
+        let data = pattern(1_000);
+        let rig = Rig::new();
+        rig.mem.put("f", data.clone());
+        let mut t = rig.open("f").target.clone();
+        let disk = Arc::new(Lossy {
+            data: data.into(),
+            gaps: vec![0..100],
+            stuck: true,
+            ..Lossy::default()
+        });
+        t.disk = Some(disk.clone());
+        rig.mem.hold();
+        let mut read = pin!(rig.store.inner().fetch(&t, 0..200));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        let is_claimed = || lock(&disk.claim).strong_count() > 0;
+        assert!(is_claimed());
+        rig.mem.release();
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(rig.mem.gets(), 1);
+        assert!(!is_claimed(), "its bytes are here");
     }
 
     /// The bytes a request fetched are not fetched again when the disk did not keep them.
