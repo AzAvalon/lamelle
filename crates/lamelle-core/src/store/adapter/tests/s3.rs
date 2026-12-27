@@ -11,12 +11,16 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+use lamelle_testkit::{
+    dicom::{Dcm, RLE},
+    zarr::Zarr,
+};
 use object_store::aws::AmazonS3Builder;
 use rstest::rstest;
 
 use super::server::{Files, Request, decoded, encoded, reply, serve, several_files_read_exactly};
 use crate::{
-    ReadRequest,
+    Container, ReadRequest,
     api::{Engine, Location},
     core::{io::MemBlob, task::block_on},
 };
@@ -305,6 +309,52 @@ fn a_key_is_sent_as_it_is(#[case] key: &str, #[case] path: &str) {
     assert_eq!(listed[0].path, name);
     let len = block_on(dir.open(&listed[0].path)).unwrap().len();
     assert_eq!(len, bytes.len() as u64);
+}
+
+/// A slide of more objects than a listing reads opens by its prefix, in as few requests as one of
+/// a few objects: the listing is of one level. A series of DICOM with such an image beside it is
+/// still a series.
+#[test]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn a_prefix_of_many_objects_opens() {
+    let many = || (0..10_050).map(|n| (format!("s.zarr/0/c/9/{n}/0"), vec![0]));
+    let is_listing = |path: &String| path.trim_end_matches('/') == "/slides";
+    let opened = |more: Files, name: &str| {
+        let mut files = Zarr::default().files();
+        files.extend(more);
+        let engine = Engine::builder().threads(1).build().unwrap();
+        let sent = s3(&engine, files);
+        let slide = engine.open(format!("s3://slides/{name}").as_str()).unwrap();
+        let (lists, gets): (Vec<_>, Vec<_>) = sent.try_iter().partition(is_listing);
+        (slide, lists.len(), gets.len())
+    };
+    let whole = ReadRequest::at_level(0, 0, 0, 100, 70);
+    // by the address of its document: nothing is listed
+    let (few, lists, gets) = opened(Vec::new(), "s.zarr/zarr.json");
+    assert_eq!((lists, gets), (0, 3));
+    // the prefix is no object, then it is a directory, then what it holds; a document each of the
+    // group and the two levels
+    for more in [Vec::new(), many().collect()] {
+        let n = more.len();
+        let (slide, lists, gets) = opened(more, "s.zarr");
+        assert_eq!((lists, gets), (2, 4), "{n} more objects");
+        assert_eq!(slide.read(whole).unwrap(), few.read(whole).unwrap());
+    }
+    // the address of a directory, as it is often written
+    let (slide, lists, gets) = opened(Vec::new(), "s.zarr/");
+    assert_eq!((lists, gets), (2, 4));
+    assert_eq!(slide.read(whole).unwrap(), few.read(whole).unwrap());
+    // more entries right in its directory than a listing reads: its document is asked for
+    let beside = (0..11_050).map(|n| (format!("s.zarr/x{n}"), vec![0]));
+    let (slide, ..) = opened(beside.collect(), "s.zarr");
+    assert_eq!(slide.read(whole).unwrap(), few.read(whole).unwrap());
+    let mut series: Files = many().collect();
+    series.push(("s.zarr/z.dcm".into(), Dcm::new(RLE).bytes()));
+    let (slide, ..) = opened(series, "s.zarr");
+    assert_eq!(slide.info().container, Container::Dicom);
 }
 
 /// Two keys that differ only by the Unicode form of an accent are two objects.

@@ -33,8 +33,11 @@ pub(crate) struct DicomSeries;
 /// A DICOM file (Part 10 magic): the series of its directory, after VSI and before VMS.
 pub(crate) struct Dicom;
 
+/// Bytes of a file that tell [`is_dicom`].
+pub(crate) const HEAD: u64 = 132;
+
 /// A file of a series opened by its own path: its Part 10 preamble ends in `DICM`.
-fn is_dicom(head: &[u8]) -> bool {
+pub(crate) fn is_dicom(head: &[u8]) -> bool {
     head.len() >= 132 && &head[128..132] == b"DICM"
 }
 
@@ -155,7 +158,7 @@ async fn sibling(cx: &OpenCtx<'_>, rel: &str) -> Result<Option<(DcmFile, Loose)>
             Ok(None)
         }
     };
-    let (file, head) = match cx.sniff(rel, 132).await {
+    let (file, head) = match cx.sniff(rel, HEAD).await {
         Ok(f) => f,
         Err(e) => return skip(e),
     };

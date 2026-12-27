@@ -164,6 +164,21 @@ impl Error {
         matches!(self.root(), Error::Storage(s) if s.class == StorageClass::Timeout)
     }
 
+    /// The storage does not take this request, whoever asks again: the credentials may not send it,
+    /// or it is not one the server knows.
+    pub(crate) fn refused(&self) -> bool {
+        matches!(self.root(), Error::Storage(s) if matches!(
+            s.class,
+            StorageClass::Denied | StorageClass::Client
+        ))
+    }
+
+    /// The storage gave less than was asked: of a listing, a directory of more objects than one
+    /// listing reads.
+    pub(crate) fn fell_short(&self) -> bool {
+        matches!(self.root(), Error::Storage(s) if s.class == StorageClass::ShortRead)
+    }
+
     /// [`Error::NotFound`] for `path`, redacted.
     pub fn not_found(path: &str) -> Error {
         Error::NotFound {

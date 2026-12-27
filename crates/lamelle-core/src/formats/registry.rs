@@ -14,6 +14,9 @@ use bytes::Bytes;
 use futures_util::future::join_all;
 
 #[cfg(test)]
+use std::sync::LazyLock;
+
+#[cfg(test)]
 use crate::core::source::Container;
 use crate::core::{
     error::{CorruptKind, Error, ErrorKind, Limit, Result, corrupt, exceeded},
@@ -28,18 +31,16 @@ use crate::core::{
     sync::lock,
 };
 
-#[cfg(test)]
-use super::Paths;
 #[cfg(feature = "fuzzing")]
 use super::Sample;
 use super::{
-    Format, FormatInfo, SlideParts, aperio, argos, bif,
+    Format, FormatInfo, FormatOptions, Paths, SlideParts, aperio, argos, bif,
     check::{MAX_METADATA, check_levels},
     czi, dicom, generic_tiff, huron, isyntax, kfb,
     lazy::{LazyBlob, lasting},
     leica, mrxs, ndpi, ome_tiff, philips_tiff,
     tiff::{Ifd, Tiff},
-    trestle, vms, vsi,
+    trestle, vms, vsi, zarr,
 };
 
 /// A [`Format`] as the registry holds it, its type erased.
@@ -69,7 +70,8 @@ impl<F: Format> Driver for F {
 /// The drivers, in detection order (OpenSlide's precedence; KFB, which OpenSlide does not
 /// read, before TIFF):
 ///
-/// 1. a directory: DICOM series;
+/// 1. a directory: OME-Zarr (its `zarr.json` too; OpenSlide does not read it), unless it
+///    holds DICOM files, then DICOM series;
 /// 2. MRXS (path and companion directory);
 /// 3. VSI (extension);
 /// 4. DICOM (Part 10 magic);
@@ -82,6 +84,8 @@ impl<F: Format> Driver for F {
 /// DICOM is two drivers: a directory first, a file by its magic after VSI.
 pub(crate) fn drivers() -> &'static [&'static dyn Driver] {
     &[
+        // before the driver that claims every directory
+        &zarr::Zarr,
         &dicom::DicomSeries,
         &mrxs::Mirax,
         &vsi::Vsi,
@@ -344,6 +348,41 @@ impl Probe<'_> {
         }
     }
 
+    /// Keeps the main file for the open, which asks for it by its name as for any other file.
+    pub fn keep_main(&self) {
+        if let Some(main) = &self.main {
+            lock(&self.found).insert(self.path.to_string(), Arc::clone(main));
+        }
+    }
+
+    /// Whether the companion file `rel` is one a probe or the open found and opened: no request.
+    pub fn is_found(&self, rel: &str) -> bool {
+        companion(self.path, rel).is_ok_and(|path| lock(&self.found).contains_key(&path))
+    }
+
+    /// Whether the first bytes of the companion file `rel`, `head` at most, are those `is_sought`
+    /// says. That file stays open for the open, which does not ask for it again; another is closed.
+    /// As with [`OpenCtx::sniff`], it is no request of the open.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenCtx::sniff`].
+    pub async fn sniff(
+        &self,
+        rel: &str,
+        head: u64,
+        is_sought: impl Fn(&[u8]) -> bool,
+    ) -> Result<bool> {
+        let path = companion(self.path, rel)?;
+        let blob = self.dir.open(&path).await?;
+        let first = read(blob.as_ref(), 0..blob.len().min(head), Access::Metadata).await?;
+        let is_sought = is_sought(&first);
+        if is_sought {
+            lock(&self.found).insert(path, blob);
+        }
+        Ok(is_sought)
+    }
+
     /// The entries below `rel`, as [`OpenCtx::list`], which does not ask for them again.
     ///
     /// # Errors
@@ -452,6 +491,7 @@ pub(crate) struct OpenCtx<'a> {
     found: Mutex<Found>,
     /// The directories the probes listed, taken by the open's first `list` of each.
     listed: Mutex<Listed>,
+    options: &'a FormatOptions,
     /// Bytes of the tables the open holds.
     tables: AtomicU64,
 }
@@ -620,7 +660,12 @@ impl OpenCtx<'_> {
     /// `rel` leaves the directory, or the file cannot be opened or read.
     pub async fn sniff(&self, rel: &str, head: u64) -> Result<(Loose, Bytes)> {
         let path = companion(self.path, rel)?;
-        let blob = self.dir.open(&path).await?;
+        let found = lock(&self.found).remove(&path);
+        let blob = match found {
+            // the probe opened it
+            Some(b) => b,
+            None => self.dir.open(&path).await?,
+        };
         blob.advise(Advice::Profile(self.profile));
         let first = read(blob.as_ref(), 0..blob.len().min(head), Access::Metadata).await?;
         let view = Arc::new(Counted {
@@ -672,6 +717,11 @@ impl OpenCtx<'_> {
         }
         self.requests.charge()?;
         self.dir.list(&path, LIST_MAX).await
+    }
+
+    /// What the caller says of the formats.
+    pub fn options(&self) -> &FormatOptions {
+        self.options
     }
 
     /// The path, in the directory [`OpenCtx::make`] gives, of the directory `rel` beside the slide
@@ -773,7 +823,7 @@ impl OpenCtx<'_> {
 /// reports; [`Error::LimitExceeded`] past [`Limits::open_requests`].
 #[cfg(test)]
 pub(crate) async fn open(dir: &dyn Dir, path: &str, limits: &Limits) -> Result<SlideDesc> {
-    open_in(drivers(), dir, LazyFiles::Now, path, limits).await
+    open_with(drivers(), dir, path, limits).await
 }
 
 /// [`open`] with the drivers `list`, tried in its order.
@@ -784,7 +834,8 @@ pub(crate) async fn open_with(
     path: &str,
     limits: &Limits,
 ) -> Result<SlideDesc> {
-    open_in(list, dir, LazyFiles::Now, path, limits).await
+    let options = FormatOptions::default();
+    open_in(list, dir, LazyFiles::Now, path, limits, &options).await
 }
 
 /// How [`OpenCtx::open_lazy`] opens a companion file. The directories are the open's.
@@ -801,18 +852,20 @@ pub(crate) enum LazyFiles {
     OnRead(Arc<dyn Dir>),
 }
 
-/// [`open`] with the drivers `list`; `lazy` says how the files a driver asks for with
-/// [`OpenCtx::open_lazy`] are opened.
+/// [`open`] with the drivers `list`, under the caller's `options`; `lazy` says how the files a
+/// driver asks for with [`OpenCtx::open_lazy`] are opened.
 pub(crate) async fn open_in(
     list: &[&dyn Driver],
     dir: &dyn Dir,
     lazy: LazyFiles,
     path: &str,
     limits: &Limits,
+    options: &FormatOptions,
 ) -> Result<SlideDesc> {
     let requests = Arc::new(Requests::new(limits));
     // opening the main file is a request on a store (a HEAD)
     requests.charge()?;
+    let mut found = Found::new();
     let main = match dir.open(path).await {
         Ok(b) => Some(b),
         // a store that does not answer: the listing would wait out all its own tries too
@@ -822,6 +875,15 @@ pub(crate) async fn open_in(
         // directory with an error of theirs
         Err(e) => match dir.is_dir(path).await {
             Ok(true) => None,
+            Err(listed) if listed.refused() => {
+                // credentials that may read the files and not list them, or a server without
+                // listings: a directory with a file of a known name is told by that file
+                found = named(list, dir, path, &requests).await?;
+                if found.is_empty() {
+                    return Err(e);
+                }
+                None
+            }
             _ => return Err(e),
         },
     };
@@ -845,10 +907,15 @@ pub(crate) async fn open_in(
         requests: Arc::clone(&requests),
         tiff: OnceLock::new(),
         strings: Mutex::new(HashMap::new()),
-        found: Mutex::new(HashMap::new()),
+        found: Mutex::new(found),
         listed: Mutex::new(HashMap::new()),
     };
-    let o = Opening { main, probe, lazy };
+    let o = Opening {
+        main,
+        probe,
+        lazy,
+        options,
+    };
     for driver in list {
         if let Some(slide) = driver.open(&o).await? {
             return Ok(slide);
@@ -857,12 +924,34 @@ pub(crate) async fn open_in(
     Err(Error::unknown_format(path))
 }
 
+/// The files of the directory `path` that name a slide of one of the drivers `list`
+/// ([`Paths::Named`]), opened.
+async fn named(
+    list: &[&dyn Driver],
+    dir: &dyn Dir,
+    path: &str,
+    requests: &Requests,
+) -> Result<Found> {
+    let mut found = Found::new();
+    for driver in list {
+        if let Paths::Named(name) = driver.info().paths {
+            requests.charge()?;
+            let file = join(path, name);
+            if let Ok(blob) = dir.open(&file).await {
+                found.insert(file, blob);
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// One slide being opened: what each driver is asked about in turn.
 pub(crate) struct Opening<'a> {
     /// The main file, `None` for a directory.
     main: Option<Arc<dyn Blob>>,
     probe: Probe<'a>,
     lazy: LazyFiles,
+    options: &'a FormatOptions,
 }
 
 impl<'a> Opening<'a> {
@@ -902,6 +991,7 @@ impl<'a> Opening<'a> {
             strings: Mutex::new(std::mem::take(&mut *lock(strings))),
             found: Mutex::new(std::mem::take(&mut *lock(found))),
             listed: Mutex::new(std::mem::take(&mut *lock(listed))),
+            options: self.options,
             tables: AtomicU64::new(0),
         }
     }
@@ -949,6 +1039,10 @@ impl<'a> Opening<'a> {
     }
 }
 
+/// The options of the contexts that tests build: the defaults.
+#[cfg(test)]
+static TEST_OPTIONS: LazyLock<FormatOptions> = LazyLock::new(FormatOptions::default);
+
 /// An open context over `dir` for the slide at `path`, holding no blob yet: for the tests of a
 /// driver's parsers, which open their files through it.
 #[cfg(test)]
@@ -964,6 +1058,7 @@ pub(crate) fn test_cx<'a>(dir: &'a dyn Dir, path: &'a str, limits: &'a Limits) -
         strings: Mutex::new(HashMap::new()),
         found: Mutex::new(HashMap::new()),
         listed: Mutex::new(HashMap::new()),
+        options: &TEST_OPTIONS,
         tables: AtomicU64::new(0),
     }
 }
@@ -1227,6 +1322,7 @@ mod tests {
             strings: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
             listed: Mutex::default(),
+            options: &TEST_OPTIONS,
             tables: AtomicU64::new(0),
         };
         let ids =
@@ -1266,6 +1362,7 @@ mod tests {
             strings: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
             listed: Mutex::default(),
+            options: &TEST_OPTIONS,
             tables: AtomicU64::new(0),
         };
         static DEFAULT: Limits = Limits::DEFAULT;

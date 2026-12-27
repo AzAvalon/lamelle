@@ -26,6 +26,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("formats/isyntax/hulsken.rs", "BYTE"),
     ("formats/registry.rs", "DEFAULT"),
     ("formats/registry.rs", "TWO"),
+    ("formats/registry.rs", "TEST_OPTIONS"),
     // per-thread decode memory: the codestreams whose region decode failed (bounded)
     ("codecs/j2k/codestream.rs", "REFUSED"),
     // Thread-to-shard selection and browser clock, never engine totals.

@@ -29,7 +29,7 @@ pub(crate) mod test_support;
 /// What a browser binding plugs in: the clock of its engines' durations (`performance.now()`);
 /// native targets have their own, and it does nothing there.
 pub use crate::core::telemetry::set_clock;
-pub use crate::formats::slide_path;
+pub use crate::formats::{UnknownZarrCodec, ZarrCodec, slide_path};
 pub use crate::{
     api::{
         AssociatedInfo, Engine, EngineBuilder, Image, ImageInfo, Level, Location, OpenOptions,

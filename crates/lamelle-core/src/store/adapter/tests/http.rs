@@ -20,13 +20,15 @@ use futures_util::future::join;
 use object_store::{ClientOptions, RetryConfig, http::HttpBuilder};
 use rstest::rstest;
 
+use lamelle_testkit::zarr::{ZARR_DIR, Zarr};
+
 use super::server::{Files, Request, decoded, encoded, reply, serve, several_files_read_exactly};
 use crate::{
-    ByteSize,
-    api::Engine,
+    ByteSize, ReadRequest,
+    api::{Engine, Location},
     core::{
         error::{Error, StorageClass},
-        io::{Access, Dir},
+        io::{Access, Dir, MemDir},
         task::block_on,
     },
     store::StoreOptions,
@@ -415,12 +417,13 @@ fn a_failing_request_is_sent_as_often_as_the_settings_say(#[case] why: Access) {
     assert_eq!(seen.load(Ordering::SeqCst), RETRIES + 1, "an open");
 }
 
-/// An open that fails with an answer asks once whether its path is a directory. The error is the
-/// one of the open, not of the listing.
+/// An open that fails with an answer asks once whether its path is a directory, and, when the server
+/// lists nothing, whether there is a file of a known name in it. The error is the one of the open, not
+/// of the listing nor of that file.
 #[rstest]
-#[case::unavailable("503 Service Unavailable", &["GET", "GET", "GET", "PROPFIND"])]
-#[case::missing("404 Not Found", &["GET", "PROPFIND"])]
-#[case::refused("403 Forbidden", &["GET", "PROPFIND"])]
+#[case::unavailable("503 Service Unavailable", &["GET", "GET", "GET", "PROPFIND", "GET", "GET", "GET"])]
+#[case::missing("404 Not Found", &["GET", "PROPFIND", "GET"])]
+#[case::refused("403 Forbidden", &["GET", "PROPFIND", "GET"])]
 #[cfg_attr(
     target_pointer_width = "32",
     ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
@@ -444,6 +447,95 @@ fn a_failed_open_lists_its_path_and_keeps_its_error(
     match &e {
         Error::NotFound { .. } => assert!(status.starts_with("404"), "{e}"),
         _ => assert!(e.to_string().contains(status), "{e}"),
+    }
+    assert!(e.to_string().contains("d/x.svs"), "{e}");
+    assert!(!e.to_string().contains("zarr.json"), "{e}");
+}
+
+/// An OME-Zarr image opens from a server that has no listings, by the address of its directory, with
+/// a slash at its end or not, and by that of its `zarr.json`, which asks for no listing at all. A chunk
+/// that is not stored is background.
+#[rstest]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn an_ome_zarr_image_opens_from_a_server_without_listings(
+    #[values(
+        "403 Forbidden",
+        "404 Not Found",
+        "405 Method Not Allowed",
+        "501 Not Implemented"
+    )]
+    listing: &'static str,
+) {
+    let z = Zarr {
+        fill: 9,
+        is_missing: |_, x, y, _| (x, y) == (1, 1),
+        ..Zarr::default()
+    };
+    let seen = Arc::<Mutex<Vec<String>>>::default();
+    let requests = Arc::clone(&seen);
+    let files: Files = z
+        .files()
+        .into_iter()
+        .map(|(p, b)| (format!("a b/{p}"), b))
+        .collect();
+    let addr = serve(move |r| {
+        requests
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", r.method, decoded(&r.target)));
+        if r.method == "PROPFIND" {
+            reply(listing, "", b"")
+        } else {
+            dav(&files, "404 Not Found", r)
+        }
+    });
+    let whole = ReadRequest::at_level(0, 0, 0, 100, 70);
+    let mut mem = MemDir::new();
+    for (path, bytes) in z.files() {
+        mem = mem.with(&path, bytes).unwrap();
+    }
+    let documents = ["GET /a b/s.zarr/0/zarr.json", "GET /a b/s.zarr/1/zarr.json"];
+    let of_a_directory = ["GET /a b/s.zarr", "PROPFIND /a b/s.zarr"];
+    for (path, first) in [
+        ("a%20b/s.zarr/zarr.json", &[][..]),
+        ("a%20b/s.zarr", &of_a_directory),
+        ("a%20b/s.zarr/", &of_a_directory),
+    ] {
+        let (engine, _) = dir_on(addr, 0, Duration::from_secs(5));
+        let slide = engine.open(format!("http://{addr}/{path}").as_str());
+        let slide = slide.unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut asked = std::mem::take(&mut *seen.lock().unwrap());
+        asked[first.len()..].sort_unstable();
+        let want: Vec<&str> = first
+            .iter()
+            .chain(&documents)
+            .chain(&["GET /a b/s.zarr/zarr.json"])
+            .copied()
+            .collect();
+        assert_eq!(asked, want, "{path}");
+        let own = engine
+            .open(Location::Dir(Arc::new(mem.clone()), ZARR_DIR.into()))
+            .unwrap();
+        let px = slide.read(whole).unwrap();
+        assert_eq!(px, own.read(whole).unwrap(), "{path}");
+        assert_eq!(px.as_bytes()[(40 * 100 + 40) * 3..][..3], [9; 3]);
+        assert!(
+            seen.lock().unwrap().iter().all(|r| r.starts_with("GET")),
+            "{path}"
+        );
+        seen.lock().unwrap().clear();
+    }
+    let (engine, _) = dir_on(addr, 0, Duration::from_secs(5));
+    for path in ["a%20b/none.zarr", "a%20b/none.zarr/zarr.json"] {
+        let e = engine
+            .open(format!("http://{addr}/{path}").as_str())
+            .err()
+            .unwrap();
+        assert!(matches!(e, Error::NotFound { .. }), "{path}: {e}");
+        assert!(e.to_string().contains("none.zarr"), "{e}");
     }
 }
 

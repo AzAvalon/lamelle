@@ -123,6 +123,8 @@ fn class_of(e: &object_store::Error) -> StorageClass {
         Some(400) if BAD_TOKEN.iter().any(|t| text.contains(t)) => StorageClass::Denied,
         Some(401 | 403) => StorageClass::Denied,
         Some(412) => StorageClass::Changed,
+        // a method the server does not have: no other try finds it
+        Some(501) => StorageClass::Client,
         Some(408 | 429 | 500..=599) => StorageClass::Server,
         Some(400..=499) => StorageClass::Client,
         _ => StorageClass::Other,
