@@ -20,10 +20,7 @@ use bytes::Bytes;
 use smallvec::smallvec;
 
 use super::{
-    Mode, OutLayout, ReadJob, Sink, SlideState, chunk,
-    meter::Budget,
-    prepare::{Gate, Going},
-    read, whole,
+    Mode, OutLayout, ReadJob, Sink, SlideState, chunk, meter::Budget, prepare::Going, read, whole,
     window::prepare_window,
 };
 use crate::core::{
@@ -1770,12 +1767,7 @@ fn a_window_prepared_after_a_part_holds_whole_chunks() {
         (parts, dec.whole.load(Ordering::SeqCst))
     };
     assert_eq!(read(10), (1, 0));
-    let run = Going {
-        id: 1,
-        stop: std::sync::atomic::AtomicBool::new(false),
-        admitted: Gate::default(),
-        near: Gate::default(),
-    };
+    let run = Going::new(1);
     run.near.open();
     let window = ReadJob {
         slide: &slide,

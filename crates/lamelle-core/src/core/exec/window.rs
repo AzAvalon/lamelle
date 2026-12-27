@@ -11,6 +11,8 @@ use std::{
     task::Poll,
 };
 
+use futures_util::future::{Either, select};
+
 use super::{
     level::{level_src, open_level},
     meter::Meter,
@@ -316,7 +318,11 @@ async fn bring(window: &Read<'_>, run: &Going, work: &mut Work) -> Result<()> {
                     break from;
                 }
                 Some((from, Poll::Pending)) => {
-                    fetch.await?;
+                    let closed = pin!(run.closed.opened());
+                    match select(fetch.as_mut(), closed).await {
+                        Either::Left((got, _)) => got.map(drop)?,
+                        Either::Right(_) => return Err(Error::Cancelled),
+                    }
                     break from;
                 }
                 None => run.admitted.opened().await,
