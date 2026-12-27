@@ -28,9 +28,9 @@ bench/
 │                          against fastslide, `make parity-fastslide`), verify_reference.rs (the stored
 │                          reads of reference/), cli.rs (`lamelle-bench run` on a small slide)
 ├── reference/             stored reads of every slide (`lamelle-bench verify --against`)
-├── results/               the reference run of BENCH.md (results/0.1.0/cells.tsv), and the runs on AWS (results/aws/)
+├── results/               the runs on AWS (results/aws/), which the site shows and BENCH.md reports; 0.1.0/cells.tsv
 └── ci/                    ab.py (the A/B report of `make bench-self`), pages.py (the benchmark site), store_aws.py
-                           (keeps a run on AWS for the site), and their tests
+                           (keeps a run on AWS for the site), tables.py (the tables of BENCH.md), and their tests
 ```
 
 Slides come from `LAMELLE_TEST_DATA` (default the repository's `tests/data`, filled by
@@ -139,7 +139,24 @@ machines in the region of the slide bucket. To add one:
    ```
 4. Copy each `OUT` to `RESULTS/extra-1-1-bench-NAME/`, a different `NAME` for each machine.
 5. `python3 bench/ci/store_aws.py --results RESULTS --sha COMMIT --ref TAG --label "MACHINE"` (no `--ref` for a
-   commit that is not a release), and commit `bench/results/aws/COMMIT.json`. The next deploy of the site shows it.
+   commit that is not a release). For a commit measured just before a release, use `--ref "pre-TAG (COMMIT)"`: the
+   site does not count it as a release. Commit `bench/results/aws/COMMIT.json`: the next deploy of the site shows it.
+6. For a release that BENCH.md reports, keep next to it `bench/results/aws/COMMIT.gain.tsv`, the change of
+   every lamelle cell since the release before, split between lamelle itself and the decoders:
+   - Build three `PLAIN` programs: the release before (`v030` in the columns), the new commit (`newnew`), and
+     the new commit with the decoders of the release before (`newold`): a copy of its sources in whose
+     `Cargo.lock` the `lamelle-jpeg`, `lamelle-j2k` and `lamelle-jxr` entries are those of the old release,
+     with the requirements of `crates/lamelle-core/Cargo.toml` set to those versions (and a feature that names
+     something an old decoder lacks emptied). Run the three in turn in every round, on the same machine.
+   - Each ratio is the median tiles/s of one program over the median of another, over the rounds all three
+     have: `newold_v030` (lamelle itself), `newnew_newold` (the decoders) and `newnew_v030` (both).
+   - Each `_lo` and `_hi` is the 95 % interval of its ratio: draw the rounds again 2,000 times, with
+     replacement and the same rounds for both programs, and take the 2.5th and 97.5th percentiles of the
+     ratio of medians.
+   - When the decoders did not change, `newold` is `newnew`: write 1.000 for `newnew_newold` and its bounds.
+   - The columns are those of the file of the current release.
+7. Set `NEW` and `OLD` in `bench/ci/tables.py`, run `python3 -I bench/ci/tables.py`, and check the text written
+   by hand. `make rules` fails when BENCH.md and the result files differ.
 
 ## The same image
 
@@ -160,7 +177,7 @@ options) checks that the library reads the same image as lamelle (`src/same_imag
 A cell that fails is recorded `not_comparable` with the reason: it is not timed, it shows as
 `n/c`, and it is left out of every ratio. A check that cannot run (the library cannot open the
 slide, crashes, or takes more than 15 minutes) records the cell as an `error`, also not timed.
-Seen on the test slides in the reference run of BENCH.md: fastslide 0.8.6 reads the separate
+Seen on the test slides in the run of BENCH.md: fastslide 0.8.7 reads the separate
 500 x 300 and 250 x 250 images of the strip TIFF as levels 4 and 5, a single scene of the CZI,
 another image of the OME-TIFF, level 0 of Huron where lamelle reads a reduced level (all but
 scan224@0.5), and Trestle levels of other sizes; it returns samples that are not 8-bit on the
