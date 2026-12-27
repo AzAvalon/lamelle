@@ -204,6 +204,8 @@ pub(super) struct Going {
     pub(super) admitted: Gate,
     /// The reads are close enough for it to be decoded.
     pub(super) near: Gate,
+    /// The slide was closed: nobody reads the bytes it waits for.
+    pub(super) closed: Gate,
 }
 
 impl Going {
@@ -213,6 +215,7 @@ impl Going {
             stop: AtomicBool::new(false),
             admitted: Gate::default(),
             near: Gate::default(),
+            closed: Gate::default(),
         })
     }
 
@@ -543,13 +546,14 @@ impl Ahead {
         self.local || reads.saturating_mul(4) <= slots.saturating_mul(3)
     }
 
-    /// Nobody reads the slide any more: nothing more is prepared. Bytes a run has asked for still come,
-    /// and are dropped then.
+    /// Nobody reads the slide any more: nothing more is prepared. The bytes a run has asked for are
+    /// given up, unless a read waits for them too.
     pub(crate) fn close(&self) {
         let mut state = lock(&self.state);
         state.closed = true;
         for run in state.going.values() {
             run.end();
+            run.closed.open();
         }
     }
 
@@ -1702,6 +1706,30 @@ mod tests {
                 .add(1, Trust::Sure);
             assert_eq!(next > 0, !closed);
         }
+    }
+
+    /// The bytes a run waits for are given up when its slide is closed, and only then: a run that is
+    /// ended because its scan is over lets them come.
+    #[rstest]
+    fn a_closed_slide_gives_up_its_bytes(#[values(false, true)] closed: bool) {
+        let blob = Ctl::new(16);
+        blob.gate(0);
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let slide = in_store(&blob);
+        let run = Going::new(7);
+        lock(&slide.ahead.state).start(&run);
+        let job = whole_of(&slide);
+        let mut made = Box::pin(prepare_window(&core, &job, &run));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(made.as_mut().poll(&mut cx).is_pending());
+        if closed {
+            slide.ahead.close();
+        } else {
+            run.end();
+        }
+        let end = made.as_mut().poll(&mut cx);
+        assert_eq!(end.is_ready(), closed);
+        assert_eq!(blob.gets.load(Ordering::SeqCst), 0);
     }
 
     /// A run that fails or panics, in its fetch or in a decode, is not seen by the reads.
