@@ -49,8 +49,8 @@ pub trait Blob: MaybeSend + MaybeSync + 'static {
     ) -> BoxFut<'a, Result<Vec<Bytes>>> {
         self.get(ranges, why)
     }
-    /// What [`Blob::get_spare`] of tiles would ask a store for now. Never waits. Lamelle's own
-    /// sources only.
+    /// What [`Blob::get_spare`] of tiles would ask a store for now, and read from the disk cache.
+    /// Never waits. Lamelle's own sources only.
     #[doc(hidden)]
     fn to_fetch(&self, _ranges: &[Range<u64>]) -> ToFetch {
         ToFetch::default()
@@ -92,13 +92,35 @@ pub trait Blob: MaybeSend + MaybeSync + 'static {
     fn keep_table(&self, _name: &str, _table: &dyn Fn() -> Bytes) {}
 }
 
-/// What some ranges need from a store.
+/// What some ranges need that is not in memory, with what is read around them.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ToFetch {
-    /// Those that are neither in memory, nor on disk, nor on their way, with what is read around
-    /// them.
+    /// Those a store is asked for: neither in memory, nor on disk, nor on their way.
     pub(crate) bytes: u64,
+    /// Those read from the disk cache.
+    pub(crate) on_disk: u64,
+}
+
+impl ToFetch {
+    /// The memory they take once they are here.
+    pub(crate) fn in_memory(self) -> u64 {
+        self.bytes.saturating_add(self.on_disk)
+    }
+
+    pub(crate) fn plus(self, other: ToFetch) -> ToFetch {
+        ToFetch {
+            bytes: self.bytes.saturating_add(other.bytes),
+            on_disk: self.on_disk.saturating_add(other.on_disk),
+        }
+    }
+
+    pub(crate) fn minus(self, other: ToFetch) -> ToFetch {
+        ToFetch {
+            bytes: self.bytes.saturating_sub(other.bytes),
+            on_disk: self.on_disk.saturating_sub(other.on_disk),
+        }
+    }
 }
 
 /// What a read is for, so a source can choose how to fetch it.

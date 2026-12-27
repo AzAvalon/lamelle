@@ -359,7 +359,7 @@ fn wide(n: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::test_rng::Rng;
+    use crate::core::{ahead::ledger::Room, io::ToFetch, test_rng::Rng};
 
     const LEVEL: Extent = Extent {
         w: 60_000,
@@ -443,7 +443,15 @@ mod tests {
                     break;
                 }
                 for run in p.read(&read(x * 256, y * 256, Found::Waited, 64)) {
-                    p.ledger.may_fetch(run.id, 1, 64 << 20);
+                    let need = ToFetch {
+                        bytes: 1,
+                        on_disk: 0,
+                    };
+                    let room = Room {
+                        own: 64 << 20,
+                        shared: 64 << 20,
+                    };
+                    p.ledger.may_fetch(run.id, need, room);
                 }
             }
         }

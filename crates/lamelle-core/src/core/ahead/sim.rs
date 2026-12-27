@@ -6,10 +6,12 @@ use std::collections::{BTreeSet, BinaryHeap, HashMap, VecDeque};
 
 use super::{
     depth::{Found, Loss},
+    ledger::Room,
     predictor::{Predictor, Read},
 };
 use crate::core::{
     geom::{Extent, Rect},
+    io::ToFetch,
     test_rng::Rng,
 };
 
@@ -152,6 +154,10 @@ impl Sim {
         let Some(p) = &mut self.predictor else {
             return;
         };
+        let room = Room {
+            own: read.room,
+            shared: read.room,
+        };
         for run in p.read(&read) {
             let mut missing = BTreeSet::new();
             for y in (run.rect.y..run.rect.y_end()).step_by(256) {
@@ -162,14 +168,17 @@ impl Sim {
                 }
             }
             // a local file has nothing to fetch: its runs wait until they may be decoded
-            let bytes = missing.len() as u64 * read.stored;
+            let need = ToFetch {
+                bytes: missing.len() as u64 * read.stored,
+                on_disk: 0,
+            };
             p.ledger.decodes(run.id, missing.len() as u64);
-            if self.m.fetch == 0 || !p.ledger.may_fetch(run.id, bytes, read.room) {
+            if self.m.fetch == 0 || !p.ledger.may_fetch(run.id, need, room) {
                 self.held.insert(run.id);
             }
             self.runs.insert(run.id, missing);
         }
-        p.ledger.admit(read.room);
+        p.ledger.admit(room);
         p.ledger.bring_near(read.windows);
         let changes = p.take_changes();
         for id in if self.m.fetch == 0 {

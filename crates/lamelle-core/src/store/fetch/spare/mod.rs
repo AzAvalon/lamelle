@@ -137,15 +137,17 @@ impl RemoteBlob {
         self.ra.spare_pays().then_some(smallest)
     }
 
-    /// What a spare fetch of the tiles `ranges` would ask the store for now. A range past the end of
-    /// the file counts for nothing: its fetch fails.
+    /// What a spare fetch of the tiles `ranges` would ask the store for now, and read from the disk
+    /// tier. A range past the end of the file counts for nothing: its fetch fails.
     pub(in crate::store) fn missing(&self, ranges: &[Range<u64>]) -> ToFetch {
         let policy = self.policy();
         let at = Blocks::of(self.id, &policy);
         let whole = self.whole(at, &policy, Access::Tiles);
         let chunks = self.ahead_of(at).map(|a| a.chunks);
         let disk = self.target.disk.as_deref();
+        let is_on_disk = |r: &Range<u64>| disk.is_some_and(|d| d.has(r) == Some(true));
         let mut need = ToFetch::default();
+        let mut on_disk: Vec<Range<u64>> = Vec::new();
         let mut blocks: Vec<u64> = Vec::new();
         for r in ranges {
             if r.is_empty()
@@ -155,7 +157,8 @@ impl RemoteBlob {
             {
                 continue;
             }
-            if disk.is_some_and(|d| d.has(r) == Some(true)) {
+            if is_on_disk(r) {
+                on_disk.push(r.clone());
                 continue;
             }
             if let Some(whole) = whole {
@@ -163,6 +166,11 @@ impl RemoteBlob {
             } else if self.exact_flight(r).is_none() {
                 need.bytes = need.bytes.saturating_add(r.end - r.start);
             }
+        }
+        // near ones are one read, which holds the bytes between them too
+        for read in Batch::of_held(&on_disk, policy.merge_gap, is_on_disk).merged {
+            let bytes = read.range.end - read.range.start;
+            need.on_disk = need.on_disk.saturating_add(bytes);
         }
         // what is sent between them is not counted: it is no more than those that are missing
         blocks.sort_unstable();
