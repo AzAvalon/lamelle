@@ -7,14 +7,14 @@ bug.
 
 | Target | Input | Reaches |
 |---|---|---|
-| one per driver: `dicom-series`, `mrxs`, `vsi`, `dicom`, `vms`, `vmu`, `isyntax`, `czi`, `kfb`, `ndpi`, `trestle`, `leica`, `aperio`, `huron`, `bif`, `philips`, `argos`, `ome-tiff`, `generic-tiff` | the slide's files (layout below) | that driver's probe and open, then reads of every level, data regions, associated images, ICC profile, the first tile |
+| one per driver: `dicom-series`, `mrxs`, `vsi`, `dicom`, `vms`, `vmu`, `isyntax`, `czi`, `kfb`, `zarr`, `ndpi`, `trestle`, `leica`, `aperio`, `huron`, `bif`, `philips`, `argos`, `ome-tiff`, `generic-tiff` | the slide's files (layout below) | that driver's probe and open, then reads of every level, data regions, associated images, ICC profile, the first tile |
 | `jpeg`, `j2k`, `jpegxr`, `tiff_samples`, `dicom_rle` | mode bytes, then the stream | the decoders, with the arguments the formats give them |
 | `xml` | document | the XML parse of the formats' metadata and its nesting check |
 
 A driver target opens its input with that driver only, on an engine with low limits and small
 caches (`lamelle::fuzzing::engine`). A slide of one file is the input itself. A slide of
-several files (`dicom-series`, `mrxs`, `vsi`, `vms`, `vmu`, `trestle` with its `.Full` macro)
-takes each file but the last as a 4-byte little-endian length and that many bytes; the last file
+several files (`dicom-series`, `mrxs`, `vsi`, `vms`, `vmu`, `zarr`, `trestle` with its `.Full`
+macro) takes each file but the last as a 4-byte little-endian length and that many bytes; the last file
 takes what is left. The paths are in the `samples` of each format's
 `FormatInfo` (`lamelle::fuzzing::driver_targets`); a unit test checks that every driver has one.
 

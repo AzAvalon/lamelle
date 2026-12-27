@@ -1657,10 +1657,55 @@ fn write_fuzz_seed() {
         let input = crate::fuzzing::bundle_input("zarr", &z.files());
         crate::fuzzing::write_fuzz_seed("zarr", name, &input);
     }
-    let mut jpeg = packed(r#"{"name":"jpeg"}"#, |_, _, _, _| jpeg_tile());
-    (jpeg.levels, jpeg.chunk) = (vec![(64, 64)], (64, 64));
-    let input = crate::fuzzing::bundle_input("zarr", &jpeg.files());
-    crate::fuzzing::write_fuzz_seed("zarr", "file-jpeg", &input);
+    let jpeg = |codec: &str| Zarr {
+        chunk: (64, 64),
+        ..packed(codec, |_, _, _, _| jpeg_tile())
+    };
+    // levels down to one pixel, a chunk of the first left out
+    let shards = |codec: &str| Zarr {
+        levels: vec![(120, 100), (30, 25), (1, 1)],
+        shard: Some((3, 3)),
+        is_missing: |level, x, y, _| (level, x, y) == (0, 1, 0),
+        ..jpeg(codec)
+    };
+    let own = r#"{"name":"example.jpeg","configuration":{"quality":90}}"#;
+    let file = Zarr {
+        levels: vec![(64, 64)],
+        ..jpeg(r#"{"name":"jpeg"}"#)
+    };
+    for (name, z) in [
+        ("file-jpeg", file),
+        ("shard-jpeg", shards(r#"{"name":"jpeg"}"#)),
+        ("shard-jpeg-own-name", shards(own)),
+    ] {
+        let input = crate::fuzzing::bundle_input("zarr", &z.files());
+        crate::fuzzing::write_fuzz_seed("zarr", name, &input);
+    }
+}
+
+/// Every seed of the fuzz target is a slide, whose levels all read.
+#[cfg(feature = "fuzzing")]
+#[test]
+fn the_fuzz_seeds_open_and_read() {
+    let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/seeds/zarr");
+    let engine = crate::fuzzing::engine();
+    let mut most_levels = 0;
+    for seed in std::fs::read_dir(seeds).unwrap() {
+        let path = seed.unwrap().path();
+        let data = std::fs::read(&path).unwrap();
+        let (open, files) = crate::fuzzing::files("zarr", &data).unwrap();
+        let files: Vec<_> = files.into_iter().map(|(p, b)| (p.to_string(), b)).collect();
+        let s = engine
+            .open(memory(&files, open))
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for (i, l) in s.levels().iter().enumerate() {
+            let (w, h) = (l.width as u32, l.height as u32);
+            s.read(ReadRequest::at_level(i, 0, 0, w, h))
+                .unwrap_or_else(|e| panic!("{}, level {i}: {e}", path.display()));
+        }
+        most_levels = most_levels.max(s.levels().len());
+    }
+    assert_eq!(most_levels, 3);
 }
 
 /// Images that hold other samples than their chunk: an error, not pixels made to fit.
