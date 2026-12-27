@@ -371,6 +371,18 @@ mod files {
             })
         }
 
+        fn open_whole<'a>(&'a self, path: &'a str) -> BoxFut<'a, Result<Arc<dyn Blob>>> {
+            Box::pin(async move {
+                let full = self.path(path)?;
+                let follow = self.own.as_deref() == Some(path);
+                let opts = self.opts.mmap(false);
+                let blob = LocalBlob::open(&full, follow, opts)?;
+                read_soon(&blob.file, blob.len);
+                let blob: Arc<dyn Blob> = Arc::new(blob);
+                Ok(blob)
+            })
+        }
+
         fn list<'a>(&'a self, path: &'a str, max: usize) -> BoxFut<'a, Result<Vec<Entry>>> {
             Box::pin(async move { self.entries(path, max) })
         }
@@ -444,6 +456,28 @@ mod files {
         }
         Ok(f)
     }
+
+    /// Asks the system to read the `len` bytes of `file`, 8 MiB at most, without waiting for them:
+    /// several files asked for one after another are read at once.
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    fn read_soon(file: &File, len: u64) {
+        use std::os::fd::AsRawFd;
+        const MOST: usize = 8 << 20;
+        // a call reads no more than the device takes at once
+        for piece in sends(0..usize::try_from(len).unwrap_or(MOST).min(MOST)) {
+            let (at, n) = (piece.start, piece.len());
+            // within MOST, which every `off_t` holds
+            let (at, n) = (at as libc::off_t, n as libc::off_t);
+            let (fd, advice) = (file.as_raw_fd(), libc::POSIX_FADV_WILLNEED);
+            // SAFETY: a call on a descriptor that is open for as long as `file` is borrowed; it
+            // takes no pointer, and a refusal changes nothing but speed
+            let _ = unsafe { libc::posix_fadvise(fd, at, n, advice) };
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn read_soon(_: &File, _: u64) {}
 
     /// The whole file mapped read-only (its bytes, and the map itself for advice), or `None`
     /// when it cannot be (reads fall back to positional reads).

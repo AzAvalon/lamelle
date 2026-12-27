@@ -58,7 +58,7 @@ impl LazyBlob {
     /// The file, opened now by this read or by the one it waits for. An error that says
     /// something of the file is kept; a failed request of the storage is not, and the next read
     /// tries again.
-    async fn opened(&self) -> Result<Arc<dyn Blob>> {
+    pub(super) async fn opened(&self) -> Result<Arc<dyn Blob>> {
         if let Some(b) = self.open.get() {
             return Ok(Arc::clone(b));
         }

@@ -243,10 +243,15 @@ pub(crate) struct Probe<'a> {
     /// The companion files `exists` found, opened, by path: the open takes them instead of
     /// opening them again.
     found: Mutex<Found>,
+    /// The directories `list` listed, by path: the open does not list them again.
+    listed: Mutex<Listed>,
 }
 
 /// Companion files opened by a probe, by path.
 type Found = HashMap<String, Arc<dyn Blob>>;
+
+/// Directories listed by a probe, by path.
+type Listed = HashMap<String, Vec<Entry>>;
 
 /// TIFF strings by directory and tag; `None`: not in the file.
 type Strings = HashMap<(usize, u16), Option<Arc<str>>>;
@@ -338,6 +343,22 @@ impl Probe<'_> {
             Err(e) => Err(e),
         }
     }
+
+    /// The entries below `rel`, as [`OpenCtx::list`], which does not ask for them again.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenCtx::list`].
+    pub async fn list(&self, rel: &str) -> Result<Vec<Entry>> {
+        let path = beside(self.path, rel)?;
+        if let Some(entries) = lock(&self.listed).get(&path) {
+            return Ok(entries.clone());
+        }
+        self.requests.charge()?;
+        let entries = self.dir.list(&path, LIST_MAX).await?;
+        lock(&self.listed).insert(path, entries.clone());
+        Ok(entries)
+    }
 }
 
 /// `rel` beside the slide at `path`: in the directory holding it, jailed.
@@ -346,6 +367,15 @@ fn companion(path: &str, rel: &str) -> Result<String> {
         return Err(corrupt(CorruptKind::PathOutside, "an empty companion path"));
     }
     Ok(join(parent(path), jail(rel)?))
+}
+
+/// The directory `rel` beside the slide at `path`, jailed; empty, the one that holds the slide.
+fn beside(path: &str, rel: &str) -> Result<String> {
+    if rel.is_empty() {
+        Ok(parent(path).to_string())
+    } else {
+        companion(path, rel)
+    }
 }
 
 /// Entries a companion listing returns at most.
@@ -420,6 +450,8 @@ pub(crate) struct OpenCtx<'a> {
     strings: Mutex<Strings>,
     /// The companion files the probes opened, taken by the open's first `open` of each.
     found: Mutex<Found>,
+    /// The directories the probes listed, taken by the open's first `list` of each.
+    listed: Mutex<Listed>,
     /// Bytes of the tables the open holds.
     tables: AtomicU64,
 }
@@ -634,13 +666,48 @@ impl OpenCtx<'_> {
     ///
     /// `rel` leaves the directory, the listing fails, or it passes `open_requests`.
     pub async fn list(&self, rel: &str) -> Result<Vec<Entry>> {
-        let path = if rel.is_empty() {
-            parent(self.path).to_string()
-        } else {
-            companion(self.path, rel)?
-        };
+        let path = beside(self.path, rel)?;
+        if let Some(entries) = lock(&self.listed).remove(&path) {
+            return Ok(entries);
+        }
         self.requests.charge()?;
         self.dir.list(&path, LIST_MAX).await
+    }
+
+    /// The path, in the directory [`OpenCtx::make`] gives, of the directory `rel` beside the slide
+    /// (a slash at its end, or empty): with a slash at its end, or empty.
+    ///
+    /// # Errors
+    ///
+    /// `rel` leaves the slide's directory.
+    pub fn beside(&self, rel: &str) -> Result<String> {
+        let mut dir = beside(self.path, rel.trim_end_matches('/'))?;
+        if !dir.is_empty() && !dir.ends_with('/') {
+            dir.push('/');
+        }
+        Ok(dir)
+    }
+
+    /// Holds a blob that opens files of the slide's directory as it needs them, made from that
+    /// directory and whether its files are local. What it opens is not checked here: it must take
+    /// the paths of [`OpenCtx::beside`].
+    ///
+    /// # Errors
+    ///
+    /// The slide's directory was only lent for the open.
+    pub fn make(&self, make: impl FnOnce(Arc<dyn Dir>, bool) -> Arc<dyn Blob>) -> Result<BlobId> {
+        let made = match &self.lazy {
+            #[cfg(test)]
+            LazyFiles::Now => {
+                return Err(corrupt(CorruptKind::Other, "a directory lent for the open"));
+            }
+            LazyFiles::NowOrOnRead(dir) => make(Arc::clone(dir), true),
+            LazyFiles::OnRead(dir) => make(Arc::clone(dir), false),
+        };
+        Ok(self.hold(Held {
+            view: Arc::clone(&made),
+            blob: made,
+        }))
     }
 
     /// The bytes `range` of a file.
@@ -779,6 +846,7 @@ pub(crate) async fn open_in(
         tiff: OnceLock::new(),
         strings: Mutex::new(HashMap::new()),
         found: Mutex::new(HashMap::new()),
+        listed: Mutex::new(HashMap::new()),
     };
     let o = Opening { main, probe, lazy };
     for driver in list {
@@ -809,6 +877,7 @@ impl<'a> Opening<'a> {
             requests,
             strings,
             found,
+            listed,
             ..
         } = &self.probe;
         if let Some(b) = &self.main {
@@ -832,6 +901,7 @@ impl<'a> Opening<'a> {
             held: Mutex::new(held.collect()),
             strings: Mutex::new(std::mem::take(&mut *lock(strings))),
             found: Mutex::new(std::mem::take(&mut *lock(found))),
+            listed: Mutex::new(std::mem::take(&mut *lock(listed))),
             tables: AtomicU64::new(0),
         }
     }
@@ -893,6 +963,7 @@ pub(crate) fn test_cx<'a>(dir: &'a dyn Dir, path: &'a str, limits: &'a Limits) -
         held: Mutex::new(Vec::new()),
         strings: Mutex::new(HashMap::new()),
         found: Mutex::new(HashMap::new()),
+        listed: Mutex::new(HashMap::new()),
         tables: AtomicU64::new(0),
     }
 }
@@ -1155,6 +1226,7 @@ mod tests {
             held: Mutex::new(Vec::new()),
             strings: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
+            listed: Mutex::default(),
             tables: AtomicU64::new(0),
         };
         let ids =
@@ -1193,6 +1265,7 @@ mod tests {
             held: Mutex::new(Vec::new()),
             strings: Mutex::new(HashMap::new()),
             found: Mutex::new(HashMap::new()),
+            listed: Mutex::default(),
             tables: AtomicU64::new(0),
         };
         static DEFAULT: Limits = Limits::DEFAULT;

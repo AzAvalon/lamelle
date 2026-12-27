@@ -90,8 +90,8 @@ pub(super) struct PolicyTable {
     rows: [Policy; ROWS],
 }
 
-/// The default row and the eleven formats.
-const ROWS: usize = 12;
+/// The default row and the twelve formats.
+const ROWS: usize = 13;
 
 impl PolicyTable {
     /// The table without the disk tier (`disk` false), or with it. With it, files that read ahead in
@@ -127,6 +127,7 @@ impl PolicyTable {
         set(ProfileId::LEICA, other.with_block_reads(true));
         set(ProfileId::VMS, blocks(256 * kib, 0));
         set(ProfileId::VSI, other);
+        set(ProfileId::ZARR, other.with_block_reads(true));
         if disk {
             // Blocks read ahead that leave memory before use are read from disk instead of being
             // fetched again: small steps would only multiply requests. Files read in exact ranges
@@ -175,7 +176,7 @@ impl PolicyTable {
 mod tests {
     use super::*;
 
-    const ALL: [(&str, ProfileId); 11] = [
+    const ALL: [(&str, ProfileId); 12] = [
         ("aperio", ProfileId::APERIO),
         ("ndpi", ProfileId::NDPI),
         ("bif", ProfileId::BIF),
@@ -187,6 +188,7 @@ mod tests {
         ("leica", ProfileId::LEICA),
         ("vms", ProfileId::VMS),
         ("vsi", ProfileId::VSI),
+        ("zarr", ProfileId::ZARR),
     ];
 
     /// The defaults are the values measured per format, and every other format gets the
@@ -210,6 +212,7 @@ mod tests {
             ("leica", 512 * kib, 2 * mib),
             ("vms", 256 * kib, 0),
             ("vsi", 512 * kib, 2 * mib),
+            ("zarr", 512 * kib, 2 * mib),
         ];
         for ((name, id), (want, chunk, max)) in ALL.iter().zip(expected) {
             assert_eq!(*name, want);
@@ -234,7 +237,7 @@ mod tests {
         }
         assert_eq!(table.get(ProfileId::VSI), default);
         // a profile the table does not know reads as a file of unknown format
-        assert_eq!(table.get(ProfileId(12)), default);
+        assert_eq!(table.get(ProfileId(13)), default);
         assert_eq!(table.get(ProfileId(u16::MAX)), default);
 
         // with the disk tier: Philips TIFF with small blocks and a deep least prefetch, VMS
