@@ -172,6 +172,7 @@ impl ProfileId {
     pub(crate) const LEICA: ProfileId = ProfileId(9);
     pub(crate) const VMS: ProfileId = ProfileId(10);
     pub(crate) const VSI: ProfileId = ProfileId(11);
+    pub(crate) const ZARR: ProfileId = ProfileId(12);
 }
 
 /// The identity of one version of a file's bytes, the same for every open of it: what is
@@ -210,6 +211,11 @@ pub enum Version {
 pub trait Dir: MaybeSend + MaybeSync + 'static {
     /// The file at `path`; [`Error::NotFound`] when there is none.
     fn open<'a>(&'a self, path: &'a str) -> BoxFut<'a, Result<Arc<dyn Blob>>>;
+    /// [`Dir::open`] of a file that is read whole, once: one tile. A local one is not mapped, as
+    /// mapping it costs more than reading it, and the system is asked to read it now.
+    fn open_whole<'a>(&'a self, path: &'a str) -> BoxFut<'a, Result<Arc<dyn Blob>>> {
+        self.open(path)
+    }
     /// What is directly in the directory `path` ("" for the top), sorted by path: at most
     /// `max` entries, more is an error. A directory with nothing in it, or none at all, lists
     /// nothing.
