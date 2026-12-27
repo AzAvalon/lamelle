@@ -258,6 +258,18 @@ fn a_full_disk_lowers_the_budget() {
     objects[0].write(0, &bytes(100, 1));
     assert!(disk.stats().bytes <= 800, "past what the disk held");
     written();
+    // a while later the cache may use the whole budget again, and less if the disk is still full
+    for is_full in [false, true] {
+        *lock(&disk.full_until) = Some(Instant::now());
+        for (object, v) in objects.iter().zip(1..) {
+            disk.faults.disk_full.store(is_full, Ordering::Relaxed);
+            object.write(0, &bytes(400 + 100 * usize::from(is_full), v));
+            written();
+        }
+        let held = disk.stats().bytes;
+        assert_eq!(held == 1_200, !is_full, "{held}");
+        assert_eq!(lock(&disk.full_until).is_some(), is_full);
+    }
     drop(objects);
     drop(disk);
     std::fs::remove_dir_all(&base).unwrap();
