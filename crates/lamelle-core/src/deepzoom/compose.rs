@@ -121,11 +121,6 @@ impl LevelSynth {
     }
 }
 
-/// A rectangle of `level`, `x`, `y` (`i64`), `w` x `h`.
-fn rect_of(x: i64, y: i64, w: u32, h: u32) -> Rect {
-    Rect::new(x, y, w, h)
-}
-
 impl Synthesize for LevelSynth {
     fn pieces(&self, rect: Rect, out: &mut Vec<Rect>) {
         let width = i64::try_from(self.width).unwrap_or(i64::MAX);
@@ -192,7 +187,7 @@ impl Synthesize for LevelSynth {
                 };
                 Ok(vec![Input::Read {
                     level: *level,
-                    rect: rect_of(x, y, w, h),
+                    rect: Rect::new(x, y, w, h),
                     alpha,
                     reduce: 0,
                     fallback: false,
@@ -207,13 +202,13 @@ impl Synthesize for LevelSynth {
                     .region(piece)
                     .ok_or_else(|| PlanError::Fail(outside(piece)))?;
                 let level = u16::try_from(r.level).map_err(|_| PlanError::Fail(outside(piece)))?;
-                let whole = rect_of(r.x, r.y, r.width, r.height);
+                let whole = Rect::new(r.x, r.y, r.width, r.height);
                 match reduced(*reduced_decode, &r, *native) {
                     // the reduced read first; read whole only when the level refuses it
                     Some(q) => Ok(vec![
                         Input::Read {
                             level,
-                            rect: rect_of(q.x, q.y, q.w, q.h),
+                            rect: Rect::new(q.x, q.y, q.w, q.h),
                             alpha,
                             reduce: q.shift,
                             fallback: false,

@@ -7,10 +7,10 @@ use wasm_bindgen::{JsCast, JsValue};
 
 use super::{convert::string_field, errors::invalid, paths::file_name, source::Origin};
 
-/// The files of `source` by path, and the path of the slide among them when it names one.
 /// A slide's files by path.
 pub(crate) type Files = Vec<(String, Origin)>;
 
+/// The files of `source` by path, and the path of the slide among them when it names one.
 pub(crate) fn of(source: &JsValue) -> Result<(Files, Option<String>), JsValue> {
     let path = string_field(source, "path");
     if let Some(url) = string_field(source, "url") {

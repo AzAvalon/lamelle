@@ -160,11 +160,10 @@ impl JsEngine {
         self.page.put(key, Bytes::from(bytes.to_vec()));
     }
 
-    /// Opens the slide of `source` (`{ url }`, `{ manifest, path }`, `{ files, path }`,
-    /// `{ blob, name }` or `{ name, bytes }`). `options`: `{ signal, seed, keepSeed }`: `seed`,
-    /// what another worker's open of the same slide fetched, answers this open's requests;
-    /// with `keepSeed`, what this open fetches is kept for [`JsSlide::seed`]. A promise of the
-    /// slide.
+    /// Opens the slide of `source` (`{ url }`, `{ manifest, path }`, `{ files, path }` or
+    /// `{ blob, name }`). `options`: `{ signal, seed, keepSeed }`: `seed`, what another worker's
+    /// open of the same slide fetched, answers this open's requests; with `keepSeed`, what this
+    /// open fetches is kept for [`JsSlide::seed`]. A promise of the slide.
     pub fn open(&self, source: JsValue, options: JsValue) -> Promise {
         let engine = self.engine.clone();
         let share = self.share;
