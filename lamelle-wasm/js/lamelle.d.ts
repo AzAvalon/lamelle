@@ -47,6 +47,9 @@ export interface EngineOptions {
   store?: StoreOptions | null;
   /** lamelle's records on the console (default "warn"). */
   logLevel?: "off" | "error" | "warn" | "info" | "debug" | null;
+  /** The codec that decodes the Zarr chunks stored under a name of your own, by that name:
+   *  `{ "example.webp": "webp" }`. A name that already has a meaning in Zarr is refused. */
+  zarrCodecs?: Record<string, "jpeg" | "png" | "webp" | "zstd" | "gzip" | "crc32c"> | null;
   /** The largest read, MiB (default 1024). */
   maxRegionMiB?: number | null;
   /** Decoded tiles, per worker, MiB (default a share of `memoryMiB`, as the next two). */
@@ -186,8 +189,9 @@ export interface TileSource {
   [hook: string]: unknown;
 }
 
-/** What `engine.open` opens: a URL, the URLs of a slide's files by path, files the user chose, a
- *  `Blob`, or bytes. `path` is the slide's own file among the others, found when left out. A key
+/** What `engine.open` opens: a URL (of a slide of one file, or of the folder of an OME-Zarr image or
+ *  its `zarr.json`: its query goes with the request of each file), the URLs of a slide's files by
+ *  path, files the user chose, a `Blob`, or bytes. `path` is the slide's own file among the others, found when left out. A key
  *  that the form does not have rejects with an `InvalidArgument`. */
 export type Source =
   | { url: string }

@@ -5,17 +5,24 @@ use js_sys::{Array, Object, Reflect};
 use lamelle::normalize;
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::{convert::string_field, errors::invalid, paths::file_name, source::Origin};
+use super::{
+    convert::string_field,
+    errors::invalid,
+    paths::{Folder, file_name},
+    source::Origin,
+};
 
 /// A slide's files by path.
 pub(crate) type Files = Vec<(String, Origin)>;
 
-/// The files of `source` by path, and the path of the slide among them when it names one.
-pub(crate) fn of(source: &JsValue) -> Result<(Files, Option<String>), JsValue> {
+/// The files of `source` by path, the path of the slide among them when it names one, and the folder
+/// of the slide when it is given by one URL.
+pub(crate) fn of(source: &JsValue) -> Result<(Files, Option<String>, Option<Folder>), JsValue> {
     let path = string_field(source, "path");
     if let Some(url) = string_field(source, "url") {
         let name = file_name(&url);
-        return Ok((vec![(name.clone(), Origin::Url(url))], Some(name)));
+        let folder = Folder::of(&url, &name);
+        return Ok((vec![(name.clone(), Origin::Url(url))], Some(name), folder));
     }
     if let Ok(manifest) = Reflect::get(source, &"manifest".into())
         && manifest.is_object()
@@ -30,7 +37,7 @@ pub(crate) fn of(source: &JsValue) -> Result<(Files, Option<String>), JsValue> {
                 .ok_or_else(|| invalid(&format!("manifest: {p}: not a URL nor {{ url }}")))?;
             files.push((normalize(&p), Origin::Url(url)));
         }
-        return Ok((files, path.map(|p| normalize(&p))));
+        return Ok((files, path.map(|p| normalize(&p)), None));
     }
     if let Ok(list) = Reflect::get(source, &"files".into())
         && list.is_object()
@@ -57,7 +64,7 @@ pub(crate) fn of(source: &JsValue) -> Result<(Files, Option<String>), JsValue> {
             };
             files.push((normalize(&name), Origin::Blob(blob)));
         }
-        return Ok((files, path.map(|p| normalize(&p))));
+        return Ok((files, path.map(|p| normalize(&p)), None));
     }
     if let Ok(blob) = Reflect::get(source, &"blob".into())
         && let Ok(blob) = blob.dyn_into::<web_sys::Blob>()
@@ -66,7 +73,7 @@ pub(crate) fn of(source: &JsValue) -> Result<(Files, Option<String>), JsValue> {
             .or_else(|| string_field(&blob, "name"))
             .ok_or_else(|| invalid("{ blob, name }: the slide's file name, for its format"))?;
         let name = normalize(&name);
-        return Ok((vec![(name.clone(), Origin::Blob(blob))], Some(name)));
+        return Ok((vec![(name.clone(), Origin::Blob(blob))], Some(name), None));
     }
     Err(invalid(
         "source: { url }, { manifest, path }, { files, path } or { blob, name }",

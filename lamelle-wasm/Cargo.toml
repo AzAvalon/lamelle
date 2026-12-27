@@ -43,5 +43,9 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 tracing-web = { version = "0.1", default-features = false }
 
+[dev-dependencies]
+# URLs read as a browser reads them
+url = { version = "2", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true

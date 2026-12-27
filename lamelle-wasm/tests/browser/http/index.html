@@ -136,6 +136,87 @@
         return `${m.info.levels.length} levels, ${(await log()).length} requests`;
       });
 
+      await test("an OME-Zarr image from a manifest, from files and by its URL alone, its codec named by zarrCodecs", async () => {
+        const names = await (await fetch("/data/s.zarr/manifest.json")).json();
+        const manifest = Object.fromEntries(names.map((n) => [`s.zarr/${n}`, `data/s.zarr/${n}`]));
+        const files = await Promise.all(names.map(async (n) => ({ path: `s.zarr/${n}`, file: await (await fetch(`/data/s.zarr/${n}`)).blob() })));
+        const kind = await engine.open({ manifest }).then(() => "opened", (e) => `${e.kind}: ${e.message}`);
+        assert(kind.startsWith("Unsupported") && kind.includes("example.webp"), kind);
+        const own = await createEngine({ workers: 1, zarrCodecs: { "example.webp": "webp" } });
+        try {
+          const png = await createImageBitmap(await (await fetch("/data/s.zarr/whole.png")).blob());
+          const canvas = new OffscreenCanvas(600, 500).getContext("2d");
+          canvas.drawImage(png, 0, 0);
+          const want = canvas.getImageData(0, 0, 600, 500).data;
+          // by its folder's URL or its document's, on a server that lists nothing: no manifest
+          const sources = [{ manifest }, { files }, ...["", "/", "/zarr.json"].map((end) => ({ url: `data/s.zarr${end}?Policy=a%2Fb&sig=1` }))];
+          for (const source of sources) {
+            await clearLog();
+            const s = await own.open(source);
+            const { data } = await s.read({ level: 0, location: [0, 0], size: [600, 500], as: "rgb" });
+            for (const [x, y] of [[0, 0], [300, 100], [599, 0], [10, 499], [511, 300], [255, 256]]) {
+              const at = 600 * y + x;
+              assert([0, 1, 2].every((c) => data[3 * at + c] === want[4 * at + c]), `pixel ${x}, ${y}`);
+            }
+            assert(data.slice(-3).every((v) => v === 7), "the chunk that is not stored is of the fill value");
+            s.close();
+            if (source.url) {
+              const sent = await log();
+              assert(sent.every((l) => l.startsWith("GET /data/s.zarr") && l.includes("?Policy=a%2Fb&sig=1 ")), `${sent}`);
+              assert(sent.some((l) => l.includes("/0/c/1/2/0?")), `the chunk that is not stored is asked for: ${sent}`);
+              const own = sent.filter((l) => /^GET \/data\/s\.zarr\/?\?/.test(l)).length;
+              assert(own === (source.url.includes("zarr.json") ? 0 : 1), `the folder itself: ${own} requests`);
+            }
+          }
+          const missing = await outcome(own.open({ url: "data/none.zarr" }));
+          assert(missing.startsWith("NotFound") && missing.includes("none.zarr") && !missing.includes("zarr.json"), missing);
+          const missingToo = await outcome(own.open({ url: "data/none.zarr/zarr.json" }));
+          assert(missingToo.startsWith("NotFound"), missingToo);
+          // a slide of one file asks for that file only
+          await clearLog();
+          (await own.open({ url: "data/slide.tif" })).close();
+          assert((await log()).every((l) => l.startsWith("GET /data/slide.tif bytes=")), `${await log()}`);
+        } finally {
+          own.dispose();
+        }
+      });
+
+      await test("an OME-Zarr image by its URL: one worker asks, the disk cache holds no signature", async () => {
+        await clearDisk();
+        const e = await createEngine({ workers: 2, zarrCodecs: { "example.webp": "webp" }, store: { diskCacheMiB: 16 } });
+        try {
+          const read = async (sig) => {
+            await clearLog();
+            const s = await e.open({ url: `/data/s.zarr?sig=${sig}` });
+            const opened = await log();
+            const { data } = await tile(s, 0, 0, 0, 600, 500);
+            s.close();
+            return { opened, data: digest(data) };
+          };
+          const a = await read("secret-one");
+          for (const f of ["", "/zarr.json", "/0/zarr.json"]) {
+            const n = a.opened.filter((l) => l.startsWith(`GET /data/s.zarr${f}?`)).length;
+            assert(n === 1, `${f}: ${n} requests of ${a.opened}`);
+          }
+          const b = await read("secret-two");
+          assert(a.data === b.data, "other pixels");
+          await sleep(300);
+          const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("lamelle-ranges");
+          let kept = 0;
+          for await (const f of dir.values()) {
+            if (f.kind !== "file") continue;
+            const text = await (await f.getFile()).text();
+            assert(!text.includes("secret"), "a signature on disk");
+            kept += 1;
+          }
+          assert(kept > 0, "nothing kept");
+          return `${a.opened.length} requests`;
+        } finally {
+          e.dispose();
+          await clearDisk();
+        }
+      });
+
       await test("two slides open at once, read in turns; a closed slide is no longer read", async () => {
         const tdz = await tiff.deepZoom({ tileSize: 254 });
         const reads = [];
