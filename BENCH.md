@@ -26,7 +26,7 @@ on AWS instead of GitHub's runners.
   disk cache. The S3 bucket is in the same region.
 - **Build:** release profile, `target-cpu=x86-64-v3`, branches aligned to 32 bytes and functions to
   64 (`-C llvm-args=-x86-align-branch-boundary=32 -C llvm-args=-x86-align-branch=fused+jcc+jmp
-  -C llvm-args=-align-all-functions=6`), Rust 1.100.1, the `avx512` feature off, in the CI image of
+  -C llvm-args=-align-all-functions=6`), Rust 1.99.0, the `avx512` feature off, in the CI image of
   [base-images](https://github.com/AzAvalon/base-images) (0.5.1). 0.4.0 has its own decoders
   (lamelle-jpeg 0.3.0, lamelle-j2k 0.2.0, lamelle-jxr 0.2.0), 0.3.0 its own (0.2.1, 0.1.1, 0.1.0);
   both use lamelle-zstd 0.1.1.
