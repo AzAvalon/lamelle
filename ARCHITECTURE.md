@@ -9,7 +9,7 @@ choices are in `specs/design-notes.md`; each file format is described in `specs/
 lamelle reads whole-slide images: very large microscopy images stored as pyramids of tiles.
 
 - It opens a slide from a local path, a URL (S3, GCS, Azure, HTTP), or a source the caller
-  supplies, and finds out which of its 18 formats it is.
+  supplies, and finds out which of its 19 formats it is.
 - It reads any rectangle of any level as RGB8, RGBA8 or BGRA8 pixels, and gives the metadata, the OpenSlide-style properties, the associated
   images and the ICC profile.
 - It reads hostile files safely: every size, offset and count taken from a file is checked
@@ -34,8 +34,8 @@ The table describes the implementation crate.
 | Module | Holds |
 | --- | --- |
 | `core` | The vocabulary (geometry, pixels, chunks, errors, limits, the `Cursor`), the I/O traits `Blob` and `Dir`, the planner, the executor, the chunk cache, the decode pool, the canvas, and `Core`, which owns them for one engine. |
-| `codecs` | The decoders: JPEG, JPEG 2000, JPEG XR, TIFF sample codecs, PNG, BMP, DICOM RLE, raw samples. `CodecSet` decodes every codec. |
-| `formats` | Detection and the drivers: the shared TIFF parser and its vendors (Aperio, NDPI, Trestle, Leica SCN, Huron, BIF, Philips, ARGOS, OME-TIFF, generic), DICOM, MIRAX, CZI, VSI, VMS, iSyntax, KFB. |
+| `codecs` | The decoders: JPEG, JPEG 2000, JPEG XR, WebP, TIFF sample codecs, PNG, BMP, DICOM RLE, raw samples. `CodecSet` decodes every codec. |
+| `formats` | Detection and the drivers: the shared TIFF parser and its vendors (Aperio, NDPI, Trestle, Leica SCN, Huron, BIF, Philips, ARGOS, OME-TIFF, generic), DICOM, MIRAX, CZI, VSI, VMS, iSyntax, KFB, OME-Zarr. |
 | `store` | The store logic, with no runtime and no HTTP client: flights, the limiter, the fetch policy, the block cache, readahead, open traces. |
 | `store::adapter` | Feature `object-store`: `object_store` clients, a private tokio runtime, the disk tier, hedging. |
 | `local` | Local files: one descriptor per file, positional reads, a read-only file map. |
@@ -56,7 +56,7 @@ The internal benchmarks and some integration tests use the core's `testing` feat
 | --- | --- | --- |
 | `core` | `bytes`, `quick_cache`, `smallvec`, `futures-util`, `rayon` (native only) | tokio, `object_store`, `codecs`, `formats`, `store`, `api` |
 | `codecs` | `core` and the decoder crates | `formats`, `store`, `api` |
-| `formats` | `core`, `codecs`, the XML parser | `store`, `api`, tokio |
+| `formats` | `core`, `codecs`, the XML and JSON parsers | `store`, `api`, tokio |
 | `store` (logic) | `core`, `quick_cache`, `futures-util` | tokio, `object_store`, `codecs`, `formats` |
 | `store::adapter` | `store`, `core`, `object_store`, tokio | `codecs`, `formats` |
 | `deepzoom` | `core`, `fast_image_resize`; `api` (`Slide`, `Image`) in its handle only | `formats`, `store` |
@@ -121,7 +121,7 @@ its chunks use, what to do with missing chunks, and how its chunks are laid out:
 
 | Layout | Used by | Meaning |
 | --- | --- | --- |
-| `Layout::Grid` | TIFF tiles and strips, DICOM frames, VSI, NDPI blocks, KFB tiles | A regular grid of chunks and a `ChunkIndex` that locates them. |
+| `Layout::Grid` | TIFF tiles and strips, DICOM frames, VSI, NDPI blocks, KFB tiles, Zarr chunks | A regular grid of chunks and a `ChunkIndex` that locates them. |
 | `Layout::Placed` | MIRAX, CZI, VMS, BIF, Leica SCN, Trestle | Positioned chunks that may overlap, in paint order (later is on top), with a spatial index. |
 | `Layout::Derived` | iSyntax | Pixels computed from other chunks by a `Synthesize`. |
 
@@ -149,7 +149,7 @@ index.
 `formats::drivers()` lists the drivers in a fixed order, which is OpenSlide's precedence (KFB,
 which OpenSlide does not read, comes before the TIFF formats):
 
-1. a directory: a DICOM series;
+1. a directory: an OME-Zarr image (it has a `zarr.json` and no DICOM file), else a DICOM series;
 2. MIRAX (path and companion directory);
 3. VSI (extension);
 4. DICOM (Part 10 magic);
@@ -166,6 +166,12 @@ the slide's directory only, counts every awaited read against `Limits::open_requ
 out `BlobId` values. Before the open reads further, every blob is advised the driver's fetch
 profile.
 
+An OME-Zarr image is thousands of files, and only an attempt to open one tells whether it is there.
+Its driver makes one blob for all of them (`formats/zarr/files.rs`): each file has a window of the
+blob's addresses, and is opened by the first read that needs it. The window starts with a small record,
+the file's length and the index of its shard, which the chunk index asks for as any table. So the
+planner, the memory budget and the merged requests work on it as on one file.
+
 Parsers are `async fn` over a `Blob`. On a local file every read is ready at once, so an open
 completes without yielding. On a store, independent reads are joined into one batch. A driver
 never blocks, never starts a thread and never tests the target.
@@ -174,7 +180,8 @@ never blocks, never starts a thread and never tests the target.
 
 `Codec` (`core/source.rs`) is plain data: the codec and its parameters, for example JPEG with
 its shared tables, restart-marker JPEG for NDPI and VMS, TIFF sample codecs, DICOM items, or
-`Custom` for a decoder a format owns (the iSyntax Hulsken decoder). A level lists its codecs and
+`Custom` for a decoder a format owns (the iSyntax Hulsken decoder). `Codec::Packed` puts byte codecs
+(Zstandard, gzip, a CRC-32C) around another codec, as Zarr does. A level lists its codecs and
 each located chunk picks one. What a codec can do (reduced sizes, parts of a chunk, the largest frame
 its stream may declare, what a chunk costs) is one table, `Codec::ability` (`core/ability.rs`).
 
@@ -481,7 +488,7 @@ runs one engine per Web Worker and routes each read to the worker that holds its
 | I9 | A warm local read creates no task and no hand-off. | `local_warm_read_spawns_nothing` |
 | I10 | A cache never exceeds its budget by more than one entry. | `cache_budget_holds` |
 | I11 | `target_arch` appears only in `browser.rs` / `native.rs` pairs. | `tools/ci/invariants.py` (a gate on a module declaration aside) |
-| I12 | `unsafe` only in the file map, the disk tier's reads, the run-time choice of AVX2 loops and the NEON loads and stores of the pixel loops, each block with a `SAFETY` comment. | `#![deny(unsafe_code)]` in the library, the test kit and the bindings; `tools/ci/invariants.py` allows `unsafe` in three files: the file map, the disk tier's `pread` and `core/simd/native.rs` |
+| I12 | `unsafe` only in the file map and the advice on a local file, the disk tier's reads, the run-time choice of AVX2 loops and the NEON loads and stores of the pixel loops, each block with a `SAFETY` comment. | `#![deny(unsafe_code)]` in the library, the test kit and the bindings; `tools/ci/invariants.py` allows `unsafe` in three files: the local files, the disk tier's `pread` and `core/simd/native.rs` |
 
 ## Tests
 

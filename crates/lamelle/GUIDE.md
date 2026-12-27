@@ -75,7 +75,43 @@ Every format gives one image of 8-bit RGB today, which converts to RGBA and BGRA
 
 Some slides are several files. Open the `.mrxs`, `.vsi`, `.vms` or `.vmu` file, and keep its companion
 files beside it under their own names. Open a DICOM series by one of its files, or by the directory that
-holds it (in a bucket, without a `/` at the end).
+holds it.
+
+### OME-Zarr
+
+lamelle reads OME-Zarr 0.5 images: the levels of the slide are Zarr version 3
+arrays of 8-bit RGB. Open the directory of the image, `slide.zarr`, as you open a file, or the `zarr.json`
+in it: a local path, a bucket or an HTTP server. The other files are found by their names, so the server
+needs no listing, and the address of the `zarr.json` asks for none. In a bucket, let the credentials list
+it all the same: without that right the slide opens, but a store answers "forbidden" for a chunk that is
+not stored, and the read fails.
+
+The chunks may be plain samples, or JPEG, PNG or WebP images; they may be packed with Zstandard or gzip,
+and grouped in shards. Prefer shards for slides in a bucket: with one file per chunk, every chunk is a
+request of its own.
+
+An array names its codecs. Some writers use a name of their own for an ordinary codec. lamelle refuses a
+name it does not know, and the error gives that name. If you know what it stands for, tell the engine.
+Names that already have a meaning, such as `webp` or `bytes`, cannot be given another:
+
+```rust no_run
+use lamelle::{Engine, config::ZarrCodec};
+
+fn main() -> lamelle::Result<()> {
+    let engine = Engine::builder()
+        .zarr_codec("example.webp", ZarrCodec::Webp) // these chunks are WebP images
+        .build()?;
+    let slide = engine.open_blocking("slide.zarr")?;
+    let _ = slide.levels();
+    Ok(())
+}
+```
+
+Copy the whole directory. A chunk whose file is not there reads as background, as Zarr has it for a
+chunk that was not written, so nothing tells a partial copy from a whole one. On a local disk, a file of
+chunks that is a symbolic link is an error; a directory may be a link.
+
+What is read, and what is refused, is in [specs/zarr.md](../../specs/zarr.md).
 
 ## What the slide is
 

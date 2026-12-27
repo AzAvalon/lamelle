@@ -9,7 +9,7 @@ This package is the Python binding of the Rust library
 
 It reads Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche
 BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI, Philips
-iSyntax and KFBio KFB.
+iSyntax, KFBio KFB and OME-Zarr 0.5.
 
 ## Install
 
@@ -37,7 +37,7 @@ with lamelle.open("CMU-1.svs") as s:               # or "s3://bucket/CMU-1.svs"
 
 Some slides are several files. Open the `.mrxs`, `.vsi`, `.vms` or `.vmu` file, and keep its companion
 files beside it under their own names. Open a DICOM series by one of its files, or by the directory that
-holds it (in a bucket, without a `/` at the end).
+holds it, and an OME-Zarr image by its directory or by the `zarr.json` in it.
 
 The [examples](https://github.com/AzAvalon/lamelle/blob/main/examples/README.md#python-python)
 are small programs you can run.
@@ -118,6 +118,18 @@ engine.stats()      # cache bytes, hits and misses, store requests
 
 JPEG is decoded byte for byte as libjpeg-turbo (and so OpenSlide) decodes it, by a decoder
 written in Rust, as are the other codecs: the wheel holds no C decoder.
+
+An OME-Zarr image names the codec of its chunks. When a writer used a name of its own for an ordinary
+codec, say which one it is:
+
+```python
+engine = lamelle.Engine(zarr_codecs={"example.webp": "webp"})
+s = engine.open("slide.zarr")
+```
+
+The codecs are `"jpeg"`, `"png"`, `"webp"`, `"zstd"`, `"gzip"` and `"crc32c"`. Without this, the
+open fails with an error that names the unknown codec. A name that already has a meaning in Zarr,
+such as `"webp"` or `"bytes"`, cannot be given another.
 
 Two engines share nothing. Each has its own threads, so several engines in one process may use
 more cores than you have unless you set `threads`.

@@ -8,8 +8,8 @@ without downloading them first.
 
 It reads Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS, Leica SCN, Roche
 BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI, Zeiss CZI, Philips
-iSyntax and KFBio KFB. It finds the format from the file's content; VSI and MIRAX slides are
-also told by their extension.
+iSyntax, KFBio KFB and OME-Zarr 0.5. It finds the format from the file's content; VSI and MIRAX
+slides are also told by their extension.
 
 ## Example
 

@@ -11,10 +11,10 @@ lamelle reads whole-slide images: the very large image pyramids of digital patho
 written in Rust. It reads local files, and files in object storage (S3, GCS, Azure, HTTP),
 without downloading them first.
 
-- **18 formats, one API.** Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS,
+- **19 formats, one API.** Aperio SVS, generic, Philips, Huron, Trestle and OME TIFF, ARGOS,
   Leica SCN, Roche BIF, Hamamatsu NDPI, VMS and VMU, 3DHISTECH MIRAX, DICOM WSI, Olympus VSI,
-  Zeiss CZI, Philips iSyntax and KFBio KFB. The format is found from the file's content; VSI
-  and MIRAX also by their extension.
+  Zeiss CZI, Philips iSyntax, KFBio KFB and OME-Zarr 0.5. The format is found from the file's
+  content; VSI and MIRAX also by their extension.
 - **Built for servers.** A `Slide` is a cheap handle that every thread can share. An engine
   holds one tile cache and one pool of decode threads for all its slides.
 - **Fast on object storage.** A read fetches only the bytes it needs, in as few requests as it
