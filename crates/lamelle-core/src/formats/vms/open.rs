@@ -201,6 +201,10 @@ async fn open_vms(cx: &OpenCtx<'_>, kf: &KeyFile) -> Result<Opened> {
                 continue;
             }
             let (lw, lh) = (w / u64::from(denom), h / u64::from(denom));
+            // an image under 8 pixels has no level at every reduction
+            if denom > 1 && (lw == 0 || lh == 0) {
+                continue;
+            }
             by_width.retain(|l| l.0 != lw);
             by_width.push((
                 lw,
