@@ -264,6 +264,7 @@ export class Pool {
         break;
       }
     }
+    this.#drop(msg.file);
   }
 
   #file(key) {
@@ -273,6 +274,12 @@ export class Pool {
       this.files.set(key, f);
     }
     return f;
+  }
+
+  /** Forgets file `key` once nothing of it is kept, being fetched or waited for. */
+  #drop(key) {
+    const f = this.files.get(key);
+    if (f && f.pieces.length + f.fetching.length + f.waiting.length === 0) this.files.delete(key);
   }
 
   /** The bytes of `start..end` from the pieces of `f` that cover it, or `null`. */
@@ -349,18 +356,19 @@ export class Pool {
     this.bytesSize += bytes.length;
     while (this.bytesSize > this.bytesBudget) {
       let oldest = null;
-      for (const g of this.files.values()) {
-        for (const p of g.pieces) if (!oldest || p.used < oldest.p.used) oldest = { g, p };
+      for (const [key, g] of this.files) {
+        for (const p of g.pieces) if (!oldest || p.used < oldest.p.used) oldest = { key, g, p };
       }
       if (!oldest) break;
       oldest.g.pieces = oldest.g.pieces.filter((p) => p !== oldest.p);
       this.bytesSize -= oldest.p.bytes.length;
+      this.#drop(oldest.key);
     }
   }
 
   /** What worker `w` was fetching or waiting for: forgotten, the waiting asks asked again. */
   #releaseBytes(w) {
-    for (const f of this.files.values()) {
+    for (const [key, f] of this.files) {
       f.fetching = f.fetching.filter((x) => x.w !== w);
       f.waiting = f.waiting.filter((x) => {
         if (x.w !== w) return true;
@@ -368,6 +376,7 @@ export class Pool {
         return false;
       });
       this.#retry(f);
+      this.#drop(key);
     }
   }
 
@@ -617,7 +626,10 @@ export class Pool {
   async clear() {
     if (this.disposed) throw disposed();
     await this.ready();
-    for (const f of this.files.values()) f.pieces = [];
+    for (const [key, f] of this.files) {
+      f.pieces = [];
+      this.#drop(key);
+    }
     this.bytesSize = 0;
     await Promise.all(this.workers.map((w) => this.#send(w, { type: "clear" })));
   }
