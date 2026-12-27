@@ -224,6 +224,43 @@ fn eviction_drops_the_least_recently_used_objects() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+/// An object kept that is evicted has no name any more when the lock on the objects kept is released,
+/// and still has its bytes: they are freed after it. One used since it was picked stays.
+#[test]
+fn an_evicted_file_is_freed_after_the_lock() {
+    let base = scratch("evict-kept");
+    let disk = Disk::new(DiskOptions::new(&base));
+    let object = disk.object("s3://b", "0", 1_000, "E").unwrap();
+    object.write(0, &bytes(400, 1));
+    while disk.unwritten.load(Ordering::Relaxed) > 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let path = object.path.clone();
+    drop(object);
+    let key = object_key("s3://b", "0", 1_000, "E");
+    let used = until_kept(&disk, &key);
+    assert!(disk.remove_kept(&key, used + 1).is_none());
+    assert!(path.exists());
+    let file = disk.remove_kept(&key, used).unwrap();
+    assert!(!path.exists());
+    assert_eq!(file.metadata().unwrap().len(), 1_000);
+    assert_eq!(disk.stats().bytes, 0);
+    assert!(disk.remove_kept(&key, used).is_none());
+    drop(disk);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// When the object `key`, whose last reader is gone, was last used.
+fn until_kept(disk: &Disk, key: &str) -> u64 {
+    loop {
+        // the writer may hold the object a little longer
+        if let Some(kept) = lock(&disk.kept).get(key) {
+            return kept.used;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// A disk that gets full before the budget: the least recently used objects make room, and
 /// the cache keeps to what the disk holds from then on.
 #[test]
