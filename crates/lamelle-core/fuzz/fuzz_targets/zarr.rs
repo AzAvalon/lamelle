@@ -1,0 +1,9 @@
+//! The `zarr` driver: the input's layout is in `lamelle::fuzzing::driver_targets`.
+#![no_main]
+
+#[path = "../engine.rs"]
+mod engine;
+
+libfuzzer_sys::fuzz_target!(|data: &[u8]| {
+    let _ = lamelle::fuzzing::open_and_read(engine::engine(), "zarr", data);
+});

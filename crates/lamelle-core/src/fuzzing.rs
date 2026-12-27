@@ -25,7 +25,7 @@ use crate::{
         source::JpegColor,
         task::block_on,
     },
-    formats::{Sample, drivers, fuzz_driver, parse_xml},
+    formats::{Sample, ZarrCodec, drivers, fuzz_driver, parse_xml},
 };
 
 /// The driver targets: the samples of the formats, in the order of the registry. A slide of one
@@ -62,6 +62,8 @@ pub fn engine() -> Engine {
         .metadata_cache(8 << 20)
         .threads(2)
         .limits(limits)
+        // the seeds hold a codec of this name
+        .zarr_codec("example.jpeg", ZarrCodec::Jpeg)
         .build()
         .expect("the fuzz engine")
 }

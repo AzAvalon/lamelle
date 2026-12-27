@@ -127,6 +127,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "zarr"
+path = "fuzz_targets/zarr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ndpi"
 path = "fuzz_targets/ndpi.rs"
 test = false
