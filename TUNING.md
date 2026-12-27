@@ -174,7 +174,7 @@ These are the defaults on a 64-bit machine. In a browser, both caches are shares
 | Setting | Default | When to change it |
 |---|---:|---|
 | Tile cache | 256 MiB | Raise it when many users look at the same places. Lower it when memory is short |
-| Block cache | 1 GiB | Lower it when memory is short. For scans, keep at least 4 times `readahead` for each slide scanned at once: all slides share a quarter of this cache for the readahead. The default is enough for 32 slides |
+| Block cache | 1 GiB | Lower it when memory is short. For scans, keep at least 4 times `readahead` for each slide scanned at once: all slides share a quarter of this cache for the readahead. The default is enough for 32 slides, and for fewer when large tiles come from the disk cache: these bytes count there, and may be more than `readahead` for one slide |
 
 A disk cache does not replace the block cache: for most formats, the blocks fetched from the store are kept
 in memory too. With a disk cache and the default settings, reading random tiles or a viewer of a large MIRAX

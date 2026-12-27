@@ -322,8 +322,9 @@ request bills these too: `readahead` 0 turns it off.
 With 16 MiB, scans of MIRAX, iSyntax and OME-TIFF slides were faster, and those of other formats were not
 ([TUNING.md](https://github.com/AzAvalon/lamelle/blob/main/TUNING.md#readahead)). The amount is for each
 slide, but all the slides of an engine that are in stores hold at most a quarter of `block_cache_bytes`
-together ahead of their scans: 256 MiB needs a block cache of 1 GiB, the default. This counts the bytes
-fetched from the store, not those read from the disk cache.
+together ahead of their scans: 256 MiB needs a block cache of 1 GiB, the default. That quarter
+counts the bytes read from the disk cache too, and `readahead` does not: from the disk cache, one slide
+may hold more than `readahead` ahead, up to that quarter.
 
 Of these bytes, about a quarter of the tile cache is decoded ahead, for all the slides being read: 64 MiB
 of pixels with the default cache, about 340 tiles of 256 pixels. The rest waits as it is stored, and is

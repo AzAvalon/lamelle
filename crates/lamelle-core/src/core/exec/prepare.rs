@@ -25,6 +25,7 @@ use super::{
 use crate::core::{
     ahead::{
         depth::{Found, Loss},
+        ledger::Room,
         predictor::{Predictor, Read, Run},
     },
     chunk::ChunkKey,
@@ -71,7 +72,8 @@ const ROUNDS: u64 = 4;
 #[derive(Debug)]
 pub struct AheadBudget {
     shares: Mutex<Shares>,
-    /// The most bytes fetched and not read yet: those of stores, and those of local files.
+    /// The most bytes fetched and not read yet: those of slides in stores, read from the disk cache
+    /// or not, and those of local files.
     stores: u64,
     local: u64,
     /// The requests in flight to one back-end at most.
@@ -224,7 +226,8 @@ impl Going {
 /// The scans of one slide's readers.
 #[derive(Default)]
 pub struct Ahead {
-    /// Stored bytes held ahead of the reads at most; 0 when nothing is prepared.
+    /// Bytes asked for and held ahead of the reads at most, without those of the disk cache; 0 when
+    /// nothing is prepared.
     room: u64,
     /// The slide is on this machine.
     local: bool,
@@ -561,7 +564,8 @@ impl Ahead {
     ///
     /// # Errors
     ///
-    /// It never may: it asks for more than the slide may ever hold.
+    /// It never may: it asks the store for more than the slide may ever hold, or needs more with what
+    /// is on disk than all of them may ([`Room`]). Waiting, it would hold back those behind it.
     pub(super) fn may_fetch(
         &self,
         core: &Core,
@@ -577,7 +581,7 @@ impl Ahead {
             let one = asked.bytes.saturating_mul(1024) / asked.pixels.max(1);
             state.stored = averaged(state.stored, one);
         }
-        if need.bytes > self.room {
+        if need.bytes > self.room || need.in_memory() > self.shared_room() {
             return Err(Error::Cancelled);
         }
         if need.bytes > 0 && !self.local {
@@ -586,25 +590,38 @@ impl Ahead {
         let may = self.within_budget(&mut state, |state, room| {
             let decoded = state.decoded_room(core);
             state.predictor.ledger.bring_near(decoded);
-            state.predictor.ledger.may_fetch(run, need.bytes, room)
+            state.predictor.ledger.may_fetch(run, need, room)
         });
         state.tell();
         Ok(may)
     }
 
+    /// The most bytes that the slides of the engine hold ahead of their reads together.
+    fn shared_room(&self) -> u64 {
+        let budget = self.budget.as_ref();
+        budget.map_or(
+            0,
+            |(all, _)| if self.local { all.local } else { all.stores },
+        )
+    }
+
     /// Runs `ask`, which may change what the slide holds, with the bytes it may have fetched now.
-    fn within_budget<T>(&self, state: &mut State, ask: impl FnOnce(&mut State, u64) -> T) -> T {
+    fn within_budget<T>(&self, state: &mut State, ask: impl FnOnce(&mut State, Room) -> T) -> T {
         let Some((budget, slide)) = &self.budget else {
-            return ask(state, self.room);
+            return ask(
+                state,
+                Room {
+                    own: self.room,
+                    shared: self.room,
+                },
+            );
         };
         let mut shares = lock(&budget.shares);
         state.others = shares.others(*slide, self.local);
-        let most = if self.local {
-            budget.local
-        } else {
-            budget.stores
+        let room = Room {
+            own: self.room,
+            shared: self.shared_room().saturating_sub(state.others.fetched),
         };
-        let room = self.room.min(most.saturating_sub(state.others.fetched));
         let got = ask(state, room);
         let now = shares.now;
         let share = shares.of.entry(*slide).or_default();
@@ -1711,6 +1728,11 @@ mod tests {
     /// A new run of `ahead` asks for `bytes`, to leave `decoded` bytes decoded: whether it may fetch
     /// them now, or `None` when it never may.
     fn ask(core: &Core, ahead: &Ahead, bytes: u64, decoded: u64) -> Option<bool> {
+        ask_for(core, ahead, ToFetch { bytes, on_disk: 0 }, decoded)
+    }
+
+    /// [`ask`] for `need`, some of which may be on disk.
+    fn ask_for(core: &Core, ahead: &Ahead, need: ToFetch, decoded: u64) -> Option<bool> {
         let run = {
             let mut state = lock(&ahead.state);
             let id = state.predictor.ledger.add(RUN, Trust::Sure);
@@ -1718,9 +1740,8 @@ mod tests {
             state.start(&run);
             run
         };
-        let need = ToFetch { bytes };
         let asked = Asked {
-            bytes,
+            bytes: need.in_memory(),
             pixels: 1 << 20,
             decoded,
         };
@@ -1769,18 +1790,151 @@ mod tests {
         assert_eq!(held(), 0);
     }
 
-    /// A run that asks for more than the slide may ever hold is not made: it holds back none of those
-    /// behind it.
-    #[test]
-    fn a_run_larger_than_the_room_holds_nothing_back() {
+    /// Bytes read from the disk cache are held as those of the store are: they count in what the
+    /// slides of an engine share, and are given back with the slide. They are no reason to take the
+    /// slide for one that needs its store.
+    #[rstest]
+    #[case::on_disk(0, 4)]
+    #[case::half_of_them(2, 2)]
+    fn bytes_on_disk_share_the_budget(#[case] of_store: u64, #[case] on_disk: u64) {
         const MIB: u64 = 1 << 20;
         let core = core(Dec::new(), Arc::new(Threads), 2);
-        let ahead = Ahead::in_store(&core, 9 * MIB, &AheadBudget::new(64 * MIB, 0, 64));
+        let budget = AheadBudget::new(32 * MIB, 0, 64);
+        let mut slides: Vec<Ahead> = (0..16)
+            .map(|_| Ahead::in_store(&core, 9 * MIB, &budget))
+            .collect();
+        let need = ToFetch {
+            bytes: of_store * MIB,
+            on_disk: on_disk * MIB,
+        };
+        let held = || {
+            let shares = lock(&budget.shares);
+            shares.of.values().map(|share| share.fetched).sum::<u64>()
+        };
+        for may in [8, 0] {
+            let ask = |ahead: &&Ahead| ask_for(&core, ahead, need, 0) == Some(true);
+            assert_eq!(slides.iter().filter(ask).count(), may);
+            assert_eq!(held(), 32 * MIB);
+        }
+        let needs_store = slides[0].needs_store.load(Ordering::Relaxed) > 0;
+        assert_eq!(needs_store, of_store > 0);
+        slides.remove(0);
+        assert_eq!(held(), 28 * MIB);
+    }
+
+    /// Runs of large tiles that are on disk are under way several at once for one slide, though each needs
+    /// more than it may ask a store for.
+    #[rstest]
+    #[case::three_tiles_of_1024(3 * 3)]
+    #[case::two_tiles_of_2048(2 * 12)]
+    fn large_tiles_on_disk_are_prepared_side_by_side(#[case] mib: u64) {
+        const MIB: u64 = 1 << 20;
+        let core = core(Dec::new(), Arc::new(Threads), 4);
+        let ahead = Ahead::in_store(&core, 8 * MIB, &AheadBudget::new(256 * MIB, 0, 64));
+        let need = ToFetch {
+            bytes: 0,
+            on_disk: mib * MIB,
+        };
+        for _ in 0..4 {
+            assert_eq!(ask_for(&core, &ahead, need, 0), Some(true));
+        }
+    }
+
+    /// Many slides scanned at once from the disk cache never hold more than what is for all of them,
+    /// whatever they need and whichever is read, and they use it.
+    #[test]
+    fn many_slides_on_disk_stay_within_the_budget() {
+        const MIB: u64 = 1 << 20;
+        let mut rng = Rng::new(3);
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let budget = AheadBudget::new(32 * MIB, 0, 64);
+        let slides: Vec<Ahead> = (0..24)
+            .map(|_| Ahead::in_store(&core, 8 * MIB, &budget))
+            .collect();
+        let mut most = 0;
+        for _ in 0..5_000 {
+            let ahead = &slides[rng.below(24) as usize];
+            let need = ToFetch {
+                bytes: rng.below(3) * MIB,
+                on_disk: rng.below(13) * MIB,
+            };
+            ask_for(&core, ahead, need, 0);
+            // the first run of a slide is read, and those that wait may go
+            let ahead = &slides[rng.below(24) as usize];
+            let mut state = lock(&ahead.state);
+            if let Some(first) = state.going.keys().min().copied() {
+                for _ in 0..RUN {
+                    state.predictor.ledger.took(first);
+                }
+            }
+            ahead.within_budget(&mut state, |state, room| {
+                state.predictor.ledger.admit(room);
+            });
+            state.tell();
+            drop(state);
+            let shares = lock(&budget.shares);
+            let held: u64 = shares.of.values().map(|share| share.fetched).sum();
+            assert!(held <= 32 * MIB, "{held} bytes held");
+            most = most.max(held);
+        }
+        assert!(most > 28 * MIB, "{most} bytes at most");
+    }
+
+    /// A run that asks the store for more than the slide may ever hold is not made, nor is one that
+    /// needs more than all of them may with what is on disk: it holds back none of those behind it.
+    #[rstest]
+    #[case::of_the_store(24, 0, 64)]
+    #[case::on_disk(0, 65, 64)]
+    #[case::of_the_store_with_a_small_cache(6, 0, 4)]
+    #[case::on_disk_with_a_small_cache(0, 6, 4)]
+    fn a_run_larger_than_the_room_holds_nothing_back(
+        #[case] of_store: u64,
+        #[case] on_disk: u64,
+        #[case] shared: u64,
+    ) {
+        const MIB: u64 = 1 << 20;
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let ahead = Ahead::in_store(&core, 9 * MIB, &AheadBudget::new(shared * MIB, 0, 64));
         let leads = || lock(&ahead.state).predictor.ledger.held() > 0;
-        assert_eq!(ask(&core, &ahead, 24 * MIB, 0), None);
+        let need = ToFetch {
+            bytes: of_store * MIB,
+            on_disk: on_disk * MIB,
+        };
+        assert_eq!(ask_for(&core, &ahead, need, 0), None);
         assert!(!leads());
         assert_eq!(ask(&core, &ahead, 4 * MIB, 0), Some(true));
         assert!(leads());
+    }
+
+    /// A run whose bytes are on disk is prepared, and holds them until it is read: also when that is
+    /// more than its slide may ask a store for, if the other slides leave room for it.
+    #[rstest]
+    #[case::within_the_room(4, 0, true)]
+    #[case::larger(24, 40, true)]
+    #[case::the_others_leave_less(24, 41, false)]
+    fn a_run_on_disk_holds_its_bytes(#[case] mib: u64, #[case] others: u64, #[case] goes: bool) {
+        const MIB: u64 = 1 << 20;
+        let core = core(Dec::new(), Arc::new(Threads), 2);
+        let budget = AheadBudget::new(64 * MIB, 0, 64);
+        let other = Ahead::in_store(&core, 64 * MIB, &budget);
+        ask(&core, &other, others * MIB, 0);
+        let blob = Ctl::new(16);
+        blob.gate(0);
+        blob.on_disk.store(mib * MIB, Ordering::Relaxed);
+        let mut slide = in_store(&blob);
+        Arc::get_mut(&mut slide).unwrap().ahead = Ahead::in_store(&core, 9 * MIB, &budget);
+        let id = lock(&slide.ahead.state)
+            .predictor
+            .ledger
+            .add(4, Trust::Sure);
+        let run = Going::new(id);
+        lock(&slide.ahead.state).start(&run);
+        let job = whole_of(&slide);
+        let mut made = Box::pin(prepare_window(&core, &job, &run));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(made.as_mut().poll(&mut cx).is_pending());
+        let held = lock(&slide.ahead.state).predictor.ledger.held();
+        assert_eq!(held, if goes { mib * MIB } else { 0 });
     }
 
     /// The tiles decoded ahead for all the slides of an engine take a quarter of its cache at most,

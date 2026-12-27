@@ -86,8 +86,8 @@ pub struct StoreOptions {
     /// first answer wins; when one of the two fails, the other is waited for. Only with a free
     /// request slot, at most one request in twenty.
     pub hedge: bool,
-    /// The most bytes one slide asks for ahead of its reads (default 8 MiB). 0: none, and no
-    /// request is sent that no read needs.
+    /// The most bytes one slide asks its store for ahead of its reads (default 8 MiB). 0: none, and
+    /// no request is sent that no read needs.
     ///
     /// The engine recognises reads that walk a level row by row or column by column. It fetches the
     /// tiles of the windows they read next, this many bytes ahead at most, and decodes them on the
@@ -103,7 +103,9 @@ pub struct StoreOptions {
     /// and read tile by tile in rows: that is such a walk. Both back off when the bytes they fetched go
     /// unused. The amount is per slide, but the slides of an engine that are in stores hold at most a
     /// quarter of [`StoreOptions::block_cache_bytes`] together ahead of the reads of walks: 256 MiB needs
-    /// 1 GiB there, the default. Of what is fetched, about a quarter of the tile cache is decoded
+    /// 1 GiB there, the default. That quarter counts the bytes read from the disk cache too, and
+    /// this amount does not: from the disk cache, one slide may hold more than this ahead, up to that
+    /// quarter. Of what is fetched, about a quarter of the tile cache is decoded
     /// ahead for all of them, 64 MiB of pixels with the default cache; the rest waits as it is stored.
     /// Many slides at once may pass that quarter for a while, never the tile cache itself.
     ///

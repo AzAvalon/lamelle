@@ -631,6 +631,42 @@ fn the_smaller_of_blocks_and_chunks_is_fetched(#[case] profile: ProfileId, #[cas
     assert_eq!(rig.mem.gets(), before);
 }
 
+/// Bytes on disk are priced as what the fetch then holds in memory, the bytes between two near ranges
+/// included, and not as bytes of the store. Once in memory they are not counted any more.
+#[test]
+fn bytes_on_disk_are_priced_apart() {
+    const BLOCK: u64 = 256 << 10;
+    let bytes = data(16);
+    let rig = Rig::new();
+    rig.mem.put("f", bytes.clone());
+    rig.store.set_disk(Arc::new(MemDisk::default()));
+    let f = rig.open("f");
+    f.advise(Advice::Profile(ProfileId::MRXS));
+    let [first] = range(3);
+    let near = first.end + 1000..first.end + 3000;
+    let [far] = range(5);
+    let missing = range(7);
+    let on_disk = [first.clone(), near.clone(), far.clone()];
+    let copy = f.target.disk.as_ref().unwrap();
+    for r in [first.start..near.end, far.clone()] {
+        copy.write(r.start, &cut(&bytes, &r).into());
+    }
+    let read = near.end - first.start + (far.end - far.start);
+    let of = |ranges: &[Range<u64>]| f.to_fetch(ranges);
+    let need = |bytes, on_disk| ToFetch { bytes, on_disk };
+    assert_eq!(of(&on_disk), need(0, read));
+    assert_eq!(of(&[&on_disk[..], &missing].concat()), need(BLOCK, read));
+    // they come from the disk alone
+    let before = rig.mem.gets();
+    let got = block_on(f.get_spare(&on_disk, Access::Tiles)).unwrap();
+    assert_eq!(rig.mem.gets(), before);
+    for (r, got) in on_disk.iter().zip(got) {
+        assert_eq!(got, cut(&bytes, r));
+    }
+    block_on(f.get_spare(&missing, Access::Tiles)).unwrap();
+    assert_eq!(of(&missing), need(0, 0));
+}
+
 /// A file whose scans are led reads nothing ahead of its reads when it has a disk cache and steps of
 /// 2 MiB or more, or when that is to be alone.
 #[test]

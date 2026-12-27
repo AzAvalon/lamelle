@@ -39,7 +39,7 @@ use crate::core::{
     chunk::{Chunk, ChunkKey, ChunkKind, SlideId},
     error::{ChunkAt, CodecName, Error, ErrorKind, Limit, Result, refuses_reduce},
     geom::{Extent, Rect, Size},
-    io::{Access, Blob, BoxFut, Version},
+    io::{Access, Blob, BoxFut, ToFetch, Version},
     limits::Limits,
     owner::{Core, CoreParts},
     pixel::{PixelFormat, SampleLayout},
@@ -83,6 +83,8 @@ pub(super) struct Ctl {
     pub(super) gets: AtomicUsize,
     /// What [`Blob::store_waits`] answers.
     pub(super) store_waits: AtomicU64,
+    /// What it says of ranges on disk ([`Blob::to_fetch`]).
+    pub(super) on_disk: AtomicU64,
 }
 
 impl Ctl {
@@ -96,6 +98,7 @@ impl Ctl {
             chaos: AtomicUsize::new(0),
             gets: AtomicUsize::new(0),
             store_waits: AtomicU64::new(0),
+            on_disk: AtomicU64::new(0),
         })
     }
 
@@ -121,6 +124,13 @@ impl Ctl {
 impl Blob for Ctl {
     fn store_waits(&self) -> u64 {
         self.store_waits.load(Ordering::Relaxed)
+    }
+
+    fn to_fetch(&self, _: &[Range<u64>]) -> ToFetch {
+        ToFetch {
+            bytes: 0,
+            on_disk: self.on_disk.load(Ordering::Relaxed),
+        }
     }
 
     fn len(&self) -> u64 {
