@@ -86,7 +86,9 @@ impl Format for Ndpi {
         let mut by_width: BTreeMap<u32, (usize, u32)> = BTreeMap::new();
         for (si, s) in strips.iter().enumerate() {
             for denom in [1u32, 2, 4, 8] {
-                if s.seg_w.is_multiple_of(denom) && s.seg_h.is_multiple_of(denom) {
+                // a strip under 8 pixels has no level at every reduction
+                let is_empty = s.width < denom || s.height < denom;
+                if !is_empty && s.seg_w.is_multiple_of(denom) && s.seg_h.is_multiple_of(denom) {
                     by_width.insert(s.width / denom, (si, denom));
                 }
             }

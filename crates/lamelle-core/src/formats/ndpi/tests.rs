@@ -74,6 +74,32 @@ fn ndpi_minimal_slide() {
     assert!(!p.contains_key("hamamatsu.empty") && !p.contains_key("hamamatsu."));
 }
 
+/// A strip under 8 pixels wide or high has the levels that hold a pixel, down to 1/8.
+#[rstest]
+#[case::narrow((5, 16), &[(5, 16), (2, 8), (1, 4)])]
+#[case::low((16, 3), &[(16, 3), (8, 1)])]
+#[case::one_pixel((1, 1), &[(1, 1)])]
+fn a_strip_under_8_pixels_opens(#[case] size: (u32, u32), #[case] levels: &[(u64, u64)]) {
+    let (w, h) = size;
+    let (j, _) = grey_jpeg(w.div_ceil(8), h.div_ceil(8), 1, grey);
+    let (b, _) = ndpi(&[&j], |at| {
+        vec![vec![
+            (256, LONG, 1, w, 0),
+            (257, LONG, 1, h, 0),
+            (259, SHORT, 1, 7, 0),
+            (273, LONG, 1, at[0], 0),
+            (279, LONG, 1, j.len() as u32, 0),
+            (65420, LONG, 1, 1, 0),
+            (SOURCE_LENS, FLOAT, 1, 20f32.to_bits(), 0),
+        ]]
+    });
+    let (s, _dir) = open_ok("small.ndpi", &b);
+    let sizes: Vec<_> = s.levels().iter().map(|l| (l.width, l.height)).collect();
+    assert_eq!(sizes, levels);
+    let img = s.read(crate::ReadRequest::at_level(0, 0, 0, w, h)).unwrap();
+    assert_eq!(img.as_bytes()[..3], [grey(0, 0); 3]);
+}
+
 /// NDPI short strings: an offset to a NUL-terminated text, or (OpenSlide #774) the bytes of the
 /// entry itself.
 #[rstest]

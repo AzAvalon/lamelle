@@ -175,6 +175,35 @@ fn levels_and_pixels(#[values(false, true)] with_opt: bool) {
     assert_eq!((m.width, m.height), (24, 16));
 }
 
+/// A slide opens when its map, or all of it, is under 8 pixels high: a level of no height is left
+/// out. An image that low holds no whole row of tiles: its levels are background, the others keep
+/// their pixels.
+#[rstest]
+#[case::the_map(&["s_map.jpg"], &[(32, H as u64), (16, H as u64 / 2), (8, 5), (4, 2), (2, 1)])]
+#[case::all_of_it(&["s.jpg", "s(1,0).jpg", "s_map.jpg"], &[(32, 5), (16, 2), (8, 5), (4, 2), (2, 1)])]
+fn images_under_8_pixels_high_open(#[case] low: &[&str], #[case] levels: &[(u64, u64)]) {
+    let (p, dir) = write("low", &Opts::default());
+    for name in low {
+        let path = dir.0.join(name);
+        let mut j = std::fs::read(&path).unwrap();
+        // SOI, DQT (69 bytes), then the SOF: marker, length, precision, height
+        assert_eq!(j[71..73], [0xff, 0xc0]);
+        j[76..78].copy_from_slice(&5u16.to_be_bytes());
+        std::fs::write(&path, j).unwrap();
+    }
+    let s = Slide::open(&p).unwrap();
+    let sizes: Vec<_> = s.levels().iter().map(|l| (l.width, l.height)).collect();
+    assert_eq!(sizes, levels);
+    for (level, &(w, h)) in levels.iter().enumerate() {
+        let got = s.read_region(level, 0, 0, w as u32, h as u32).unwrap();
+        if h < 8 {
+            check(&got, 0, 0, |_, _| BG);
+        } else {
+            check(&got, 0, 0, grid(32 / w as i64));
+        }
+    }
+}
+
 /// Regions of level 0 across JPEGs, MCU rows, blocks and segments, at and past the edges; read
 /// in an order that finds the second block of rows before the first.
 #[rstest]
