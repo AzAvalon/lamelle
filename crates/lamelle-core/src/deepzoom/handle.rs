@@ -11,16 +11,17 @@ use crate::{
         buf::PoolBuf,
         chunk::Chunk,
         error::{CorruptKind, Error, InvalidRequest, Limit, Result, corrupt, refuses_reduce},
-        exec::{DecodeJob, ExtraGroup, ExtraLevel, Mode, ReadJob, read_owned},
+        exec::{DecodeJob, ExtraGroup, ExtraLevel, Mode, ReadJob, read_owned, read_owned_cached},
         geom::{Extent, Rect, Size},
         limits::Limits,
         pixel::PixelFormat,
+        plan,
         sync::lock,
     },
 };
 
 use super::{
-    compose::{LevelSynth, MAX_THUMBNAIL_PIXELS, ResizeJob, Source, layout_of},
+    compose::{LevelSynth, MAX_THUMBNAIL_PIXELS, ResizeJob, Source, layout_of, region_under},
     options::DeepZoomOptions,
     pyramid::{Bounds, NativeLevel, Pyramid, TileRegion},
     resize::{self, crop_inside},
@@ -217,8 +218,7 @@ impl DeepZoom {
     async fn tile_untimed(&self, level: usize, col: u64, row: u64, mode: Mode) -> Result<Image> {
         if self.composed(level) {
             let (x, y, w, h) = self.pyramid.tile_rect(level, col, row)?;
-            let extra = self.block_level(level)?;
-            return self.read_blocks(extra, x, y, w, h, mode).await;
+            return self.read_blocks(level, x, y, w, h, mode).await;
         }
         let r = self.tile_region(level, col, row)?;
         self.render(r, mode).await
@@ -261,8 +261,7 @@ impl DeepZoom {
             (r.tile_width, r.tile_height) = (tw, th);
             return self.render(r, mode).await;
         }
-        let extra = self.block_level(z)?;
-        let image = self.read_blocks(extra, 0, 0, lw, lh, mode).await?;
+        let image = self.read_blocks(z, 0, 0, lw, lh, mode).await?;
         self.resize(image, None, tw, th, mode)
             .await?
             .ok_or_else(not_resized)
@@ -430,10 +429,10 @@ impl DeepZoom {
         }
     }
 
-    /// Rectangle (`x`, `y`) `w` x `h` of extra level `level`, out of its blocks.
+    /// Rectangle (`x`, `y`) `w` x `h` of Deep Zoom level `z`, out of its blocks.
     async fn read_blocks(
         &self,
-        level: u16,
+        z: usize,
         x: u64,
         y: u64,
         w: u64,
@@ -441,6 +440,8 @@ impl DeepZoom {
         mode: Mode,
     ) -> Result<Image> {
         self.check_size(w, h)?;
+        let rect = (x, y, w, h);
+        let level = self.block_level(z)?;
         let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
             i64::try_from(x),
             i64::try_from(y),
@@ -461,8 +462,31 @@ impl DeepZoom {
             reduce: 0,
             cache: true,
         };
-        let data = read_owned(self.slide.engine().core(), job, format, mode).await?;
+        let core = self.slide.engine().core();
+        let data = match read_owned_cached(core, job, format)? {
+            Some(data) => data,
+            // some blocks are to be made: from what the slide takes as one read
+            None => {
+                self.check_under(z, rect)?;
+                read_owned(core, job, format, mode).await?
+            }
+        };
         Ok(Image::new(w, h, format, data))
+    }
+
+    /// Asks the slide whether it takes, as one read, what the blocks of a rectangle of Deep Zoom
+    /// level `z` are made from: each block is a read of its own, of a small part of it.
+    fn check_under(&self, z: usize, rect: (u64, u64, u64, u64)) -> Result<()> {
+        let outside = || {
+            corrupt(
+                CorruptKind::OutOfRange,
+                "a Deep Zoom rectangle without a native region",
+            )
+        };
+        let r = region_under(&self.pyramid, z, rect).ok_or_else(outside)?;
+        let level = u16::try_from(r.level).map_err(|_| outside())?;
+        let under = Rect::new(r.x, r.y, r.width, r.height);
+        plan::check_read(&self.slide.state().desc, 0, level, under)
     }
 
     /// The extra level of Deep Zoom level `z`'s blocks. A level the composed levels do not use

@@ -199,13 +199,25 @@ place for them.
   shards) are less than 64 pixels wide or high is refused (`Error::Unsupported`), unless they are as
   wide or high as the level. In such a level, a read of 256 x 256 pixels opens 75 files at most,
   and one of 16,384 x 16,384 in files of 256 x 256 and one colour opens 12,288.
-- **Images without a pyramid**: a thumbnail, or a Deep Zoom tile of an overview, reads the whole of the
-  smallest level that is large enough. When the only level is huge, that is every file of it, and only
-  `Limits::read_bytes` bounds it: with its default of 1 GiB, about 260,000 requests for files of 64 x 64
-  pixels and one colour. With the composed levels of Deep Zoom (`composed_levels`, off by default), the
-  level is read a block at a time, and that limit does not stop it: all its files are asked for, up to
-  the 8,388,608 of a slide. The requests are sent even when no file is there, so a `zarr.json` of a few
-  hundred bytes is enough. A real image without a pyramid costs the same.
+- **Files of one read**: a region, a tile, a thumbnail or a Deep Zoom tile asks for 65,536 files
+  at most: those of chunks, one for each colour when they are apart, or the shards. Over that, the
+  read fails (`Error::Unsupported`) before anything is asked, and the error gives the number of
+  files. A composed Deep Zoom read (`composed_levels`) is counted whole, not by its blocks. A shard
+  takes more than one request: its first block and its index, both kept, then those of its chunks.
+  The largest window of the default `Limits::read_bytes` (1 GiB) covers 5,625 files of 256 x 256
+  pixels, 16,875 with the colours apart. A reduced read (`reduce`, `reduced_decode`) covers more of
+  a level for the same bytes, and can meet the limit on files of that size.
+  A large read is made in bands, rows of chunks after rows of chunks, and asks for the files of each
+  band in its turn.
+- **Images without a pyramid**: a thumbnail, or a Deep Zoom tile of an overview, reads the whole of
+  the smallest level that is large enough. A level of more than 65,536 files cannot be read so: it
+  takes a pyramid, larger chunks or shards. In files of 64 x 64 pixels that is a level of more than
+  16,384 x 16,384 pixels; with the colours apart, a third of the pixels. In larger files, another
+  limit comes first: the level is read as one region, so the default `Limits::read_bytes` refuses one
+  of more than 18,918 x 18,918 pixels. The composed levels of Deep Zoom (`composed_levels`) read it a
+  block at a time and do not meet that one: they go up to 65,536 files, 65,536 x 65,536 pixels in
+  files of 256 x 256. The requests are sent even when no file is there, and a `zarr.json` of a few
+  hundred bytes can describe such a level.
 - **Shard indexes** are read once, checked, and kept in the metadata cache. A shard of more than 1,048,576
   chunks is refused. The indexes that a read needs are fetched together.
 - **Names**: the path of a chunk is made of numbers only. The path of a level comes from the file, and must

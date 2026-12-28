@@ -6,14 +6,14 @@ use bytes::Bytes;
 
 use crate::core::{
     cursor::saturating_usize,
-    error::{CorruptKind, Error, Limit, corrupt, exceeded},
-    geom::Size,
+    error::{CorruptKind, Feature, Limit, Result, corrupt, exceeded, unsupported},
+    geom::{Grid, Rect, Size},
     plan::{Need, PlanError, Tables},
-    source::{BlobId, ChunkIndex, Loc, Ranges},
+    source::{BlobId, ChunkIndex, Container, Loc, Ranges},
 };
 
 use super::{
-    files::{RECORD_HEAD, data_at, record_at},
+    files::{MAX_READ_FILES, RECORD_HEAD, data_at, record_at},
     level::Array,
 };
 
@@ -39,7 +39,7 @@ impl LevelIndex {
         file: u64,
         last: &mut Option<(u64, Bytes)>,
         tables: &Tables<'_>,
-    ) -> Result<Bytes, PlanError> {
+    ) -> std::result::Result<Bytes, PlanError> {
         if let Some((n, record)) = last
             && *n == file
         {
@@ -53,7 +53,7 @@ impl LevelIndex {
 
     /// Where the chunk `inner` of a file is in it, from the file's record; `None` when it is not
     /// stored.
-    fn stored(&self, record: &[u8], inner: u64) -> Result<Option<Range<u64>>, Error> {
+    fn stored(&self, record: &[u8], inner: u64) -> Result<Option<Range<u64>>> {
         let damaged = |detail: String| corrupt(CorruptKind::OutOfRange, detail);
         let short = || damaged("Zarr: a file record cut short".into());
         let (head, entries) = record
@@ -105,7 +105,7 @@ impl ChunkIndex for LevelIndex {
         chunks: &[u64],
         t: &Tables<'_>,
         out: &mut Vec<Option<Loc>>,
-    ) -> Result<(), PlanError> {
+    ) -> std::result::Result<(), PlanError> {
         let planes = if self.array.colors == 1 { 3 } else { 1 };
         // every record that is missing is asked for at once
         let mut wants = Need {
@@ -148,6 +148,27 @@ impl ChunkIndex for LevelIndex {
         wants.wants.sort_unstable_by_key(|(_, r)| r.start);
         wants.wants.dedup();
         Err(PlanError::Need(wants))
+    }
+
+    /// Counts the files of the chunks of the read, which the storage is asked for one by one.
+    fn check_read(&self, grid: &Grid, rect: Rect) -> Result<()> {
+        let Some((cols, rows)) = grid.touched(rect) else {
+            return Ok(());
+        };
+        let in_file = self.array.in_file;
+        let across = cols.end.div_ceil(in_file.x) - cols.start / in_file.x;
+        let down = rows.end.div_ceil(in_file.y) - rows.start / in_file.y;
+        let files = across
+            .saturating_mul(down)
+            .saturating_mul(self.array.files.c);
+        if files <= MAX_READ_FILES {
+            return Ok(());
+        }
+        let detail = format!(
+            "a read of {files} files, more than the {MAX_READ_FILES} one read may ask for: it \
+             takes an image with a pyramid, larger chunks or shards, or a smaller read"
+        );
+        Err(unsupported(Container::Zarr, Feature::Layout(detail.into())))
     }
 
     /// Every chunk is stored whole.
