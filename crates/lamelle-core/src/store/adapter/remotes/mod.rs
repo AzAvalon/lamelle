@@ -22,11 +22,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(test)]
+use object_store::list::PaginatedListStore;
 use object_store::{ObjectStore, path::Path as ObjPath};
 
 use self::{
     backend::{NO_KEY, ObjectBackend, object_path},
-    clients::{build, built},
+    clients::{Client, build, built},
     runtime::IoRuntime,
 };
 use super::{
@@ -235,8 +237,22 @@ impl Remotes {
     /// Uses `store` for the URLs of `key` (`scheme://bucket`), for the tests.
     #[cfg(test)]
     pub(crate) fn with_client(&self, key: &str, store: Arc<dyn ObjectStore>) -> Result<()> {
+        self.with(key, Client::from(store))
+    }
+
+    /// [`Remotes::with_client`], of a client whose service lists one level at a time.
+    #[cfg(test)]
+    pub(crate) fn with_paged_client<S>(&self, key: &str, store: S) -> Result<()>
+    where
+        S: ObjectStore + PaginatedListStore,
+    {
+        self.with(key, Client::paged(store))
+    }
+
+    #[cfg(test)]
+    fn with(&self, key: &str, client: Client) -> Result<()> {
         let live = self.live()?;
-        let backend = live.backend(store, key.to_string());
+        let backend = live.backend(client, key.to_string());
         lock(&live.clients).insert(key.to_string(), backend);
         Ok(())
     }
@@ -262,7 +278,7 @@ impl Live {
         let backend = match callers.get(&address) {
             Some(c) if Arc::ptr_eq(&c.client, &store) => Arc::clone(&c.backend),
             _ => {
-                let backend = self.backend(Arc::clone(&store), shown);
+                let backend = self.backend(Client::from(Arc::clone(&store)), shown);
                 callers.insert(
                     address,
                     Caller {
@@ -293,8 +309,8 @@ impl Live {
                 .spawn(async { random::gather_entropy() });
         }
         // built without the lock: a client reads the environment and credentials files
-        let store = build(&u.scheme, &key, url, &self.opts, self.store.meter())?;
-        let backend = self.backend(store, redact(&key).into_owned());
+        let client = build(&u.scheme, &key, url, &self.opts, self.store.meter())?;
+        let backend = self.backend(client, redact(&key).into_owned());
         let mut clients = lock(&self.clients);
         if clients.len() >= self.opts.max_clients {
             // the clients no open slide holds go
@@ -305,16 +321,17 @@ impl Live {
 }
 
 impl Live {
-    /// A back-end over the client `store`, named `name` in errors: its requests run on the
+    /// A back-end over `client`, named `name` in errors: its requests run on the
     /// engine's runtime, hedged when the settings say so.
-    fn backend(&self, store: Arc<dyn ObjectStore>, name: String) -> Arc<ObjectBackend> {
+    fn backend(&self, client: Client, name: String) -> Arc<ObjectBackend> {
         let slots = Arc::new(FreeSlots::new(self.store.downgrade()));
         let hedge = self
             .opts
             .hedge
             .then(|| Arc::new(Hedger::new(Arc::clone(&self.latencies), Arc::clone(&slots))));
         let backend = Arc::new(ObjectBackend {
-            store,
+            store: client.store,
+            pages: client.pages,
             runtime: self.runtime.handle(),
             name,
             listed: self.opts.max_listed,

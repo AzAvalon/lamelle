@@ -5,7 +5,11 @@ use std::{collections::HashSet, future::ready, ops::Range, sync::Arc};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{future::try_join_all, stream::TryStreamExt};
-use object_store::{GetOptions, GetResult, ObjectStore, ObjectStoreExt, path::Path as ObjPath};
+use object_store::{
+    GetOptions, GetResult, ListResult, ObjectStore, ObjectStoreExt,
+    list::{PaginatedListOptions, PaginatedListStore},
+    path::Path as ObjPath,
+};
 
 #[cfg(any(feature = "s3", feature = "gcs", feature = "azure", feature = "http"))]
 use super::attempts::Attempts;
@@ -35,10 +39,12 @@ use crate::{
 /// awaits them.
 pub(super) struct ObjectBackend {
     pub(super) store: Arc<dyn ObjectStore>,
+    /// How its service lists one level at a time, when it can.
+    pub(super) pages: Option<Arc<dyn PaginatedListStore>>,
     pub(super) runtime: tokio::runtime::Handle,
     /// `scheme://bucket`, for errors.
     pub(super) name: String,
-    /// Most objects a listing reads, at any depth.
+    /// Most objects a listing reads: at any depth, unless it reads one level.
     pub(super) listed: usize,
     /// The hedging of its GETs, when on.
     pub(super) hedge: Option<Arc<Hedger>>,
@@ -70,6 +76,90 @@ impl ObjectBackend {
             })
         })
     }
+
+    /// [`Backend::list`] of a service that lists one level at a time: a directory is one entry of
+    /// its reply, however many objects it holds.
+    fn list_level(
+        &self,
+        pages: Arc<dyn PaginatedListStore>,
+        prefix: &str,
+        max: usize,
+    ) -> BoxFut<'static, Result<Vec<Entry>>> {
+        let location = format!("{}/{prefix}", self.name);
+        let listed = self.listed;
+        let below = match prefix {
+            "" => String::new(),
+            prefix => format!("{prefix}/"),
+        };
+        self.run(prefix, async move {
+            let mut out: Vec<Entry> = Vec::new();
+            let mut entries: HashSet<(String, bool)> = HashSet::new();
+            let mut seen = 0usize;
+            let mut page_token = None;
+            loop {
+                let options = PaginatedListOptions {
+                    delimiter: Some("/".into()),
+                    page_token,
+                    ..PaginatedListOptions::default()
+                };
+                let under = (!below.is_empty()).then_some(below.as_str());
+                let page = pages
+                    .list_paginated(under, options)
+                    .await
+                    .map_err(store_err(&location))?;
+                let ListResult {
+                    common_prefixes,
+                    objects,
+                    ..
+                } = page.result;
+                // an empty page counts: a server may send them without end
+                seen += (common_prefixes.len() + objects.len()).max(1);
+                let dirs = common_prefixes.iter().map(|dir| (dir, None));
+                let files = objects.iter().map(|o| (&o.location, Some(o.size)));
+                // a service that ignores the delimiter gives every object under the directory
+                let found = dirs
+                    .chain(files)
+                    .filter_map(|(at, len)| entry(&below, at.as_ref(), len));
+                out.extend(found.filter(|e| entries.insert((e.path.clone(), e.is_dir))));
+                // more entries than a listing reads, asked for: the listing fell short, even when
+                // the last page gave `max` of them
+                if seen > listed && (max > listed || out.len() < max) {
+                    return Err(too_long(&location, listed));
+                }
+                if out.len() >= max {
+                    break;
+                }
+                page_token = page.page_token;
+                if page_token.is_none() {
+                    break;
+                }
+            }
+            out.sort_by(|a, b| a.path.cmp(&b.path));
+            out.truncate(max);
+            Ok(out)
+        })
+    }
+}
+
+/// The entry right under the directory `below` (a slash at its end, or empty) that `key` is or lies
+/// in: `len` is the length of an object, `None` for a directory. `None` for a key that is not under
+/// it, as the object some tools write in place of the directory itself.
+fn entry(below: &str, key: &str, len: Option<u64>) -> Option<Entry> {
+    let name = key.strip_prefix(below).filter(|name| !name.is_empty())?;
+    let (first, len) = match name.split_once('/') {
+        Some((dir, _)) => (dir, None),
+        None => (name, len),
+    };
+    Some(Entry {
+        path: format!("{below}{first}"),
+        len: len.unwrap_or(0),
+        is_dir: len.is_none(),
+    })
+}
+
+/// The error of a listing of more objects than one may read.
+fn too_long(location: &str, listed: usize) -> Error {
+    wrong(location, format!("a listing of more than {listed} objects"))
 }
 
 /// Aborts a request's task when its future is dropped; a finished task ignores it.
@@ -295,6 +385,9 @@ impl Backend for ObjectBackend {
             };
             (Some(at), format!("{prefix}/"))
         };
+        if let Some(pages) = &self.pages {
+            return self.list_level(Arc::clone(pages), prefix, max);
+        }
         self.run(prefix, async move {
             // streamed, and stopped once it holds `max` entries, or past
             // `listed` objects at any depth : a listing never
@@ -309,26 +402,10 @@ impl Backend for ObjectBackend {
             while let Some(o) = objects.try_next().await.map_err(store_err(&location))? {
                 seen += 1;
                 if seen > listed {
-                    return Err(wrong(
-                        &location,
-                        format!("a listing of more than {listed} objects"),
-                    ));
+                    return Err(too_long(&location, listed));
                 }
-                let key = o.location.to_string();
-                let Some(rest) = key.strip_prefix(&below) else {
+                let Some(entry) = entry(&below, o.location.as_ref(), Some(o.size)) else {
                     continue;
-                };
-                let entry = match rest.split_once('/') {
-                    Some((dir, _)) => Entry {
-                        path: format!("{below}{dir}"),
-                        len: 0,
-                        is_dir: true,
-                    },
-                    None => Entry {
-                        path: key.clone(),
-                        len: o.size,
-                        is_dir: false,
-                    },
                 };
                 if entries.insert((entry.path.clone(), entry.is_dir)) {
                     out.push(entry);

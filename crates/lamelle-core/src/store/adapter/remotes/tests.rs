@@ -1,12 +1,22 @@
 use std::{
+    future::ready,
     ops::Range,
-    sync::{Arc, Weak},
+    pin::Pin,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Waker},
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
-use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory, path::Path as ObjPath};
+use object_store::{
+    ListResult, ObjectMeta, ObjectStore, ObjectStoreExt,
+    list::{PaginatedListOptions, PaginatedListResult, PaginatedListStore},
+    memory::InMemory,
+    path::Path as ObjPath,
+};
 use rstest::rstest;
 
 use super::{
@@ -55,6 +65,7 @@ fn backend(rt: &IoRuntime) -> (ObjectBackend, Arc<InMemory>) {
     (
         ObjectBackend {
             store,
+            pages: None,
             runtime: rt.handle(),
             name: "mem://b".into(),
             listed: LISTED_OBJECTS,
@@ -390,6 +401,124 @@ fn a_listing_stops_after_its_entries() {
     assert!(e.to_string().contains("more than 10000 objects"), "{e}");
 }
 
+/// A service that lists one level: the pages it gives, one after the other, the last one without
+/// end when `endless`.
+struct Pages {
+    pages: Vec<Vec<String>>,
+    endless: bool,
+    asked: AtomicUsize,
+}
+
+impl PaginatedListStore for Pages {
+    fn list_paginated<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        prefix: Option<&'life1 str>,
+        opts: PaginatedListOptions,
+    ) -> Pin<
+        Box<dyn Future<Output = object_store::Result<PaginatedListResult>> + Send + 'async_trait>,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        assert_eq!(prefix, Some("study/"));
+        assert_eq!(opts.delimiter.as_deref(), Some("/"));
+        let n = opts.page_token.map_or(0, |t| t.parse().unwrap());
+        assert_eq!(self.asked.fetch_add(1, Ordering::SeqCst), n);
+        let names = &self.pages[n.min(self.pages.len() - 1)];
+        let (dirs, files): (Vec<_>, Vec<_>) = names.iter().partition(|name| name.ends_with('/'));
+        let object = |name: &String| ObjectMeta {
+            location: ObjPath::from(name.as_str()),
+            last_modified: Default::default(),
+            size: 7,
+            e_tag: None,
+            version: None,
+        };
+        let result = ListResult {
+            common_prefixes: dirs.iter().map(|d| ObjPath::from(d.as_str())).collect(),
+            objects: files.into_iter().map(object).collect(),
+            extensions: Default::default(),
+        };
+        let page_token = (self.endless || n + 1 < self.pages.len()).then(|| (n + 1).to_string());
+        Box::pin(ready(Ok(PaginatedListResult { result, page_token })))
+    }
+}
+
+/// A service that lists one level is asked for that: a directory is one entry, however many objects
+/// it holds, page after page. The object some tools write for the directory itself is not one.
+#[test]
+fn one_level_is_listed_page_by_page() {
+    let rt = IoRuntime::new(2).unwrap();
+    let paged = |pages: Vec<Vec<String>>, endless| {
+        let pages = Arc::new(Pages {
+            pages,
+            endless,
+            asked: AtomicUsize::new(0),
+        });
+        let mut b = backend(&rt).0;
+        b.pages = Some(pages.clone());
+        (b, pages)
+    };
+    let names = |of: &[&str]| -> Vec<String> { of.iter().map(|&n| n.into()).collect() };
+    let entry = |path: &str, len: u64| Entry {
+        path: path.into(),
+        len,
+        is_dir: len == 0,
+    };
+
+    let two = vec![
+        names(&["study/z/", "study/", "study/b.dcm"]),
+        names(&["study/a/", "study/c.dcm"]),
+    ];
+    let (b, asked) = paged(two.clone(), false);
+    let all = [
+        entry("study/a", 0),
+        entry("study/b.dcm", 7),
+        entry("study/c.dcm", 7),
+        entry("study/z", 0),
+    ];
+    assert_eq!(block_on(b.list("study", 10)).unwrap(), all);
+    assert_eq!(asked.asked.load(Ordering::SeqCst), 2);
+    // enough entries: the next page is not asked for
+    let (b, asked) = paged(two, false);
+    assert_eq!(block_on(b.list("study", 1)).unwrap().len(), 1);
+    assert_eq!(asked.asked.load(Ordering::SeqCst), 1);
+
+    // a service that ignores the delimiter: the objects of a directory are one entry, on any page
+    let deep = vec![
+        names(&["study/a/1", "study/a/b/2", "study/b.dcm"]),
+        names(&["study/a/3", "study/c.dcm", "study/z/"]),
+    ];
+    let (b, _) = paged(deep, false);
+    assert_eq!(block_on(b.list("study", 10)).unwrap(), all);
+
+    // more than a listing reads, and pages of nothing without end
+    let thousand = |page| (0..1000).map(|i| format!("study/{page}-{i}")).collect();
+    let (b, asked) = paged((0..20).map(thousand).collect(), false);
+    let e = block_on(b.list("study", usize::MAX)).unwrap_err();
+    assert!(e.to_string().contains("more than 10000 objects"), "{e}");
+    assert_eq!(asked.asked.load(Ordering::SeqCst), 11);
+    // the page that goes past the limit gives as many entries as were asked for: still too many,
+    // unless no more than the limit were asked for
+    let (b, _) = paged((0..20).map(thousand).collect(), false);
+    let e = block_on(b.list("study", LISTED_OBJECTS + 1)).unwrap_err();
+    assert!(e.to_string().contains("more than 10000 objects"), "{e}");
+    let (b, _) = paged((0..20).map(thousand).collect(), false);
+    let first = block_on(b.list("study", LISTED_OBJECTS)).unwrap();
+    assert_eq!(first.len(), LISTED_OBJECTS);
+    // a page past a lower limit, and one entry asked for: it is given
+    let sixty = (0..60).map(|i| format!("study/{i}")).collect();
+    let (mut b, _) = paged(vec![sixty], false);
+    b.listed = 50;
+    assert_eq!(block_on(b.list("study", 1)).unwrap().len(), 1);
+    let (mut b, asked) = paged(vec![Vec::new()], true);
+    b.listed = 50;
+    let e = block_on(b.list("study", 10)).unwrap_err();
+    assert!(e.to_string().contains("more than 50 objects"), "{e}");
+    assert_eq!(asked.asked.load(Ordering::SeqCst), 51);
+}
+
 /// A prefix whose one entry is a subdirectory of more objects than a
 /// listing reads is one entry. `is_dir` asks for one entry (`has_below`) and
 /// stops at the first object.
@@ -450,6 +579,7 @@ fn over(rt: &IoRuntime, store: &Arc<Faulty>) -> ObjectBackend {
     Faulty::put(store, "a/x.bin", pattern(1000));
     ObjectBackend {
         store: store.clone(),
+        pages: None,
         runtime: rt.handle(),
         name: "mem://faulty".into(),
         listed: LISTED_OBJECTS,
@@ -737,6 +867,7 @@ fn long(rt: &IoRuntime) -> (ObjectBackend, Arc<Faulty>, Store, Vec<u8>) {
     let store = Store::new(opts, Limits::default(), Arc::new(Inline)).unwrap();
     let backend = ObjectBackend {
         store: faulty.clone(),
+        pages: None,
         runtime: rt.handle(),
         name: "mem://b".into(),
         listed: LISTED_OBJECTS,
@@ -830,8 +961,6 @@ fn a_long_get_given_up_stops_its_parts() {
 #[cfg(feature = "http")]
 #[test]
 fn a_tls_client_starts_the_random_generator() {
-    use std::sync::atomic::Ordering;
-
     let engine = engine();
     let remotes = engine.remotes();
     for (url, started) in [
