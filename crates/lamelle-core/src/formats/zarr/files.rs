@@ -44,6 +44,16 @@ const DATA: u64 = 1 << 38;
 /// colour each, and the levels under it, are 2.5 million.
 pub(super) const MAX_FILES: u64 = 1 << 23;
 
+/// Most files one read asks for. Each is a request, sent even when the file is not there, and a
+/// `zarr.json` of a few hundred bytes can describe a level of millions of them, which a small
+/// picture of it reads whole. The largest window of the default `Limits::read_bytes` (1 GiB)
+/// covers 5,625 files of 256 x 256 pixels, 16,875 with the colours apart.
+///
+/// The files are those of the chunks, or the shards. A shard takes more than one request: its
+/// first block, which gives its length, and its index, both kept, then those of the chunks of the
+/// read, merged when they are near each other. `Limits::planned_tiles` bounds the chunks.
+pub(super) const MAX_READ_FILES: u64 = 1 << 16;
+
 /// The longest file read.
 const MAX_FILE: u64 = (1 << WINDOW) - DATA;
 

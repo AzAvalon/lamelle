@@ -872,6 +872,18 @@ pub trait ChunkIndex: Send + Sync {
         out: &mut Vec<Option<Loc>>,
     ) -> std::result::Result<(), PlanError>;
 
+    /// Refuses a read of `rect` of a grid level that would ask too much of the storage, before
+    /// anything is asked of it. `grid` is the level's at the resolution of `rect`. An index that
+    /// refuses does it by arithmetic on the grid: no table, no I/O.
+    ///
+    /// # Errors
+    ///
+    /// The read is refused. None is by default.
+    fn check_read(&self, grid: &Grid, rect: Rect) -> Result<()> {
+        let _ = (grid, rect);
+        Ok(())
+    }
+
     /// The codec and the size of `chunk`, those of its [`Loc`], for an index that knows them
     /// without looking for its bytes, which takes long. A read then counts a chunk that another
     /// read makes without looking for it. `None` (the default): the read locates the chunk.

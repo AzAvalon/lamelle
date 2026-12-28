@@ -71,12 +71,13 @@ pub fn plan(
         return Err(InvalidRequest::Reduce { shift: reduce }.into());
     }
     match &src.layout {
-        Layout::Grid { grid, .. } => {
+        Layout::Grid { grid, index } => {
             let grid = if reduce == 0 {
                 *grid
             } else {
                 reduced_grid(*grid, reduce).ok_or(InvalidRequest::Reduce { shift: reduce })?
             };
+            index.check_read(&grid, rect)?;
             plan_grid(id, image, level, rect, reduce, &grid, limits)
         }
         Layout::Placed {
@@ -101,6 +102,20 @@ pub fn plan(
             }
         }
         Layout::Derived(synth) => plan_derived(id, image, level, rect, synth.as_ref(), limits),
+    }
+}
+
+/// Whether the index of a level takes a read of `rect`, in its pixels, as [`plan`] asks it: for
+/// a caller that reads a window in several plans.
+///
+/// # Errors
+///
+/// `image` or `level` is not on the slide, or the index refuses the read.
+#[cfg(feature = "deepzoom")]
+pub fn check_read(slide: &SlideDesc, image: u16, level: u16, rect: Rect) -> Result<()> {
+    match &image_level(slide, image, level)?.1.layout {
+        Layout::Grid { grid, index } => index.check_read(grid, rect),
+        Layout::Placed { .. } | Layout::Derived(_) => Ok(()),
     }
 }
 

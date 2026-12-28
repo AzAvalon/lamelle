@@ -214,6 +214,12 @@ impl Grid {
         (!cols.is_empty() && !rows.is_empty()).then_some((cols, rows, [x0, x1, y0, y1]))
     }
 
+    /// The columns and the rows of the chunks `r` touches; `None` when it touches none.
+    pub(crate) fn touched(&self, r: Rect) -> Option<(Range<u64>, Range<u64>)> {
+        self.chunks()?;
+        self.span(r).map(|(cols, rows, _)| (cols, rows))
+    }
+
     /// How many chunks [`Grid::cover`] yields for `r`, saturated at `u64::MAX`: the count a
     /// plan checks against its limit before it walks them.
     pub fn count(&self, r: Rect) -> u64 {

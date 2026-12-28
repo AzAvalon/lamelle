@@ -17,5 +17,7 @@ pub use meta::{MetaCache, SharedTables};
 pub use tables::{Need, PlanError, TableId, TableWait, Tables};
 #[allow(unused_imports, reason = "the facade, not every build asks it")]
 pub use window::can_reduce;
+#[cfg(feature = "deepzoom")]
+pub use window::check_read;
 pub(crate) use window::reduced_grid;
 pub use window::{Paint, Plan, Step, StepKind, plan, plan_derived};

@@ -16,7 +16,7 @@ use crate::deepzoom::{DeepZoom, DeepZoomOptions};
 use crate::{
     ByteSize, Container, Engine, Error, ErrorKind, Limits, Location, MemBlob, MemDir, OpenOptions,
     PixelFormat, ReadRequest, Result, Slide, ZarrCodec,
-    core::{task::block_on, tuning::Tuning},
+    core::{chunk::SlideId, geom::Rect, plan, task::block_on, tuning::Tuning},
     test_support::engine,
 };
 
@@ -572,6 +572,21 @@ fn a_read_of_many_bands_finds_its_files(
     }
 }
 
+/// The windows that take many bands with the settings of an engine: the default ones, and the
+/// smaller tile caches of an engine given little memory.
+#[rstest]
+#[case::no_cache(0, 7_000)]
+#[case::small_cache(32, 7_000)]
+#[case::medium_cache(64, 10_000)]
+fn a_large_window_is_read_with_a_small_tile_cache(#[case] mib: u64, #[case] side: u32) {
+    let z = unstored(&[(side, side)], (256, 256));
+    let engine = Engine::builder().threads(2).tile_cache(mib << 20);
+    let s = engine.build().unwrap();
+    let s = s.open(memory(&z.files(), ZARR_DIR)).unwrap();
+    let got = s.read(ReadRequest::at_level(0, 0, 0, side, side)).unwrap();
+    assert!(got.as_bytes().iter().all(|&b| b == 0));
+}
+
 /// An engine of two threads over the files of `slides`, each under its own name in one store, that
 /// keeps no decoded pixels and no bytes.
 #[cfg(feature = "object-store")]
@@ -769,6 +784,207 @@ fn a_read_opens_a_bounded_number_of_files() {
             .unwrap();
         assert_eq!(requests() - before, files, "at {at:?}");
     }
+}
+
+/// An image of which no chunk is stored.
+fn unstored(levels: &[(u32, u32)], chunk: (u32, u32)) -> Zarr {
+    Zarr {
+        levels: levels.to_vec(),
+        chunk,
+        is_missing: |_, _, _, _| true,
+        ..Zarr::default()
+    }
+}
+
+/// The error of a read of more files than one read may ask for.
+fn assert_too_many_files(e: &Error, files: u64) {
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    let says = format!("a read of {files} files, more than the 65536 one read may ask for");
+    assert!(e.to_string().contains(&says), "{e}");
+}
+
+/// The number of chunks of the plan of a window of level 0, as a read makes it: the refusal of a
+/// window is there, and a window of many files is not read for the test.
+fn planned(s: &Slide, rect: Rect) -> Result<usize> {
+    let decoders = s.engine().core().decoders();
+    let limits = Limits::default();
+    let plan = plan::plan(
+        &s.state().desc,
+        SlideId(0),
+        0,
+        0,
+        rect,
+        0,
+        decoders,
+        &limits,
+    )?;
+    Ok(plan.steps.len())
+}
+
+/// The largest window of the default `read_bytes`, over files of 256 x 256 pixels it covers in
+/// part, is within the limit of files of one read. It is read at a quarter of its size, in files of
+/// 64 x 64 pixels, with the limit and the bands of the default settings a sixteenth of theirs: as
+/// many files in as many bands.
+#[rstest]
+fn the_largest_window_of_files_of_256_pixels_is_read(#[values(false, true)] planes_apart: bool) {
+    let z = Zarr {
+        planes_apart,
+        ..unstored(&[(40_000, 40_000)], (256, 256))
+    };
+    let s = open(&z).unwrap();
+    let limits = Limits::default();
+    let side = 18_918;
+    let bytes = |side: u64| side * side * 3;
+    assert!(bytes(side.into()) <= limits.read_bytes.as_bytes());
+    assert!(bytes(u64::from(side) + 1) > limits.read_bytes.as_bytes());
+    let steps = planned(&s, Rect::new(255, 255, side, side)).unwrap();
+    assert_eq!(steps, 75 * 75);
+
+    let z = Zarr {
+        planes_apart,
+        ..unstored(&[(10_000, 10_000)], (64, 64))
+    };
+    let tuning = Tuning::default();
+    let engine = Engine::builder()
+        .threads(2)
+        .limits(Limits {
+            read_bytes: ByteSize::bytes(limits.read_bytes.as_bytes() / 16),
+            ..limits
+        })
+        .tuning(Tuning {
+            band_bytes: tuning.band_bytes / 16,
+            ..tuning
+        })
+        .build()
+        .unwrap();
+    let s = engine.open(memory(&z.files(), ZARR_DIR)).unwrap();
+    let rect = Rect::new(63, 63, side / 4, side / 4);
+    assert_eq!(planned(&s, rect).unwrap(), 75 * 75);
+    s.read(ReadRequest::at_level(0, 63, 63, rect.w, rect.h))
+        .unwrap();
+}
+
+/// A read asks for 65,536 files at most: those of chunks, one of each colour when they are apart,
+/// or the shards. A window of exactly as many as that allows is planned, one of a file more is not
+/// read.
+#[rstest]
+#[case::files(None, false, 64, 65_536, 65_537)]
+#[case::shards(Some((2, 1)), false, 128, 65_536, 65_537)]
+#[case::colours_apart(None, true, 64, 21_845, 65_538)]
+fn one_read_asks_for_65536_files_at_most(
+    #[case] shard: Option<(u32, u32)>,
+    #[case] planes_apart: bool,
+    #[case] across: u32,
+    #[case] most: u32,
+    #[case] refused: u64,
+) {
+    // files side by side in a row of one pixel
+    let z = Zarr {
+        shard,
+        planes_apart,
+        ..unstored(&[((most + 1) * across, 1)], (64, 1))
+    };
+    let s = open(&z).unwrap();
+    let width = most * across;
+    planned(&s, Rect::new(0, 0, width, 1)).unwrap();
+    for (x, w) in [(0, width + 1), (1, width)] {
+        let e = s.read(ReadRequest::at_level(0, x, 0, w, 1)).unwrap_err();
+        assert_too_many_files(&e, refused);
+    }
+}
+
+/// A slide with a pyramid reads as ever: its tiles, windows, thumbnail and Deep Zoom tiles.
+#[cfg(feature = "deepzoom")]
+#[rstest]
+fn a_slide_with_a_pyramid_reads_as_ever(#[values(false, true)] composed: bool) {
+    let z = Zarr {
+        levels: vec![(1200, 900), (600, 450), (300, 225)],
+        chunk: (256, 256),
+        ..Zarr::default()
+    };
+    let s = open(&z).unwrap();
+    check(&s, &z);
+    for (level, &(w, h)) in z.levels.iter().enumerate() {
+        for y in (0..h).step_by(256) {
+            for x in (0..w).step_by(256) {
+                let (x, y) = (i64::from(x), i64::from(y));
+                s.read(ReadRequest::at_level(level, x, y, 256, 256))
+                    .unwrap();
+            }
+        }
+    }
+    let options = DeepZoomOptions::default().with_composed_levels(composed);
+    let dz = DeepZoom::new(&s, options).unwrap();
+    let small = dz.thumbnail(128, 128).unwrap();
+    assert_eq!((small.width(), small.height()), (128, 96));
+    for (level, &(cols, rows)) in dz.level_tiles().iter().enumerate() {
+        for row in 0..rows {
+            for col in 0..cols {
+                dz.tile(level, col, row).unwrap();
+            }
+        }
+    }
+}
+
+/// A large smallest level still gives its thumbnail: here one of 65,536
+/// files, under a level of 458,752. Levels of one row have a downsample of the mean of 7 and 1.
+#[cfg(feature = "deepzoom")]
+#[rstest]
+fn a_large_smallest_level_gives_its_thumbnail(#[values(false, true)] composed: bool) {
+    let smallest = 64 * 65_536;
+    let z = unstored(&[(7 * smallest, 1), (smallest, 1)], (64, 1));
+    let s = open(&z).unwrap();
+    let options = DeepZoomOptions::default().with_composed_levels(composed);
+    let dz = DeepZoom::new(&s, options).unwrap();
+    dz.thumbnail(2048, 2048).unwrap();
+}
+
+/// The blocks of composed levels are read one by one, each of few files: what is asked of them all
+/// is counted as one read.
+#[cfg(feature = "deepzoom")]
+#[test]
+fn a_composed_read_is_counted_whole() {
+    let z = unstored(&[(64 * 65_536 + 1, 1)], (64, 1));
+    let s = open(&z).unwrap();
+    let options = DeepZoomOptions::default().with_composed_levels(true);
+    let dz = DeepZoom::new(&s, options).unwrap();
+    for got in [dz.thumbnail(64, 64), dz.tile(0, 0, 0)] {
+        assert_too_many_files(&got.unwrap_err(), 65_537);
+    }
+    // a tile of the finest composed level covers few files
+    let finest = (0..dz.level_count()).rfind(|&level| dz.composed(level));
+    dz.tile(finest.unwrap(), 0, 0).unwrap();
+}
+
+/// A refused read asks the storage for nothing: a window, a thumbnail or a Deep Zoom tile,
+/// with composed levels or without, blocking or not.
+#[cfg(all(feature = "object-store", feature = "deepzoom"))]
+#[test]
+fn a_refused_read_sends_no_request() {
+    // 257 x 257 files
+    let z = unstored(&[(16_448, 16_448)], (64, 64));
+    let (engine, store) = stored("zarr-over", &[("a.zarr", &z)]);
+    let s = engine
+        .open(Location::Url("mem://zarr-over/a.zarr".into()))
+        .unwrap();
+    let requests = || store.all_gets() + store.heads();
+    let opened = requests();
+    let whole = ReadRequest::at_level(0, 0, 0, 16_448, 16_448);
+    let mut refused = vec![s.read(whole).err(), block_on(s.read_async(whole)).err()];
+    for composed in [false, true] {
+        let options = DeepZoomOptions::default().with_composed_levels(composed);
+        let dz = DeepZoom::new(&s, options).unwrap();
+        refused.extend([
+            dz.thumbnail(64, 64).err(),
+            block_on(dz.thumbnail_async(64, 64)).err(),
+            dz.tile(0, 0, 0).err(),
+            block_on(dz.tile_async(0, 0, 0)).err(),
+        ]);
+    }
+    for e in refused {
+        assert_too_many_files(&e.unwrap(), 66_049);
+    }
+    assert_eq!(requests(), opened);
 }
 
 /// A scan of shards in a store: the windows that come next are fetched and decoded before their reads,

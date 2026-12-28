@@ -288,6 +288,29 @@ fn outside(piece: Rect) -> crate::core::error::Error {
     )
 }
 
+/// The native region under the blocks of the rectangle (`x`, `y`) `w` x `h` of Deep Zoom level
+/// `z`: its blocks whole, followed down the composed levels to the one read from a native level.
+pub(super) fn region_under(
+    pyramid: &Pyramid,
+    mut z: usize,
+    (x, y, w, h): (u64, u64, u64, u64),
+) -> Option<TileRegion> {
+    let (mut x0, mut x1) = (x, x.saturating_add(w));
+    let (mut y0, mut y1) = (y, y.saturating_add(h));
+    loop {
+        let &(width, height) = pyramid.dimensions.get(z)?;
+        (x0, y0) = (x0 / BLOCK * BLOCK, y0 / BLOCK * BLOCK);
+        x1 = x1.div_ceil(BLOCK).saturating_mul(BLOCK).min(width);
+        y1 = y1.div_ceil(BLOCK).saturating_mul(BLOCK).min(height);
+        if !pyramid.composed(z) {
+            return pyramid.rect_region_checked(z, x0, y0, x1 - x0, y1 - y0);
+        }
+        z += 1;
+        (x0, x1) = (x0.saturating_mul(2), x1.saturating_mul(2));
+        (y0, y1) = (y0.saturating_mul(2), y1.saturating_mul(2));
+    }
+}
+
 /// The samples of a pyramid of `format`.
 pub(super) fn layout_of(format: PixelFormat) -> SampleLayout {
     if format == PixelFormat::Rgba8 {
