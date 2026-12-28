@@ -735,6 +735,84 @@ fn plan_loop(r: Result<()>) -> bool {
     matches!(r, Err(Error::Corrupt(c)) if c.what == CorruptKind::PlanLoop)
 }
 
+/// An index whose every chunk has 8 table bytes of its own, all those missing asked in one round.
+/// The tables of the chunks from `endless` on name others without end.
+struct PerChunk {
+    endless: u64,
+    rounds: AtomicUsize,
+}
+
+impl ChunkIndex for PerChunk {
+    fn locate_many(
+        &self,
+        chunks: &[u64],
+        t: &Tables<'_>,
+        out: &mut Vec<Option<Loc>>,
+    ) -> std::result::Result<(), PlanError> {
+        let mut wants = smallvec::SmallVec::new();
+        for &c in chunks {
+            let start = match c >= self.endless {
+                true => 256 + self.rounds.load(Ordering::SeqCst) as u64 * 8,
+                false => c * 8,
+            };
+            match t.bytes(BlobId(0), start..start + 8) {
+                Ok(_) => {}
+                Err(PlanError::Need(n)) => wants.extend(n.wants),
+                Err(e) => return Err(e),
+            }
+        }
+        if !wants.is_empty() {
+            self.rounds.fetch_add(1, Ordering::SeqCst);
+            return Err(PlanError::Need(Need { wants }));
+        }
+        out.extend(chunks.iter().map(|&c| Some(loc(c, 4))));
+        Ok(())
+    }
+}
+
+/// A large read is made in bands, and each takes the rounds its own chunks need: 20 bands of one
+/// round are read under a limit of 1. Tables without an end still end the read, in the band that
+/// meets them, after the rounds of one band.
+#[test]
+fn each_band_has_its_own_rounds() {
+    let read_all = |endless: u64, limit: u64, mode: Mode| {
+        let index = Arc::new(PerChunk {
+            endless,
+            rounds: AtomicUsize::new(0),
+        });
+        let asked = index.clone();
+        let blob = BytesBlob::cold(4096);
+        let slide = state(grid_desc(1, 20, 4, index, blob, Missing::Background));
+        let spawn = CountSpawn::new();
+        // a band of one chunk
+        let core = with_limits(as_dec(&pattern()), spawn.clone(), rounds(limit), 48, 0);
+        let mut window = Window::new(PixelFormat::Rgb8, 4, 80);
+        let job = ReadJob {
+            slide: &slide,
+            image: 0,
+            level: 0,
+            rect: Rect::new(0, 0, 4, 80),
+            reduce: 0,
+            cache: true,
+        };
+        let got = block_on(read(&core, job, &mut window, mode));
+        spawn.join();
+        (got, asked.rounds.load(Ordering::SeqCst))
+    };
+    for mode in [Mode::Caller, Mode::Pool] {
+        let (got, asked) = read_all(u64::MAX, 1, mode);
+        assert!(got.is_ok(), "{mode:?}: {got:?}");
+        // the bands after the first are asked for once together, to announce their bytes
+        assert_eq!(asked, 20 + 1, "{mode:?}");
+        for (endless, limit) in [(0, 1), (0, 8), (12, 8), (19, 3)] {
+            let (got, asked) = read_all(endless, limit, mode);
+            assert!(plan_loop(got), "{mode:?}: {endless} {limit}");
+            // the last one is asked and not fetched
+            assert_eq!(asked as u64, endless + limit + 2, "{mode:?}: {endless}");
+        }
+    }
+}
+
 /// A need with no wants fetches nothing, so it moves nothing; its round
 /// is charged and the read ends at `plan_rounds`, not in a loop.
 #[test]

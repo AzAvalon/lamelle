@@ -73,6 +73,8 @@ pub struct Tables<'a> {
     pins: Mutex<Vec<Pin>>,
     pinned: AtomicU64,
     rounds: AtomicU64,
+    /// The rounds charged before the band being made ([`Tables::begin_band`]).
+    before_band: AtomicU64,
     /// The times this read was told to call again, not charged, because the read building the
     /// table it waited for gave its claim up or was dropped ([`Tables::wait`]).
     yields: AtomicU64,
@@ -219,6 +221,7 @@ impl<'a> Tables<'a> {
             pins: Mutex::new(Vec::new()),
             pinned: AtomicU64::new(0),
             rounds: AtomicU64::new(0),
+            before_band: AtomicU64::new(0),
             yields: AtomicU64::new(0),
             scan: Mutex::new(ScanPieces::default()),
             claims: Mutex::new(Vec::new()),
@@ -232,7 +235,15 @@ impl<'a> Tables<'a> {
         self.rounds.load(Ordering::Relaxed)
     }
 
-    /// Charges one need round. Past [`Limits::plan_rounds`], the read is corrupt.
+    /// Starts a band of the read: it may be charged [`Limits::plan_rounds`] rounds of its own.
+    /// Each band locates its own chunks, so a large read takes rounds by its number of bands. That
+    /// number comes from the window, not from what the tables say: tables without an end still end
+    /// the band that reads them. The bytes of the tables are counted for the whole read.
+    pub(crate) fn begin_band(&self) {
+        self.before_band.store(self.rounds(), Ordering::Relaxed);
+    }
+
+    /// Charges one need round. Past [`Limits::plan_rounds`] in one band, the read is corrupt.
     ///
     /// # Errors
     ///
@@ -242,7 +253,8 @@ impl<'a> Tables<'a> {
             .rounds
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        if n > self.limits.plan_rounds {
+        let of_band = n.saturating_sub(self.before_band.load(Ordering::Relaxed));
+        if of_band > self.limits.plan_rounds {
             return Err(PlanError::Fail(corrupt(
                 CorruptKind::PlanLoop,
                 "a read asked for another round of tables",
@@ -664,7 +676,8 @@ impl<'a> Tables<'a> {
         PlanError::Need(Need { wants })
     }
 
-    /// Need rounds this read may still be charged before [`Limits::plan_rounds`] fails it.
+    /// [`Limits::plan_rounds`] less the rounds of all the bands of this read so far. Not the limit,
+    /// which each band has for itself: a scan reads the rest of its file in about as many pieces.
     #[must_use]
     pub(crate) fn rounds_left(&self) -> u64 {
         self.limits.plan_rounds.saturating_sub(self.rounds())

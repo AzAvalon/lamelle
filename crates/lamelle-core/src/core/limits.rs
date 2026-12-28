@@ -73,7 +73,8 @@ pub struct Limits {
     pub planned_tiles: u64,
     /// Most rounds of table loads one read waits for, derived chunks and regions included
     /// (default 8, ceiling 32). Rounds follow the depth of a format's tables, two or three;
-    /// tables that point at each other would loop.
+    /// tables that point at each other would loop. A large read is made in bands, and each has as
+    /// many rounds.
     pub plan_rounds: u64,
     /// Deepest nesting of derived chunks, a derived chunk made from another (default 16,
     /// ceiling 32). Aperio rebuilds a missing tile from the next finer level, which may be
