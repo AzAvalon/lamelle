@@ -255,9 +255,16 @@ no `install` and no `scope`, and never runs a whole read. Natively it is a priva
 (`core/exec/native.rs`); in the browser a job runs on the calling thread
 (`core/exec/browser.rs`).
 
-In `Caller` mode a read decodes on its own thread under load, and sends its heavy chunks to the
-pool while cores are idle; pool threads and helping callers share one set of slots, so they
-never run more decodes than the pool has threads. In `Pool` mode every decode is a pool job.
+In `Caller` mode a read decodes on its own thread under load, and sends its heavy chunks to the pool
+while cores are idle. Light chunks that are enough work together (64 Ki pixels of JPEG when most
+threads are idle, else twice that) are shared: the read and as many pool threads as cores have
+nothing to do take them one at a time. Nobody waits for a pool thread that has not begun, and one
+gives its core back between two chunks when other reads need it, or when a decode waits for its
+slot: a read of heavy chunks beside it still has them decoded on several threads. A caller between
+two reads still counts as reading for a few of them. Idle cores are those of the engine's own
+threads: what other engines and other processes do is not seen. Pool threads and callers share one
+set of slots, so they never run more decodes than the pool has threads. In `Pool` mode every decode
+is a pool job.
 
 ### Ahead of a scan
 

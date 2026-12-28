@@ -25,7 +25,7 @@ use super::{
     pool::{ActiveRead, DecodeJob},
     prepare::{Losses, STORE_NS, follow},
     read::{Depth, Planned, ReadJob, launch, limits, prepare},
-    sched::{Mode, Sched},
+    sched::{HEAVY_WORK, Mode, Sched},
     shrink::compose_job,
     unit::{
         At, Flight, Make, Nested, NestedGot, Piece, PieceInput, Place, Step, Stored, shared,
@@ -846,6 +846,7 @@ impl<'a> Read<'a> {
         let mut places = Vec::new();
         let mut jobs = Vec::new();
         let mut heavies = Vec::new();
+        let mut work = 0u64;
         for (place, stored) in stored_mut(steps) {
             if !matches!(stored.at, At::Fetched { .. }) {
                 continue;
@@ -860,8 +861,12 @@ impl<'a> Read<'a> {
             else {
                 continue;
             };
+            let codec = self.codec(stored.level, codec)?;
+            let pixels = stored.part.map_or(size, |part| part.size()).pixels();
+            let heavy_pixels = self.core.decoders().heavy_pixels(codec).max(1);
+            work = work.saturating_add(pixels.saturating_mul(HEAVY_WORK) / heavy_pixels);
             jobs.push(DecodeJob::Stored {
-                codec: self.codec(stored.level, codec)?.clone(),
+                codec: codec.clone(),
                 parts,
                 req: DecodeReq {
                     region: stored.part,
@@ -881,7 +886,7 @@ impl<'a> Read<'a> {
         if jobs.is_empty() {
             return Ok(false);
         }
-        let decoded = self.sched.run(jobs, &heavies).await;
+        let decoded = self.sched.run(jobs, &heavies, work).await;
         // Every result is published before an error is returned: a chunk that decoded is not
         // left to abandon, and every claim's waiters learn their outcome now.
         let mut first_err = None;
@@ -939,7 +944,7 @@ impl<'a> Read<'a> {
             return Ok(false);
         }
         let heavy = vec![true; jobs.len()];
-        let composed = self.sched.run(jobs, &heavy).await;
+        let composed = self.sched.run(jobs, &heavy, 0).await;
         // as in `decode`: every piece is published, then the first error returned
         let mut first_err = None;
         for (i, chunk) in at.into_iter().zip(composed) {

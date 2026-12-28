@@ -253,6 +253,17 @@ pool so that no more decodes run than cores (p99 latency ÷3-4, memory ÷2 at 64
 2000 (a 256² J2K tile takes 0.7-1.6 ms). A single large J2K tile on an idle machine can use the
 codec's own threads (6.55 → 3.49 ms with 4), never under concurrent load (-15 % at 20 readers).
 
+**Light tiles are shared, not sent.** A window of 1024 px of a slide with 256 px tiles is 25 light
+tiles, a few milliseconds of work: a lone read shares them with the idle cores. A job a tile costs a
+wake and a wait each, and groups made in advance wait for the slowest thread; one list that the read and
+its helpers take from has neither cost. A lone caller reads such windows 1.4 to 3.5 times faster (8
+threads on 4 cores) for up to twice the CPU time, as two threads then share a core. A helper that kept
+its core until the list was empty would hold back the reads that come meanwhile: it leaves between two
+tiles once more is in progress than there are threads, or once a decode waits for a slot (else a read of
+heavy tiles that began beside it ran them all on its own thread). A caller between two reads looks idle
+for an instant: with one caller per thread, helpers took such cores, and the slowest reads of a scan by
+8 callers took 12 to 20 % longer. So the reads count as many as lately.
+
 **Only decodes go to the pool.** Waits, I/O and painting stay on the caller. Running whole reads
 on the pool was up to 2.5× slower: pool threads blocked in waits and the pool ran dry. A pool
 thread must never wait on the pool while holding a claim: it may steal a task that waits for that
