@@ -57,6 +57,10 @@ use crate::core::{
 /// How long a test waits for a read that must end.
 const DEADLINE: Duration = Duration::from_secs(20);
 
+/// The pixels of a heavy chunk, for a [`Dec`] that finds the 4 x 4 chunks of [`slide`] light, and
+/// two of them enough work to share.
+const LIGHT: u64 = 17;
+
 /// Runs each spawned future on a thread of its own, detached.
 pub(super) struct Threads;
 
@@ -179,8 +183,8 @@ impl Blob for Ctl {
 }
 
 /// `Pattern`'s pixels, with chosen decodes that panic once, every `chaos`-th decode panicking
-/// or failing, chunks stored but not there, chunks whose decode blocks until released, and the
-/// order of decodes.
+/// or failing (each one is slow then, so that others begin meanwhile), chunks stored but not there,
+/// chunks whose decode blocks until released, and the order of decodes.
 pub(super) struct Dec {
     pattern: Pattern,
     pub(super) panic_once: Mutex<BTreeSet<u64>>,
@@ -250,6 +254,7 @@ impl Decoders for Dec {
         }
         let chaos = self.chaos.load(Ordering::SeqCst);
         if chaos > 0 {
+            thread::sleep(Duration::from_micros(50));
             match self.n.fetch_add(1, Ordering::SeqCst) % chaos {
                 0 => panic!("a decode panicked"),
                 1 => {
@@ -756,16 +761,20 @@ fn a_nested_read_of_a_dropped_pool_read_resolves_its_claims() {
 
 /// Stress: reads of both modes and both levels on several threads while fetches and decodes
 /// panic or fail and `Pool` reads are dropped after one poll. Every read ends (with pixels or
-/// an error), no claim stays open, and once the faults stop every read is right.
-#[test]
-fn claims_resolve_under_panics_failures_and_drops() {
+/// an error), no claim stays open, and once the faults stop every read is right. With more
+/// readers than threads, whose decodes queue; and with idle threads, which help the readers with
+/// their light chunks (16 pixels each, under the 17 of a heavy one).
+#[rstest::rstest]
+#[case::more_readers_than_threads(2, u64::MAX)]
+#[case::threads_that_help(32, LIGHT)]
+fn claims_resolve_under_panics_failures_and_drops(#[case] pool_threads: usize, #[case] heavy: u64) {
     let blob = Ctl::new(64);
-    let dec = Dec::new();
+    let dec = Dec::with(BTreeSet::new(), heavy);
     let nest = Nest::new();
     blob.chaos.store(9, Ordering::SeqCst);
     dec.chaos.store(7, Ordering::SeqCst);
     nest.chaos.store(5, Ordering::SeqCst);
-    let core = core(dec.clone(), Arc::new(Threads), 2);
+    let core = core(dec.clone(), Arc::new(Threads), pool_threads);
     let s = slide(4, Arc::clone(&blob), Some(Arc::clone(&nest)));
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
@@ -840,6 +849,33 @@ fn claims_resolve_under_panics_failures_and_drops() {
                 assert!(is_tile(&tile, i), "level {level} chunk {i} {mode:?}");
             }
         }
+    }
+    no_claims(&core);
+}
+
+/// A lone read of light chunks decodes them on several threads: the decodes of two of its chunks
+/// are under way at once, neither ending before the other has begun.
+#[rstest::rstest]
+fn a_lone_read_decodes_light_chunks_at_once(#[values(Mode::Caller, Mode::Lane)] mode: Mode) {
+    let dec = Dec::with(BTreeSet::from([0, 1]), LIGHT);
+    let core = core(dec.clone(), Arc::new(Threads), 4);
+    let s = slide(4, Ctl::new(64), None);
+    let rx = read_on_thread(&core, &s, 0, Rect::new(0, 0, 16, 4), mode);
+    until(
+        || [0, 1].iter().all(|i| dec.decoded().contains(i)),
+        "one thread decodes the chunks one after the other",
+    );
+    dec.release(0);
+    dec.release(1);
+    let got = ended(&rx).expect("no panic").expect("the read");
+    for i in 0..4u64 {
+        let tile: Vec<u8> = (0..4)
+            .flat_map(|y| {
+                let at = (y * 16 + i as usize * 4) * 3;
+                got[at..at + 12].to_vec()
+            })
+            .collect();
+        assert!(is_tile(&tile, i), "chunk {i}");
     }
     no_claims(&core);
 }

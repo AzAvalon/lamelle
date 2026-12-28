@@ -67,6 +67,11 @@ In Rust, keep 16 reads of the async API in progress, for example with `buffer_un
 `futures` crate. In JavaScript, start several `slide.read` calls without waiting for each one: each
 worker takes 4 at once by default (`inFlight`), so three workers take 12.
 
+**On a local disk, one read at a time already uses several cores.** A read of many small tiles shares
+them with the threads of the engine that have nothing to do. The engine sees its own reads only. With
+several processes on one machine, each one takes the cores for idle: give each its part with
+`EngineBuilder::threads` (`Engine(threads=…)` in Python).
+
 ## Random patches, or a viewer, on a slow link
 
 By default, a read fetches a block of up to 1 MiB around its tile, and may fetch what follows. On a fast

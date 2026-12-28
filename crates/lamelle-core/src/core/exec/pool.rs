@@ -6,6 +6,9 @@
 //!   order, one hand-off a read, not one a chunk;
 //! - otherwise, when [`fan_out`] is true (a pool thread is idle), queues all but one heavy job, runs one with
 //!   [`DecodePool::run_inline`], and [`Ticket::try_run_inline`] on the rest before it awaits;
+//! - otherwise, when its light jobs are enough work together and cores have nothing to do
+//!   ([`DecodePool::idle`]), shares them ([`Share`]) with as many pool threads, which leave when
+//!   other reads need the cores;
 //! - otherwise runs each job with [`DecodePool::run_inline`].
 //!
 //! `Pool` mode queues every job. Pool threads and a caller that runs a job share one set of
@@ -16,7 +19,10 @@
 use std::{
     cmp::{Ordering as CmpOrdering, Reverse},
     collections::BinaryHeap,
-    fmt, mem,
+    fmt,
+    future::poll_fn,
+    iter::Enumerate,
+    mem,
     panic::{self, AssertUnwindSafe},
     pin::Pin,
     sync::{
@@ -24,6 +30,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
+    vec::IntoIter,
 };
 
 use bytes::Bytes;
@@ -114,7 +121,8 @@ pub enum DecodeJob {
 pub struct PoolStats {
     /// Decode threads.
     pub threads: usize,
-    /// Jobs queued that no thread has taken yet.
+    /// Jobs queued that no thread has taken yet. A pool thread asked to help a read with its
+    /// chunks counts as one until it begins.
     pub queued: usize,
     /// Reads in progress that are not parked on another read's chunk.
     pub reads: usize,
@@ -129,7 +137,9 @@ pub struct PoolStats {
     pub caller_ns: u64,
     /// How long each queued job waited (nanoseconds), from its submission to the start of its
     /// run: time held for room in the queue, then waiting for a thread. Long waits with the
-    /// slots all busy are a pool short of threads; with them idle, jobs held for room.
+    /// slots all busy are a pool short of threads; with them idle, jobs held for room. A pool
+    /// thread that helps a read counts once, whatever the chunks it decodes; one that has not begun
+    /// when the read ends does not count.
     pub wait: Histogram,
 }
 
@@ -187,6 +197,11 @@ struct Exec {
     /// What was given to a thread for local files and has not begun there: a thread that prepares
     /// something has to stop for it.
     arriving: AtomicUsize,
+    /// Pool threads asked to help a read with its jobs, until they end or give their core back
+    /// ([`DecodePool::help`]).
+    helping: AtomicUsize,
+    /// Reads in progress lately, in parts of [`LATELY`] ([`DecodePool::idle`]).
+    lately: AtomicUsize,
     /// Jobs waiting for a pool thread, the oldest read's first (see [`Queued`]).
     queue: Mutex<BinaryHeap<Queued>>,
     /// The next number of a read, or of a job submitted for no read.
@@ -240,6 +255,11 @@ impl Exec {
         }
     }
 }
+
+/// How slowly the count of the reads in progress falls ([`DecodePool::idle`]). One that ended still
+/// counts for this many looks at the idle cores. Of many that ended together, each look forgets one
+/// in this many.
+const LATELY: usize = 8;
 
 /// The number of the reads that prepare windows nobody has asked for yet ([`ActiveRead`]). Those
 /// in progress have greater ones.
@@ -317,6 +337,13 @@ impl Drop for Idle {
 }
 
 impl Exec {
+    /// Cores in use for the reads in progress: one each, and one for each pool thread that helps.
+    fn reading(&self) -> usize {
+        self.active
+            .load(Ordering::SeqCst)
+            .saturating_add(self.helping.load(Ordering::SeqCst))
+    }
+
     /// A core may have nothing to do: work ahead of the reads may take it.
     fn core_freed(&self) {
         if self.ahead.waiting.load(Ordering::SeqCst) == 0 {
@@ -397,6 +424,12 @@ impl Slots {
         lock(&self.state).waiting
     }
 
+    /// Whether more threads wait for a slot than there are free ones.
+    fn wanted(&self) -> bool {
+        let state = lock(&self.state);
+        state.waiting > state.free
+    }
+
     /// Slots held: decodes running on pool threads and on callers.
     fn held(&self) -> usize {
         self.total.saturating_sub(lock(&self.state).free)
@@ -437,6 +470,8 @@ impl DecodePool {
                     open: AtomicUsize::new(0),
                     painting: AtomicUsize::new(0),
                     arriving: AtomicUsize::new(0),
+                    helping: AtomicUsize::new(0),
+                    lately: AtomicUsize::new(0),
                     queue: Mutex::new(BinaryHeap::new()),
                     next: AtomicU64::new(AHEAD + 1),
                     decoders,
@@ -468,6 +503,18 @@ impl DecodePool {
     #[must_use]
     pub(crate) fn busy(&self) -> usize {
         self.inner.exec.slots.held()
+    }
+
+    /// Pool threads asked to help a read with its light jobs. They leave their slots to the decodes
+    /// that wait for one.
+    pub(crate) fn helping(&self) -> usize {
+        self.inner.exec.helping.load(Ordering::SeqCst)
+    }
+
+    /// Threads that wait for a slot.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.inner.exec.slots.waiters()
     }
 
     /// Counts a read until the guard is dropped. Park it while the read waits for a chunk
@@ -510,13 +557,39 @@ impl DecodePool {
         Painting(painting)
     }
 
+    /// Cores with nothing to do: no read, no window prepared ahead, no pool thread helping a read,
+    /// and no job queued for them.
+    ///
+    /// A caller between two reads is about to use its core again. A thread given that core would
+    /// make one more than there are cores, and the read it helps would wait for it: the reads count
+    /// as many as lately, but never more than the threads ([`LATELY`]).
+    pub(crate) fn idle(&self) -> usize {
+        let exec = &self.inner.exec;
+        let now = self.active().min(exec.threads).saturating_mul(LATELY);
+        // a hint: looks at the same time may count as one
+        let more = exec.lately.load(Ordering::Relaxed).saturating_sub(now);
+        let lately = now.saturating_add(more.saturating_sub(more.div_ceil(LATELY)));
+        exec.lately.store(lately, Ordering::Relaxed);
+        if self.has_unbegun() {
+            return 0;
+        }
+        let running = lock(&exec.ahead.state).running;
+        let used = lately
+            .div_ceil(LATELY)
+            .saturating_add(exec.helping.load(Ordering::SeqCst))
+            .saturating_add(exec.painting.load(Ordering::Relaxed))
+            .saturating_add(running);
+        // the jobs of a `Pool` read run on more cores than the one it counts for
+        exec.threads.saturating_sub(used.max(self.busy()))
+    }
+
     /// Whether a third of the cores have nothing to do once the read that asks waits: no other
-    /// read, no window prepared ahead and no queued job for them.
+    /// read, no pool thread helping one, no window prepared ahead and no queued job for them.
     pub(crate) fn leaves_cores(&self) -> bool {
         let exec = &self.inner.exec;
         let running = lock(&exec.ahead.state).running;
         let painting = exec.painting.load(Ordering::Relaxed);
-        let others = self.active().saturating_sub(1);
+        let others = exec.reading().saturating_sub(1);
         let busy = others.saturating_add(running).saturating_add(painting);
         busy.saturating_mul(3) <= exec.threads.saturating_mul(2) && self.queued() == 0
     }
@@ -540,7 +613,7 @@ impl DecodePool {
         let exec = &self.inner.exec;
         if let Some(idle) = held {
             let running = lock(&exec.ahead.state).running;
-            let used = exec.active.load(Ordering::SeqCst).saturating_add(running);
+            let used = exec.reading().saturating_add(running);
             if !self.has_unbegun() && used <= exec.threads {
                 return idle;
             }
@@ -561,13 +634,10 @@ impl DecodePool {
             },
             waited: false,
         };
-        std::future::poll_fn(|cx| {
+        poll_fn(|cx| {
             // under the lock: what frees a core meanwhile finds this waiting
             let mut state = lock(&exec.ahead.state);
-            let used = exec
-                .active
-                .load(Ordering::SeqCst)
-                .saturating_add(state.running);
+            let used = exec.reading().saturating_add(state.running);
             if !self.has_unbegun() && used < exec.threads {
                 state.running += 1;
                 state.waiting.remove(&turn.place);
@@ -618,6 +688,22 @@ impl DecodePool {
             jobs: jobs.len(),
             shared: self.queue(Work::Many(jobs), read),
         }
+    }
+
+    /// Asks `helpers` pool threads to take jobs of `share`, which are `read`'s.
+    pub(crate) fn help(
+        &self,
+        share: &Arc<Share>,
+        helpers: usize,
+        read: Option<&ActiveRead>,
+    ) -> Vec<Helper> {
+        let exec = &self.inner.exec;
+        (0..helpers)
+            .map(|_| Helper {
+                exec: Arc::clone(exec),
+                shared: self.queue(Work::Help(Arc::clone(share), Helping::begin(exec)), read),
+            })
+            .collect()
     }
 
     fn queue(&self, work: Work, read: Option<&ActiveRead>) -> Arc<Shared> {
@@ -787,9 +873,9 @@ impl Future for Ticket {
             .poll(cx)
             .map(|done| match done {
                 Done::One(result) => result,
-                Done::Many(_) => Err(corrupt(
+                Done::Many(_) | Done::Help(_) => Err(corrupt(
                     CorruptKind::Inconsistent,
-                    "a job's ticket was given a batch's results",
+                    "a job's ticket was given the results of several",
                 )),
             })
     }
@@ -811,15 +897,112 @@ impl Future for Batch {
         let jobs = batch.jobs;
         batch.shared.poll(cx).map(|done| match done {
             Done::Many(results) => results,
-            Done::One(_) => (0..jobs)
+            Done::One(_) | Done::Help(_) => (0..jobs)
                 .map(|_| {
                     Err(corrupt(
                         CorruptKind::Inconsistent,
-                        "a batch was given one job's result",
+                        "a batch was given the results of other jobs",
                     ))
                 })
                 .collect(),
         })
+    }
+}
+
+/// Light jobs of one read. Its thread and the pool threads that help it take them one at a time,
+/// in order: a pool thread that wakes late, or that gives its core back to another read
+/// ([`Helping::leaves`]), leaves the others more of them, and nobody waits for it.
+pub(crate) struct Share {
+    jobs: Mutex<Enumerate<IntoIter<DecodeJob>>>,
+}
+
+impl Share {
+    pub(crate) fn new(jobs: Vec<DecodeJob>) -> Arc<Share> {
+        Arc::new(Share {
+            jobs: Mutex::new(jobs.into_iter().enumerate()),
+        })
+    }
+
+    /// The next job nobody has taken, and its place among the read's.
+    pub(crate) fn take(&self) -> Option<(usize, DecodeJob)> {
+        lock(&self.jobs).next()
+    }
+}
+
+/// Counts a pool thread that helps a read, from when it is asked until this drops or it
+/// [leaves](Helping::leaves).
+struct Helping {
+    exec: Arc<Exec>,
+    counted: bool,
+}
+
+impl Helping {
+    fn begin(exec: &Arc<Exec>) -> Helping {
+        exec.helping.fetch_add(1, Ordering::SeqCst);
+        Helping {
+            exec: Arc::clone(exec),
+            counted: true,
+        }
+    }
+
+    /// Whether it gives its core back: a decode waits for a slot, as those that a read of heavy jobs
+    /// sent to the pool do, or more is in progress than there are threads, so a read that came since
+    /// it was asked needs a core.
+    ///
+    /// In the second case it is counted out in the same step: of the helpers that look at once, only
+    /// as many leave as cores are needed.
+    fn leaves(&mut self) -> bool {
+        let exec = &self.exec;
+        if exec.slots.wanted() {
+            return true;
+        }
+        let others = exec
+            .active
+            .load(Ordering::SeqCst)
+            .saturating_add(exec.painting.load(Ordering::Relaxed))
+            .saturating_add(lock(&exec.ahead.state).running);
+        let left = exec
+            .helping
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |helping| {
+                (others.saturating_add(helping) > exec.threads).then_some(helping.saturating_sub(1))
+            })
+            .is_ok();
+        self.counted = !left;
+        left
+    }
+}
+
+impl Drop for Helping {
+    fn drop(&mut self) {
+        if self.counted {
+            self.exec.helping.fetch_sub(1, Ordering::SeqCst);
+        }
+        // work ahead of the reads counts the helpers: it looks again when there is one less
+        self.exec.core_freed();
+    }
+}
+
+/// A pool thread asked to take jobs of a [`Share`] ([`DecodePool::help`]).
+#[must_use = "dropping a helper drops the results of the jobs it took"]
+pub(crate) struct Helper {
+    exec: Arc<Exec>,
+    shared: Arc<Shared>,
+}
+
+impl Helper {
+    /// The results of the jobs it took, with their places, once it has ended: after the last job, or
+    /// after the one it left at. One that has not begun took none: it leaves the queue, and nothing
+    /// waits for it.
+    pub(crate) async fn finish(self) -> Vec<(usize, Result<Chunk>)> {
+        if self.shared.take().is_some() {
+            lock(&self.exec.queue).retain(|queued| !Arc::ptr_eq(&queued.shared, &self.shared));
+            self.exec.core_freed();
+            return Vec::new();
+        }
+        match poll_fn(|cx| self.shared.poll(cx)).await {
+            Done::Help(results) => results,
+            Done::One(_) | Done::Many(_) => Vec::new(),
+        }
     }
 }
 
@@ -853,16 +1036,19 @@ enum Phase {
     Done(Option<Done>),
 }
 
-/// What a queued entry runs: one job, or a read's batch run in order under one slot.
+/// What a queued entry runs: one job, a read's batch run in order under one slot, or the jobs of
+/// a read it finds left to take, under one slot too.
 enum Work {
     One(DecodeJob),
     Many(Vec<DecodeJob>),
+    Help(Arc<Share>, Helping),
 }
 
 /// The result of a [`Work`].
 enum Done {
     One(Result<Chunk>),
     Many(Vec<Result<Chunk>>),
+    Help(Vec<(usize, Result<Chunk>)>),
 }
 
 impl Shared {
@@ -990,6 +1176,16 @@ fn drive(exec: &Exec, shared: &Shared, block: bool) -> bool {
                 .map(|job| caught(|| exec.run(job, caller)))
                 .collect(),
         ),
+        Work::Help(share, mut helping) => {
+            let mut results = Vec::new();
+            while !helping.leaves()
+                && let Some((place, job)) = share.take()
+            {
+                results.push((place, caught(|| exec.run(job, caller))));
+            }
+            drop(helping);
+            Done::Help(results)
+        }
     });
     drop(hold);
     exec.core_freed();
@@ -1319,6 +1515,177 @@ mod tests {
         assert!(claimed.shared.is_done());
         assert!(!of_read.iter().any(|t| t.shared.is_done()));
         drain(&jobs);
+    }
+
+    /// A pool thread that helps a read takes the jobs left, and gives their results with their
+    /// places. A job that panics fails alone.
+    #[test]
+    fn a_helper_takes_the_jobs_left() {
+        let (pool, jobs) = queued(4, Arc::new(PanicOnce(AtomicBool::new(true))));
+        let read = pool.begin_read();
+        let share = Share::new((0..4).map(|_| stored()).collect());
+        let helpers = pool.help(&share, 2, Some(&read));
+        assert_eq!(share.take().map(|(place, _)| place), Some(0));
+        drain(&jobs);
+        assert!(share.take().is_none());
+        let got: Vec<_> = helpers
+            .into_iter()
+            .flat_map(|helper| block_on(helper.finish()))
+            .map(|(place, result)| (place, result.is_ok()))
+            .collect();
+        assert_eq!(got, [(1, false), (2, true), (3, true)]);
+    }
+
+    /// Nobody waits for a pool thread that has not begun to help, and nothing of it stays queued.
+    #[test]
+    fn a_helper_that_never_began_leaves_the_queue() {
+        let (pool, jobs) = queued(4, Arc::new(OkDec));
+        let read = pool.begin_read();
+        let other = pool.submit(stored());
+        let share = Share::new(vec![stored(), stored()]);
+        let helpers = pool.help(&share, 2, Some(&read));
+        assert_eq!(pool.queued(), 3);
+        while share.take().is_some() {}
+        for helper in helpers {
+            assert!(block_on(helper.finish()).is_empty());
+        }
+        assert_eq!(pool.queued(), 1, "the job of the other read stays");
+        drain(&jobs);
+        assert!(block_on(other).is_ok());
+        assert_eq!(pool.idle(), 3);
+    }
+
+    /// A read that begins while pool threads help another gets a core back: as many of them leave
+    /// as cores are needed, and the jobs they leave are taken by the others.
+    #[test]
+    fn helpers_leave_the_cores_that_reads_need() {
+        let (pool, jobs) = queued(4, Arc::new(OkDec));
+        let read = pool.begin_read();
+        let share = Share::new((0..4).map(|_| stored()).collect());
+        let helpers = pool.help(&share, 3, Some(&read));
+        let others = [(); 2].map(|()| pool.begin_read());
+        drain(&jobs);
+        let took: Vec<_> = helpers
+            .into_iter()
+            .map(|helper| block_on(helper.finish()).len())
+            .collect();
+        assert_eq!(took, [0, 0, 4]);
+        assert_eq!(pool.idle(), 1, "a helper that left is counted out once");
+        drop(others);
+    }
+
+    /// A read of the pool that begins during the first decode.
+    #[derive(Default)]
+    struct Arrives {
+        pool: Mutex<Option<DecodePool>>,
+        read: Mutex<Option<ActiveRead>>,
+    }
+
+    impl OnlyDecode for Arrives {
+        fn decode(&self, cx: &DecodeCx<'_>) -> Result<Chunk> {
+            if let Some(pool) = lock(&self.pool).take() {
+                *lock(&self.read) = Some(pool.begin_read());
+            }
+            Ok(grey(cx))
+        }
+    }
+
+    /// It leaves between two jobs, not only before the first.
+    #[test]
+    fn a_helper_leaves_as_soon_as_its_job_ends() {
+        let dec = Arc::new(Arrives::default());
+        let (pool, jobs) = queued(2, dec.clone());
+        *lock(&dec.pool) = Some(pool.clone());
+        let read = pool.begin_read();
+        let share = Share::new((0..3).map(|_| stored()).collect());
+        let helpers = pool.help(&share, 1, Some(&read));
+        drain(&jobs);
+        assert_eq!(share.take().map(|(place, _)| place), Some(1));
+        for helper in helpers {
+            assert_eq!(block_on(helper.finish()).len(), 1);
+        }
+        // the read holds the pool, which holds the decoder
+        drop(lock(&dec.read).take());
+    }
+
+    /// A pool thread that helps a read keeps its core from the windows prepared ahead, and they are
+    /// told when it ends.
+    #[test]
+    fn nothing_is_prepared_on_the_core_of_a_helper() {
+        let (pool, _jobs) = queued(2, Arc::new(OkDec));
+        let _read = pool.begin_read();
+        let idle = block_on(pool.idle_core(1));
+        let helping = Helping::begin(&pool.inner.exec);
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+        let mut wait = Box::pin(pool.keep_core(Some(idle), 1));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        let before = woken.0.load(Ordering::SeqCst);
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        drop(helping);
+        assert_eq!(woken.0.load(Ordering::SeqCst), before + 1);
+        assert!(wait.as_mut().poll(&mut cx).is_ready());
+    }
+
+    /// The cores of the pool threads that help a read are not left.
+    #[test]
+    fn helpers_leave_no_core_to_a_read_that_waits() {
+        let (pool, _jobs) = queued(3, Arc::new(OkDec));
+        let _read = pool.begin_read();
+        let two = [(); 2].map(|()| Helping::begin(&pool.inner.exec));
+        assert!(pool.leaves_cores());
+        let third = Helping::begin(&pool.inner.exec);
+        assert!(!pool.leaves_cores());
+        drop((two, third));
+    }
+
+    /// A caller between two reads keeps its core for a while.
+    #[test]
+    fn a_read_that_has_just_ended_leaves_no_idle_core() {
+        let (pool, _jobs) = queued(2, Arc::new(OkDec));
+        let _read = pool.begin_read();
+        let other = pool.begin_read();
+        assert_eq!(pool.idle(), 0);
+        drop(other);
+        let looks: Vec<_> = (0..=LATELY).map(|_| pool.idle()).collect();
+        assert_eq!(looks[..LATELY - 1], [0; LATELY - 1]);
+        assert_eq!(looks[LATELY - 1..], [1, 1]);
+    }
+
+    /// Many reads that end together are forgotten soon, also when they were more than the threads.
+    #[test]
+    fn a_burst_of_reads_is_soon_forgotten() {
+        let (pool, _jobs) = queued(64, Arc::new(OkDec));
+        let burst = [(); 256].map(|()| pool.begin_read());
+        assert_eq!(pool.idle(), 0);
+        drop(burst);
+        let _lone = pool.begin_read();
+        let looks = (1..).find(|_| pool.idle() == 63);
+        assert!(looks.is_some_and(|n| n <= 48), "{looks:?} looks");
+    }
+
+    /// What uses a core, or is about to, leaves one less idle.
+    #[test]
+    fn cores_in_use_are_not_idle() {
+        let (pool, jobs) = queued(4, Arc::new(OkDec));
+        assert_eq!(pool.idle(), 4);
+        let read = pool.begin_read();
+        assert_eq!(pool.idle(), 3);
+        let painting = pool.begin_paint();
+        assert_eq!(pool.idle(), 2);
+        let ahead = block_on(pool.idle_core(0));
+        assert_eq!(pool.idle(), 1);
+        drop((painting, ahead));
+        let share = Share::new(vec![stored()]);
+        let helpers = pool.help(&share, 1, Some(&read));
+        assert_eq!(pool.idle(), 0, "a job waits for a thread");
+        drain(&jobs);
+        assert_eq!(pool.idle(), 3, "the helper has ended");
+        drop(helpers);
+        let reads: Vec<_> = (0..8).map(|_| pool.begin_read()).collect();
+        assert_eq!(pool.idle(), 0);
+        drop(reads);
     }
 
     /// Work that waits for a core is woken when the last job queued is dropped, its caller having
@@ -1864,6 +2231,36 @@ mod tests {
         }
         assert!(probe.max.load(Ordering::Relaxed) <= 2);
         assert_eq!(probe.runs.load(Ordering::Relaxed), 5);
+    }
+
+    /// Nor with threads that help a read: they and the read itself share the pool's threads.
+    #[test]
+    #[cfg_attr(miri, ignore = "rayon parks its workers on a futex Miri does not run")]
+    fn a_read_and_its_helpers_never_exceed_the_pools_threads() {
+        let probe = Probe::new();
+        probe.hold.store(true, Ordering::Relaxed);
+        let owned: Arc<Probe> = Arc::clone(&probe);
+        let pool = started(2, owned);
+        let share = Share::new((0..6).map(|_| stored()).collect());
+        let helpers = pool.help(&share, 2, None);
+        probe.wait_entered(2);
+        thread::scope(|s| {
+            s.spawn(|| {
+                while let Some((_, job)) = share.take() {
+                    pool.run_inline(job).unwrap();
+                }
+            });
+            wait_for(|| pool.inner.exec.slots.waiters() == 1);
+            assert_eq!(probe.current.load(Ordering::Relaxed), 2);
+            probe.open();
+        });
+        for helper in helpers {
+            for (_, result) in block_on(helper.finish()) {
+                result.unwrap();
+            }
+        }
+        assert_eq!(probe.max.load(Ordering::Relaxed), 2);
+        assert_eq!(probe.runs.load(Ordering::Relaxed), 6);
     }
 
     #[test]

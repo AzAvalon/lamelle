@@ -5,7 +5,7 @@
 //! once; an engine gives the reads half its tile cache instead, between 16 MiB and that.
 //! Dropped pixel buffers go back to their pool.
 
-/// Where a `Caller` read decodes when it is not fanning heavy chunks out.
+/// Where a `Caller` read decodes when it does not use idle cores ([`Tuning::fan_out`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DecodeOn {
     /// On the calling thread, unless more reads are in progress than the pool has threads:
@@ -14,7 +14,9 @@ pub enum DecodeOn {
     Auto,
     /// Always queue the decodes on the pool.
     Pool,
-    /// Always on the calling thread, which waits for a pool slot.
+    /// On the calling thread, which waits for a pool slot, however many reads are in progress.
+    /// Pool threads still take chunks of a read while cores are idle: [`Tuning::fan_out`] off
+    /// stops that.
     Caller,
 }
 
@@ -51,7 +53,9 @@ pub const LARGE_CHUNK_PIXELS: u64 = 1 << 20;
 /// The switches. A benchmark of one of them is the reason a field is here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tuning {
-    /// Fan heavy chunks out to the pool while fewer reads are in progress than it has threads.
+    /// Decode chunks of one read on several threads while cores are idle: a heavy chunk is a job of
+    /// its own, and pool threads share the light chunks of a read with its thread when they are
+    /// enough work together.
     pub fan_out: bool,
     /// Where a read decodes when it does not fan out.
     pub decode_on: DecodeOn,
