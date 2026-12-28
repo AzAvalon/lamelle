@@ -217,6 +217,7 @@ impl<'a> Read<'a> {
     /// given up at once and a producer on a lane makes the band: the read then waits for the
     /// producer, holding no claim.
     pub(super) async fn make(&self, planned: &Arc<Planned>, band: usize) -> Result<Got> {
+        self.tables.begin_band();
         let mut work = self.claim(planned, planned.bands.get(band).map_or(&[], Vec::as_slice))?;
         // every step a hit: nothing to make, nothing to wait for
         let ready = work.steps.is_empty() && work.waiting.is_empty();
