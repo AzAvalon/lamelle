@@ -66,10 +66,11 @@ pub struct StoreOptions {
     /// Clients kept, one per bucket or host (default 256, 1 to 256): past it, the clients no open slide
     /// uses are dropped.
     pub max_clients: usize,
-    /// Most objects one listing reads, at any depth (default and most 10,000, at least 1): a
+    /// Most objects one listing reads (default and most 10,000, at least 1): a
     /// slide's directory (a DICOM series, a VSI stack) holds fewer, and a listing never pages
     /// through a whole bucket. A bound on what a server can make the library read: it can be
-    /// lowered, never raised.
+    /// lowered, never raised. S3, Google Cloud Storage and Azure list a directory without what its
+    /// own directories hold. With an HTTP server or a client of your own, those objects count too.
     pub max_listed: usize,
     /// Cache of aligned blocks serving metadata reads and the reads of formats that fetch
     /// whole blocks (default 1 GiB, 128 MiB on 32-bit targets; 0 disables it; at most what

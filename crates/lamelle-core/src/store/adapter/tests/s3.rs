@@ -6,6 +6,7 @@
 )]
 
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     sync::{Arc, mpsc},
 };
@@ -175,6 +176,54 @@ fn is_signed(r: &Request) -> bool {
     id == KEY_ID && signature == Some(&hex(&hmac(&key, &text)))
 }
 
+/// Entries of one reply to a listing, as S3 has it.
+const PAGE: usize = 1000;
+
+/// The reply of S3 to the listing `query` asks: a page of the objects under a prefix, or, with a
+/// delimiter, of the objects and the directories right under it.
+fn listing(files: &Files, query: &str) -> String {
+    let query = pairs(query);
+    let asked = |name: &str| {
+        let found = query.iter().find(|(n, _)| n == name);
+        found.map_or("", |(_, value)| value)
+    };
+    let (prefix, delimiter) = (asked("prefix"), asked("delimiter"));
+    let mut entries = BTreeMap::new();
+    for (key, bytes) in files {
+        let Some(name) = key.strip_prefix(prefix) else {
+            continue;
+        };
+        match name.split_once('/').filter(|_| !delimiter.is_empty()) {
+            Some((dir, _)) => entries.insert(format!("{prefix}{dir}/"), None),
+            None => entries.insert(key.clone(), Some(bytes.len())),
+        };
+    }
+    let after = asked("continuation-token");
+    let mut rest = entries.iter().filter(|(key, _)| key.as_str() > after);
+    let mut xml = String::from("<ListBucketResult>");
+    let mut last = "";
+    for (key, len) in rest.by_ref().take(PAGE) {
+        match len {
+            Some(len) => write!(
+                xml,
+                "<Contents><Key>{key}</Key><Size>{len}</Size><ETag>&quot;1&quot;</ETag>\
+                 <LastModified>2015-10-21T07:28:00.000Z</LastModified></Contents>"
+            ),
+            None => write!(
+                xml,
+                "<CommonPrefixes><Prefix>{key}</Prefix></CommonPrefixes>"
+            ),
+        }
+        .unwrap();
+        last = key;
+    }
+    if rest.next().is_some() {
+        write!(xml, "<NextContinuationToken>{last}</NextContinuationToken>").unwrap();
+    }
+    xml.push_str("</ListBucketResult>");
+    xml
+}
+
 /// Puts `files` behind the URLs `s3://slides/` of the engine: a server of ranged GETs, HEADs and
 /// listings that refuses a request whose signature is wrong. The path of every request it
 /// received, as it was sent.
@@ -187,23 +236,7 @@ fn s3(engine: &Engine, files: Files) -> mpsc::Receiver<String> {
         let (path, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
         let _ = sent.send(path.to_string());
         if query.contains("list-type=2") {
-            let prefix = pairs(query)
-                .into_iter()
-                .find(|(n, _)| n == "prefix")
-                .map(|(_, v)| v)
-                .unwrap_or_default();
-            let mut xml = String::from("<ListBucketResult>");
-            for (p, b) in files.iter().filter(|(p, _)| p.starts_with(&prefix)) {
-                write!(
-                    xml,
-                    "<Contents><Key>{p}</Key><Size>{}</Size><ETag>&quot;1&quot;</ETag>\
-                     <LastModified>2015-10-21T07:28:00.000Z</LastModified></Contents>",
-                    b.len()
-                )
-                .unwrap();
-            }
-            xml.push_str("</ListBucketResult>");
-            return reply("200 OK", "", xml.as_bytes());
+            return reply("200 OK", "", listing(&files, query).as_bytes());
         }
         let key = decoded(path);
         let Some((_, bytes)) = files.iter().find(|(p, _)| key == format!("/slides/{p}")) else {
@@ -229,7 +262,7 @@ fn s3(engine: &Engine, files: Files) -> mpsc::Receiver<String> {
         .unwrap();
     engine
         .remotes()
-        .with_client("s3://slides", Arc::new(client))
+        .with_paged_client("s3://slides", client)
         .unwrap();
     paths
 }
