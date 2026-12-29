@@ -238,8 +238,10 @@ place for them.
   the listing is given up and the `zarr.json` asked for. It is asked for too when an HTTP server has no
   listings or lists nothing, and when the credentials may not list. Such credentials get "forbidden" for a
   missing file, which is an error: they read a slide whose chunks are all stored.
-- **In a browser** nothing is listed: a URL that is no file is taken for the folder of an image, whose
-  `zarr.json` is asked for. The URL of each file is that of the folder, the name of the file with its
+  Without a listing, the `zarr.json` is not asked for below a name with the extension of another format: a
+  directory named like `slide.tif` is opened by the address of its `zarr.json`.
+- **In a browser** nothing is listed: a URL that is no file, and has not the extension of another format, is taken for
+  the folder of an image, whose `zarr.json` is asked for. The URL of each file is that of the folder, the name of the file with its
   special characters encoded, and the query of the URL given. A name with a part that is empty, `.` or
   `..` is refused, so that no file is asked for outside the folder.
 - **Caches**: the files of a slide have no common version, so each open of a slide has decoded tiles of its
