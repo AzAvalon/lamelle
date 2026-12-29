@@ -47,15 +47,18 @@ fn shards(capacity: u64) -> usize {
     saturating_usize((capacity / SHARD_BYTES).clamp(1, 64)).next_power_of_two()
 }
 
+/// Large chunks kept whatever the shards hold, within a quarter of the budget.
+const LARGE_CHUNKS: usize = 4;
+
 /// Shards of the table of claims.
 const CLAIM_SHARDS: usize = 64;
 
 /// Large chunks, kept in a segment of their own: a chunk weighing more than the hot part of a
 /// shard is never admitted by the cache (a compressed TIFF strip of a few rows of a wide image,
 /// an image stored as one strip), and would be decoded again for every region read from it.
-/// The segment draws from the cache's budget: what it holds, the shards give up. It may hold half
-/// of the budget (every tile of some slides is large), and gives back what it holds past a quarter
-/// when the shards have no room for a chunk of theirs.
+/// The segment draws from the cache's budget: what it holds, the shards give up. It keeps
+/// [`LARGE_CHUNKS`] chunks, and up to half of the budget (every tile of some slides is large) while
+/// the shards do not use it, so that slides of smaller tiles are cached as with those few only.
 #[derive(Default)]
 struct Large {
     /// Least recently used first.
@@ -64,9 +67,10 @@ struct Large {
 }
 
 impl Large {
-    /// Drops the least recently used chunks until `fits`, told the bytes left, or none is left.
-    fn drop_until(&mut self, fits: impl Fn(u64) -> bool) {
-        while !fits(self.bytes)
+    /// Drops the least recently used chunks until `fits`, told the chunks and bytes left, or none
+    /// is left.
+    fn drop_until(&mut self, fits: impl Fn(usize, u64) -> bool) {
+        while !fits(self.chunks.len(), self.bytes)
             && let Some((_, old)) = self.chunks.pop_front()
         {
             self.bytes -= wide(old.bytes());
@@ -103,8 +107,7 @@ struct Inner {
     values: Values,
     budget: AtomicU64,
     large: Mutex<Large>,
-    /// Bytes in `large`, written under its lock: a miss takes that lock only when it holds some,
-    /// and a chunk of the shards only when it holds more than its quarter of the budget.
+    /// Bytes in `large`, written under its lock: a miss takes that lock only when it holds some.
     large_bytes: AtomicU64,
     /// Chunks being produced, by key.
     claims: Box<[ClaimTable]>,
@@ -262,7 +265,7 @@ impl ChunkCache {
         let mut large = lock(&inner.large);
         inner.budget.store(bytes, Ordering::Relaxed);
         let (_, most) = inner.large_limits();
-        large.drop_until(|bytes| bytes <= most);
+        large.drop_until(|_, bytes| bytes <= most);
         inner.share_budget(&large);
     }
 
@@ -358,6 +361,15 @@ impl Inner {
         max
     }
 
+    /// The bytes the large segment may hold past its few chunks: what the shards do not use, half
+    /// of the budget at most. The shards keep half as much again as they hold: chunks do not spread
+    /// evenly over them, and the fullest would lose some.
+    fn large_room(&self) -> u64 {
+        let budget = self.budget.load(Ordering::Relaxed);
+        let held = self.values.weight();
+        budget.saturating_sub(held + held / 2).min(budget / 2)
+    }
+
     /// One budget: the shards hold what the large segment leaves. Rounded down to a whole number
     /// of bytes a shard, so that the shards together never pass it.
     fn share_budget(&self, large: &Large) {
@@ -370,21 +382,24 @@ impl Inner {
             .set_capacity(room - room % wide(self.values.num_shards()));
     }
 
-    /// Room in the shards for a chunk of `weight` bytes: when what they have left does not admit
-    /// it, the large segment gives back what it holds past a quarter of the budget. Without
-    /// this, a slide read after one of large tiles would have half of the cache only.
+    /// Takes back from the large segment what the shards need to keep a chunk of `weight` bytes
+    /// with those they hold.
     fn make_room(&self, weight: u64) {
-        if self.large_bytes.load(Ordering::Relaxed) <= self.budget.load(Ordering::Relaxed) / 4 {
+        if self.large_bytes.load(Ordering::Relaxed) == 0 {
             return;
         }
         let mut large = lock(&self.large);
         let budget = self.budget.load(Ordering::Relaxed);
-        let quarter = budget / 4;
+        let own = |chunks, bytes| chunks <= LARGE_CHUNKS && bytes <= budget / 4;
+        if own(large.chunks.len(), large.bytes) {
+            return;
+        }
+        let room = self.large_room();
         let held = self.values.weight();
         let before = large.bytes;
-        large.drop_until(|bytes| {
+        large.drop_until(|chunks, bytes| {
             let left = budget.saturating_sub(bytes).saturating_sub(held);
-            bytes <= quarter || weight <= self.heaviest(left)
+            own(chunks, bytes) || (bytes <= room && weight <= self.heaviest(left))
         });
         if large.bytes < before {
             self.share_budget(&large);
@@ -428,11 +443,15 @@ impl Inner {
     /// Admits `c` into the large segment, or drops it, against the cap read under `large`.
     fn admit_large(&self, key: ChunkKey, c: &Arc<Chunk>, weight: u64) {
         let mut l = lock(&self.large);
-        let (_, most) = self.large_limits();
-        if weight > most || l.chunks.iter().any(|(k, _)| *k == key) {
+        let quarter = self.budget.load(Ordering::Relaxed) / 4;
+        let room = self.large_room();
+        if weight > room.max(quarter) || l.chunks.iter().any(|(k, _)| *k == key) {
             return;
         }
-        l.drop_until(|bytes| bytes <= most - weight);
+        l.drop_until(|chunks, bytes| {
+            let bytes = bytes + weight;
+            bytes <= room || (chunks < LARGE_CHUNKS && bytes <= quarter)
+        });
         l.bytes += weight;
         l.chunks.push_back((key, c.clone()));
         self.share_budget(&l);
@@ -1077,9 +1096,9 @@ mod tests {
         assert_eq!((s.entries, s.misses), (27, 27), "{s:?}");
     }
 
-    /// The large segment lends the shards nothing they need: past a quarter of the budget it gives
-    /// its chunks up, the least recently used first, for the chunks of a slide of small tiles read
-    /// next, and for a chunk that only shards of three quarters of the budget admit.
+    /// Past its few chunks, the large segment gives its chunks up, the least recently used first,
+    /// for the chunks of a slide of small tiles read next, and for a chunk that only shards of more
+    /// than half of the budget admit.
     #[test]
     #[cfg_attr(miri, ignore = "holds 256 MiB")]
     fn large_chunks_give_room_back_to_the_shards() {
@@ -1113,9 +1132,89 @@ mod tests {
             read_weighing(&cache, index, 192 << 10);
         }
         let held = lock(&cache.inner.large).bytes;
-        assert!(held > 0 && held <= budget / 4, "{held} of {budget}");
+        assert_eq!(held, 4 * wide(large), "its few chunks");
         let s = cache.stats();
         assert!(s.bytes <= budget && s.bytes > budget / 10 * 9, "{s:?}");
+    }
+
+    /// Large chunks take the room the shards do not use: small chunks that fill the cache lose
+    /// what a few large ones take, and those that fill half of it are all kept, but for a rare shard
+    /// that holds many more than the others.
+    #[rstest::rstest]
+    #[case::full(4000, 1000)]
+    #[case::half(600, 580)]
+    #[cfg_attr(miri, ignore = "holds 256 MiB")]
+    fn large_chunks_leave_the_shards_what_they_hold(#[case] small: u64, #[case] want: usize) {
+        let cache = ChunkCache::new(256 << 20);
+        for index in 0..small {
+            read_weighing(&cache, index, 192 << 10);
+        }
+        for index in 10_000..10_100 {
+            read_weighing(&cache, index, 15 << 20);
+        }
+        let kept = cache.inner.values.len();
+        assert!(kept >= want, "{kept} of {small} small chunks kept");
+        assert!(lock(&cache.inner.large).chunks.len() >= LARGE_CHUNKS);
+    }
+
+    /// A slide of small tiles read after one of large tiles, that fits in the cache next to the few
+    /// large chunks kept but not next to a quarter of it: its second pass produces none again, but
+    /// for the rare shards that hold many more than the others (about half of it otherwise).
+    #[test]
+    #[cfg_attr(miri, ignore = "holds 256 MiB")]
+    fn small_chunks_read_after_large_ones_are_held() {
+        let cache = ChunkCache::new(256 << 20);
+        for index in 10_000..10_100 {
+            read_weighing(&cache, index, 6 << 20);
+        }
+        let small = 8700;
+        let pass = || {
+            let before = cache.stats().misses;
+            for index in 0..small {
+                read_weighing(&cache, index, 24 << 10);
+            }
+            cache.stats().misses - before
+        };
+        assert_eq!(pass(), small);
+        let again = pass();
+        assert!(
+            again <= small / 5,
+            "{again} of {small} small chunks produced again"
+        );
+        assert_eq!(lock(&cache.inner.large).chunks.len(), LARGE_CHUNKS);
+    }
+
+    /// The budget holds, and the shards have what the large segment leaves of it, after threads
+    /// kept small and large chunks, resized the cache and cleared it at once.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 (through quick_cache) passes a reference to syscall(SYS_futex): rejected by Miri"
+    )]
+    fn the_budget_holds_under_concurrent_inserts_resizes_and_clears() {
+        let cache = ChunkCache::new(64 << 20);
+        thread::scope(|s| {
+            for t in 0..8 {
+                let cache = &cache;
+                s.spawn(move || {
+                    let mut rng = Rng::new(90 + t);
+                    for _ in 0..2000 {
+                        match rng.below(100) {
+                            0 => cache.clear(),
+                            1..=2 => cache.resize((16 + rng.below(100)) << 20),
+                            3..=30 => read_weighing(cache, rng.below(40), 6 << 20),
+                            _ => read_weighing(cache, 100 + rng.below(900), 192 << 10),
+                        }
+                    }
+                });
+            }
+        });
+        let large = lock(&cache.inner.large);
+        let held: u64 = large.chunks.iter().map(|(_, c)| wide(c.bytes())).sum();
+        assert_eq!(large.bytes, held);
+        let (budget, shards) = (cache.budget(), cache.inner.values.capacity());
+        assert!(held + shards <= budget && held + shards + 64 > budget);
+        assert!(cache.inner.values.weight() <= shards);
     }
 
     /// Two caches share nothing.
