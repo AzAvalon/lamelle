@@ -269,9 +269,8 @@ Generic TIFF without tiled IFDs (OpenSlide refuses these):
 4. Compressed strips are decoded whole: an IFD whose strips hold more than
    `Limits::decode_pixels` pixels (2²⁷ by default) is refused (`Error::Unsupported`) at open for
    level 0, left out otherwise. Decoded strips too heavy for a cache shard (about 6 MiB with the
-   default 256 MiB tile cache) are kept in a separate segment of at most 4 chunks and a quarter
-   of the cache (64 MiB by default); a strip heavier than that is not kept, so each region
-   decodes it again.
+   default 256 MiB tile cache) are kept in a separate segment of at most half of the cache
+   (128 MiB by default); a strip heavier than that is not kept, so each region decodes it again.
 
 ## Pixel data
 
