@@ -82,7 +82,8 @@ holds it.
 lamelle reads OME-Zarr 0.5 images: the levels of the slide are Zarr version 3
 arrays of 8-bit RGB. Open the directory of the image, `slide.zarr`, as you open a file, or the `zarr.json`
 in it: a local path, a bucket or an HTTP server. The other files are found by their names, so the server
-needs no listing, and the address of the `zarr.json` asks for none. In a bucket, let the credentials list
+needs no listing, and the address of the `zarr.json` asks for none. When the server answers the address of
+a directory with a page of its own, such as an HTML index, give the address of the `zarr.json`. In a bucket, let the credentials list
 it all the same: without that right the slide opens, but a store answers "forbidden" for a chunk that is
 not stored, and the read fails.
 

@@ -76,6 +76,13 @@ http
       res.writeHead(503);
       return res.end();
     }
+    // images whose folder, or whose zarr.json, is refused; the other is a page or is missing
+    // (as a presigned S3 URL, whose query signs one file, refuses what is below a missing slide)
+    if (["/data/page.zarr", "/data/refused.zarr/zarr.json", "/data/none.svs/zarr.json"].includes(u)) {
+      res.writeHead(403);
+      return res.end();
+    }
+    if (u === "/data/page.zarr/zarr.json") return serve(req, res, path.resolve(root, "index.html"));
     if (u === "/data/silent.tif") return;
     if (u === "/data/endless.tif" && req.headers.range && req.headers.range !== "bytes=0-0") {
       return endless(req, res);

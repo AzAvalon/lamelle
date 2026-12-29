@@ -172,6 +172,18 @@
           assert(missing.startsWith("NotFound") && missing.includes("none.zarr") && !missing.includes("zarr.json"), missing);
           const missingToo = await outcome(own.open({ url: "data/none.zarr/zarr.json" }));
           assert(missingToo.startsWith("NotFound"), missingToo);
+          // the error that says why: the folder's when its zarr.json is a page, else that of the file
+          const page = await outcome(own.open({ url: "data/page.zarr" }));
+          assert(page.includes("403") && page.includes("page.zarr") && !page.includes("zarr.json"), page);
+          const refused = await outcome(own.open({ url: "data/refused.zarr" }));
+          assert(refused.includes("403") && refused.includes("refused.zarr/zarr.json"), refused);
+          // a missing slide of another format is not found, and nothing is asked for below it
+          for (const url of ["data/none.svs", "data/none.svs?X-Amz-Signature=a.b", "data/none.SVS?x=/a.zarr"]) {
+            await clearLog();
+            const none = await outcome(own.open({ url }));
+            assert(none.startsWith("NotFound"), none);
+            assert((await log()).every((l) => !l.includes("zarr.json")), `${await log()}`);
+          }
           // a slide of one file asks for that file only
           await clearLog();
           (await own.open({ url: "data/slide.tif" })).close();
