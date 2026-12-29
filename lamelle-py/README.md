@@ -38,6 +38,7 @@ with lamelle.open("CMU-1.svs") as s:               # or "s3://bucket/CMU-1.svs"
 Some slides are several files. Open the `.mrxs`, `.vsi`, `.vms` or `.vmu` file, and keep its companion
 files beside it under their own names. Open a DICOM series by one of its files, or by the directory that
 holds it, and an OME-Zarr image by its directory or by the `zarr.json` in it.
+On a server that answers the address of a directory with an HTML index, give that of the `zarr.json`.
 
 The [examples](https://github.com/AzAvalon/lamelle/blob/main/examples/README.md#python-python)
 are small programs you can run.

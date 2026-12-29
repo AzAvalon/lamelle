@@ -866,6 +866,8 @@ pub(crate) async fn open_in(
     // opening the main file is a request on a store (a HEAD)
     requests.charge()?;
     let mut found = Found::new();
+    // why the directory did not open, with the files of known names in it that did
+    let mut refused = None;
     let main = match dir.open(path).await {
         Ok(b) => Some(b),
         // a store that does not answer: the listing would wait out all its own tries too
@@ -875,13 +877,22 @@ pub(crate) async fn open_in(
         // directory with an error of theirs
         Err(e) => match dir.is_dir(path).await {
             Ok(true) => None,
-            Err(listed) if listed.refused() => {
-                // credentials that may read the files and not list them, or a server without
-                // listings: a directory with a file of a known name is told by that file
-                found = named(list, dir, path, &requests).await?;
-                if found.is_empty() {
-                    return Err(e);
+            // credentials that may read the files and not list them, or a server without listings:
+            // a directory with a file of a known name is told by that file. A path with the
+            // extension of a slide's file is not a directory: nothing is asked for below it
+            Err(listed)
+                if listed.refused() && !list.iter().any(|d| d.info().paths.has_extension(path)) =>
+            {
+                let is_missing = e.kind() == ErrorKind::NotFound;
+                match named(list, dir, path, &requests).await {
+                    Ok(files) if !files.is_empty() => found = files,
+                    // the file may be there, or may open later: the directory's error says less
+                    Err(of_a_file) if is_missing || of_a_file.kind() == ErrorKind::Retryable => {
+                        return Err(of_a_file);
+                    }
+                    _ => return Err(e),
                 }
+                refused = (!is_missing).then(|| (e, found.clone()));
                 None
             }
             _ => return Err(e),
@@ -916,16 +927,39 @@ pub(crate) async fn open_in(
         lazy,
         options,
     };
+    let mut opened = Err(Error::unknown_format(path));
     for driver in list {
-        if let Some(slide) = driver.open(&o).await? {
-            return Ok(slide);
+        if let Some(slide) = driver.open(&o).await.transpose() {
+            opened = slide;
+            break;
         }
     }
-    Err(Error::unknown_format(path))
+    match (opened, refused) {
+        // a server that answers any address with a page of its own
+        (Err(_), Some((e, files))) if any_page(&files).await => Err(e),
+        (opened, _) => opened,
+    }
+}
+
+/// Whether one of `files`, found by their names, is a page of the server's: those names are of JSON
+/// objects, and it starts with something else than a `{`. An empty file is a damaged one.
+async fn any_page(files: &Found) -> bool {
+    for file in files.values() {
+        let start = 0..file.len().min(HEAD);
+        let Ok(head) = read(file.as_ref(), start, Access::Metadata).await else {
+            continue;
+        };
+        let text = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&head);
+        if text.trim_ascii_start().first().is_some_and(|&b| b != b'{') {
+            return true;
+        }
+    }
+    false
 }
 
 /// The files of the directory `path` that name a slide of one of the drivers `list`
-/// ([`Paths::Named`]), opened.
+/// ([`Paths::Named`]), opened. Without any, the error of the first that failed for another reason than
+/// that it is not there.
 async fn named(
     list: &[&dyn Driver],
     dir: &dyn Dir,
@@ -933,16 +967,24 @@ async fn named(
     requests: &Requests,
 ) -> Result<Found> {
     let mut found = Found::new();
+    let mut failed = None;
     for driver in list {
         if let Paths::Named(name) = driver.info().paths {
             requests.charge()?;
             let file = join(path, name);
-            if let Ok(blob) = dir.open(&file).await {
-                found.insert(file, blob);
+            match dir.open(&file).await {
+                Ok(blob) => {
+                    found.insert(file, blob);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => failed = failed.or(Some(e)),
             }
         }
     }
-    Ok(found)
+    match failed {
+        Some(e) if found.is_empty() => Err(e),
+        _ => Ok(found),
+    }
 }
 
 /// One slide being opened: what each driver is asked about in turn.

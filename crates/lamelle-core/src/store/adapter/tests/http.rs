@@ -27,7 +27,7 @@ use crate::{
     ByteSize, ReadRequest,
     api::{Engine, Location},
     core::{
-        error::{Error, StorageClass},
+        error::{Error, ErrorKind, StorageClass},
         io::{Access, Dir, MemDir},
         task::block_on,
     },
@@ -417,13 +417,12 @@ fn a_failing_request_is_sent_as_often_as_the_settings_say(#[case] why: Access) {
     assert_eq!(seen.load(Ordering::SeqCst), RETRIES + 1, "an open");
 }
 
-/// An open that fails with an answer asks once whether its path is a directory, and, when the server
-/// lists nothing, whether there is a file of a known name in it. The error is the one of the open, not
-/// of the listing nor of that file.
+/// An open that fails with an answer asks once whether its path is a directory. The error is the one of
+/// the open, not of the listing.
 #[rstest]
-#[case::unavailable("503 Service Unavailable", &["GET", "GET", "GET", "PROPFIND", "GET", "GET", "GET"])]
-#[case::missing("404 Not Found", &["GET", "PROPFIND", "GET"])]
-#[case::refused("403 Forbidden", &["GET", "PROPFIND", "GET"])]
+#[case::unavailable("503 Service Unavailable", &["GET", "GET", "GET", "PROPFIND"])]
+#[case::missing("404 Not Found", &["GET", "PROPFIND"])]
+#[case::refused("403 Forbidden", &["GET", "PROPFIND"])]
 #[cfg_attr(
     target_pointer_width = "32",
     ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
@@ -537,6 +536,120 @@ fn an_ome_zarr_image_opens_from_a_server_without_listings(
         assert!(matches!(e, Error::NotFound { .. }), "{path}: {e}");
         assert!(e.to_string().contains("none.zarr"), "{e}");
     }
+}
+
+/// When neither the address of a directory nor the `zarr.json` in it opens a slide, the error is the one
+/// that says why. That of the file: when the directory is only "not found", when the file may open
+/// later, and when it is a damaged image or one that is not supported. That of the directory otherwise,
+/// as when the file is a page of the server's own.
+#[rstest]
+#[case::file_refused("404 Not Found", Err("403 Forbidden"), &["403", "s.zarr/zarr.json"])]
+#[case::file_unavailable("404 Not Found", Err("503 Service Unavailable"), &["503", "s.zarr/zarr.json"])]
+#[case::later("403 Forbidden", Err("503 Service Unavailable"), &["503", "s.zarr/zarr.json"])]
+#[case::file_missing("403 Forbidden", Err("404 Not Found"), &["403", "d/s.zarr"])]
+#[case::both_refused("403 Forbidden", Err("400 Bad Request"), &["403", "d/s.zarr"])]
+#[case::page("403 Forbidden", Ok("<!DOCTYPE html><title>Sign in</title>"), &["403", "d/s.zarr"])]
+#[case::page_after_a_mark("503 Service Unavailable", Ok("\u{feff}\r\n <html>"), &["503", "d/s.zarr"])]
+#[case::page_of_a_missing_one("404 Not Found", Ok("<html></html>"), &["not a JSON document"])]
+#[case::empty("403 Forbidden", Ok(""), &["not a JSON document"])]
+#[case::cut("403 Forbidden", Ok("\n{\"zarr_format\":3,"), &["not a JSON document"])]
+#[case::cut_later("503 Service Unavailable", Ok("{\"zarr_format\":3,"), &["not a JSON document"])]
+#[case::other_json("403 Forbidden", Ok("{}"), &["neither group nor array"])]
+#[case::not_supported(
+    "403 Forbidden",
+    Ok(r#"{"zarr_format":3,"node_type":"array"}"#),
+    &["an array on its own"]
+)]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn the_error_of_an_address_says_why(
+    #[case] directory: &'static str,
+    #[case] file: Result<&'static str, &'static str>,
+    #[case] says: &[&str],
+) {
+    let addr = serve(move |r| {
+        if r.method == "PROPFIND" {
+            return reply("405 Method Not Allowed", "", b"");
+        }
+        match file {
+            _ if !r.target.ends_with("/zarr.json") => reply(directory, "", b""),
+            Ok("") => reply("200 OK", "ETag: \"1\"\r\n", b""),
+            Ok(body) => r.part_of(body.as_bytes(), "ETag: \"1\"\r\nAccept-Ranges: bytes\r\n"),
+            Err(status) => reply(status, "", b""),
+        }
+    });
+    let (engine, _) = dir_on(addr, 0, Duration::from_secs(5));
+    let url = format!("http://{addr}/d/s.zarr");
+    let e = engine.open(url.as_str()).err().unwrap();
+    for part in says {
+        assert!(e.to_string().contains(part), "{part}: {e}");
+    }
+    if directory.starts_with(says[0]) {
+        assert!(!e.to_string().contains("zarr.json"), "{e}");
+    }
+}
+
+/// A level whose document is damaged says so, whatever the server answers for the directory of the
+/// image.
+#[rstest]
+#[case::cut("{\"zarr_format\":3,")]
+#[case::page("<html></html>")]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn a_damaged_level_says_so_when_its_directory_is_refused(#[case] level: &'static str) {
+    let mut files: Files = Zarr::default().files();
+    for (path, bytes) in &mut files {
+        if path == "s.zarr/0/zarr.json" {
+            *bytes = level.into();
+        }
+    }
+    let addr = serve(move |r| {
+        if r.method == "PROPFIND" {
+            reply("405 Method Not Allowed", "", b"")
+        } else {
+            dav(&files, "403 Forbidden", r)
+        }
+    });
+    let (engine, _) = dir_on(addr, 0, Duration::from_secs(5));
+    let url = format!("http://{addr}/s.zarr");
+    let e = engine.open(url.as_str()).err().unwrap();
+    assert_eq!(e.kind(), ErrorKind::BadInput, "{e}");
+    assert!(e.to_string().contains("0/zarr.json is not"), "{e}");
+}
+
+/// A missing slide whose name has the extension of a format is "not found": no `zarr.json` is asked for
+/// below it, which the server could refuse for a reason of its own.
+#[rstest]
+#[cfg_attr(
+    target_pointer_width = "32",
+    ignore = "GitHub's runner refuses the sockets of a 32-bit process (ENOSYS)"
+)]
+fn a_missing_slide_with_an_extension_is_not_found(
+    #[values("x.svs", "X.SVS", "a.b/x.Mrxs", "x.dcm")] name: &str,
+    #[values("400 Bad Request", "403 Forbidden", "503 Service Unavailable")] below: &'static str,
+) {
+    let seen = Arc::<Mutex<Vec<String>>>::default();
+    let methods = Arc::clone(&seen);
+    let addr = serve(move |r| {
+        methods.lock().unwrap().push(r.method.clone());
+        let status = if r.method == "PROPFIND" {
+            "405 Method Not Allowed"
+        } else if r.target.ends_with("/zarr.json") {
+            below
+        } else {
+            "404 Not Found"
+        };
+        reply(status, "", b"")
+    });
+    let (engine, _) = dir_on(addr, 0, Duration::from_secs(5));
+    let url = format!("http://{addr}/d/{name}");
+    let e = engine.open(url.as_str()).err().unwrap();
+    assert!(matches!(e, Error::NotFound { .. }), "{e}");
+    assert_eq!(*seen.lock().unwrap(), ["GET", "PROPFIND"], "{e}");
 }
 
 /// A listing that never ends is given up at a bound: it is not held in memory whole.

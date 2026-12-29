@@ -222,7 +222,8 @@ The [guide](https://github.com/AzAvalon/lamelle/blob/main/crates/lamelle/GUIDE.m
 - An OME-Zarr image needs one URL, that of its folder or of the `zarr.json` in it:
   `engine.open({ url: "https://example.org/slide.zarr/zarr.json" })`. Its documents name all its files.
   The URL of the folder costs a request more, or a few when the server gives that request no CORS
-  headers. The query string of your URL is added to every request, so a signature that covers the
+  headers. When the server answers it with a page of its own, such as an HTML index, give the URL of the
+  `zarr.json`. The query string of your URL is added to every request, so a signature that covers the
   whole folder works (a CloudFront signed URL with a wildcard policy, an Azure SAS token of the container).
   A presigned S3 URL does not: it signs one file. For those, give a `manifest` with every `zarr.json`
   and every file of chunks, each with its own signature. A chunk whose file is not in the manifest, or

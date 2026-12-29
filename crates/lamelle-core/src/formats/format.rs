@@ -44,6 +44,20 @@ pub(crate) enum Paths {
     Named(&'static str),
 }
 
+impl Paths {
+    /// Whether `path` has one of the extensions, in any case.
+    pub fn has_extension(&self, path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
+        match self {
+            Paths::Index(all) | Paths::Single(all) | Paths::Directory(all) => {
+                all.iter().any(|e| e.eq_ignore_ascii_case(extension))
+            }
+            Paths::Named(_) => false,
+        }
+    }
+}
+
 /// What a caller says of the formats, for every slide of an engine.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FormatOptions {
