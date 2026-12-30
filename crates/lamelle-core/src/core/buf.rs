@@ -260,10 +260,20 @@ fn give<T: Pooled>(inner: &Inner, v: Vec<T>) {
     if cap < MIN_BYTES || !cap.is_multiple_of(PAGE) {
         return;
     }
+    // declared before the lock, so freed after it, as `v` is
+    let larger;
     let mut free = lock(&inner.free);
     if free.bytes.saturating_add(cap) > inner.limit {
-        drop(free);
-        return; // `v` is freed outside the lock
+        // the pool is full: a larger buffer, which a slide read before may have left, gives its place
+        larger = T::lists(&mut free)
+            .iter_mut()
+            .filter(|(size, buffers)| **size > cap && !buffers.is_empty())
+            .max_by_key(|(size, _)| **size)
+            .and_then(|(_, buffers)| buffers.pop());
+        let Some(larger) = &larger else {
+            return;
+        };
+        free.bytes -= bytes_of::<T>(larger.capacity());
     }
     free.bytes += cap;
     T::lists(&mut free).entry(cap).or_default().push(v);
@@ -513,6 +523,25 @@ mod tests {
         assert_eq!(back.len(), kept);
         let e = pool.empty::<u8>(size);
         assert!(e.is_empty() && e.capacity() == size);
+    }
+
+    /// Large buffers left in a full pool give their place to the smaller ones in use, not the
+    /// other way round.
+    #[test]
+    fn smaller_buffers_take_the_place_of_larger_ones() {
+        let (large, small) = (8 * MIN_BYTES, MIN_BYTES);
+        let pool = BufPool::new(large + small);
+        drop(pool.empty::<u8>(large));
+        assert_eq!(pool.held(), large);
+        let some: Vec<_> = (0..4).map(|_| pool.empty::<u8>(small)).collect();
+        drop(some);
+        assert_eq!(pool.held(), 4 * small, "the large buffer is freed");
+        let more: Vec<_> = (0..9).map(|_| pool.empty::<u8>(small)).collect();
+        drop(more);
+        assert_eq!(pool.held(), pool.limit());
+        drop(pool.empty::<u8>(large));
+        assert_eq!(pool.held(), pool.limit());
+        assert!(pool.take::<u8>(large).is_none(), "refused");
     }
 
     /// A limit of 0 keeps nothing.
