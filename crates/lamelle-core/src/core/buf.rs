@@ -11,7 +11,7 @@
 //! the pool it came from when it is dropped, or is freed when that pool is gone.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, btree_map::Entry},
     fmt,
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex, Weak},
@@ -24,8 +24,21 @@ const PAGE: usize = 4 << 10;
 /// Smaller buffers come from the allocator's own free lists: no faults to save.
 const MIN_BYTES: usize = 64 << 10;
 
-/// The free buffers of one sample type, by capacity in bytes.
-type Lists<T> = HashMap<usize, Vec<Vec<T>>>;
+/// The free buffers of one sample type, by capacity in bytes. No list is empty, so there are at
+/// most as many as buffers held, whatever the tile sizes of the files read.
+type Lists<T> = BTreeMap<usize, Vec<Vec<T>>>;
+
+/// A buffer of `size` bytes, if there is one. A list left empty is removed.
+fn pop<T>(lists: &mut Lists<T>, size: usize) -> Option<Vec<T>> {
+    let Entry::Occupied(mut list) = lists.entry(size) else {
+        return None;
+    };
+    let v = list.get_mut().pop();
+    if list.get().is_empty() {
+        list.remove();
+    }
+    v
+}
 
 /// The free buffers of a pool, and the bytes they hold.
 #[derive(Default)]
@@ -241,9 +254,7 @@ impl BufPool {
             return None;
         }
         let mut free = lock(&self.inner.free);
-        let v = T::lists(&mut free)
-            .get_mut(&capacity(bytes))
-            .and_then(Vec::pop)?;
+        let v = pop(T::lists(&mut free), capacity(bytes))?;
         free.bytes -= bytes_of::<T>(v.capacity());
         debug_assert!(v.capacity() >= n);
         Some(v)
@@ -261,19 +272,20 @@ fn give<T: Pooled>(inner: &Inner, v: Vec<T>) {
         return;
     }
     // declared before the lock, so freed after it, as `v` is
-    let larger;
+    let _larger;
     let mut free = lock(&inner.free);
     if free.bytes.saturating_add(cap) > inner.limit {
-        // the pool is full: a larger buffer, which a slide read before may have left, gives its place
-        larger = T::lists(&mut free)
-            .iter_mut()
-            .filter(|(size, buffers)| **size > cap && !buffers.is_empty())
-            .max_by_key(|(size, _)| **size)
-            .and_then(|(_, buffers)| buffers.pop());
-        let Some(larger) = &larger else {
+        // the pool is full: the largest buffer, of either type, which a slide read before may have
+        // left, gives its place to a smaller one
+        let largest = free.u8.keys().next_back().max(free.u16.keys().next_back());
+        let Some(&size) = largest.filter(|size| **size > cap) else {
             return;
         };
-        free.bytes -= bytes_of::<T>(larger.capacity());
+        _larger = match pop(&mut free.u8, size) {
+            Some(v) => (Some(v), None),
+            None => (None, pop(&mut free.u16, size)),
+        };
+        free.bytes -= size;
     }
     free.bytes += cap;
     T::lists(&mut free).entry(cap).or_default().push(v);
@@ -542,6 +554,66 @@ mod tests {
         drop(pool.empty::<u8>(large));
         assert_eq!(pool.held(), pool.limit());
         assert!(pool.take::<u8>(large).is_none(), "refused");
+    }
+
+    /// The same between the two sample types, and between two buffers of one size.
+    #[test]
+    fn a_smaller_buffer_takes_the_place_of_a_larger_one_of_the_other_type() {
+        let (large, small) = (4 * MIN_BYTES, MIN_BYTES);
+        let pool = BufPool::new(2 * large);
+        let some: Vec<_> = (0..2).map(|_| pool.empty::<u16>(large / 2)).collect();
+        drop(some);
+        assert_eq!(pool.held(), pool.limit());
+        drop(pool.empty::<u8>(large));
+        assert!(
+            pool.take::<u8>(large).is_none(),
+            "of the same size: refused"
+        );
+        let some: Vec<_> = (0..8).map(|_| pool.empty::<u8>(small)).collect();
+        drop(some);
+        assert_eq!(pool.held(), pool.limit());
+        let free = lock(&pool.inner.free);
+        assert_eq!(free.u8.get(&small).map(Vec::len), Some(8));
+        assert!(free.u16.is_empty(), "both large ones are freed");
+    }
+
+    /// Tiles of ever new sizes, which a file may ask for, leave no trace in a pool: it knows the
+    /// sizes of the buffers it holds only.
+    #[test]
+    fn sizes_no_longer_held_are_forgotten() {
+        let pool = BufPool::new(16 * MIN_BYTES);
+        let sizes = if cfg!(miri) { 20 } else { 2_000 };
+        // smaller and smaller, so that each takes the place of a larger one
+        for i in (0..sizes).rev() {
+            let size = MIN_BYTES + i % 160 * PAGE;
+            drop(pool.empty::<u8>(size));
+            drop(pool.empty::<u16>(size / 2));
+            if i % 3 == 0 {
+                assert!(pool.take::<u8>(size).is_none_or(|v| v.capacity() == size));
+            }
+            let free = lock(&pool.inner.free);
+            let lists = || {
+                free.u8
+                    .values()
+                    .map(Vec::len)
+                    .chain(free.u16.values().map(Vec::len))
+            };
+            assert!(lists().all(|buffers| buffers > 0), "an empty list is kept");
+            assert!(lists().count() <= 16);
+            let held = |(size, buffers): (&usize, usize)| size * buffers;
+            let bytes: usize = free
+                .u8
+                .iter()
+                .map(|(s, l)| held((s, l.len())))
+                .sum::<usize>()
+                + free
+                    .u16
+                    .iter()
+                    .map(|(s, l)| held((s, l.len())))
+                    .sum::<usize>();
+            assert_eq!(free.bytes, bytes);
+            assert!(bytes <= pool.limit());
+        }
     }
 
     /// A limit of 0 keeps nothing.
