@@ -98,7 +98,7 @@ struct Large {
     dropped: VecDeque<(ChunkKey, u64)>,
     /// Bytes the segment may hold though the shards are full, half of the budget at most. It grows
     /// by a chunk produced again after it was dropped, and shrinks by the chunks produced for the
-    /// shards since.
+    /// shards since. 0 when the segment is empty.
     earned: u64,
 }
 
@@ -320,7 +320,7 @@ impl ChunkCache {
         let (_, most) = inner.large_limits();
         large.drop_until(|_, bytes| bytes <= most);
         large.dropped.clear();
-        large.earned = large.earned.min(most);
+        large.earned = large.earned.min(large.bytes);
         inner.share_budget(&large);
     }
 
@@ -451,6 +451,10 @@ impl Inner {
                 || (bytes <= room && weight <= self.heaviest(left))
         });
         if large.bytes < before {
+            // the next chunks for the shards do not come here while the segment is empty
+            if large.chunks.is_empty() {
+                large.earned = 0;
+            }
             self.share_budget(&large);
         }
     }
@@ -1531,6 +1535,33 @@ mod tests {
         let chunk = Arc::new(weighing(weight));
         assert_eq!(pass(&cache, 3, 1, &chunk), 1);
         assert_eq!(pass(&cache, 3, 1, &chunk), 0, "refused by its shard");
+    }
+
+    /// A segment that gave its last chunk up has no earned room left: a tile read once, later, does
+    /// not get it.
+    #[test]
+    #[cfg_attr(miri, ignore = "holds 100 MiB")]
+    fn an_empty_segment_has_earned_nothing() {
+        let cache = ChunkCache::new(256 << 20);
+        let small = Arc::new(weighing(192 << 10));
+        let large = Arc::new(weighing(100 << 20));
+        pass(&cache, 1, 1_200, &small);
+        pass(&cache, 2, 1, &large);
+        pass(&cache, 2, 1, &large);
+        assert_eq!(pass(&cache, 2, 1, &large), 0, "on earned room");
+        pass(&cache, 3, 1_200, &small);
+        let empty = || {
+            let l = lock(&cache.inner.large);
+            (l.chunks.len(), l.bytes, l.earned)
+        };
+        assert_eq!(empty(), (0, 0, 0));
+        pass(&cache, 4, 1, &large);
+        assert_eq!(empty(), (0, 0, 0), "read once");
+        // nor after a resize that leaves the segment empty
+        pass(&cache, 4, 1, &large);
+        assert_eq!(empty().0, 1);
+        cache.resize(64 << 20);
+        assert_eq!(empty(), (0, 0, 0));
     }
 
     /// Two caches share nothing.
