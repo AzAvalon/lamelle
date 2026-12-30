@@ -447,7 +447,7 @@ impl Inner {
         large.drop_until(|chunks, bytes| {
             let left = budget.saturating_sub(bytes).saturating_sub(held);
             own(chunks, bytes)
-                || bytes <= earned
+                || (bytes <= earned && weight <= self.heaviest(budget.saturating_sub(bytes)))
                 || (bytes <= room && weight <= self.heaviest(left))
         });
         if large.bytes < before {
@@ -1491,6 +1491,46 @@ mod tests {
         assert!(l.1 <= budget / 4);
         cache.clear();
         assert_eq!((left(), cache.stats().bytes), ((0, 0), 0));
+    }
+
+    /// Room earned stays when a small tile is produced: only its bytes are taken back.
+    #[test]
+    #[cfg_attr(miri, ignore = "thousands of chunks: slow")]
+    fn earned_room_is_taken_back_little_by_little() {
+        let cache = ChunkCache::new(1 << 30);
+        let small = Arc::new(weighing(192 << 10));
+        let large = Arc::new(weighing(2056 * 2464 * 3 + 64));
+        pass(&cache, 1, 6_000, &small);
+        pass(&cache, 2, 27, &large);
+        pass(&cache, 2, 27, &large);
+        assert_eq!(pass(&cache, 3, 10, &small), 10);
+        let held = lock(&cache.inner.large).chunks.len();
+        assert_eq!(held, 26, "one makes room for 2 MB of small tiles");
+    }
+
+    /// In a cache of more than 64 shards' worth, the heaviest chunks of the shards fit only when the
+    /// large segment has less than its half: it gives that room up, though it has earned it.
+    #[rstest::rstest]
+    #[case(8 << 30, 39 << 20)]
+    #[case(16 << 30, 79 << 20)]
+    #[cfg_attr(miri, ignore = "thousands of chunks: slow")]
+    fn earned_room_leaves_the_shards_what_a_chunk_needs(
+        #[case] budget: u64,
+        #[case] weight: usize,
+    ) {
+        let cache = ChunkCache::new(budget);
+        let (max, most) = cache.inner.large_limits();
+        assert!(wide(weight) <= max && wide(weight) > cache.inner.heaviest(most));
+        let large = Arc::new(weighing(saturating_usize(max) + 2));
+        let filler = Arc::new(weighing(4 << 20));
+        pass(&cache, 1, budget / (4 << 20), &filler);
+        let tiles = most / wide(large.bytes());
+        pass(&cache, 2, tiles, &large);
+        pass(&cache, 2, tiles, &large);
+        assert_eq!(pass(&cache, 2, tiles, &large), 0, "on earned room");
+        let chunk = Arc::new(weighing(weight));
+        assert_eq!(pass(&cache, 3, 1, &chunk), 1);
+        assert_eq!(pass(&cache, 3, 1, &chunk), 0, "refused by its shard");
     }
 
     /// Two caches share nothing.
