@@ -1108,9 +1108,8 @@ mod tests {
         assert_eq!((s.entries, s.misses), (27, 27), "{s:?}");
     }
 
-    /// Past its few chunks, the large segment gives its chunks up, the least recently used first,
-    /// for the chunks of a slide of small tiles read next, and for a chunk that only shards of more
-    /// than half of the budget admit.
+    /// The large segment keeps its chunks while the shards have room for a small one. Then it gives
+    /// them up, the least recently used first, down to its few chunks.
     #[test]
     #[cfg_attr(miri, ignore = "holds 256 MiB")]
     fn large_chunks_give_room_back_to_the_shards() {
@@ -1278,6 +1277,19 @@ mod tests {
             assert!(s.bytes <= to, "{s:?}");
         }
         assert_eq!(lock(&cache.inner.large).chunks.len(), 0);
+    }
+
+    /// In a small cache, a chunk may fit in half of the budget and yet be too heavy for a shard of
+    /// what the large segment leaves: the segment gives its chunk up.
+    #[test]
+    fn a_large_chunk_goes_when_a_small_one_needs_larger_shards() {
+        let cache = ChunkCache::new(16 << 20);
+        let (large, small) = (13 << 19, 5 << 20);
+        read_weighing(&cache, 0, large);
+        assert_eq!(lock(&cache.inner.large).bytes, wide(large));
+        read_weighing(&cache, 1, small);
+        assert!(cache.get(&key(1, 1)).is_some(), "refused by its shard");
+        assert!(cache.get(&key(1, 0)).is_none());
     }
 
     /// Two caches share nothing.
