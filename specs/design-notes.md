@@ -210,7 +210,10 @@ it stays valid. Removing a copy on insert cut CPU by 23-31 % on DICOM and 23 % o
 **Sharded, read lock on hits.** A cache behind one mutex, taken even on hits (strict LRU splices a
 list on every hit), is one contended lock for the process: 23× more context switches and −25 %
 on NDPI and MRXS. Shards must still be large enough for many of the largest tiles (a 1024² RGB
-tile is 3 MiB): about 16 MiB per shard.
+tile is 3 MiB): tiles fall on the shards at random, and a shard with room for few of them drops
+some while others have room. One shard per 128 MiB: tiles of 3 MiB that fill 80 % of a cache of
+1 GiB lose 2 % of them at each pass, against 23 % with shards of 16 MiB, and hits from 16 threads
+are as fast.
 
 **Scan resistance.** A bulk scan (an analysis job reading every tile, say) must not flush a
 viewer's working set. A CLOCK-Pro-like
