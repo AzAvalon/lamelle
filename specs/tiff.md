@@ -270,8 +270,14 @@ Generic TIFF without tiled IFDs (OpenSlide refuses these):
    `Limits::decode_pixels` pixels (2²⁷ by default) is refused (`Error::Unsupported`) at open for
    level 0, left out otherwise. Decoded strips too heavy for the shards of the cache (over about
    6 MiB with the default 256 MiB tile cache) are kept in a separate segment: 4 of them within a
-   quarter of the cache, and up to half of it (128 MiB by default) while the other chunks leave it
-   unused. A strip that does not fit there is not kept, so each region decodes it again.
+   quarter of the cache, and up to half of it (128 MiB by default) in bytes that the other chunks
+   leave unused or that the segment has earned. A strip decoded again soon after it was dropped
+   earns its bytes, a chunk decoded for the rest of the cache takes its bytes back. So when the tiles
+   of slides read before fill the cache, large strips are decoded twice, then stay; a scan, which
+   reads each strip once, takes no room. The price: the slide that gave the room, read again later,
+   has some of its tiles decoded again, once. Read at the same time in a cache too small for both,
+   each slide has some decoded again. A strip that does not fit in the segment is not kept, so each
+   region decodes it again.
 
 ## Pixel data
 

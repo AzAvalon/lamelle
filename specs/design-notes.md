@@ -223,6 +223,8 @@ policy does that, but its share of "hot" entries matters: with 97 % of the room 
 a scan (each tile read about twice) kept stale hot tiles while new cold ones were evicted before
 their second use, and large tiles thrashed. Half the room for hot entries measured best on scans
 and mixed workloads ([ARCHITECTURE, Claims and the chunk cache](../ARCHITECTURE.md#claims-and-the-chunk-cache)).
+The large tiles, kept apart, follow the same rule: they take room from the others only once they
+are read again after they were dropped.
 
 **Integer keys with a per-content id.** `(slide id, image, level, kind, index)`, the slide id a
 small integer the engine gives each slide content (its place, its driver and the version of
