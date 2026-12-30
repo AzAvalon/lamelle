@@ -1397,10 +1397,10 @@ mod tests {
     /// takes the shards a few passes to hold: they let go of what is no longer read little by little.
     ///
     /// The tiles fall on the shards at random, another way in each cache, hence bounds and not counts.
-    /// The small slide that comes back: 851 tiles produced again in its first pass, then none, in the
-    /// median of 18,000 caches. In 1.6 % of them one shard had too many tiles at first: up to 987 tiles,
-    /// then 130 in the two passes after. In 5,000 runs of this test the third pass of the slides of 256
-    /// and 1024 pixels produced at most 855 of 4,096 tiles and 78 of 289.
+    /// In 5,000 runs, the small slide that comes back had at most 1,117 of its 4,225 tiles produced
+    /// again in its first pass. Then it had none, but for the rare run where one shard got too many
+    /// tiles: at most 120 in the two passes after. The third pass of the slides of 256 and 1024 pixels
+    /// produced at most 855 of 4,096 tiles and 78 of 289.
     #[rstest::rstest]
     #[case::large_second(&[0, 1, 0, 2, 1, 3, 1])]
     #[case::large_first(&[1, 0, 1, 0, 1, 2])]
@@ -1440,7 +1440,9 @@ mod tests {
             if i == 1 {
                 assert!(misses[2] == 0 && (!back || misses[1] == 0), "{said}");
             } else {
-                assert!(misses[2] <= tiles / 2, "{said}");
+                // 1024 x 1024: few tiles a shard, so more chance in what each shard gets
+                let most = if i == 3 { tiles / 2 } else { tiles / 3 };
+                assert!(misses[2] <= most, "{said}");
             }
             if i == 0 && back {
                 assert!(
@@ -1474,7 +1476,7 @@ mod tests {
         let budget = mib << 20;
         let cache = ChunkCache::new(budget);
         let (max, most) = cache.inner.large_limits();
-        let lightest = Arc::new(weighing(saturating_usize(max) + 1));
+        let lightest = Arc::new(weighing(saturating_usize(max) + 2));
         let left = || {
             let l = lock(&cache.inner.large);
             let bytes: u64 = l.dropped.iter().map(|(_, w)| w).sum();
@@ -1484,7 +1486,8 @@ mod tests {
         for slide in 0..3 {
             pass(&cache, slide, 500, &lightest);
             pass(&cache, slide, 90, &lightest);
-            assert!(left().0 <= 180, "{:?}", left());
+            assert!(lock(&cache.inner.large).bytes > 0, "no large chunk");
+            assert!((1..=180).contains(&left().0), "{:?}", left());
         }
         for index in 0..4 {
             pass(&cache, 3, 2 + index, &lightest);
