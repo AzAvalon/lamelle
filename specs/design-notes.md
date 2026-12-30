@@ -212,8 +212,10 @@ list on every hit), is one contended lock for the process: 23× more context swi
 on NDPI and MRXS. Shards must still be large enough for many of the largest tiles (a 1024² RGB
 tile is 3 MiB): tiles fall on the shards at random, and a shard with room for few of them drops
 some while others have room. One shard per 128 MiB: tiles of 3 MiB that fill 80 % of a cache of
-1 GiB lose 2 % of them at each pass, against 23 % with shards of 16 MiB, and hits from 16 threads
-are as fast.
+1 GiB lose 2 % of them at each pass, against 23 % with shards of 16 MiB. The price is on bare
+lookups from 16 threads: 52 million a second against 86 at 1 GiB (8 shards, not 64), and 26 against
+65 at 256 MiB (2 shards, not 16). Reads do far more than look tiles up: those that only hit, of
+64 or 512 pixels, are as fast in both.
 
 **Scan resistance.** A bulk scan (an analysis job reading every tile, say) must not flush a
 viewer's working set. A CLOCK-Pro-like
