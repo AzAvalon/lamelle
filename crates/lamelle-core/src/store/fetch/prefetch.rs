@@ -11,6 +11,7 @@ use crate::{
         blob::RemoteBlob,
         blocks::{Spec, block_span, runs_of, uncached_blocks},
         flights::Flight,
+        readahead::Prefetches,
         request::MAX_REQUEST_BYTES,
     },
 };
@@ -65,13 +66,14 @@ impl RemoteBlob {
         }));
     }
 
-    /// Starts loading the blocks holding `ranges` into the block cache, in one batch of
+    /// The work that loads the blocks holding `ranges` into the block cache, in one batch of
     /// concurrent requests (neighbouring blocks share one); nobody waits for them. Blocks
     /// already cached are skipped, and at most 64 MiB of blocks are looked at: the ranges
     /// come from the file.
-    pub(in crate::store) fn prefetch(&self, ranges: &[Range<u64>]) {
+    #[must_use = "the work is not started"]
+    pub(in crate::store) fn prefetch(&self, ranges: &[Range<u64>]) -> Prefetches {
         if !self.store.blocks.enabled() {
-            return;
+            return Prefetches::new();
         }
         let at = self.blocks();
         let (id, block) = (at.id, at.block);
@@ -79,7 +81,7 @@ impl RemoteBlob {
             self.store.blocks.peek(id, k).is_some()
         });
         if blocks.is_empty() {
-            return;
+            return Prefetches::new();
         }
         let runs = runs_of(&blocks, (MAX_REQUEST_BYTES / block).max(1));
         let wanted: Vec<Range<u64>> = runs
@@ -104,13 +106,10 @@ impl RemoteBlob {
             .filter_map(Result::err)
             .collect();
         if flights.is_empty() {
-            return;
+            return Prefetches::new();
         }
-        // ended with the file, as readahead's prefetches
-        self.store
-            .spawner
-            .spawn(self.alive.bound(Box::pin(async move {
-                join_all(flights).await;
-            })));
+        vec![Box::pin(async move {
+            join_all(flights).await;
+        })]
     }
 }

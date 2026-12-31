@@ -99,10 +99,25 @@ pub(super) async fn ask<T>(
     loop {
         match question(tables) {
             Ok(answer) => return Ok(answer),
-            Err(PlanError::Need(need)) => satisfy(blobs, tables, need).await?,
-            Err(PlanError::Wait(wait)) => tables.wait(wait).await?,
-            Err(PlanError::Fail(e)) => return Err(e),
+            Err(missing) => bring(blobs, tables, missing).await?,
         }
+    }
+}
+
+/// Brings what a question missed: the bytes it needs, or the table another read builds.
+///
+/// # Errors
+///
+/// That of a question that failed, or its tables cannot be read.
+pub(super) async fn bring(
+    blobs: &[Arc<dyn Blob>],
+    tables: &Tables<'_>,
+    missing: PlanError,
+) -> Result<()> {
+    match missing {
+        PlanError::Need(need) => satisfy(blobs, tables, need).await,
+        PlanError::Wait(wait) => tables.wait(wait).await,
+        PlanError::Fail(e) => Err(e),
     }
 }
 

@@ -19,7 +19,10 @@ use std::{
 use futures_util::future::{Either, select};
 
 use super::parts::FreeSlots;
-use crate::core::{error::Result, sync::lock};
+use crate::{
+    core::{error::Result, sync::lock},
+    store::flights::Lands,
+};
 
 /// Requests by size: below 64 KiB, then one class per doubling up to 8 MiB and more.
 const CLASSES: usize = 9;
@@ -116,10 +119,12 @@ impl Hedger {
     /// `get()`, a GET of `len` bytes; when it is slower than the recent GETs of its size and a
     /// request slot is free, a second `get()` too: the first answer wins, the other is dropped
     /// (its request cancelled with it). A failure is no answer: the other request is waited for,
-    /// and when both fail the error is the first request's. Runs on the I/O runtime (its timer).
+    /// and when both fail the error is the first request's. No second one once `lands` says that the
+    /// readers are gone. Runs on the I/O runtime (its timer).
     pub(super) async fn run<T, F: Future<Output = Result<T>>>(
         &self,
         len: u64,
+        lands: Option<&Lands>,
         get: impl Fn() -> F,
     ) -> Result<T> {
         let start = Instant::now();
@@ -128,6 +133,7 @@ impl Hedger {
             None => first.await,
             Some(wait) => match select(first, pin!(tokio::time::sleep(wait))).await {
                 Either::Left((got, _)) => got,
+                Either::Right(((), first)) if lands.is_some_and(Lands::given_up) => first.await,
                 Either::Right(((), first)) => {
                     match self.slots.take() {
                         Some((store, _slot)) if self.latencies.take() => {
@@ -268,7 +274,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap()
-            .block_on(hedger.run(1000, get));
+            .block_on(hedger.run(1000, None, get));
         assert_eq!(sent.get(), 2, "hedged");
         match (got, want) {
             (Ok(got), Ok(want)) => assert_eq!(got, want),
@@ -278,6 +284,37 @@ mod tests {
             (got, want) => panic!("{got:?}, not {want:?}"),
         }
         assert_eq!(store.stats().hedges_won, won);
+    }
+
+    /// A slow request whose readers are gone is not sent a second time.
+    #[test]
+    fn a_request_nobody_waits_for_is_not_hedged() {
+        let store =
+            Store::new(StoreOptions::default(), Limits::default(), Arc::new(Never)).unwrap();
+        let latencies = Arc::new(Latencies::default());
+        for _ in 0..MIN_SAMPLES {
+            latencies.record(1000, Duration::from_micros(5));
+        }
+        let hedger = Hedger::new(latencies, Arc::new(FreeSlots::new(store.downgrade())));
+        let sent = Cell::new(0);
+        let get = || {
+            sent.set(sent.get() + 1);
+            async {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                Ok(())
+            }
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let alone = Lands::alone();
+        assert!(
+            runtime
+                .block_on(hedger.run(1000, Some(&alone), get))
+                .is_ok()
+        );
+        assert_eq!(sent.get(), 1);
     }
 
     /// Two stores learn apart (a latency model per store).

@@ -4,7 +4,7 @@
 //! [`Stored`] and [`Piece`] are what is made. A stored chunk is the same type whether a step of
 //! the plan names it or a piece is composed from it.
 
-use std::sync::Arc;
+use std::{sync::Arc, task::Waker};
 
 use bytes::Bytes;
 
@@ -195,6 +195,11 @@ impl Flight {
 
     pub(super) fn claimed(&self) -> bool {
         matches!(self.state, State::Mine(_))
+    }
+
+    /// Whether another read waits for this one to make the chunk. `waker` is then woken once none does.
+    pub(super) fn awaited(&self, waker: &Waker) -> bool {
+        matches!(&self.state, State::Mine(claim) if claim.awaited(waker))
     }
 
     /// The reads waiting for this one to make the chunk.
