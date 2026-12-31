@@ -50,7 +50,7 @@ jobs:
   # baseline CPU (not the Graviton2 features of .cargo/config.toml). CMake (Linux) and NASM
   # (Windows) build AWS-LC, the TLS library of the object stores
   wheels:
-    uses: AzAvalon/workflows/.github/workflows/_publish_pypi.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_publish_pypi.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:
@@ -107,7 +107,7 @@ jobs:
           packages-dir: dist/
 
   crate:
-    uses: AzAvalon/workflows/.github/workflows/_publish_cargo.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_publish_cargo.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
       id-token: write  # crates.io trusted publishing, when no token is set
@@ -125,7 +125,7 @@ jobs:
   # the module (`make wasm-build`), packed by lamelle-wasm/npm/pack.mjs into target/npm/lamelle;
   # wasm-bindgen-cli is the wasm-bindgen of Cargo.lock
   npm:
-    uses: AzAvalon/workflows/.github/workflows/_publish_npm.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_publish_npm.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
       id-token: write  # npm trusted publishing, provenance

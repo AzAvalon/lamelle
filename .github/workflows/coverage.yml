@@ -23,7 +23,7 @@ jobs:
   # them). The instrumented build and a profile per test process (~30 GB) outgrow the runner's
   # free disk: the job container runs as root with the runner's / at /host and frees it first.
   coverage:
-    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:

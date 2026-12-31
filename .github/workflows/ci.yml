@@ -51,7 +51,7 @@ jobs:
           - semver
           - fuzz-build
     name: ${{ matrix.target }}
-    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:
@@ -80,7 +80,7 @@ jobs:
           - { python: "3.11", resolution: lowest-direct }
           - { python: "3.15", resolution: highest }
     name: python ${{ matrix.python }}
-    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:
@@ -99,7 +99,7 @@ jobs:
   # the browser binding without slide files: every event, forks' pull requests included (the
   # real slides in the browser: slides.yml)
   wasm:
-    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:
@@ -132,7 +132,7 @@ jobs:
 
   # the commit hooks run on the runner
   pre-commit:
-    uses: AzAvalon/workflows/.github/workflows/_pre_commit.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_pre_commit.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:
