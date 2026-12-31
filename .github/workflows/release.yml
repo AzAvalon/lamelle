@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   release:
-    uses: AzAvalon/workflows/.github/workflows/_release.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_release.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:

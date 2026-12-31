@@ -100,7 +100,7 @@ jobs:
           - { family: ome, slides: ome }
           - { family: tiff, slides: "tiff-strips,tiff-strip-deflate,tiff-strip-lzw" }
     name: compare ${{ matrix.family }}
-    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:
@@ -172,7 +172,7 @@ jobs:
           - { family: czi, slides: czi-jxr }
           - { family: tiff, slides: tiff-strips }
     name: self ${{ matrix.family }}
-    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@bbfcbaf84ef58b75527d98616f71e59183017ab2 # 0.5.0
+    uses: AzAvalon/workflows/.github/workflows/_tests_app.yml@620de4f4982262d60ad9a7a4ee61db3f1a65fab8 # 0.6.1
     permissions:
       contents: read
     with:
