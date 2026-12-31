@@ -268,10 +268,16 @@ Generic TIFF without tiled IFDs (OpenSlide refuses these):
    part, rows past the end are zeros, as for a strip read whole.
 4. Compressed strips are decoded whole: an IFD whose strips hold more than
    `Limits::decode_pixels` pixels (2²⁷ by default) is refused (`Error::Unsupported`) at open for
-   level 0, left out otherwise. Decoded strips too heavy for a cache shard (about 6 MiB with the
-   default 256 MiB tile cache) are kept in a separate segment of at most 4 chunks and a quarter
-   of the cache (64 MiB by default); a strip heavier than that is not kept, so each region
-   decodes it again.
+   level 0, left out otherwise. Decoded strips too heavy for the shards of the cache (over about
+   6 MiB with the default 256 MiB tile cache) are kept in a separate segment: 4 of them within a
+   quarter of the cache, and up to half of it (128 MiB by default) in bytes that the other chunks
+   leave unused or that the segment has earned. A strip decoded again soon after it was dropped
+   earns its bytes, a chunk decoded for the rest of the cache takes its bytes back. So when the tiles
+   of slides read before fill the cache, large strips are decoded twice, then stay; a scan, which
+   reads each strip once, takes no room. The price: the slide that gave the room, read again later,
+   has some of its tiles decoded again, once. Read at the same time in a cache too small for both,
+   each slide has some decoded again. A strip that does not fit in the segment is not kept, so each
+   region decodes it again.
 
 ## Pixel data
 

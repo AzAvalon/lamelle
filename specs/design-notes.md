@@ -210,7 +210,12 @@ it stays valid. Removing a copy on insert cut CPU by 23-31 % on DICOM and 23 % o
 **Sharded, read lock on hits.** A cache behind one mutex, taken even on hits (strict LRU splices a
 list on every hit), is one contended lock for the process: 23× more context switches and −25 %
 on NDPI and MRXS. Shards must still be large enough for many of the largest tiles (a 1024² RGB
-tile is 3 MiB): about 16 MiB per shard.
+tile is 3 MiB): tiles fall on the shards at random, and a shard with room for few of them drops
+some while others have room. One shard per 128 MiB: tiles of 3 MiB that fill 80 % of a cache of
+1 GiB lose 2 % of them at each pass, against 23 % with shards of 16 MiB. The price is on bare
+lookups from 16 threads: 52 million a second against 86 at 1 GiB (8 shards, not 64), and 26 against
+65 at 256 MiB (2 shards, not 16). Reads do far more than look tiles up: those that only hit, of
+64 or 512 pixels, are as fast in both.
 
 **Scan resistance.** A bulk scan (an analysis job reading every tile, say) must not flush a
 viewer's working set. A CLOCK-Pro-like
@@ -218,6 +223,8 @@ policy does that, but its share of "hot" entries matters: with 97 % of the room 
 a scan (each tile read about twice) kept stale hot tiles while new cold ones were evicted before
 their second use, and large tiles thrashed. Half the room for hot entries measured best on scans
 and mixed workloads ([ARCHITECTURE, Claims and the chunk cache](../ARCHITECTURE.md#claims-and-the-chunk-cache)).
+The large tiles, kept apart, follow the same rule: they take room from the others only once they
+are read again after they were dropped.
 
 **Integer keys with a per-content id.** `(slide id, image, level, kind, index)`, the slide id a
 small integer the engine gives each slide content (its place, its driver and the version of
