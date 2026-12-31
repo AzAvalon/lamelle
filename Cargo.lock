@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bon",
  "fast_image_resize",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-bench"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "lamelle-core",
  "lamelle-testkit",
@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -1275,7 +1275,7 @@ checksum = "fc19d61309c6a0c2ecaa49114e417db2394194c5c13a85574010ba3bf0b7585b"
 
 [[package]]
 name = "lamelle-py"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytemuck",
  "lamelle-core",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-testkit"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "flate2",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "lamelle-wasm"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "futures-timer",
