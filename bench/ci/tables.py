@@ -29,13 +29,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 AWS = ROOT / "bench" / "results" / "aws"
-NEW = "a781fe5c2f4f638006603f5253c1795c4317bd95"
-OLD = "03dea2cb06aeca6d19a563ebda2a95303320875a"
+NEW = "d2c2cbfbfbb5971d7e85b26b567fc67a372dd8c9"
+OLD = "43339e355a89a3261b9fc76f3bd47ab1e9fa2226"
 # runs made at other times, named in the notes on comparing versions
 EARLIER = {
     "0.1.0": "8062060e3764c455930bf1e18e5694691d8cae55",
     "0.2.0": "b1352d827108987216a619eb432031e5b2f12e15",
     "195372f": "195372fa7771b7c5212665e8acebcbba975f2c91",
+    "0.3.0": "03dea2cb06aeca6d19a563ebda2a95303320875a",
+    "a781fe5": "a781fe5c2f4f638006603f5253c1795c4317bd95",
+    "9047c8f": "9047c8f166ccfb024d21422e0b335ef4ee496f76",
 }
 
 SCENARIOS = ["viewer", "random", "scan224@0.5", "scan512@4"]
